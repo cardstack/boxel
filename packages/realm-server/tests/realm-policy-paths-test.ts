@@ -516,16 +516,27 @@ module(basename(import.meta.filename), function (hooks) {
 
   // What the policy card reports of itself when the IT admin asks it to
   // validate.
-  async function validation(): Promise<PolicyValidation> {
+  // Or, given Education's config card, what it reports through
+  // `validatePolicy` of the policy its pointer names, asked by the IT admin,
+  // who reads both realms that compiling reads.
+  async function validation(
+    card: string = POLICY_CARD,
+  ): Promise<PolicyValidation> {
+    let ofConfig = card.startsWith(EDUCATION);
     let response = await request
-      .post(`${path(ORG)}_operations`)
+      .post(`${path(ofConfig ? EDUCATION : ORG)}_operations`)
       .set('X-HTTP-Method-Override', 'QUERY')
       .set('Accept', SupportedMimeType.BoxelOperations)
       .set('Content-Type', SupportedMimeType.BoxelOperations)
-      .set('Authorization', AUTH.itAdmin())
+      .set(
+        'Authorization',
+        ofConfig ? bearer(education, IT_ADMIN, ['read']) : AUTH.itAdmin(),
+      )
       .send(
         JSON.stringify({
-          'boxel:operations': [invoke('validate', { href: POLICY_CARD })],
+          'boxel:operations': [
+            invoke(ofConfig ? 'validatePolicy' : 'validate', { href: card }),
+          ],
         }),
       );
     if (response.status !== 200) {
@@ -917,6 +928,47 @@ module(basename(import.meta.filename), function (hooks) {
         atRoot.status,
         404,
         'a grant on the root’s Submission/ doesn’t cover the declared directory the card lands in',
+      );
+    });
+
+    test('a realm.json change has the policy drop the issue on a grant that misses the declared directory, and record it again, while a validate of the policy card in Org judges it by no realm’s settings', async function (assert) {
+      await usePolicy([
+        {
+          targetType: SUBMISSION,
+          grants: [{ operation: 'submit', paths: ['inbox/'] }],
+        },
+      ]);
+      let missing = async () =>
+        (await compiled()).issues
+          .filter(({ code }) => code === 'grant-misses-declared-directory')
+          .map(({ path }) => path);
+      assert.deepEqual(
+        await missing(),
+        ['rules[0].grants[0].paths'],
+        'the default directory is outside the grant’s paths',
+      );
+
+      await useSettings({ submissionDirectory: 'inbox/' });
+      assert.deepEqual(await missing(), [], 'the setting moved it inside');
+      assert.false(
+        (await validation()).issues.some(
+          ({ code }) => code === 'grant-misses-declared-directory',
+        ),
+        'Org, which holds the card and doesn’t set the directory, is not the realm it governs',
+      );
+
+      await useSettings({ submissionDirectory: 'submissions/' });
+      assert.deepEqual(
+        await missing(),
+        ['rules[0].grants[0].paths'],
+        'moving it back records the issue again',
+      );
+      assert.deepEqual(
+        (await validation(`${EDUCATION}realm`)).issues
+          .filter(({ code }) => code === 'grant-misses-declared-directory')
+          .map(({ path }) => path),
+        ['rules[0].grants[0].paths'],
+        'a validate of Education’s config card judges the policy by Education’s settings',
       );
     });
 
@@ -1668,6 +1720,88 @@ module(basename(import.meta.filename), function (hooks) {
           answers[index].allowed,
           `${target}: the read agrees with the check`,
         );
+      }
+    });
+
+    test('_capabilities judges a create where it is aimed, as the create itself is judged', async function (assert) {
+      let pairs = [
+        { target: POST, operation: 'create', directory: 'blog/' },
+        { target: POST, operation: 'create', directory: 'drafts/' },
+        { target: POST, operation: 'create' },
+      ];
+      let response = await request
+        .post(`${path(EDUCATION)}_capabilities`)
+        .set('Accept', SupportedMimeType.JSON)
+        .set('Content-Type', SupportedMimeType.JSON)
+        .set('Authorization', AUTH.reader())
+        .send({ checks: pairs });
+      assert.strictEqual(response.status, 200, response.text);
+      let answers = (response.body as { checks: CapabilityAnswer[] }).checks;
+      assert.deepEqual(
+        answers.map(({ allowed, directory }) => [directory, allowed]),
+        [
+          ['blog/', true],
+          ['drafts/', false],
+          [undefined, false],
+        ],
+        'inside the grant’s paths, outside them, and at the root, each echoing where it was aimed',
+      );
+      for (let [index, { directory }] of pairs.entries()) {
+        let created = await postCard(directory ?? '', AUTH.reader(), 'Aimed');
+        assert.strictEqual(
+          created.status === 201,
+          answers[index].allowed,
+          `${directory ?? 'the root'}: the create agrees with the check`,
+        );
+      }
+    });
+
+    test('_capabilities tells a caller who can’t read the realm no create of theirs lands in a directory, granted or not', async function (assert) {
+      let pairs = [
+        { target: POST, operation: 'create', directory: 'blog/' },
+        { target: POST, operation: 'create', directory: 'drafts/' },
+      ];
+      let response = await request
+        .post(`${path(EDUCATION)}_capabilities`)
+        .set('Accept', SupportedMimeType.JSON)
+        .set('Content-Type', SupportedMimeType.JSON)
+        .set('Authorization', AUTH.teacher())
+        .send({ checks: pairs });
+      assert.strictEqual(response.status, 200, response.text);
+      let answers = (response.body as { checks: CapabilityAnswer[] }).checks;
+      assert.deepEqual(
+        answers.map(({ allowed, reason }) => [allowed, reason]),
+        [
+          [false, undefined],
+          [false, undefined],
+        ],
+        'inside the grant’s paths and outside them answer alike',
+      );
+      let created = await postCard('blog/', AUTH.teacher(), 'Aimed');
+      assert.notStrictEqual(
+        created.status,
+        201,
+        'the create agrees with the check',
+      );
+    });
+
+    test('_capabilities refuses a pair that aims a stored card, or names two places', async function (assert) {
+      for (let check of [
+        { target: IN_BLOG, operation: 'update', directory: 'blog/' },
+        {
+          target: POST,
+          operation: 'create',
+          directory: 'blog/',
+          creationPath: 'blog/a-post',
+        },
+      ]) {
+        let response = await request
+          .post(`${path(EDUCATION)}_capabilities`)
+          .set('Accept', SupportedMimeType.JSON)
+          .set('Content-Type', SupportedMimeType.JSON)
+          .set('Authorization', AUTH.reader())
+          .send({ checks: [check] });
+        assert.strictEqual(response.status, 400, response.text);
       }
     });
 

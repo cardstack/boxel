@@ -13,6 +13,14 @@ import {
 } from './call-api.ts';
 import { readSourceOperation } from './read-source.ts';
 import {
+  readHistoryOperation,
+  type OperationHistoryAccess,
+} from './read-history.ts';
+import { readAtRevisionOperation } from './read-at-revision.ts';
+import { dryRunRevertOperation } from './dry-run-revert.ts';
+import { revertHistoryOperation } from './revert-history.ts';
+import type { WriteContext } from '../realm-history.ts';
+import {
   hasTransforms,
   runInputTransform,
   runOutputTransform,
@@ -64,6 +72,7 @@ import {
   isCallApiResult,
   travelsAsWrite,
   isDefinitionFreeBaseOperation,
+  isRealmPathOperation,
   isWrite,
   type BaseOperation,
   type OperationDefinition,
@@ -229,6 +238,9 @@ export interface OperationCore {
   // Sends a `callApi`'s request through the realm server's guarded outbound
   // client. A core without it sends nothing.
   callApi?: CallApiSender;
+  // The realm's history, which the history operations read. A core without
+  // it records none, and they answer `history-unavailable`.
+  history?: OperationHistoryAccess;
 }
 
 // The realm's own `FileRef`, narrowed to what a stored-bytes read uses. Stated
@@ -333,6 +345,9 @@ export interface RunOperationOptions {
   // recorded, once. It is judged as `resolveOperation` judges one, so a write
   // left to the lock and an archived realm's seal are refused here as there.
   gated?: GatedOperation;
+  // The context the request's writes carry, for an operation that commits
+  // its own batch rather than one the envelope stages: a revert.
+  writeContext?: WriteContext;
   // The metadata a response's headers are computed from, and no body: for a
   // `read` the four values the card+json headers rest on and no document, for
   // a `readSource` everything but the bytes. What a `HEAD`, or a conditional
@@ -627,6 +642,10 @@ const ALL_BASE_OPERATIONS: Readonly<Record<BaseOperation, true>> = {
   explain: true,
   validate: true,
   callApi: true,
+  readHistory: true,
+  readAtRevision: true,
+  dryRunRevert: true,
+  revertHistory: true,
 };
 
 // Keyed by kind for the lookup dispatch actually does, but built from a table
@@ -647,6 +666,13 @@ const CARRIED_BY: Readonly<Record<BaseOperation, readonly DefKind[]>> = {
   explain: [],
   validate: [],
   callApi: [],
+  // Carried by no def kind: they run against a path in the realm, whatever
+  // it holds or once held, which `RealmPath` names (see
+  // `REALM_PATH_OPERATIONS`).
+  readHistory: [],
+  readAtRevision: [],
+  dryRunRevert: [],
+  revertHistory: [],
 };
 
 // The behaviors a target carries only under a name its type declares on
@@ -888,18 +914,23 @@ export type LandingFor = (
   definition: OperationDefinition,
 ) => Promise<CreateLanding | undefined>;
 
-// Where a create asked about without its document lands: in the directory its
-// declaration names, or at the realm's root, under the type its declaration
-// mints, or for the base create the type the question names. A capability
-// check and an explain ask about a create this way.
+// Where a create asked about without its document lands: where `aim` sends
+// it, or else in the directory its declaration names, or at the realm's root,
+// under the type its declaration mints, or for the base create the type the
+// question names. A capability check and an explain ask about a create this
+// way.
 export function rootLanding(
   core: OperationCore,
   target: OperationTarget,
+  aim: Pick<
+    CreatePlacementRequest,
+    'directory' | 'creationPath' | 'mintIds'
+  > = {},
 ): LandingFor {
   return async (definition) => {
     let type =
       definition.of ?? (target.kind === 'type' ? target.codeRef : undefined);
-    return (await placeCreate(core, definition, { type })).landing;
+    return (await placeCreate(core, definition, { type, ...aim })).landing;
   };
 }
 
@@ -1224,6 +1255,7 @@ async function resolveAndGate(
           ? await opts.landing?.(definition)
           : undefined,
         opts.asFile,
+        name,
       ),
       name,
       definition,
@@ -1327,7 +1359,7 @@ function placedBeforeResolving(
   }
   return targetPathOf(
     core,
-    subjectOf(target, [], undefined, opts.asFile),
+    subjectOf(target, [], undefined, opts.asFile, name),
     name as BaseOperation,
   );
 }
@@ -1337,7 +1369,15 @@ function subjectOf(
   typeChain: string[] | undefined,
   landing: CreateLanding | undefined,
   asFile: true | undefined,
+  name: string,
 ): GateSubject {
+  // A history operation runs against a path, and is matched on `RealmPath`
+  // whatever the path holds.
+  if (isRealmPathOperation(name)) {
+    let url =
+      target.kind === 'instance' ? parseTargetURL(target.url) : undefined;
+    return url ? { kind: 'path', url } : { kind: 'unmatched' };
+  }
   return asFile && target.kind === 'instance'
     ? fileSubject(target.url)
     : gateSubject(target, typeChain, landing);
@@ -1370,6 +1410,14 @@ async function resolveUngated(
     // decides whether the target carries the operation, so it comes from the
     // target alone, which is where an instance target's kind comes from
     // anyway.
+    if (isRealmPathOperation(name)) {
+      // A path in the realm, whatever it holds: a card's file, a file, a
+      // directory, the realm's root, or a path that holds nothing now.
+      if (target.kind !== 'instance') {
+        throw notAllowed(target, name, undefined, name);
+      }
+      return { definition: { base: name, deterministic: true } };
+    }
     let kind = definitionFreeKind(target);
     if (!kind || !own(ALLOWED_BASE_OPERATIONS[kind], name)) {
       throw notAllowed(target, name, kind, name);
@@ -1722,6 +1770,7 @@ export async function runOperation(
   // before anything is read.
   let target = canonicalizeTarget(core, request.target, {
     rootNamesIndexCard: !isDefinitionFreeOperation(request.name),
+    keepsDirectory: isRealmPathOperation(request.name),
   });
   let canonical: OperationRequest =
     target === request.target ? request : { ...request, target };
@@ -1738,10 +1787,11 @@ export async function runOperation(
   // made about. The envelope canonicalizes the realm root to its index card for
   // every name, and a stored-bytes read here keeps the root, so the two can
   // differ.
-  let definition =
+  let gated =
     opts.gated && sameTarget(target, request.target)
-      ? admittedDefinition(opts.gated, target, canonical.name, scope)
-      : await resolveOperation(core, target, canonical.name, scope);
+      ? opts.gated
+      : await resolveGatedOperation(core, target, canonical.name, scope);
+  let definition = admittedDefinition(gated, target, canonical.name, scope);
   // The four stages of an invocation, in the one order they run: the `input`
   // transform over the payload, the `params` check against what it produced,
   // the behavior, and the `output` transform over its result. The check runs
@@ -1764,7 +1814,13 @@ export async function runOperation(
     };
   }
   validateParams(canonical, definition);
-  let result = await runBaseOperation(core, canonical, definition, opts, scope);
+  let result = await runBaseOperation(
+    core,
+    canonical,
+    definition,
+    { ...opts, gated },
+    scope,
+  );
   return await projectResult(core, canonical, definition, result);
 }
 
@@ -1926,6 +1982,23 @@ async function runBaseOperation(
       // and an executor that peeked a row would put back the index read
       // resolving it definition-free just took out.
       return await readSourceOperation(core, canonical, opts);
+    case 'readHistory':
+      return await readHistoryOperation(core, canonical, opts.gated?.decision);
+    case 'readAtRevision':
+      return await readAtRevisionOperation(
+        core,
+        canonical,
+        opts.gated?.decision,
+      );
+    case 'dryRunRevert':
+      return await dryRunRevertOperation(core, canonical, opts.gated?.decision);
+    case 'revertHistory':
+      return await revertHistoryOperation(
+        core,
+        canonical,
+        opts.gated?.decision,
+        opts.writeContext,
+      );
     case 'explain':
       return await explainOperation(core, canonical);
     case 'validate':
@@ -2077,6 +2150,10 @@ export interface CanonicalizeOptions {
   // happens to carry that bare name in answer to a request for a directory.
   // Defaults to true — a caller addressing paths says so.
   rootNamesIndexCard?: boolean;
+  // Whether a URL ending in `/` keeps it, naming a directory rather than the
+  // card or file of that name. A history operation reads a path, and a
+  // directory's history is everything under it. Defaults to false.
+  keepsDirectory?: boolean;
 }
 
 export function canonicalizeTarget(
@@ -2111,7 +2188,11 @@ export function canonicalizeTarget(
   // Everything else here is common to both addressings: a trailing slash, a
   // query string and a fragment all name the thing they hang off, whether that
   // thing is a card or a file.
-  let canonical = paths.fileURL(localPath).href;
+  let canonical = (
+    opts.keepsDirectory && localPath !== '' && url.pathname.endsWith('/')
+      ? paths.directoryURL(localPath)
+      : paths.fileURL(localPath)
+  ).href;
   return canonical === target.url
     ? target
     : { kind: 'instance', url: canonical };
@@ -2132,6 +2213,32 @@ export function localPathFor(core: OperationCore, url: URL): LocalPath {
       detail: `realm ${core.realmURL} does not contain ${url.href}`,
     });
   }
+}
+
+// Where a history operation's target is in the realm: `''` for the realm's
+// root, a directory with its trailing `/` where its URL ends in one, a file
+// by its path, and a card by its stored `.json`. A card is named by its id,
+// which carries no file extension, so an id resolves to its file without the
+// index, and a deleted card's id resolves as a live one's does.
+export function realmPathOf(
+  core: OperationCore,
+  url: URL,
+): { path: string; directory: boolean } {
+  let local = localPathFor(core, url);
+  if (local === '') {
+    return { path: '', directory: true };
+  }
+  if (url.pathname.endsWith('/')) {
+    return { path: `${local}/`, directory: true };
+  }
+  // A path whose last segment has no extension at all is a card's id. One
+  // with an extension the realm doesn't register, such as `styles.css`, is a
+  // file. A card id that carries a dot is named by its `.json`.
+  let name = local.slice(local.lastIndexOf('/') + 1);
+  return {
+    path: urlNamesFile(url) || name.includes('.') ? local : `${local}.json`,
+    directory: false,
+  };
 }
 
 export function instanceTargetURL(request: OperationRequest): URL {

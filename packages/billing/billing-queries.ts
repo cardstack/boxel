@@ -44,39 +44,42 @@ function planRowToPlan(row: Record<string, PgPrimitive>): Plan {
   } as Plan;
 }
 
-export async function insertStripeEvent(
-  dbAdapter: DBAdapter,
-  event: StripeEvent,
-) {
-  try {
-    let { valueExpressions, nameExpressions } = asExpressions({
-      stripe_event_id: event.id,
-      event_type: event.type,
-      event_data: event.data,
-    });
-    await query(
-      dbAdapter,
-      insert('stripe_events', nameExpressions, valueExpressions),
-    );
-  } catch (error) {
-    if (
-      error instanceof Error &&
-      error.message.includes('duplicate key value')
-    ) {
-      let stripeEvent = await getStripeEventById(dbAdapter, event.id);
-      if (stripeEvent?.is_processed) {
-        throw new Error('Stripe event already processed');
-      }
-    }
-    throw error;
+// Records a Stripe event at the start of the transaction that handles it. The
+// handler marks it processed in the same transaction, so a recorded event is
+// always a processed one, and a delivery of an event already recorded is a
+// duplicate. ON CONFLICT keeps the duplicate from aborting the transaction,
+// and makes a concurrent delivery of the same event wait for the first one's
+// transaction to end.
+export async function insertStripeEvent(db: Queryable, event: StripeEvent) {
+  let { valueExpressions, nameExpressions } = asExpressions({
+    stripe_event_id: event.id,
+    event_type: event.type,
+    event_data: event.data,
+  });
+  let inserted = await querierFor(db)([
+    'INSERT INTO stripe_events',
+    ...addExplicitParens(separatedByCommas(nameExpressions)),
+    'VALUES',
+    ...addExplicitParens(separatedByCommas(valueExpressions)),
+    'ON CONFLICT (stripe_event_id) DO NOTHING RETURNING stripe_event_id',
+  ] as Expression);
+  if (inserted.length > 0) {
+    return;
   }
+  let stripeEvent = await getStripeEventById(db, event.id);
+  if (stripeEvent?.is_processed) {
+    throw new Error('Stripe event already processed');
+  }
+  throw new Error(
+    `Stripe event ${event.id} was recorded but never marked processed; reconcile it by hand`,
+  );
 }
 
 export async function getPlanByStripeId(
-  dbAdapter: DBAdapter,
+  db: Queryable,
   stripePlanId: string,
 ): Promise<Plan | null> {
-  let results = await query(dbAdapter, [
+  let results = await querierFor(db)([
     `SELECT * FROM plans WHERE stripe_plan_id = `,
     param(stripePlanId),
   ]);
@@ -117,14 +120,14 @@ export async function updateUserStripeCustomerId(
 }
 
 export async function updateUserStripeCustomerEmail(
-  dbAdapter: DBAdapter,
+  db: Queryable,
   stripeCustomerId: string,
   stripeCustomerEmail: string,
 ) {
   let { valueExpressions, nameExpressions } = asExpressions({
     stripe_customer_email: stripeCustomerEmail,
   });
-  await query(dbAdapter, [
+  await querierFor(db)([
     ...update('users', nameExpressions, valueExpressions),
     ` WHERE stripe_customer_id = `,
     param(stripeCustomerId),
@@ -132,10 +135,10 @@ export async function updateUserStripeCustomerEmail(
 }
 
 export async function getUserById(
-  dbAdapter: DBAdapter,
+  db: Queryable,
   userId: string,
 ): Promise<User | null> {
-  let results = await query(dbAdapter, [
+  let results = await querierFor(db)([
     `SELECT * FROM users WHERE id = `,
     param(userId),
   ]);
@@ -155,10 +158,10 @@ export async function getUserById(
 }
 
 export async function getUserByStripeId(
-  dbAdapter: DBAdapter,
+  db: Queryable,
   stripeCustomerId: string,
 ): Promise<User | null> {
-  let results = await query(dbAdapter, [
+  let results = await querierFor(db)([
     `SELECT * FROM users WHERE stripe_customer_id = `,
     param(stripeCustomerId),
   ]);
@@ -200,7 +203,7 @@ export async function getUserByMatrixUserId(
 }
 
 export async function insertSubscriptionCycle(
-  dbAdapter: DBAdapter,
+  db: Queryable,
   subscriptionCycle: {
     subscriptionId: string;
     periodStart: number;
@@ -213,8 +216,7 @@ export async function insertSubscriptionCycle(
     period_end: subscriptionCycle.periodEnd,
   });
 
-  let result = await query(
-    dbAdapter,
+  let result = await querierFor(db)(
     insert('subscription_cycles', nameExpressions, valueExpressions),
   );
 
@@ -227,7 +229,7 @@ export async function insertSubscriptionCycle(
 }
 
 export async function insertSubscription(
-  dbAdapter: DBAdapter,
+  db: Queryable,
   subscription: {
     user_id: string;
     plan_id: string;
@@ -244,8 +246,7 @@ export async function insertSubscription(
     stripe_subscription_id: subscription.stripe_subscription_id,
   });
 
-  let result = await query(
-    dbAdapter,
+  let result = await querierFor(db)(
     insert('subscriptions', nameExpressions, valueExpressions),
   );
 
@@ -329,10 +330,10 @@ async function insertLedgerEntries(
 }
 
 export async function addToCreditsLedger(
-  dbAdapter: DBAdapter,
+  db: Queryable,
   ledgerEntry: NewLedgerEntry,
 ) {
-  await insertLedgerEntries(dbAdapter, [ledgerEntry]);
+  await insertLedgerEntries(db, [ledgerEntry]);
 }
 
 // The identity of a charge that is written at most once: its kind and
@@ -713,11 +714,8 @@ export async function getUnbilledAIBatches(
   }));
 }
 
-export async function getStripeEventById(
-  dbAdapter: DBAdapter,
-  stripeEventId: string,
-) {
-  let results = await query(dbAdapter, [
+export async function getStripeEventById(db: Queryable, stripeEventId: string) {
+  let results = await querierFor(db)([
     `SELECT * FROM stripe_events WHERE stripe_event_id = `,
     param(stripeEventId),
   ]);
@@ -879,20 +877,20 @@ export async function getMostRecentSubscriptionCycle(
 }
 
 export async function markStripeEventAsProcessed(
-  dbAdapter: DBAdapter,
+  db: Queryable,
   stripeEventId: string,
 ) {
-  await query(dbAdapter, [
+  await querierFor(db)([
     `UPDATE stripe_events SET is_processed = TRUE WHERE stripe_event_id = `,
     param(stripeEventId),
   ]);
 }
 
 export async function getSubscriptionByStripeSubscriptionId(
-  dbAdapter: DBAdapter,
+  db: Queryable,
   stripeSubscriptionId: string,
 ): Promise<Subscription | null> {
-  let results = await query(dbAdapter, [
+  let results = await querierFor(db)([
     `SELECT * FROM subscriptions WHERE stripe_subscription_id = `,
     param(stripeSubscriptionId),
   ]);
@@ -910,7 +908,7 @@ export async function getSubscriptionByStripeSubscriptionId(
 }
 
 export async function updateSubscription(
-  dbAdapter: DBAdapter,
+  db: Queryable,
   subscriptionId: string,
   params: {
     status: string;
@@ -922,7 +920,7 @@ export async function updateSubscription(
     ended_at: params.endedAt,
   });
 
-  await query(dbAdapter, [
+  await querierFor(db)([
     ...update('subscriptions', nameExpressions, valueExpressions),
     `WHERE id =`,
     param(subscriptionId),
@@ -930,10 +928,10 @@ export async function updateSubscription(
 }
 
 export async function getPlanById(
-  dbAdapter: DBAdapter,
+  db: Queryable,
   planId: string,
 ): Promise<Plan | null> {
-  let results = await query(dbAdapter, [
+  let results = await querierFor(db)([
     `SELECT * FROM plans WHERE id = `,
     param(planId),
   ]);
@@ -946,10 +944,10 @@ export async function getPlanById(
 }
 
 export async function getPlanByMonthlyPrice(
-  dbAdapter: DBAdapter,
+  db: Queryable,
   monthlyPrice: number,
 ): Promise<Plan | null> {
-  let results = await query(dbAdapter, [
+  let results = await querierFor(db)([
     `SELECT * FROM plans WHERE monthly_price = `,
     param(monthlyPrice),
   ]);
@@ -962,16 +960,16 @@ export async function getPlanByMonthlyPrice(
 }
 
 export async function expireRemainingPlanAllowanceInSubscriptionCycle(
-  dbAdapter: DBAdapter,
+  db: Queryable,
   userId: string,
   subscriptionCycleId: string,
 ) {
-  let creditsToExpire = await sumUpCreditsLedger(dbAdapter, {
+  let creditsToExpire = await sumUpCreditsLedger(db, {
     creditType: ['plan_allowance', 'plan_allowance_used'],
     subscriptionCycleId,
   });
 
-  await addToCreditsLedger(dbAdapter, {
+  await addToCreditsLedger(db, {
     userId: userId,
     creditAmount: -creditsToExpire,
     creditType: 'plan_allowance_expired',

@@ -8,6 +8,8 @@ import {
   handleMCPMethodNotAllowed,
   mcpHandler,
 } from '../../handlers/handle-mcp.ts';
+import { inProcessRealmAccess } from '../mcp-realm-access.ts';
+import type { WorkspaceListDeps } from '../workspace-list.ts';
 import {
   OAUTH_AUTHORIZATION_PATH,
   OAUTH_ERROR_PATH,
@@ -35,6 +37,16 @@ import {
   type OAuthProviderService,
 } from './provider.ts';
 import { MCP_RESOURCE_PATH } from './registry.ts';
+
+// What the provider's routes need of the realm server beyond the provider
+// itself: the consent and connections pages' deps, and what the connector's
+// tools reach through its in-process `RealmAccess`.
+export interface OAuthRouteDeps extends ConsentRouteDeps {
+  workspaceList: WorkspaceListDeps;
+  // This realm server's URL, which the realm server's Clear judges a bot's
+  // own namespace by.
+  serverURL: string;
+}
 
 // Registers the provider's routes on the realm server's router. The library
 // is a whole Koa app that answers every path it knows (its signing keys, its
@@ -77,7 +89,7 @@ export function registerOAuthProviderRoutes(
     resourceController,
     mcpTools,
   }: OAuthProviderService,
-  consentDeps: ConsentRouteDeps,
+  { workspaceList, serverURL, ...consentDeps }: OAuthRouteDeps,
 ) {
   let { handleConsentDetails, handleConsentDecision } =
     consentHandlers(consentDeps);
@@ -129,7 +141,20 @@ export function registerOAuthProviderRoutes(
   );
   if (mcp) {
     let controller = resourceController(mcp);
-    let handleMCP = mcpHandler({ issuer, resource: mcp, tools: mcpTools });
+    // The tools' procedures are hosted here, where the `/mcp` resource is
+    // known: Clear's ceiling refusal names its step-up scopes from it.
+    let resource = mcp;
+    let handleMCP = mcpHandler({
+      issuer,
+      resource,
+      tools: mcpTools,
+      realmAccess: inProcessRealmAccess({
+        ...workspaceList,
+        matrixServerName: workspaceList.matrixClient.serverName,
+        serverURL,
+        oauthResource: { scopes: resource.scopes },
+      }),
+    });
     router.post(
       MCP_RESOURCE_PATH,
       checksItself(

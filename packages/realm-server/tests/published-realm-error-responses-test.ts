@@ -241,6 +241,7 @@ module(basename(import.meta.filename), function () {
         async () => {
           throw thrown;
         },
+        { name: 'boom.read', level: 'read', posture: {} },
       );
       let request = new Request('http://published.example/boom', {
         headers: { Accept: SupportedMimeType.Session },

@@ -222,11 +222,21 @@ module(`realm-procedures/${basename(import.meta.filename)}`, function () {
       assert.deepEqual(requester.limits, { realmAuthority: true });
     });
 
-    test("a session's secure-session claim never reaches the requester", function (assert) {
+    test('a session signed in on the secure origin carries the row its claim names, for Clear to check', function (assert) {
       let requester = requesterFromSessionClaim({
         user: USER,
         sessionRoom: 'room',
         secureSession: 'secure-session-row',
+        iat: 1_700_000_100,
+      });
+      assert.strictEqual(requester.secureSession, 'secure-session-row');
+      assert.strictEqual(requester.via, 'session');
+    });
+
+    test('a session without the claim carries no secure session', function (assert) {
+      let requester = requesterFromSessionClaim({
+        user: USER,
+        sessionRoom: 'room',
         iat: 1_700_000_100,
       });
       assert.notOk('secureSession' in requester);

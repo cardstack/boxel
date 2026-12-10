@@ -15,6 +15,7 @@ import type {
   AutomationAdmissionChecks,
 } from '@cardstack/runtime-common/automation-admission';
 import { automationRef } from '@cardstack/runtime-common/automation-declaration';
+import { runTokenSecret } from '@cardstack/runtime-common/run-token';
 import {
   createAutomationRun,
   startAutomationRunAttempt,
@@ -4444,6 +4445,21 @@ export async function createAutomationRunToken(
     timeLimitSeconds,
   });
   return { token, run: start.run };
+}
+
+// The worker's commit token for the run that `runToken` names: the same
+// claims, marked `commit`, which only a realm's `/_run-commit` and
+// `/_run-commit-check` admit, and which those routes require.
+// A token that finishes a decided commit (`applyOnly`) comes back as it is.
+export function runCommitTokenFor(runToken: string): string {
+  let claims = jsonwebtoken.decode(runToken) as jsonwebtoken.JwtPayload;
+  if (claims.run?.applyOnly) {
+    return runToken;
+  }
+  return jsonwebtoken.sign(
+    { ...claims, run: { ...claims.run, commit: true } },
+    runTokenSecret(realmSecretSeed),
+  );
 }
 
 const TEST_RUN_VERSION = {

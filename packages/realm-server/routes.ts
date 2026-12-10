@@ -26,6 +26,12 @@ import {
   handleFetchWorkspaceList,
 } from './handlers/handle-workspace-list.ts';
 import {
+  callerTarget,
+  cleared,
+  type ClearedDeps,
+} from './middleware/cleared.ts';
+import { listWorkspacesDescriptor } from './realm-procedures/procedures/list-workspaces.ts';
+import {
   handleDataKeyReseal,
   handleDataKeyStatus,
 } from './handlers/handle-data-keys.ts';
@@ -426,11 +432,33 @@ export function createRoutes(args: CreateRoutesArgs) {
     } = {},
   ) => userTokenMiddleware(secretSeed, dbAdapter, { ...opts, boxelApi });
   let multiRealmDeps = { ...args, boxelApi };
+  // What the realm server's Clear asks, for the routes `cleared` admits
+  // (`middleware/cleared.ts`), with the Boxel API's scopes and challenge for
+  // an OAuth caller it refuses.
+  let clearedDeps: ClearedDeps = {
+    dbAdapter: args.dbAdapter,
+    matrixServerName: args.matrixClient.serverName,
+    serverURL: args.serverURL,
+    oauthResource: boxelApi
+      ? {
+          scopes: boxelApi.resource.scopes,
+          challenge: (options) =>
+            bearerChallenge(boxelApi.issuer, boxelApi.resource, options),
+        }
+      : undefined,
+  };
 
   if (args.oauthProvider) {
     registerOAuthProviderRoutes(router, args.oauthProvider, {
       realmSecretSeed: args.realmSecretSeed,
       accountContact: accountContactLookup(args),
+      serverURL: args.serverURL,
+      workspaceList: {
+        dbAdapter: args.dbAdapter,
+        matrixClient: args.matrixClient,
+        matrixAdminUsername: args.matrixAdminUsername,
+        matrixAdminPassword: args.matrixAdminPassword,
+      },
     });
   }
 
@@ -514,16 +542,8 @@ export function createRoutes(args: CreateRoutesArgs) {
   router.get(
     '/_user-realms',
     jwtMiddleware(args.realmSecretSeed, args.dbAdapter),
-    handleFetchWorkspaceList({
-      ...args,
-      oauthResource: boxelApi
-        ? {
-            scopes: boxelApi.resource.scopes,
-            challenge: (options) =>
-              bearerChallenge(boxelApi.issuer, boxelApi.resource, options),
-          }
-        : undefined,
-    }),
+    cleared(listWorkspacesDescriptor, clearedDeps, callerTarget),
+    handleFetchWorkspaceList(args),
   );
   router.patch(
     '/_user-realms',
