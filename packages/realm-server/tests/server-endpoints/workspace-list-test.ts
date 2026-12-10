@@ -61,6 +61,8 @@ import { clear } from '../../realm-procedures/clear.ts';
 import { callerTarget, cleared } from '../../middleware/cleared.ts';
 import type { RealmHttpServer as Server } from '../../server.ts';
 import { testRealmURL } from './helpers.ts';
+import { logLinesDuring } from '../helpers/log-capture.ts';
+import { pseudonym } from '../../lib/oauth-provider/events.ts';
 
 const { copySync, ensureDirSync, existsSync } = fsExtra;
 
@@ -666,14 +668,25 @@ module(`server-endpoints/${basename(import.meta.filename)}`, function () {
       );
     });
 
-    test('GET /_user-realms answers 503, not an empty list', async function (assert) {
+    test('GET /_user-realms answers 503, not an empty list, and logs the caller only by pseudonym', async function (assert) {
       let user = await registerListUser('list-unreadable');
-      let response = await read(
-        context.server,
-        '/_user-realms',
-        sessionToken(user.userId),
+      let response: Awaited<ReturnType<typeof read>>;
+      let lines = await logLinesDuring(['realm-server'], async () => {
+        response = await read(
+          context.server,
+          '/_user-realms',
+          sessionToken(user.userId),
+        );
+      });
+      assert.strictEqual(response!.status, 503, response!.text);
+      assert.deepEqual(
+        lines
+          .filter((line) => line.level === 'error')
+          .map((line) => line.message),
+        [
+          `could not read the workspace list of user ${pseudonym(user.userId)}; the error is in Sentry`,
+        ],
       );
-      assert.strictEqual(response.status, 503, response.text);
     });
   });
 

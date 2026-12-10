@@ -37,6 +37,8 @@ import {
 import { setRequester } from '../../middleware/index.ts';
 import { setupDB } from '../helpers/index.ts';
 import { clearedDepsFor } from '../helpers/workspace-list.ts';
+import { logLinesDuring } from '../helpers/log-capture.ts';
+import { pseudonym } from '../../lib/oauth-provider/events.ts';
 
 // ============================================================================
 // The realm server's Clear, step by step, with no server mounted: what each
@@ -706,7 +708,7 @@ module(`realm-procedures/${basename(import.meta.filename)}`, function (hooks) {
       assert.strictEqual(stranger.status, 403, 'then Clear judges it');
     });
 
-    test('a throw while clearing is answered 503, never as a refusal', async function (assert) {
+    test('a throw while clearing is answered 503, never as a refusal, and logs the caller only by pseudonym', async function (assert) {
       // A database that can't be read, behind the realm's permission step.
       let unreadable = new Proxy(
         {},
@@ -720,8 +722,9 @@ module(`realm-procedures/${basename(import.meta.filename)}`, function (hooks) {
       ) as unknown as PgAdapter;
       let d = descriptor('read', 'realm');
       let koa = new Koa();
+      let user = person('a');
       koa.use(async (ctxt, next) => {
-        setRequester(ctxt, session(person('a')));
+        setRequester(ctxt, session(user));
         await next();
       });
       koa.use(
@@ -738,11 +741,22 @@ module(`realm-procedures/${basename(import.meta.filename)}`, function (hooks) {
       koa.use(async (ctxt) => {
         ctxt.body = 'went on';
       });
-      let response = await supertest(koa.callback()).get('/');
-      assert.strictEqual(response.status, 503, response.text);
-      assert.deepEqual(response.body, {
+      let response: supertest.Response;
+      let lines = await logLinesDuring(['realm-server'], async () => {
+        response = await supertest(koa.callback()).get('/');
+      });
+      assert.strictEqual(response!.status, 503, response!.text);
+      assert.deepEqual(response!.body, {
         errors: ['This request could not be checked. Try again.'],
       });
+      assert.deepEqual(
+        lines
+          .filter((line) => line.level === 'error')
+          .map((line) => line.message),
+        [
+          `could not clear ${d.name} for user ${pseudonym(user)}; the error is in Sentry`,
+        ],
+      );
     });
 
     test('a clearance is read only for the operation it was granted for', async function (assert) {
