@@ -1912,6 +1912,45 @@ module(basename(import.meta.filename), function (hooks) {
     );
   });
 
+  test('a later pass whose commit is refused for revoked sessions after the commit was claimed ends, rather than staying running', async function (assert) {
+    await switchOn(BATCHED);
+    let run = await pendAgain(
+      await waitOnBatch(await newRun(BATCHED, { trigger: 'nightly' })),
+    );
+    let finished = false;
+
+    let result = await attempt(run, {
+      reservationId: 8,
+      answer: async (input) => {
+        finished = true;
+        return completes(input);
+      },
+      // Once the script's end is recorded: an earlier try of the commit
+      // claimed it, and the sessions are revoked, so the realm refuses the
+      // commit and the run can't go back to waiting.
+      reportRunChange: async () => {
+        if (!finished) {
+          return;
+        }
+        finished = false;
+        await query(dbAdapter, [
+          'UPDATE automation_runs SET commit_started_at = now() WHERE id =',
+          param(run.id),
+        ]);
+        await revokeSessionsAt(OWNER, Math.floor(Date.now() / 1000) + 10);
+      },
+    });
+
+    assert.notStrictEqual(result.state, 'waiting', JSON.stringify(result));
+    let ended = await getAutomationRun(dbAdapter, run.id);
+    assert.notStrictEqual(
+      ended?.state,
+      'running',
+      'the commit’s refusal finishes the run',
+    );
+    assert.notStrictEqual(ended?.state, 'waiting');
+  });
+
   test('a later pass whose person’s sessions are revoked while its script runs puts the run back to waiting with its base, rather than ending it', async function (assert) {
     await switchOn(BATCHED);
     let run = await pendAgain(
@@ -2613,6 +2652,21 @@ module(basename(import.meta.filename), function (hooks) {
       assert.true(
         optedOut.text.includes("hasn't turned on batched AI"),
         optedOut.text,
+      );
+
+      // A card whose declaration no longer reads pauses the automation as
+      // `invalid-declaration`, which leaves the pass running: its submit is
+      // refused, since the card no longer says it opts in.
+      await realm.write(`${BATCHED}.json`, original);
+      await query(dbAdapter, [
+        "UPDATE automations SET state = 'paused', pause_reason = 'invalid-declaration' WHERE automation_id =",
+        param(automationId(BATCHED)),
+      ]);
+      let broken = await submit();
+      assert.strictEqual(broken.status, 403, broken.text);
+      assert.true(
+        broken.text.includes("hasn't turned on batched AI"),
+        broken.text,
       );
     } finally {
       await realm.write(`${BATCHED}.json`, original);

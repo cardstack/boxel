@@ -363,9 +363,14 @@ module(basename(import.meta.filename), function () {
 
     test('a run held back to waiting before its commit is claimed forgets when its script ended', async function (assert) {
       let run = await startedRun(1);
-      // A run that has waited on a batch, on its last pass.
+      // A run that has waited on a batch, on its last pass: its wait kept
+      // the job input its next pass starts from.
       await dbAdapter.execute(
         `UPDATE automation_runs SET overlay_base_attempt = 1 WHERE id = $1`,
+        { bind: [run.id] },
+      );
+      await dbAdapter.execute(
+        `INSERT INTO automation_run_journals (run_id, entries, chars, job_input) VALUES ($1, '[]'::jsonb, 0, '{}'::jsonb)`,
         { bind: [run.id] },
       );
       await recordAutomationRunScriptEnded(dbAdapter, run.id, 1);
@@ -500,22 +505,39 @@ module(basename(import.meta.filename), function () {
         `UPDATE automation_runs SET overlay_base_attempt = 1 WHERE id = $1`,
         { bind: [resolving.id] },
       );
-      await countAutomationRunCall(
-        dbAdapter,
-        resolving.id,
-        1,
-        'resolveCalls',
-        10,
+      await dbAdapter.execute(
+        `INSERT INTO automation_run_journals (run_id, entries, chars, job_input) VALUES ($1, '[]'::jsonb, 0, '{}'::jsonb)`,
+        { bind: [resolving.id] },
       );
-      let [paused] = await holdWaitedAutomationRuns(
+      let [beforeSending] = await holdWaitedAutomationRuns(
         dbAdapterQuerier(dbAdapter),
         AUTOMATION,
         { runId: resolving.id },
       );
       assert.deepEqual(
-        [paused?.state, paused?.passSentOut],
+        [beforeSending?.state, beforeSending?.passSentOut],
         ['waiting', false],
-        'going back to waiting starts the next pass with nothing sent',
+        'a pass that has sent nothing goes back to waiting',
+      );
+      await dbAdapter.execute(
+        `UPDATE automation_runs SET state = 'running', attempt = 2 WHERE id = $1`,
+        { bind: [resolving.id] },
+      );
+      await countAutomationRunCall(
+        dbAdapter,
+        resolving.id,
+        2,
+        'resolveCalls',
+        10,
+      );
+      assert.deepEqual(
+        await holdWaitedAutomationRuns(
+          dbAdapterQuerier(dbAdapter),
+          AUTOMATION,
+          { runId: resolving.id },
+        ),
+        [],
+        'a pass that has sent an AI request is not held, since its next pass would send it again',
       );
     });
 

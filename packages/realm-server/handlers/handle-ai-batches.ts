@@ -217,9 +217,10 @@ export function handleSubmitAIBatch(
     // agreed to it in the caps snapshot. The snapshot keeps `batchedAI` on
     // after the card turns it off, so the card is read too: a pass that
     // started before the card turned batching off can't submit a batch. A
-    // card with no indexed declaration to read was deleted or broken, which
-    // removes or pauses the automation and stops its runs, so the snapshot
-    // answers for it.
+    // card whose declaration no longer reads pauses the automation as
+    // `invalid-declaration`, which leaves running passes to finish: the card
+    // no longer says it opts in, so their submits are refused. A deleted card
+    // removes the automation, which cancels its runs.
     let card = automation.capsSnapshot.batchedAI
       ? await readRunDeclaration({
           dbAdapter,
@@ -228,8 +229,12 @@ export function handleSubmitAIBatch(
           automationId: run.automationId,
         })
       : undefined;
+    let cardBroken =
+      automation.state === 'paused' &&
+      automation.pauseReason === 'invalid-declaration';
     if (
       !automation.capsSnapshot.batchedAI ||
+      cardBroken ||
       (card?.ok && !card.declaration.batchedAI)
     ) {
       await sendResponseForForbiddenRequest(

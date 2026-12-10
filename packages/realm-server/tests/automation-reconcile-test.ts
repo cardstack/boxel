@@ -853,6 +853,8 @@ module(basename(import.meta.filename), function (hooks) {
           },
         ]),
       );
+      await loseJobs();
+      await madeAt(NOON + 30);
       await query(dbAdapter, [
         `UPDATE automations SET state = 'paused', pause_reason = 'requested'`,
       ]);

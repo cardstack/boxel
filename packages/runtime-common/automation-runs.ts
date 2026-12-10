@@ -1157,14 +1157,16 @@ export async function cancelUnfinishedAutomationRuns(
   return rows.map(runFromRow);
 }
 
-// Cancels a running first pass, before its commit, that a pause left
-// running only because its batch submit was in flight
-// (`cancelUnfinishedAutomationRuns` with `keepWaited`), once that submit
-// didn't become a batch: the pass sent its requests at the normal price and
-// went on, and the pause would have canceled it (ADR 030 §1.5). A pause that
-// leaves running passes to finish (`invalid-declaration`) cancels none, and
-// neither does a wait for a key approval. Returns the run when it canceled
-// it, once its last log line is written.
+// Cancels, before its commit, a running first pass whose automation was
+// paused while the pass ran and whose batch submit didn't become a batch. A
+// pause leaves such a pass running only while its submit is in flight
+// (`cancelUnfinishedAutomationRuns` with `keepWaited`); once the submit
+// fails, the pass sends its requests at the normal price and goes on, and
+// the pause would have canceled it (ADR 030 §1.5). A pass that started
+// while its automation was already paused, as a Run now run may, is left
+// alone, and so is one paused by a pause that leaves running passes to
+// finish (`invalid-declaration`) or held by a wait for a key approval.
+// Returns the run when it canceled it, once its last log line is written.
 export async function cancelRunPauseSparedForSubmit(
   dbAdapter: DBAdapter,
   id: string,
@@ -1174,10 +1176,12 @@ export async function cancelRunPauseSparedForSubmit(
     "UPDATE automation_runs r SET state = 'canceled', finished_at = now(), canceled_by = a.paused_by, error_reason = a.pause_reason",
     'FROM automations a WHERE a.automation_id = r.automation_id',
     "AND a.state = 'paused' AND a.pause_reason <> 'invalid-declaration'",
+    'AND a.updated_at > COALESCE(r.pass_started_at, r.started_at)',
     'AND r.id =',
     param(id),
     "AND r.state = 'running' AND r.commit_started_at IS NULL AND r.overlay_base_attempt IS NULL AND r.attempt =",
     param(attempt),
+    'AND EXISTS (SELECT 1 FROM ai_batch_submits s WHERE s.run_id = r.id)',
     'AND NOT EXISTS (SELECT 1 FROM ai_batches b WHERE b.run_id = r.id)',
     'RETURNING r.*',
   ]);

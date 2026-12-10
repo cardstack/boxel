@@ -127,6 +127,10 @@ and a pause MUST NOT end a run that has submitted a batch. A pause MUST put
 such a run whose next pass hasn't started back to waiting, with the overlay
 and journal its last batch left, and MUST let a pass that is going finish,
 or end on another batch: holding it would send its calls again (§1.6). A
+first pass whose batch submit is in flight at the pause MUST be left
+running too: if the submit becomes a batch, the run waits and the pause
+holds it; if not, the pass MUST be canceled before its commit, as the pause
+cancels a first pass that has submitted nothing. A
 resume MUST start each run the pause held: at once when its batch has
 reached a final state or its deadline has passed, and otherwise as §1.2
 says.
