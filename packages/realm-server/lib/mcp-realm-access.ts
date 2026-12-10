@@ -1,13 +1,13 @@
 // The realm server's `RealmAccess` (`@cardstack/mcp-server/src/realm-access`),
-// in process: each call the connector's tools make is served through the
-// procedure the route shares (ADR 057 §1.1), with the requester the `/mcp`
-// controller built for the caller, so a tool and the route give one answer
-// for one user. The calls served are the ones named below; every other call
+// in process: each call the connector's tools make is cleared by the realm
+// server's Clear and served through the procedure the route shares (ADR 057
+// §1.1, ADR 056 §1.5), with the requester the `/mcp` controller built for the
+// caller, so a tool and the route give one answer for one user. The calls served are the ones named below; every other call
 // is refused `not-implemented` as a value (`realmAccessWith`).
 //
-// Nothing here decides a permission: the procedure holds each workspace's
-// actions to the caller's ceiling, and refuses what the credential can't do
-// (ADR 057 §1.2). This file only reshapes the procedure's answer into the
+// Nothing here decides a permission: Clear refuses what the credential can't
+// do, and the procedure holds each workspace's actions to the caller's
+// ceiling (ADR 057 §1.2). This file only reshapes the procedure's answer into the
 // contract's, and its refusal into the connector's code. A call that fails
 // outright (the homeserver or the store did not answer) is refused
 // `unavailable`, worded as the route words its 503, and reported to Sentry. Its
@@ -30,21 +30,37 @@ import {
 import type { ReachableRealm } from '@cardstack/runtime-common';
 import { MCP_CHANNEL, type RealmServerMcpCaller } from './mcp-telemetry.ts';
 import { pseudonym } from './oauth-provider/events.ts';
+import { clear, type ClearHost } from '../realm-procedures/clear.ts';
 import {
   listWorkspaces,
+  listWorkspacesDescriptor,
   type ListWorkspacesHost,
 } from '../realm-procedures/procedures/list-workspaces.ts';
 
 const log = logger(MCP_CHANNEL);
 
+// What the access serves its calls with: each procedure's host, and what
+// the realm server's Clear asks, for the `/mcp` resource's scopes.
+export type InProcessRealmAccessHost = ListWorkspacesHost & ClearHost;
+
 export function inProcessRealmAccess(
-  host: ListWorkspacesHost,
+  host: InProcessRealmAccessHost,
 ): RealmAccess<RealmServerMcpCaller> {
   return realmAccessWith<RealmServerMcpCaller>({
     async listWorkspaces(_input, caller) {
       let outcome;
       try {
-        outcome = await listWorkspaces({}, caller.requester, host);
+        // Clear, then the procedure, as the route's middleware and adapter
+        // do: a throw from either is the same failure to the caller.
+        let clearance = await clear(
+          caller.requester,
+          listWorkspacesDescriptor,
+          { kind: 'caller' },
+          host,
+        );
+        outcome = isRefusal(clearance)
+          ? clearance
+          : await listWorkspaces({}, clearance, host);
       } catch (e: any) {
         log.error(
           `could not read the workspace list of user ${pseudonym(caller.oauthCaller.userId)}; the error is in Sentry`,

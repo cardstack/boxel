@@ -331,13 +331,10 @@ module(basename(import.meta.filename), function () {
       );
     });
 
-    test('the older realm-authority session is still accepted, as renders that predate render sessions hold it', async function (assert) {
-      // The realm-authority session renders held before render sessions
-      // existed: an ordinary session for the user, under the bare seed,
-      // carrying `realmAuthority`. No render mints one, but a render that
-      // holds one can still be running while a release rolls out, so realms
-      // accept it (`docs/adr/remediation/051.md`).
-      let older = jsonwebtoken.sign(
+    test('an ordinary session carrying realm authority is refused everywhere', async function (assert) {
+      // Only a render session or a diagnostic session may carry the claim, so
+      // an ordinary session signed under the bare seed never acts as the realm.
+      let ordinary = jsonwebtoken.sign(
         {
           user: OWNER,
           realm: REALM_URL,
@@ -347,13 +344,24 @@ module(basename(import.meta.filename), function () {
           realmAuthority: true,
         },
         realmSecretSeed,
-        { expiresIn: '1d' },
+        { expiresIn: '1h' },
       );
-      assert.strictEqual((await readCard(older)).status, 200, 'a realm reads');
+      assert.strictEqual((await readCard(ordinary)).status, 401, 'a read');
+      assert.strictEqual((await writeSource(ordinary)).status, 401, 'a write');
       assert.strictEqual(
-        (await federatedInfo(older)).status,
+        (await federatedInfo(ordinary)).status,
+        401,
+        'the federated endpoints',
+      );
+      let user = await request
+        .get('/_user')
+        .set('Accept', SupportedMimeType.JSON)
+        .set('Authorization', `Bearer ${ordinary}`);
+      assert.strictEqual(user.status, 401, 'a realm-server route');
+      assert.strictEqual(
+        (await readCard(renderSession())).status,
         200,
-        'the federated endpoints read',
+        'while a render session for the same user reads',
       );
     });
 
