@@ -33,9 +33,10 @@ A tool MUST reach Boxel only through the `RealmAccess` it is handed in its
 `host` or `base`, build an HTTP request, or call a `Realm` directly. Every
 `RealmAccess` call MUST take the verified caller and never a token. The
 realm server's implementation (`packages/realm-server/lib/mcp-realm-access.ts`)
-MUST serve each call through the procedure the call's route shares, with
-the requester the `/mcp` controller built, so the call and the route give one
-answer for one user. A call an implementation does not serve MUST be refused
+MUST clear each call with the realm server's Clear (ADR 056 §1.5) and serve
+it through the procedure the call's route shares, with the requester the
+`/mcp` controller built, so the call and the route give one answer for one
+user. A call an implementation does not serve MUST be refused
 `not-implemented` as a value (`realmAccessWith`), never left undefined.
 Every implementation MUST pass the contract suite
 (`src/realm-access-contract.ts`).
@@ -43,8 +44,8 @@ Every implementation MUST pass the contract suite
 ### 1.2. The realm decides
 
 A tool MUST NOT repeat a permission, policy, version, archived or size check
-the realm or the realm server makes: the procedure decides, and the procedure
-holds what it answers to the caller's ceiling. So a tool gives a caller what
+the realm or the realm server makes: Clear and the procedure decide, and the
+procedure holds what it answers to the caller's ceiling. So a tool gives a caller what
 the realm gives that caller, no more and no less: a workspace a user reaches
 only through a policy grant answers a tool as it answers the app. A tool MUST
 pass a refusal on as its code and message (`refusedResult`), marked

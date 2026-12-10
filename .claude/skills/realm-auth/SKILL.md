@@ -37,7 +37,7 @@ Boxel tokens are derived credentials with their own, weaker retirement story.
 | publish-realm        | `handle-publish-realm` (in-process)                    | per-realm session shape                                                                                                                                                   | `1h`                                                                       |
 | diagnostic           | `POST /_diagnostic-render-token` (operator token)      | prerender shape, plus `diagnostic: {id, note, card, scope, realm}`, `permissions: ['read']`                                                                               | `DIAGNOSTIC_SESSION_LIFETIME_SEC` (15m)                                    |
 | run token            | `mintRunToken` (in-process, one per run attempt)       | `{user, realm, run: {id, attempt, readRealms, writesCap}}`, `permissions: []`                                                                                             | the run's time limit                                                       |
-| tab token            | `buildCreateOAuthTabAuth` (in-process, one per realm)  | per-realm session shape, plus `oauthTab: {grant, scopes, purpose}`                                                                                                        | one prerender request's time limit plus a minute                           |
+| tab token            | `buildCreateOAuthTabAuth` (in-process, one per realm)  | per-realm session shape, plus `oauthTab: {grant, resource, scopes, purpose}`                                                                                              | one prerender request's time limit plus a minute                           |
 | OAuth access token   | `POST /_oauth-provider/token` (Boxel's OAuth provider) | none: an opaque value, looked up by its hash                                                                                                                              | 10m on a renewing grant, 60m otherwise, never past the grant               |
 
 A **diagnostic session** is what an operator renders a live card under to see
@@ -60,13 +60,13 @@ A prerender session carries `realmAuthority: true` when what it renders is kept
 and served to others — indexing, the HTML render, a module's definition render,
 skill validation — and not when the result goes back only to whoever asked (a
 command, a capture). Such a session is a **render session** (ADR 051;
-`packages/runtime-common/render-session.ts`). Realms and routes also accept
-the older realm-authority session (an ordinary session for the user, under the
-bare seed, that also carries `realmAuthority`, judged by the exact permission
-match like any session), which no render mints; refusing it is listed in
-`docs/adr/remediation/051.md`. A render session: the tab runs code anyone who
-may write the realm put there, an OAuth app with `boxel:write` among them, so
-it only reads. It is signed under `renderSessionSecret(seed)`; a realm
+`packages/runtime-common/render-session.ts`). Realms and routes refuse the
+older realm-authority session (an ordinary session for the user, under the
+bare seed, that also carries `realmAuthority`) as an invalid token (401): no
+render mints one, and nothing but a render session or a diagnostic session
+carries `realmAuthority` (below). A render session: the tab runs code anyone
+who may write the realm put there, an OAuth app with `boxel:write` among them,
+so it only reads. It is signed under `renderSessionSecret(seed)`; a realm
 judges its read as the named user's (the realm's own Matrix account reads the
 realm its session names, and is judged by its permissions elsewhere), refuses
 it for anything more before any assume-user indirection and without
@@ -78,7 +78,13 @@ it can't be exchanged at `/_realm-auth`. `renderSession.scope` is
 long as the longest index job (`renderSessionLifetimeSeconds` in
 `prerender/auth.ts`). The tab that holds it never moves to another affinity
 (ADR 051 §1.2). `retrieveTokenClaim` refuses a token whose claimed family
-(render or diagnostic) isn't the one its key belongs to. The
+(render or diagnostic) isn't the one its key belongs to. Only a render session
+and a diagnostic session carry `realmAuthority`: any other session carrying it
+is refused as an invalid token, by a realm (`#verifySession`) and by every
+realm-server route (`retrieveTokenClaim`), through
+`carriesRealmAuthorityOutOfPlace`. That is 401, except on a realm anyone may
+read, which answers as if no token were sent, as it does for any token that
+fails verification. The
 search routes read a request as a realm-authority principal only when its
 session carries that claim. `x-boxel-during-prerender`, which a render tab
 marks every request with whatever session it holds, never makes one: it changes
@@ -103,15 +109,22 @@ starts holds in place of the user's sessions (ADR 021 §1.5;
 `packages/runtime-common/oauth-tab-token.ts` and
 `packages/realm-server/lib/oauth-tab-token.ts`). `/_run-command` and the
 worker's capture task mint one per realm the user's sessions would have
-covered, all naming the user and the OAuth grant, never the access token. Its
+covered, all naming the user, the OAuth grant and the OAuth resource the grant
+was checked against (the Boxel API, or `/mcp` for a connector's), never the
+access token. A token naming no resource is the Boxel API's. Its
 `permissions` claim is only what the host reads; a realm reads the user's
 permissions fresh. A realm (`Realm.#admitOAuthToken`) and
 `multiRealmAuthorization` verify it under `oauthTabTokenSecret(seed)`, check
 its grant with `resolveOAuthGrant` (the access-token lookup's grant checks, by
-grant id), and judge the call as the same `oauthCaller` an access token gives:
-route map, scope ceiling (held to `read` for a capture's), §1.6 guard. One a
-realm can't admit (another server's, another realm's, expired, or whose grant
-is gone) is judged there as a session that doesn't verify: answered as nobody
+grant id, against the resource the token names), and judge the call as the
+same `oauthCaller` an access token gives, on that resource's route map and
+ceiling (`RealmOAuthResource.tabResources` in a realm, `BoxelApi.tabResources`
+on the realm server): route map, scope ceiling (held to `read` for a
+capture's), §1.6 guard. `/mcp`'s scopes map what a tab reads (realm reads and
+the federated reads), which only its tab tokens reach. One a realm can't admit
+(another server's, another realm's, expired, naming a resource the realm has
+no map for, or whose grant is gone or doesn't hold that resource) is judged
+there as a session that doesn't verify: answered as nobody
 on a realm anyone may read, refused elsewhere. A tab reads the base realm on
 another server that way. `jwtMiddleware` admits a command's tab token on the
 routes that spend AI credits (`admitsCommandTabTokens`: `/_request-forward` and

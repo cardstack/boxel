@@ -841,66 +841,276 @@ export class Mine extends Automation {}`;
     );
   });
 
-  test('a run’s removal is refused, and the realm keeps its file', async function (assert) {
+  async function removalRows(runId: string) {
+    return (
+      (await dbAdapter.execute(
+        `SELECT path, removed, size FROM run_overlay_files WHERE run_id = $1 ORDER BY path`,
+        { bind: [runId] },
+      )) as { path: string; removed: boolean; size: number }[]
+    ).map(({ path, removed, size }) => ({ path, removed, size }));
+  }
+
+  test('a run’s removal is staged: the run reads nothing there, and everyone else reads the realm’s file', async function (assert) {
     let { token, run } = await createAutomationRunToken(
       dbAdapter,
       realm,
       OWNER,
     );
-    let removal = (await realm.handle(
-      new Request(`${realmURL.href}notes.txt`, {
-        method: 'DELETE',
-        headers: { Accept: SOURCE, Authorization: `Bearer ${token}` },
-      }),
-    ))!;
-    let removalText = await removal.text();
-    assert.strictEqual(removal.status, 403, removalText);
+    let removed = await remove(token, 'notes.txt', SOURCE);
+    assert.strictEqual(removed.status, 204, removed.text);
 
-    let removalError = JSON.parse(removalText).errors[0];
-    assert.strictEqual(removalError.code, 'run-write-not-staged');
-    assert.ok(
-      removalError.detail.startsWith(
-        'an automation run may not remove notes.txt',
-      ),
-      removalError.detail,
+    assert.strictEqual((await readText(token, 'notes.txt')).status, 404);
+    assert.strictEqual((await readRaw(token, 'notes.txt')).status, 404);
+    assert.strictEqual((await readFileMeta(token, 'notes.txt')).status, 404);
+    assert.notOk(
+      (await list(token)).names.includes('notes.txt'),
+      'the run’s listing leaves the file out',
     );
-
-    let cardRemoval = (await realm.handle(
-      new Request(`${realmURL.href}people/ada`, {
-        method: 'DELETE',
-        headers: {
-          Accept: SupportedMimeType.CardJson,
-          Authorization: `Bearer ${token}`,
-        },
-      }),
-    ))!;
-    let cardRemovalText = await cardRemoval.text();
-    assert.strictEqual(cardRemoval.status, 403, cardRemovalText);
-    let cardRemovalError = JSON.parse(cardRemovalText).errors[0];
-    assert.strictEqual(cardRemovalError.code, 'run-write-not-staged');
-    assert.ok(
-      cardRemovalError.detail.startsWith(
-        'an automation run may not remove people/ada',
-      ),
-      cardRemovalError.detail,
-    );
-
-    let batch = await operations(token, [
-      { op: 'invoke', 'boxel:name': 'delete', href: './people/ada' },
-    ]);
-    assert.strictEqual(batch.status, 403, batch.text);
-    assert.strictEqual(batch.json.errors?.[0]?.code, 'run-write-not-staged');
 
     assert.deepEqual(await readText(session(), 'notes.txt'), {
       status: 200,
       text: 'in the realm',
     });
+    assert.ok(
+      (await list(session())).names.includes('notes.txt'),
+      'everyone else lists the file',
+    );
+    assert.deepEqual(await removalRows(run.id), [
+      { path: 'notes.txt', removed: true, size: 0 },
+    ]);
+
+    assert.strictEqual(
+      (await remove(token, 'notes.txt', SOURCE)).status,
+      404,
+      'a file the run removed is not there to remove again',
+    );
+  });
+
+  test('a run’s card removal is staged, and its card read and search leave the card out', async function (assert) {
+    let { token, run } = await createAutomationRunToken(
+      dbAdapter,
+      realm,
+      OWNER,
+    );
+    assert.strictEqual(
+      (await searchPeople(token)).names['people/ada'],
+      'Ada',
+      'the run’s search finds the card before the removal',
+    );
+    let removed = await remove(token, 'people/ada', SupportedMimeType.CardJson);
+    assert.strictEqual(removed.status, 204, removed.text);
+
+    assert.strictEqual((await readCard(token, 'people/ada')).status, 404);
+    assert.strictEqual((await readText(token, 'people/ada.json')).status, 404);
+    let search = await searchPeople(token);
+    assert.strictEqual(search.status, 200, search.text);
+    assert.notOk(
+      'people/ada' in search.names,
+      'the run’s search omits the card it removed',
+    );
+    assert.notOk(
+      JSON.parse(search.text).data.some((entry: { id: string }) =>
+        entry.id.endsWith('people/ada'),
+      ),
+      'and has no entry for it',
+    );
+
     assert.strictEqual(
       (await readCard(session(), 'people/ada')).status,
       200,
-      'the card the run tried to remove is still there',
+      'the realm keeps the card',
     );
-    assert.deepEqual(await overlayRows(run.id), []);
+    assert.strictEqual(
+      (await searchPeople(session())).names['people/ada'],
+      'Ada',
+      'everyone else’s search finds it',
+    );
+    assert.deepEqual(await removalRows(run.id), [
+      { path: 'people/ada.json', removed: true, size: 0 },
+    ]);
+  });
+
+  test('a run’s delete operation is staged, and later entries find no card there', async function (assert) {
+    let { token, run } = await createAutomationRunToken(
+      dbAdapter,
+      realm,
+      OWNER,
+    );
+    let batch = await operations(token, [
+      { op: 'invoke', 'boxel:name': 'delete', href: './people/ada' },
+    ]);
+    assert.strictEqual(batch.status, 200, batch.text);
+    assert.deepEqual(await removalRows(run.id), [
+      { path: 'people/ada.json', removed: true, size: 0 },
+    ]);
+
+    let read = await operations(token, [
+      { op: 'invoke', 'boxel:name': 'read', href: './people/ada' },
+    ]);
+    assert.strictEqual(read.status, 404, read.text);
+    assert.strictEqual(
+      (await readCard(session(), 'people/ada')).status,
+      200,
+      'the realm keeps the card',
+    );
+  });
+
+  test('a run’s write at a path it removed replaces the removal, and a removal replaces a write', async function (assert) {
+    let { token, run } = await createAutomationRunToken(
+      dbAdapter,
+      realm,
+      OWNER,
+    );
+    assert.strictEqual((await remove(token, 'notes.txt', SOURCE)).status, 204);
+    assert.strictEqual(
+      (await writeText(token, 'notes.txt', 'back again')).status,
+      204,
+    );
+    assert.deepEqual(await readText(token, 'notes.txt'), {
+      status: 200,
+      text: 'back again',
+    });
+    assert.deepEqual(await removalRows(run.id), [
+      { path: 'notes.txt', removed: false, size: 10 },
+    ]);
+
+    assert.strictEqual(
+      (await writeText(token, 'scratch.txt', 'only the run’s')).status,
+      204,
+    );
+    assert.strictEqual(
+      (await remove(token, 'scratch.txt', SOURCE)).status,
+      204,
+      'a run removes a file only it staged',
+    );
+    assert.strictEqual((await readText(token, 'scratch.txt')).status, 404);
+    assert.deepEqual(await removalRows(run.id), [
+      { path: 'notes.txt', removed: false, size: 10 },
+      { path: 'scratch.txt', removed: true, size: 0 },
+    ]);
+  });
+
+  test('a run may not remove what it may not write', async function (assert) {
+    let { token, run } = await createAutomationRunToken(
+      dbAdapter,
+      realm,
+      OWNER,
+    );
+    for (let path of ['realm.json', 'thing.gts']) {
+      let refused = await remove(token, path, SOURCE);
+      assert.strictEqual(refused.status, 403, `${path}: ${refused.text}`);
+      assert.ok(
+        refused.text.includes('An automation run may not remove'),
+        refused.text,
+      );
+    }
+    assert.deepEqual(await removalRows(run.id), [], 'nothing is staged');
+  });
+
+  test('a run may not remove a RealmPolicy card or an automation card the realm stores', async function (assert) {
+    for (let [path, module, name] of [
+      [
+        'guards/policy',
+        '@cardstack/catalog/realm-policy/realm-policy',
+        'RealmPolicy',
+      ],
+      [
+        'guards/nightly',
+        '@cardstack/catalog/automation/automation',
+        'Automation',
+      ],
+    ]) {
+      await realm.write(
+        `${path}.json`,
+        JSON.stringify({
+          data: {
+            type: 'card',
+            attributes: {},
+            meta: { adoptsFrom: { module, name } },
+          },
+        }),
+      );
+    }
+    let { token, run } = await createAutomationRunToken(
+      dbAdapter,
+      realm,
+      OWNER,
+    );
+    for (let [path, named] of [
+      ['guards/policy', 'a RealmPolicy card'],
+      ['guards/nightly', 'an automation card'],
+    ]) {
+      for (let accept of [SOURCE, SupportedMimeType.CardJson]) {
+        let refused = await remove(token, path, accept);
+        assert.strictEqual(refused.status, 403, `${path}: ${refused.text}`);
+        assert.ok(
+          refused.text.includes(`An automation run may not remove ${named}`),
+          refused.text,
+        );
+      }
+    }
+    assert.deepEqual(await removalRows(run.id), [], 'nothing is staged');
+  });
+
+  test('a run’s card read leaves a linked card it removed out of the document', async function (assert) {
+    await realm.write(
+      'friend.gts',
+      `import { CardDef, field, linksTo } from 'https://cardstack.com/base/card-api';
+import { Person } from './person';
+export class Friend extends CardDef {
+  @field pal = linksTo(Person);
+}`,
+    );
+    await realm.write(
+      'friends/bo.json',
+      JSON.stringify({
+        data: {
+          type: 'card',
+          attributes: {},
+          relationships: { pal: { links: { self: '../people/ada' } } },
+          meta: { adoptsFrom: { module: '../friend', name: 'Friend' } },
+        },
+      }),
+    );
+    let linked = (text: string) =>
+      ((JSON.parse(text).included ?? []) as { id: string }[]).some((r) =>
+        r.id.endsWith('people/ada'),
+      );
+    let { token } = await createAutomationRunToken(dbAdapter, realm, OWNER);
+    let before = await readCard(token, 'friends/bo');
+    assert.strictEqual(before.status, 200, before.text);
+    assert.true(linked(before.text), 'the linked card is included');
+
+    let removed = await remove(token, 'people/ada', SupportedMimeType.CardJson);
+    assert.strictEqual(removed.status, 204, removed.text);
+    let after = await readCard(token, 'friends/bo');
+    assert.strictEqual(after.status, 200, after.text);
+    assert.false(linked(after.text), 'the run’s read leaves it out');
+    assert.true(
+      linked((await readCard(session(), 'friends/bo')).text),
+      'everyone else’s read still includes it',
+    );
+  });
+
+  test('a removal counts against the writes cap', async function (assert) {
+    let { token, run } = await createAutomationRunToken(
+      dbAdapter,
+      realm,
+      OWNER,
+      { writesCap: 1 },
+    );
+    assert.strictEqual((await remove(token, 'notes.txt', SOURCE)).status, 204);
+    assert.deepEqual(await removalRows(run.id), [
+      { path: 'notes.txt', removed: true, size: 0 },
+    ]);
+    let over = await writeText(token, 'more.txt', 'one too many');
+    assert.strictEqual(over.status, 403, over.text);
+    assert.true(over.text.includes('at most 1 files'), over.text);
+    assert.deepEqual(
+      await removalRows(run.id),
+      [],
+      'the file past the cap ended the run, which drops the staged removal too',
+    );
   });
 
   test('a run’s appendLine is applied to its overlay, and the run reads the line back', async function (assert) {
@@ -1186,6 +1396,81 @@ export class Mine extends Automation {}`;
       ).status,
       404,
       'an ordinary reader finds no card the run created',
+    );
+  });
+
+  test('a run’s reads of a card or file it staged the removal of answer 404, and its card HEAD sends no validator once it has staged a removal', async function (assert) {
+    let { token } = await createAutomationRunToken(dbAdapter, realm, OWNER);
+    let before = await readAs(token, 'memos/m1', SupportedMimeType.CardJson);
+    assert.strictEqual(before.status, 200, before.text);
+    assert.ok(
+      before.headers.get('etag'),
+      'before staging a removal, the run is sent the realm’s validator',
+    );
+
+    assert.strictEqual(
+      (await remove(token, 'people/ada', SupportedMimeType.CardJson)).status,
+      204,
+    );
+    assert.strictEqual((await remove(token, 'notes.txt', SOURCE)).status, 204);
+
+    let reads: [string, string, string?][] = [
+      ['people/ada', SupportedMimeType.CardJson],
+      ['people/ada', SupportedMimeType.CardJson, 'HEAD'],
+      ['people/ada', SupportedMimeType.CardHtml],
+      ['people/ada', SupportedMimeType.Markdown],
+      ['_capture/people/ada?name=thumb', '*/*'],
+      ['notes.txt', SupportedMimeType.CardJson],
+      ['notes.txt', SupportedMimeType.CardJson, 'HEAD'],
+      ['notes.txt', SupportedMimeType.FileMetaHtml],
+      ['notes.txt', SupportedMimeType.Markdown],
+      ['_capture/notes.txt?name=thumb', '*/*'],
+    ];
+    for (let [path, accept, method] of reads) {
+      assert.strictEqual(
+        (await readAs(token, path, accept, method)).status,
+        404,
+        `${method ?? 'GET'} ${path} as ${accept}: the run sees nothing there`,
+      );
+    }
+    for (let [path, accept] of [
+      ['people/ada', SupportedMimeType.CardJson],
+      ['notes.txt', SupportedMimeType.CardJson],
+    ]) {
+      assert.strictEqual(
+        (await readAs(session(), path, accept)).status,
+        200,
+        `${path}: an ordinary reader still finds the realm’s version`,
+      );
+    }
+
+    let get = await readAs(token, 'memos/m1', SupportedMimeType.CardJson);
+    let head = await readAs(
+      token,
+      'memos/m1',
+      SupportedMimeType.CardJson,
+      'HEAD',
+    );
+    assert.strictEqual(get.status, 200, get.text);
+    assert.strictEqual(head.status, 200);
+    for (let response of [get, head]) {
+      assert.strictEqual(response.headers.get('cache-control'), 'no-store');
+      assert.strictEqual(response.headers.get('etag'), null);
+    }
+    let conditional = (await realm.handle(
+      new Request(`${realmURL.href}memos/m1`, {
+        method: 'HEAD',
+        headers: {
+          Accept: SupportedMimeType.CardJson,
+          Authorization: `Bearer ${token}`,
+          'If-None-Match': before.headers.get('etag')!,
+        },
+      }),
+    ))!;
+    assert.strictEqual(
+      conditional.status,
+      200,
+      'a HEAD with the validator it read before the removal is not a 304',
     );
   });
 

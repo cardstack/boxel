@@ -1,7 +1,7 @@
 import type Koa from 'koa';
 import {
   automationRunForCall,
-  endAutomationRunNotADirectWriter,
+  stopAutomationRunNotADirectWriter,
   runActsAsDirectWriter,
   getAIBatch,
   getAIBatchRequests,
@@ -918,13 +918,13 @@ async function batchCaller(
     ))
   ) {
     if (
-      await endAutomationRunNotADirectWriter(dbAdapter, run.id, token.attempt)
+      await stopAutomationRunNotADirectWriter(dbAdapter, run.id, token.attempt)
     ) {
       await reportRunChange?.(run.id);
     }
     await sendResponseForForbiddenRequest(
       ctxt,
-      "The person this run acts as is not a direct writer of the automation's workspace, so the run has ended",
+      "The person this run acts as is not a direct writer of the automation's workspace, so the run has stopped",
     );
     return undefined;
   }
