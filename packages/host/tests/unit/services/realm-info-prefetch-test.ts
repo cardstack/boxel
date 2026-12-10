@@ -76,6 +76,11 @@ module('Unit | Service | realm | realm info prefetch', function (hooks) {
     assert.deepEqual(realm.info(LEAN_REALM).hostURLs, [
       { url: 'https://lean.boxel.site/', isCanonical: true },
     ]);
+    assert.strictEqual(
+      realm.info(LEAN_REALM).name,
+      'Loaded',
+      'what the app had already loaded stays',
+    );
     assert.deepEqual(realm.info(BATCHED_REALM).hostURLs, []);
   });
 });

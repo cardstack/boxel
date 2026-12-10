@@ -1163,11 +1163,22 @@ export default class RealmService extends Service {
 
   private applyRealmInfo(realmURL: string, info: RealmInfo, isPublic: boolean) {
     let resource = this.getOrCreateRealmResource(realmURL);
-    let isIndexing = resource.info?.isIndexing ?? false;
+    if (resource.info) {
+      // Loaded already, from the realm's own lean `_info`: fill in only the
+      // fields that info lacks, which the batch alone serves. The rest stays,
+      // since the app may have changed it since, as publish() does.
+      let current = resource.info as Record<string, unknown>;
+      for (let [key, value] of Object.entries(info)) {
+        if (current[key] === undefined) {
+          current[key] = value;
+        }
+      }
+      return;
+    }
     resource.info = new TrackedObject({
       url: realmURL,
       ...info,
-      isIndexing,
+      isIndexing: false,
       isPublic,
     });
   }
