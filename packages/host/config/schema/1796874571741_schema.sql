@@ -185,9 +185,9 @@
    error_doc BLOB,
    rendered_at,
    diagnostics BLOB,
-   captures BLOB,
    job_id INTEGER,
    staging_id TEXT NOT NULL,
+   captures BLOB,
    rendered_against_url TEXT,
    PRIMARY KEY ( realm_url, staging_id, url, type ) 
 );
