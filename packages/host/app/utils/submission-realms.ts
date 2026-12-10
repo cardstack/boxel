@@ -130,12 +130,14 @@ export async function realmsASubmissionReads(
       continue;
     }
     reached.add(key);
+    // For a module the tab can't load, the loader answers with the imports it
+    // knows of, and the walk names what those reach.
     let imported: string[];
     try {
       imported = await loader.getConsumedModules(module);
     } catch {
-      // A module the tab can't load names only the realm it is served from,
-      // which the walk above has noted already.
+      // An identifier the virtual network can't resolve leaves the walk with
+      // nothing to name.
       continue;
     }
     for (let id of imported) {
@@ -143,6 +145,7 @@ export async function realmsASubmissionReads(
       try {
         href = network.virtualNetwork.toURLHref(id);
       } catch {
+        // A module specifier no realm serves names no realm.
         continue;
       }
       reached.add(trimExecutableExtension(href));

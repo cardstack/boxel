@@ -226,12 +226,29 @@ module('Integration | tools | create-listing-pr-request', function (hooks) {
       name: 'room-test',
     });
     let toolService = getService('tool-service');
+    // The modules the tab's loader walks. A spec's indexing doesn't load the
+    // module the spec points at, so the loader walks that module itself.
+    let loader = getService('loader-service').loader;
+    let getConsumedModules = loader.getConsumedModules;
+    let walked: string[] = [];
+    loader.getConsumedModules = async function (this: Loader, id: string) {
+      walked.push(id);
+      return await getConsumedModules.call(this, id);
+    };
 
     let command = new CreateListingPRRequestTool(toolService.toolContext);
-    await command.execute({
-      realm: testRealmURL,
-      listingId: `${testRealmURL}Listing/spec-listing`,
-    });
+    try {
+      await command.execute({
+        realm: testRealmURL,
+        listingId: `${testRealmURL}Listing/spec-listing`,
+      });
+    } finally {
+      loader.getConsumedModules = getConsumedModules;
+    }
+    assert.true(
+      walked.some((id) => /\/test2\/widget(\.gts)?$/.test(id)),
+      "the loader walks the spec's module",
+    );
 
     let triggers = mockMatrixUtils
       .getRoomIds()
