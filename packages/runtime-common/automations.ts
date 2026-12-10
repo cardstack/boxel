@@ -1321,6 +1321,9 @@ export type WebhookDeliveryTaken =
 // so the pause, the triggers and the runs all follow the card as it stands
 // against the row as it stands: a card edited back within the snapshot, and
 // resumed, while the delivery waited for the lock is no reason to pause.
+// `readDeclaration` reads the index on a connection of its own, outside
+// this transaction, and a plain read waits on no row lock, so it never waits
+// on the rows this transaction holds.
 //
 // The webhook must be one the realm can use, which switch-on and resume
 // check (`unusableWebhookProblems`) and which can stop being true while the

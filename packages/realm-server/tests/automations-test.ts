@@ -3298,7 +3298,11 @@ module(basename(import.meta.filename), function () {
                     { bind: [AUTOMATION] },
                   );
                   rowWasHeld = false;
-                } catch {
+                } catch (error) {
+                  // lock_not_available: another transaction holds the row.
+                  if ((error as { code?: string }).code !== '55P03') {
+                    throw error;
+                  }
                   rowWasHeld = true;
                 }
                 return { ok: false, message: 'stop here' };
