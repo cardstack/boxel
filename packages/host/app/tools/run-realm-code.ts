@@ -2,6 +2,8 @@ import { service } from '@ember/service';
 
 import { cloneDeep, mergeWith } from 'lodash-es';
 
+import { v4 as uuidv4 } from 'uuid';
+
 import {
   assertQuery,
   clearReplacedArrayFieldMeta,
@@ -3767,8 +3769,9 @@ function redactEvent(
 
 // The other realms an automation run reaches besides its own (ADR 026 §1.6),
 // and how it reads them. A run reads another realm's files as text and its
-// cards as the realm serves them, as data, so no module of that realm loads
-// into the run's tab (ADR 026 §1.2). A run writes only those the card gives
+// cards as the realm serves them, as data, so a read loads none of that
+// realm's modules into the run's tab (ADR 026 §1.6). A run writes only those
+// the card gives
 // `write`, through the same calls as its own realm (`AutomationRealmIO`
 // routes each to its realm with the run's token), and the realm stages the
 // write in the run's overlay.
@@ -5670,6 +5673,7 @@ export default class RunRealmCodeTool extends HostBaseTool<
     let clientRequestId = roomId
       ? this.toolService.trackAiAssistantCardRequest({
           action: 'run-realm-code',
+          toolCallId: this.aiToolCall?.toolCallId,
           roomId,
           fileUrl: url,
         })
@@ -5715,6 +5719,7 @@ export default class RunRealmCodeTool extends HostBaseTool<
       }
       clientRequestId = this.toolService.trackAiAssistantCardRequest({
         action: 'run-realm-code',
+        toolCallId: this.aiToolCall?.toolCallId,
         roomId,
         fileUrl: url,
         clientRequestId,
@@ -5806,6 +5811,7 @@ export default class RunRealmCodeTool extends HostBaseTool<
     let clientRequestId = roomId
       ? this.toolService.trackAiAssistantCardRequest({
           action: 'run-realm-code',
+          toolCallId: this.aiToolCall?.toolCallId,
           roomId,
           fileUrl: url,
         })
@@ -5948,9 +5954,16 @@ export default class RunRealmCodeTool extends HostBaseTool<
       );
       return base;
     });
-    let bucketFor = operationsModule.operations as (
+    let operations = operationsModule.operations as (
       target: unknown,
+      opts?: { clientRequestId?: string },
     ) => OperationsBucket;
+    let clientRequestId = this.aiWriteClientRequestId(
+      'run-realm-code',
+      `instance:${uuidv4()}`,
+    );
+    let bucketFor = (target: unknown) =>
+      operations(target, clientRequestId ? { clientRequestId } : undefined);
     let results: unknown[];
     if (cardEntries.length === 1) {
       let [entry] = cardEntries;
@@ -5999,7 +6012,13 @@ export default class RunRealmCodeTool extends HostBaseTool<
       Type,
       operation,
       payload,
-      { realm: realmURL },
+      {
+        realm: realmURL,
+        clientRequestId: this.aiWriteClientRequestId(
+          'run-realm-code',
+          `instance:${uuidv4()}`,
+        ),
+      },
     );
     return operationAnswer(answer, base);
   }
@@ -6068,7 +6087,9 @@ export default class RunRealmCodeTool extends HostBaseTool<
     if (!unchanged) {
       throw new Error(`File changed while the script ran: ${url}`);
     }
-    await this.cardService.deleteSource(rri(url));
+    await this.cardService.deleteSource(rri(url), {
+      clientRequestId: this.aiWriteClientRequestId('run-realm-code'),
+    });
   }
 
   // The SHA-256 of a binary file's bytes, or undefined for a file that does
@@ -6263,7 +6284,7 @@ export default class RunRealmCodeTool extends HostBaseTool<
   // realm the run reads that is public (the base and catalog realms) answers
   // a run's read the same way. A card is read as the realm serves it, as
   // card+json data with its computed fields, so the read loads none of the
-  // realm's modules into the tab (ADR 026 §1.2).
+  // realm's modules into the tab (ADR 026 §1.6).
   private otherRealmReads(
     realms: string[],
     writeRealms: string[],
