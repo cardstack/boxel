@@ -3,7 +3,7 @@ const { module, test } = QUnit;
 import { basename } from 'path';
 import type { Readable } from 'stream';
 import type { PgAdapter } from '@cardstack/postgres';
-import { getAutomationRun, SupportedMimeType } from '@cardstack/runtime-common';
+import { getAutomationRun } from '@cardstack/runtime-common';
 import type { Realm } from '@cardstack/runtime-common';
 import {
   readAutomationRunReport,
@@ -34,6 +34,7 @@ import {
   setupPermissionedRealmsCached,
 } from './helpers/index.ts';
 import { nodeStreamToBuffer } from '../stream.ts';
+import { SupportedMimeType } from '@cardstack/runtime-common';
 
 // ============================================================================
 // Writes in another realm an automation's card gives `write` (ADR 026 §1.6).
