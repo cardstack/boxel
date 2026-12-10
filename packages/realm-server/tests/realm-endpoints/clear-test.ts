@@ -115,6 +115,22 @@ const DISCOVERY_HEAD: Probe = {
   path: '/person-1',
   accept: SupportedMimeType.JSON,
 };
+// The two routes that ask again after Clear: a card `HEAD` asks whether its
+// caller may read, and the capability check whether it may write.
+const CARD_HEAD: Probe = {
+  label: 'HEAD card+json',
+  method: 'HEAD',
+  path: '/person-1',
+  accept: SupportedMimeType.CardJson,
+};
+const CAPABILITIES: Probe = {
+  label: 'POST /_capabilities',
+  method: 'POST',
+  path: '/_capabilities',
+  accept: SupportedMimeType.JSON,
+  contentType: SupportedMimeType.JSON,
+  body: JSON.stringify({ checks: [] }),
+};
 const SEARCH: Probe = {
   label: 'QUERY /_search',
   method: 'QUERY',
@@ -1415,6 +1431,7 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function (hooks) {
     // A route that needs a second answer after Clear (a `HEAD` asking whether
     // its caller may read, `_capabilities` asking whether it may write) asks
     // the clearance Clear granted (`Clearance.ask`).
+
     // Which of the ACL's two refusals an answer carries for the policy and
     // anonymous admission to judge, if any.
     function coarseLabel(coarse: CoarseRefusal | undefined) {
@@ -1521,6 +1538,51 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function (hooks) {
         },
         'a revoked session, which a HEAD let through, is found out when asked to read, and refused for good',
       );
+    });
+
+    test('a caller who is not signed in is refused for want of a session', async function (assert) {
+      for (let kind of ['public', 'policy'] as const) {
+        assert.deepEqual(
+          await ask(clear(kind, credential('none'), CARD_READ), 'write'),
+          {
+            refused: 'unauthenticated',
+            kind: 'unauthenticated',
+            code: 'authentication-required',
+            requester: 'anonymous',
+            coarse: 'unauthenticated',
+          },
+          `${kind}: with the ACL's refusal, which the policy and anonymous admission judge`,
+        );
+      }
+    });
+
+    test('a route that asks again finds the clearance Clear granted, from every entry point', async function (assert) {
+      // A handler that asks again reads the clearance Clear held for its call,
+      // and fails if there is none, so each of these would answer a 500.
+      let callers = [
+        ['private', 'realm-internal'],
+        ['private', 'realm session: reader'],
+        ['private', 'OAuth token: boxel:read'],
+        ['private', 'automation run token: this realm'],
+        ['public', 'none'],
+        ['policy', 'none'],
+      ] as const;
+      for (let [kind, label] of callers) {
+        for (let probe of [CARD_HEAD, CAPABILITIES]) {
+          let cleared = await clear(kind, credential(label), probe);
+          if (isRefused(cleared)) {
+            throw new Error(
+              `${kind} | ${probe.label} | ${label}: expected a clearance, got ${cleared.outcome.kind}`,
+            );
+          }
+          let response = await cleared.dispatch.handle();
+          assert.strictEqual(
+            response.status,
+            200,
+            `${kind} | ${probe.label} | ${label}`,
+          );
+        }
+      }
     });
 
     test('a run is asked of the ACL as the person it acts as', async function (assert) {
