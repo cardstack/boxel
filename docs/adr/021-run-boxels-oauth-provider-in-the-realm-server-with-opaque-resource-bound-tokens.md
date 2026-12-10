@@ -122,9 +122,11 @@ router selected, never the request. A route that checks its caller another way, 
 operator token, a shared secret, or a session token it verifies itself, never
 reaches a controller, and so refuses OAuth tokens. `/mcp` is one route for
 every tool, so the MCP server at `/mcp` MUST admit a tool call only when the
-tool, where it is defined, names a scope the token holds, and MUST refuse any
-other with `403 insufficient_scope`, logged as the controller logs that
-refusal. A tool that names no scope MUST NOT be served. A
+tool, where it is defined, names a scope the token holds or a scope one it
+holds includes, and MUST refuse any other with `403 insufficient_scope`,
+logged as the controller logs that refusal. A scope whose realm permission is
+`write` includes each scope whose realm permission is `read`, since a `write`
+ceiling reads as well; no other scope includes another. A tool that names no scope MUST NOT be served. A
 `403 insufficient_scope` challenge MUST name the scopes the token holds as
 well as the ones that would admit the route. When no scope would admit the
 route, or the token's own purpose is what refused it, the challenge MUST name

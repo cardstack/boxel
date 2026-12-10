@@ -174,6 +174,8 @@ type PoolEntry = {
 // when it drops to zero the row is kept as an orphan for re-warm
 // reuse and only closed when the affinity is explicitly disposed
 // (without `retainSharedContext`) or when the orphan LRU evicts it.
+// An automation run's affinity keeps no orphan: its row closes when
+// its count drops to zero (`#keepsOrphanContext`).
 // Invariant: exactly one BrowserContext per affinity at any time —
 // the close path only tears down the single tracked context, so
 // binding a second BrowserContext to the same affinity would leak.
@@ -1480,7 +1482,9 @@ export class PagePool {
       // orphan so the next visit for the same affinity can reuse its
       // warm HTTP cache + localStorage. Callers that need realm
       // state wiped (auth change, explicit reset) should leave this
-      // false (default) so the context is closed too.
+      // false (default) so the context is closed too. An automation
+      // run's affinity never keeps one (see `#keepsOrphanContext`), so
+      // its context closes whatever this says.
       retainSharedContext?: boolean;
     },
   ): Promise<void> {
@@ -1491,7 +1495,9 @@ export class PagePool {
     this.#lru.delete(affinityKey);
     let awaitIdle = options?.awaitIdle !== false;
     let retainConsoleErrors = options?.retainConsoleErrors ?? false;
-    let retainSharedContext = options?.retainSharedContext === true;
+    let retainSharedContext =
+      options?.retainSharedContext === true &&
+      this.#keepsOrphanContext(affinityKey);
     // Snapshot the shared-context entry we're tearing down BEFORE
     // any await. Marking `closing = true` synchronously here is the
     // key to closing the orphan-claim race: a concurrent
@@ -3055,7 +3061,8 @@ export class PagePool {
   // tab that is its affinity's only live one takes the affinity down with it
   // (`#retireWedgedTab`): the affinity's bookkeeping goes and the manager is
   // told, while its BrowserContext stays as an orphan for the replacement
-  // tab to claim, warm HTTP cache and all. `reason` picks
+  // tab to claim, warm HTTP cache and all (except an automation run's,
+  // which closes: see `#keepsOrphanContext`). `reason` picks
   // the count the retirement is recorded in. Returns whether a live entry
   // was found.
   async retireUnresettableTab(
@@ -3108,7 +3115,8 @@ export class PagePool {
   // the affinity-level bookkeeping: `#onAffinityDisposed` (batch ownership,
   // icon memo), the manager notification, and orphan retention of the
   // BrowserContext so the replacement tab inherits the realm's warm HTTP
-  // cache. `retainConsoleErrors` is left off: nothing is going to read this
+  // cache (an automation run's affinity retains none: see
+  // `#keepsOrphanContext`). `retainConsoleErrors` is left off: nothing is going to read this
   // page's console bucket again — the visit that poisoned the tab has
   // already returned, and each visit resets the bucket at its start rather
   // than reading a previous visit's — so keeping it would only leak a
@@ -3674,7 +3682,8 @@ export class PagePool {
   }
 
   // Synchronously claim an ORPHAN shared context (pageCount was 0,
-  // not closing). Incrementing `pageCount` here is atomic w.r.t. the
+  // not closing). An automation run's affinity claims none: see
+  // `#keepsOrphanContext`. Incrementing `pageCount` here is atomic w.r.t. the
   // microtask queue, so a concurrent caller sees the orphan as taken
   // and falls through to the standby path.
   //
@@ -3687,12 +3696,23 @@ export class PagePool {
   // the entry's own context when it isn't the one tracked by
   // `#sharedContexts`.
   #tryClaimOrphanContext(affinityKey: string): SharedContext | undefined {
+    if (!this.#keepsOrphanContext(affinityKey)) return undefined;
     let shared = this.#sharedContexts.get(affinityKey);
     if (!shared || shared.closing) return undefined;
     if (shared.pageCount !== 0) return undefined;
     shared.pageCount = 1;
     shared.lastUsedAt = Date.now();
     return shared;
+  }
+
+  // Whether `affinityKey` keeps its shared BrowserContext as an orphan
+  // once its last tab closes, for its next visit to open a page in. An
+  // automation run's affinity doesn't: a run never starts a tab, it runs
+  // in one that is already open (a warm tab of its affinity or a
+  // standby), so nothing would open a page in that context again. Its
+  // context closes with its last tab instead.
+  #keepsOrphanContext(affinityKey: string): boolean {
+    return !isRunAffinityKey(affinityKey);
   }
 
   // Spawn a pool entry inside a previously-claimed shared context.
@@ -4003,8 +4023,9 @@ export class PagePool {
   }
 
   // Returns a Promise when the release forces a context close —
-  // happens only via the orphan LRU sweep when the cap is exceeded,
-  // so callers can still await for deterministic teardown. The common
+  // the orphan LRU sweep when the cap is exceeded, or the last tab of
+  // an automation run's affinity closing (`#keepsOrphanContext`) — so
+  // callers can await it for deterministic teardown. The common
   // case (pageCount hits zero) keeps the context alive as an orphan
   // so step-5's standby-adoption path can reuse it on the next
   // same-affinity getPage and inherit the realm's HTTP cache +
@@ -4034,6 +4055,9 @@ export class PagePool {
     shared.pageCount = Math.max(0, shared.pageCount - 1);
     shared.lastUsedAt = Date.now();
     if (shared.pageCount !== 0) return;
+    if (!this.#keepsOrphanContext(affinityKey)) {
+      return this.#closeSharedContext(affinityKey);
+    }
     // CS-10817 step 5: retain as orphan for potential reuse.
     // `#maybeEvictOrphanContexts` only closes anything if we are over
     // the configured cap (`PRERENDER_SHARED_CONTEXT_CAP`).

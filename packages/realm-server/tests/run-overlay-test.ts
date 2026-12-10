@@ -18,6 +18,7 @@ import {
 } from '@cardstack/runtime-common/run-overlay';
 import type { Realm } from '@cardstack/runtime-common';
 import {
+  runCommitTokenFor,
   createAutomationRunToken,
   createJWT,
   realmSecretSeed,
@@ -605,9 +606,6 @@ export class Memo extends CardDef {
     );
     assert.strictEqual((await writeText(token, 'a.txt', 'a')).status, 204);
     assert.strictEqual((await writeText(token, 'b.txt', 'b')).status, 204);
-    let refused = await writeText(token, 'c.txt', 'c');
-    assert.strictEqual(refused.status, 403);
-    assert.true(refused.text.includes('at most 2 files'), refused.text);
     assert.strictEqual(
       (await writeText(token, 'a.txt', 'a again')).status,
       204,
@@ -616,6 +614,97 @@ export class Memo extends CardDef {
     assert.deepEqual(
       (await overlayRows(run.id)).map((r) => r.path),
       ['a.txt', 'b.txt'],
+    );
+    let refused = await writeText(token, 'c.txt', 'c');
+    assert.strictEqual(refused.status, 403);
+    assert.true(refused.text.includes('at most 2 files'), refused.text);
+    assert.deepEqual(
+      await overlayRows(run.id),
+      [],
+      'the file past the cap ended the run, which drops what it staged',
+    );
+  });
+
+  test('a write past the writes cap ends the run, so its later calls are refused', async function (assert) {
+    let { token, run } = await createAutomationRunToken(
+      dbAdapter,
+      realm,
+      OWNER,
+      { writesCap: 1 },
+    );
+    assert.strictEqual((await writeText(token, 'a.txt', 'a')).status, 204);
+    let refused = await writeText(token, 'b.txt', 'b');
+    assert.strictEqual(refused.status, 403, refused.text);
+    let [row] = (await dbAdapter.execute(
+      `SELECT state, error_reason, error_message FROM automation_runs WHERE id = '${run.id}'`,
+    )) as { state: string; error_reason: string; error_message: string }[];
+    assert.deepEqual(
+      row,
+      {
+        state: 'error',
+        error_reason: 'hit-a-cap',
+        error_message: 'The run hit its writes cap',
+      },
+      'the run ended at its writes cap',
+    );
+    assert.strictEqual(
+      (await writeText(token, 'a.txt', 'a again')).status,
+      401,
+      'a call after the run ended is refused as not running',
+    );
+    assert.strictEqual(
+      (await readText(session(), 'a.txt')).status,
+      404,
+      'nothing the run staged reached the realm',
+    );
+  });
+
+  test('an atomic write past the writes cap ends the run, so its later calls are refused', async function (assert) {
+    let { token, run } = await createAutomationRunToken(
+      dbAdapter,
+      realm,
+      OWNER,
+      { writesCap: 1 },
+    );
+    let first = await atomic(token, [updateAda('Ada Lovelace')]);
+    assert.strictEqual(first.status, 201, first.text);
+    let refused = await atomic(token, [
+      {
+        op: 'add',
+        href: './people/grace.json',
+        data: {
+          type: 'card',
+          attributes: { name: 'Grace', nicknames: [] },
+          meta: { adoptsFrom: { module: '../person', name: 'Person' } },
+        },
+      },
+    ]);
+    assert.strictEqual(refused.status, 403, refused.text);
+    assert.strictEqual(
+      JSON.parse(refused.text).errors?.[0]?.code,
+      'writes-cap',
+    );
+    let [row] = (await dbAdapter.execute(
+      `SELECT state, error_reason, error_message FROM automation_runs WHERE id = '${run.id}'`,
+    )) as { state: string; error_reason: string; error_message: string }[];
+    assert.deepEqual(
+      row,
+      {
+        state: 'error',
+        error_reason: 'hit-a-cap',
+        error_message: 'The run hit its writes cap',
+      },
+      'the run ended at its writes cap',
+    );
+    assert.deepEqual(
+      await overlayRows(run.id),
+      [],
+      'ending the run dropped what it staged',
+    );
+    assert.strictEqual(
+      (await atomic(token, [updateAda('Ada again')])).status,
+      401,
+      'a call after the run ended is refused as not running',
     );
   });
 
@@ -1788,8 +1877,9 @@ export class Mine extends Automation {}`;
     assert.strictEqual(second.status, 403, second.text);
     assert.strictEqual(second.json.errors?.[0]?.code, 'writes-cap');
     assert.deepEqual(
-      (await overlayRows(run.id)).map((row) => row.path),
-      ['logs/2026-11.jsonl'],
+      await overlayRows(run.id),
+      [],
+      'the write past the cap ended the run, which drops what it staged',
     );
   });
 
@@ -1967,7 +2057,7 @@ export class Mine extends Automation {}`;
         method: 'POST',
         headers: {
           Accept: SupportedMimeType.JSONAPI,
-          Authorization: `Bearer ${other.token}`,
+          Authorization: `Bearer ${runCommitTokenFor(other.token)}`,
         },
       }),
     );

@@ -27,6 +27,56 @@ declares. A caller that carries more, as the realm server's does (its verified
 OAuth caller), is passed on as it is to the tools and to the telemetry, and
 never holds a token.
 
+## Tools
+
+The server's own tools are listed in `src/tools.ts`, one module each under
+`src/tools/`. Each is a thin wrapper over `RealmAccess` (`src/realm-access.ts`),
+the interface the tools reach Boxel through, which the realm server implements
+in its own process (`packages/realm-server/lib/mcp-realm-access.ts`) and
+which the contract suite (`src/realm-access-contract.ts`) holds every
+implementation to. ADR 057 has the rules a tool and an implementation follow.
+
+- `boxel_list_workspaces` (`boxel:read`): the workspaces the signed-in user
+  can open through the connection, each with its URL, whether it is archived,
+  and the connection's permission there (`read` or `write`). A workspace's
+  index card is at its URL followed by `index`.
+
+## Connect locally
+
+The local realm server runs with the OAuth provider on, so `/mcp` is served
+with open client registration: an MCP client registers itself, sends the
+user to the provider's sign-in and consent page, and calls the tools with
+the token it gets. Start the stack (`mise run dev`, or the worktree's stack
+on a machine that runs one per worktree). The server's URL is
+`http://localhost:4201` in plain mode, or
+`https://realm-server.<slug>.localhost` in environment mode; `<url>/mcp` is
+the MCP endpoint. In environment mode the certificate is the development
+one, so point Node at it first:
+
+```sh
+export NODE_EXTRA_CA_CERTS=$(mkcert -CAROOT)/rootCA.pem
+```
+
+**MCP Inspector**, a web tool that lists and calls a server's tools:
+
+```sh
+npx @modelcontextprotocol/inspector
+```
+
+Open the URL it prints, choose transport "Streamable HTTP", enter `<url>/mcp`,
+and connect: it sends you to Boxel's sign-in and consent page, then lists the
+tools. Run `boxel_list_workspaces` to see your workspaces.
+
+**Claude Code**:
+
+```sh
+claude mcp add --transport http boxel <url>/mcp
+```
+
+Then, in a Claude Code session, run `/mcp`, choose `boxel`, and sign in. Ask
+"what workspaces do I have?" and Claude calls the tool and lists them with
+their URLs and permissions.
+
 ## Telemetry
 
 Each `tools/call` request is recorded once, as it is answered, through the

@@ -64,7 +64,7 @@ const WORDED: Record<string, number> = {
   'authentication-required': 546,
   archived: 71,
   'token-refused': 110,
-  forbidden: 65,
+  forbidden: 66,
   'insufficient-scope': 48,
 };
 
