@@ -38,7 +38,7 @@ Boxel tokens are derived credentials with their own, weaker retirement story.
 | publish-realm        | `handle-publish-realm` (in-process)                    | per-realm session shape                                                                                                                                                   | `1h`                                                                       |
 | diagnostic           | `POST /_diagnostic-render-token` (operator token)      | prerender shape, plus `diagnostic: {id, note, card, scope, realm}`, `permissions: ['read']`                                                                               | `DIAGNOSTIC_SESSION_LIFETIME_SEC` (15m)                                    |
 | run token            | `mintRunToken` (in-process, one per run attempt)       | `{user, realm, run: {id, attempt, readRealms, writesCap}}`, `permissions: []`                                                                                             | the run's time limit                                                       |
-| tab token            | `buildCreateOAuthTabAuth` (in-process, one per realm)  | per-realm session shape, plus `oauthTab: {grant, scopes, purpose}`                                                                                                        | one prerender request's time limit plus a minute                           |
+| tab token            | `buildCreateOAuthTabAuth` (in-process, one per realm)  | per-realm session shape, plus `oauthTab: {grant, resource, scopes, purpose}`                                                                                              | one prerender request's time limit plus a minute                           |
 | OAuth access token   | `POST /_oauth-provider/token` (Boxel's OAuth provider) | none: an opaque value, looked up by its hash                                                                                                                              | 10m on a renewing grant, 60m otherwise, never past the grant               |
 
 A **diagnostic session** is what an operator renders a live card under to see
@@ -125,15 +125,22 @@ starts holds in place of the user's sessions (ADR 021 §1.5;
 for the command's realm and for each realm its caller names in `realms`, the
 same realms an ordinary command's sessions cover (`prepareRunCommand`); the
 worker's capture task mints one per realm the user's sessions would have
-covered. Each names the user and the OAuth grant, never the access token. Its
+covered. Each names the user, the OAuth grant and the OAuth resource the grant
+was checked against (the Boxel API, or `/mcp` for a connector's), never the
+access token. A token naming no resource is the Boxel API's. Its
 `permissions` claim is only what the host reads; a realm reads the user's
 permissions fresh. A realm (`Realm.#admitOAuthToken`) and
 `multiRealmAuthorization` verify it under `oauthTabTokenSecret(seed)`, check
 its grant with `resolveOAuthGrant` (the access-token lookup's grant checks, by
-grant id), and judge the call as the same `oauthCaller` an access token gives:
-route map, scope ceiling (held to `read` for a capture's), §1.6 guard. One a
-realm can't admit (another server's, another realm's, expired, or whose grant
-is gone) is judged there as a session that doesn't verify: answered as nobody
+grant id, against the resource the token names), and judge the call as the
+same `oauthCaller` an access token gives, on that resource's route map and
+ceiling (`RealmOAuthResource.tabResources` in a realm, `BoxelApi.tabResources`
+on the realm server): route map, scope ceiling (held to `read` for a
+capture's), §1.6 guard. `/mcp`'s scopes map what a tab reads (realm reads and
+the federated reads), which only its tab tokens reach. One a realm can't admit
+(another server's, another realm's, expired, naming a resource the realm has
+no map for, or whose grant is gone or doesn't hold that resource) is judged
+there as a session that doesn't verify: answered as nobody
 on a realm anyone may read, refused elsewhere. A tab reads the base realm on
 another server that way. `jwtMiddleware` admits a command's tab token on the
 routes that spend AI credits (`admitsCommandTabTokens`: `/_request-forward` and

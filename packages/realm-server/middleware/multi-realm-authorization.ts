@@ -55,6 +55,7 @@ import {
   presentedCredential,
   refuseOAuthToken,
   refusePresentation,
+  tabTokenResource,
   type BoxelApi,
 } from '../lib/oauth-provider/boxel-api.ts';
 import {
@@ -229,6 +230,9 @@ export function multiRealmAuthorization(
     // through for a token sent outside the header.
     let oauthCaller: OAuthCaller | undefined;
     let tabPurpose: OAuthTabPurpose | undefined;
+    // The resource whose scopes bound the caller: the Boxel API, or the one
+    // a tab token names.
+    let callerResource = boxelApi?.resource;
     if (boxelApi) {
       let presented = await presentedCredential(ctxt, { readFormBody: false });
       if (
@@ -254,34 +258,48 @@ export function multiRealmAuthorization(
         oauthCaller = result.caller;
       }
       // A tab token arrives as a session does, and is judged as the OAuth
-      // caller whose grant it names, after the same grant checks. Without the
-      // Boxel API it fails as a session on its signature.
+      // caller whose grant it names, after the same grant checks against the
+      // resource it names, on that resource's route map. Without the Boxel
+      // API it fails as a session on its signature.
       let tabToken =
         presented.kind === 'session'
           ? oauthTabTokenOf(ctxt.get('Authorization'))
           : undefined;
       if (tabToken) {
-        let verified = verifyOAuthTabToken(tabToken, realmSecretSeed);
+        let verified = verifyOAuthTabToken(
+          tabToken,
+          realmSecretSeed,
+          boxelApi.resource.id,
+        );
         if (!verified.ok) {
           log.info(`tab token refused: ${verified.reason}, Boxel API`);
           refuseOAuthToken(ctxt, boxelApi);
           return;
         }
         let { grantId, user, scopes, purpose } = verified.context;
+        let resource = tabTokenResource(boxelApi, verified.context.resource);
+        if (!resource) {
+          log.info(
+            `tab token refused: names resource ${verified.context.resource}, which no tab token may name`,
+          );
+          refuseOAuthToken(ctxt, boxelApi);
+          return;
+        }
         let result = await resolveOAuthGrant(
           boxelApi.dbAdapter,
           { grantId, user, scopes },
-          boxelApi.resource.id,
+          resource.id,
         );
         if (!result.ok) {
           refuseOAuthToken(ctxt, boxelApi);
           return;
         }
-        if (!admitOAuthCaller(ctxt, boxelApi, result.caller)) {
+        if (!admitOAuthCaller(ctxt, boxelApi, result.caller, resource)) {
           return;
         }
         oauthCaller = result.caller;
         tabPurpose = purpose;
+        callerResource = resource;
       }
     }
 
@@ -298,7 +316,7 @@ export function multiRealmAuthorization(
       // cutoff, never `isSessionRevoked` (ADR 021 §1.9).
       requester = requesterFromOAuthCaller(
         oauthCaller,
-        boxelApi!.resource,
+        callerResource!,
         tabPurpose ? { purpose: tabPurpose } : undefined,
       );
     } else if (!authorization) {
