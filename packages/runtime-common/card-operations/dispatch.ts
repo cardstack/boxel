@@ -1198,7 +1198,7 @@ async function resolveAndGate(
     scope.coarseDeclined === 'all' && isOperationFailure(e)
       ? notPermitted(target, name)
       : e;
-  let loaded: LoadedPolicy | undefined;
+  let loaded: LoadedPolicy | undefined = opts.loaded;
   if (scope.coarseDeclined === 'all') {
     // A target outside this realm is refused before the policy is consulted
     // at all. That refusal is arithmetic on the URL the caller sent, so it
@@ -1208,7 +1208,7 @@ async function resolveAndGate(
     } catch (e: unknown) {
       throw refusal(e);
     }
-    loaded = opts.loaded ?? (await loadPolicyToGate(core, scope, name));
+    loaded ??= await loadPolicyToGate(core, scope, name);
     // Resolving the operation reads the target's index row, so an operation
     // no grant can admit at the target's path is refused first (ADR 038
     // §1.3). A grant is matched on the name the caller invokes, so a name no
@@ -2275,17 +2275,20 @@ export function updateTurnsOnStoredFile(
 
 // Whether an `update` of `target` is judged `asFile`, as the verbatim write
 // routes that carry it out judge it (see `resolveGatedOperation`). For a caller
-// the realm ACL declined outright, `loaded` is the policy the gate decides on:
-// an update no grant covers at the target's path, as the file or as the card's
-// `.json`, is refused by the gate before anything is read (ADR 038 §1.3), so
-// nothing is read here either.
+// whose writes the policy judges, `loaded` is the policy the gate decides on:
+// a realm with no policy, or an update no grant covers at the target's path,
+// as the file or as the card's `.json`, is refused by the gate before anything
+// is read (ADR 038 §1.3), so nothing is read here either.
 export async function updatesStoredFile(
   core: OperationCore,
   target: OperationTarget & { kind: 'instance' },
   scope: OperationScope,
   loaded?: LoadedPolicy,
 ): Promise<boolean> {
-  if (loaded?.policy) {
+  if (loaded) {
+    if (!loaded.policy) {
+      return false;
+    }
     let named = grantsNaming(loaded.policy, 'update');
     let paths = [
       targetPathOf(core, fileSubject(target.url), 'update'),
