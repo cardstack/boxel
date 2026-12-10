@@ -588,6 +588,8 @@ const SCOPE: Readonly<Record<BaseOperation, 'instance' | 'type'>> = {
   callApi: 'instance',
   readHistory: 'instance',
   readAtRevision: 'instance',
+  dryRunRevert: 'instance',
+  revertHistory: 'instance',
 };
 
 // The behaviors reached somewhere other than a card's or file's bucket, which
@@ -601,6 +603,8 @@ const REACHED_ELSEWHERE: readonly BaseOperation[] = [
   'readSource',
   'readHistory',
   'readAtRevision',
+  'dryRunRevert',
+  'revertHistory',
 ];
 
 // A base behavior with no declaration on it runs whatever the realm's own

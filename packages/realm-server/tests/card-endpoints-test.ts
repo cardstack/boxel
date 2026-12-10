@@ -2337,6 +2337,24 @@ module(basename(import.meta.filename), function () {
           );
         });
 
+        test('a POST whose body is JSON null is a 400', async function (assert) {
+          let response = await request
+            .post('/')
+            .set('Accept', 'application/vnd.card+json')
+            .set('Content-Type', 'application/vnd.card+json')
+            .send('null');
+
+          assert.strictEqual(
+            response.status,
+            400,
+            `HTTP 400 status: ${response.text}`,
+          );
+          assert.strictEqual(
+            response.body.errors[0].message,
+            'Request body is not valid card JSON-API',
+          );
+        });
+
         test('a local id no resource in the payload creates is refused', async function (assert) {
           let response = await request
             .post('/')
@@ -6439,6 +6457,57 @@ module(basename(import.meta.filename), function () {
             'the read serves the state the write just produced',
           );
         });
+        test('a PATCH whose body is not JSON is a 400 and leaves the card alone', async function (assert) {
+          let cardFile = join(
+            dir.name,
+            'realm_server_1',
+            'test',
+            'person-1.json',
+          );
+          let before = readJSONSync(cardFile);
+
+          let response = await request
+            .patch('/person-1')
+            .set('Accept', 'application/vnd.card+json')
+            .set('Content-Type', 'application/vnd.card+json')
+            .send('not json');
+
+          assert.strictEqual(
+            response.status,
+            400,
+            `HTTP 400 status: ${response.text}`,
+          );
+          assert.ok(
+            response.body.errors[0].message.startsWith(
+              'The request body was not json',
+            ),
+            `the error says the body was not JSON: ${response.text}`,
+          );
+          assert.deepEqual(
+            readJSONSync(cardFile),
+            before,
+            'the card file is unchanged',
+          );
+        });
+
+        test('a PATCH whose body is JSON null is a 400', async function (assert) {
+          let response = await request
+            .patch('/person-1')
+            .set('Accept', 'application/vnd.card+json')
+            .set('Content-Type', 'application/vnd.card+json')
+            .send('null');
+
+          assert.strictEqual(
+            response.status,
+            400,
+            `HTTP 400 status: ${response.text}`,
+          );
+          assert.strictEqual(
+            response.body.errors[0].message,
+            'The request body was not a card document',
+          );
+        });
+
         test('broadcasts realm events', async function (assert) {
           let realmEventTimestampStart = Date.now();
 

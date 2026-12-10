@@ -39,6 +39,7 @@ import {
 } from '@cardstack/runtime-common/run-overlay';
 import { REDACTED } from '@cardstack/runtime-common/redact-secrets';
 import {
+  runCommitTokenFor,
   automationFixture,
   createAutomationRunToken,
   createJWT,
@@ -649,7 +650,10 @@ module(basename(import.meta.filename), function (hooks) {
     let commit = (await realm.handle(
       new Request(`${realmURL.href}${RUN_COMMIT_PATH.slice(1)}`, {
         method: 'POST',
-        headers: { Accept: JSONAPI, Authorization: `Bearer ${token}` },
+        headers: {
+          Accept: JSONAPI,
+          Authorization: `Bearer ${runCommitTokenFor(token)}`,
+        },
       }),
     ))!;
     assert.strictEqual(commit.status, 200, await commit.clone().text());
@@ -665,7 +669,10 @@ module(basename(import.meta.filename), function (hooks) {
     let again = (await realm.handle(
       new Request(`${realmURL.href}${RUN_COMMIT_PATH.slice(1)}`, {
         method: 'POST',
-        headers: { Accept: JSONAPI, Authorization: `Bearer ${token}` },
+        headers: {
+          Accept: JSONAPI,
+          Authorization: `Bearer ${runCommitTokenFor(token)}`,
+        },
       }),
     ))!;
     assert.strictEqual(
@@ -699,7 +706,10 @@ module(basename(import.meta.filename), function (hooks) {
     let answer = (await realm.handle(
       new Request(`${realmURL.href}${RUN_COMMIT_PATH.slice(1)}`, {
         method: 'POST',
-        headers: { Accept: JSONAPI, Authorization: `Bearer ${refused.token}` },
+        headers: {
+          Accept: JSONAPI,
+          Authorization: `Bearer ${runCommitTokenFor(refused.token)}`,
+        },
       }),
     ))!;
     assert.strictEqual(answer.status, 409, await answer.clone().text());
