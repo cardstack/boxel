@@ -106,6 +106,7 @@ module('Integration | tools | create-listing-pr-request', function (hooks) {
             attributes: { name: 'Linked Listing' },
             relationships: {
               'specs.0': { links: { self: `${testRealm2URL}Thing/one` } },
+              'specs.1': { links: { self: `${testRealm3URL}Spec/private` } },
               'examples.0': { links: { self: `${testRealm3URL}Thing/two` } },
               'examples.1': {
                 links: { self: `${testRealm5URL}Thing/three` },
@@ -184,6 +185,18 @@ module('Integration | tools | create-listing-pr-request', function (hooks) {
       mockMatrixUtils,
       realmURL: testRealm3URL,
       contents: {
+        'spec-like.gts': { SpecLike },
+        // A readable spec that points at a module in the realm the submitter
+        // can't read.
+        'Spec/private.json': {
+          data: {
+            type: 'card',
+            attributes: {
+              ref: { module: `${testRealm5URL}gizmo`, name: 'Gizmo' },
+            },
+            meta: { adoptsFrom: { module: '../spec-like', name: 'SpecLike' } },
+          },
+        },
         'Thing/two.json': {
           data: {
             type: 'card',
@@ -208,6 +221,10 @@ module('Integration | tools | create-listing-pr-request', function (hooks) {
         '@someone-else:localhost': ['read', 'write', 'realm-owner'],
       },
       contents: {
+        'gizmo.gts': `
+          import { CardDef } from '@cardstack/base/card-api';
+          export class Gizmo extends CardDef {}
+        `,
         'Thing/three.json': {
           data: {
             type: 'card',
