@@ -2,6 +2,8 @@ import { service } from '@ember/service';
 
 import { cloneDeep, mergeWith } from 'lodash-es';
 
+import { v4 as uuidv4 } from 'uuid';
+
 import {
   assertQuery,
   clearReplacedArrayFieldMeta,
@@ -5670,6 +5672,7 @@ export default class RunRealmCodeTool extends HostBaseTool<
     let clientRequestId = roomId
       ? this.toolService.trackAiAssistantCardRequest({
           action: 'run-realm-code',
+          toolCallId: this.aiToolCall?.toolCallId,
           roomId,
           fileUrl: url,
         })
@@ -5715,6 +5718,7 @@ export default class RunRealmCodeTool extends HostBaseTool<
       }
       clientRequestId = this.toolService.trackAiAssistantCardRequest({
         action: 'run-realm-code',
+        toolCallId: this.aiToolCall?.toolCallId,
         roomId,
         fileUrl: url,
         clientRequestId,
@@ -5806,6 +5810,7 @@ export default class RunRealmCodeTool extends HostBaseTool<
     let clientRequestId = roomId
       ? this.toolService.trackAiAssistantCardRequest({
           action: 'run-realm-code',
+          toolCallId: this.aiToolCall?.toolCallId,
           roomId,
           fileUrl: url,
         })
@@ -5948,9 +5953,16 @@ export default class RunRealmCodeTool extends HostBaseTool<
       );
       return base;
     });
-    let bucketFor = operationsModule.operations as (
+    let operations = operationsModule.operations as (
       target: unknown,
+      opts?: { clientRequestId?: string },
     ) => OperationsBucket;
+    let clientRequestId = this.aiWriteClientRequestId(
+      'run-realm-code',
+      `instance:${uuidv4()}`,
+    );
+    let bucketFor = (target: unknown) =>
+      operations(target, clientRequestId ? { clientRequestId } : undefined);
     let results: unknown[];
     if (cardEntries.length === 1) {
       let [entry] = cardEntries;
@@ -5999,7 +6011,13 @@ export default class RunRealmCodeTool extends HostBaseTool<
       Type,
       operation,
       payload,
-      { realm: realmURL },
+      {
+        realm: realmURL,
+        clientRequestId: this.aiWriteClientRequestId(
+          'run-realm-code',
+          `instance:${uuidv4()}`,
+        ),
+      },
     );
     return operationAnswer(answer, base);
   }
@@ -6068,7 +6086,9 @@ export default class RunRealmCodeTool extends HostBaseTool<
     if (!unchanged) {
       throw new Error(`File changed while the script ran: ${url}`);
     }
-    await this.cardService.deleteSource(rri(url));
+    await this.cardService.deleteSource(rri(url), {
+      clientRequestId: this.aiWriteClientRequestId('run-realm-code'),
+    });
   }
 
   // The SHA-256 of a binary file's bytes, or undefined for a file that does
