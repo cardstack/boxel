@@ -23,11 +23,15 @@ export function postureOf<I>(
     : descriptor.posture;
 }
 
-// A route's work with HTTP taken out: it takes typed input and the clearance
-// the caller obtained, does the work, and returns its result or a refusal as
-// a value. It never seeks clearance, reads a credential, builds a response or
-// throws a refusal (ADR 055 §1.3).
-export type Procedure<I, O> = (
+// A route's work with HTTP taken out: it takes typed input, the clearance
+// the caller obtained, and a host holding what it reads of the realm
+// (`Realm.procedureHost`), does the work, and returns its result or a refusal
+// as a value. A target that isn't there is part of the result (`O` includes
+// `undefined`), which each adapter words as it words a missing target. It
+// never seeks clearance, reads a credential, builds a response or throws a
+// refusal (ADR 055 §1.3). What fails rather than refuses throws.
+export type Procedure<I, O, H> = (
   input: I,
   clearance: Clearance,
+  host: H,
 ) => Promise<O | Refusal>;

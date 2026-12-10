@@ -76,19 +76,26 @@ export function inProcessRealmAccess(
       }
       try {
         let realm = await host.realmFor(url);
-        if (!realm) {
+        // The lookup matches a realm whatever the URL's scheme, so the URL is
+        // named as the realm names itself before anything reads it.
+        let named = new URL(url.href);
+        if (realm) {
+          named.protocol = new URL(realm.url).protocol;
+        }
+        if (!realm || !realm.paths.inRealm(named)) {
           return {
             refused: 'not-found',
             message: `no workspace on this server holds ${input.url}`,
           };
         }
+        let call = { url: named.href };
         let cleared = await realm.clear({
           requester: { ...requester, oauth: requester.oauth },
           entry: {
             kind: 'mcp',
             descriptor: LIST_DIRECTORY,
-            input,
-            url: input.url,
+            input: call,
+            url: call.url,
             resource,
           },
         });
@@ -96,15 +103,18 @@ export function inProcessRealmAccess(
           return connectorRefusal(cleared.outcome);
         }
         let listing = await listDirectory(
-          input,
+          call,
           cleared.outcome,
           realm.procedureHost,
         );
+        if (isRefusal(listing)) {
+          return connectorRefusal(listing);
+        }
         // The route answers this 404.
         if (!listing) {
           return {
             refused: 'not-found',
-            message: `there is no directory at ${input.url}`,
+            message: `there is no directory at ${call.url}`,
           };
         }
         return listing;

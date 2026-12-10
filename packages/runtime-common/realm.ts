@@ -11849,6 +11849,12 @@ export class Realm {
   async clear(call: ClearCall): Promise<Cleared> {
     let { requester, entry } = call;
     let http = entry.kind === 'http' ? entry : undefined;
+    let mcp = entry.kind === 'mcp' ? entry : undefined;
+    // An `/mcp` call names its URL apart from any request, so it is held to
+    // this realm here, as a request's URL is by the router that handed it in.
+    if (mcp && !this.paths.inRealm(new URL(mcp.url))) {
+      throw new Error(`${mcp.url} is not in the realm ${this.url}`);
+    }
     let isLocal = requester.kind === 'realm-internal';
     let automation = http?.automation ?? false;
     // Choose: which route answers, from the method, path and media type
@@ -11862,12 +11868,10 @@ export class Realm {
       http && localPath !== undefined
         ? this.#chooseRoute(http.request, localPath)
         : undefined;
-    let level = choice
-      ? choice.descriptor.level
-      : (entry as McpEntry).descriptor.level;
+    let level = choice ? choice.descriptor.level : mcp!.descriptor.level;
     let decisionEntry = http
       ? decisionEntryOf(http.request)
-      : mcpDecisionEntry(entry as McpEntry);
+      : mcpDecisionEntry(mcp!);
 
     let requestContext = await this.createRequestContext();
     if (isLocal) {
@@ -11906,7 +11910,7 @@ export class Realm {
       dispatch =
         http && choice && localPath !== undefined
           ? this.#bindRoute(choice, http.request, localPath, requestContext)
-          : mcpDispatch(entry as McpEntry);
+          : mcpDispatch(mcp!);
       if (!isLocal && !automation) {
         let oauthRefusal = this.#admitOAuthCaller(
           call,
@@ -12017,7 +12021,7 @@ export class Realm {
           ))
         ) {
           let answer = await this.#refusalUnderPolicy(
-            http ? http.request.url : (entry as McpEntry).url,
+            http ? http.request.url : mcp!.url,
             dispatch,
             level,
             requestContext,
@@ -23518,14 +23522,15 @@ export class Realm {
   // An OAuth caller's ceiling is Clear's decision (ADR 056 §1.4), and the
   // requester carries it, so an ask for more than it is refused outright,
   // before the ACL is asked and as a refusal the policy never judges: a
-  // read-only token is never told it may write. Past that, an OAuth caller
-  // and an automation run were fully identified when Clear admitted them, so
-  // only the ACL is asked, as the user they act for. Anyone else is put
-  // through the permission check again, without the realm-wide `HEAD`
-  // exemption: a caller who rode it has shown nothing about what it may
-  // read, and on a `HEAD` or a public read Clear checked only the session's
-  // signature, so the revocation, claim-match and assume-user checks run
-  // here.
+  // read-only token is never told it may write. Past that, the decision
+  // judges again the requester Identify found when the call reached Clear,
+  // and verifies no credential again (ADR 056 §1.3). An OAuth caller and an
+  // automation run were fully identified when Clear admitted them, so only
+  // the ACL is asked, as the user they act for. Anyone else is judged without
+  // the realm-wide `HEAD` exemption: a caller who rode it has shown nothing
+  // about what it may read. On a `HEAD` or a public read, Clear judged only
+  // that a session verified, so the revocation, claim-match and assume-user
+  // checks run here.
   async #ask(requestContext: RequestContext, level: Level): Promise<Answer> {
     let requester = requesterOf(requestContext);
     let identified = this.#identifiedFor(requestContext);
@@ -24662,6 +24667,9 @@ export class Realm {
       clearance,
       this.procedureHost,
     );
+    if (isRefusal(listing)) {
+      return httpResponseFor(listing, { requestContext });
+    }
     if (!listing) {
       return notFound(request, requestContext);
     }

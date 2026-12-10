@@ -1915,7 +1915,9 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function (hooks) {
             oauthCaller: lookup.caller,
             requester: requesterFromOAuthCaller(lookup.caller, mcp),
           };
-          for (let path of ['person/', 'no-such-directory/']) {
+          // The realm's root, which every realm has; a directory only the
+          // policy realm has (`policies/`); and one no realm has.
+          for (let path of ['', 'policies/', 'no-such-directory/']) {
             let url = `${target.url}${path}`;
             let response = await target.handle(
               new Request(url, {
@@ -1945,6 +1947,16 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function (hooks) {
               };
             }
             let connector = await access.listDirectory({ url }, caller);
+            // The realm server finds a realm whatever the URL's scheme, so
+            // the same directory named with the other scheme answers alike.
+            let otherScheme = new URL(url);
+            otherScheme.protocol =
+              otherScheme.protocol === 'http:' ? 'https:' : 'http:';
+            assert.deepEqual(
+              await access.listDirectory({ url: otherScheme.href }, caller),
+              connector,
+              `${kind} | ${label} | ${path}: named with the other scheme`,
+            );
             assert.deepEqual(
               isRealmRefusal(connector)
                 ? { refused: connector.refused }

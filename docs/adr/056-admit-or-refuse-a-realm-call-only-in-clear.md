@@ -8,6 +8,7 @@ scope:
   - packages/runtime-common/oauth-route-admission.ts
   - packages/realm-server/realm-procedures/**
   - packages/realm-server/middleware/**
+  - packages/realm-server/lib/mcp-realm-access.ts
   - packages/realm-server/handlers/**
   - packages/realm-server/routes.ts
   - packages/realm-server/utils/jwt.ts

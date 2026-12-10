@@ -1,5 +1,5 @@
-// `listDirectory`: a directory of a realm, as a procedure (ADR 055 §1.3). The
-// work of the directory listing route (`GET <dir>/` with
+// `listDirectory`: a directory of a realm, as a procedure (ADR 055 §1.1,
+// §1.3). The work of the directory listing route (`GET <dir>/` with
 // `application/vnd.api+json` for a directory), which the route's adapter
 // (`Realm.getDirectoryListing`) and `/mcp`'s in-process access call alike,
 // each with the clearance Clear granted the call, so both give one answer for
@@ -27,8 +27,7 @@ import type {
 import { join, type LocalPath, type RealmPaths } from '../../paths.ts';
 import type { AutomationRunCall, Kind } from '../../realm.ts';
 import type { RouteDescriptor } from '../../router.ts';
-import type { Clearance } from '../clearance.ts';
-import type { OperationDescriptor } from '../procedure.ts';
+import type { OperationDescriptor, Procedure } from '../procedure.ts';
 
 export interface ListDirectoryInput {
   // The directory's URL, in the realm the clearance is for.
@@ -71,11 +70,11 @@ export const LIST_DIRECTORY: OperationDescriptor<ListDirectoryInput> &
   posture: { coarseReadOnly: true },
 };
 
-export async function listDirectory(
-  { url: directory }: ListDirectoryInput,
-  clearance: Pick<Clearance, 'run'>,
-  host: ListDirectoryHost,
-): Promise<DirectoryListing | undefined> {
+export const listDirectory: Procedure<
+  ListDirectoryInput,
+  DirectoryListing | undefined,
+  ListDirectoryHost
+> = async ({ url: directory }, clearance, host) => {
   // a LocalPath has no leading nor trailing slash
   let localPath: LocalPath = host.paths.local(new URL(directory));
   let url = host.paths.directoryURL(localPath);
@@ -150,4 +149,4 @@ export async function listDirectory(
       relationship;
   }
   return { data };
-}
+};

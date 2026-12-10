@@ -194,6 +194,26 @@ module(basename(import.meta.filename), function (hooks) {
   // The procedure refuses a caller whose credential can't list, and the
   // access passes that on as the connector's code. None of these can reach
   // the tool: see the last test.
+  // A directory names a URL, which the access first looks up among the realms
+  // this server serves. Nothing is mounted here, so every URL is one no
+  // realm holds; the answers a realm gives are `clear-test.ts`'s ('listing a
+  // directory through /mcp').
+  test('a directory no realm on this server holds is not found, and a URL that is none is invalid', async function (assert) {
+    let access = inProcessRealmAccess(mcpHost(db));
+    let caller = callerOf('@mcp-directory:localhost', ['boxel:read']);
+    let offServer = refusalIn(
+      await access.listDirectory(
+        { url: 'http://127.0.0.1:4444/no-such-realm/' },
+        caller,
+      ),
+    );
+    assert.strictEqual(offServer.refused, 'not-found');
+    let notAURL = refusalIn(
+      await access.listDirectory({ url: 'not a url' }, caller),
+    );
+    assert.strictEqual(notAURL.refused, 'invalid-input');
+  });
+
   test("refuses a connection whose scopes read no realm at the ceiling, naming the connector's code", async function (assert) {
     let user = await registerListUser('mcp-ceiling');
     let caller = callerOf(user.userId, []);
