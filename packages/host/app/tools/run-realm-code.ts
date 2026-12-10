@@ -4044,8 +4044,9 @@ async function runAutomationPass(
   let result;
   let waitingOn: string | undefined;
   let stop = signal ?? new AbortController().signal;
+  // What the pass replays, read below for a later pass, and what it records.
+  let journal = new RunJournal();
   try {
-    let journal = new RunJournal();
     let clockOffsetMs: number | undefined;
     if (options.replayFrom !== undefined) {
       let read = await withinTimeLimit(
@@ -4144,6 +4145,14 @@ async function runAutomationPass(
       await settle();
     }
     let failure = automationRunError(error, timeoutMs);
+    if (failure instanceof RealmScriptError && journal.untakenEntries > 0) {
+      // The script threw while its journal still held calls it never made:
+      // it took another path from the one its earlier passes took, which is
+      // why the run ends, whatever it threw on that path (ADR 030 §1.6). A
+      // pass its time limit stopped before it reached them took no other
+      // path, and ends at its time limit.
+      failure = divergedError(journal);
+    }
     // The run's log ends with the error it ended with, where the script
     // threw it. A run stopped at its time limit was stopped wherever it was,
     // which names no line of the script's own doing.

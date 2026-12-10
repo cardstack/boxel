@@ -9,6 +9,8 @@ import {
   param,
   startAutomationRunAttempt,
   recordAIBatch,
+  recordAIBatchSubmit,
+  keepRunJournalAndBase,
   getAutomationRun,
   insertPermissions,
   query,
@@ -1580,6 +1582,100 @@ module(basename(import.meta.filename), function (hooks) {
           (await getAutomationRun(dbAdapter, run.id))?.actsAs,
           ADMIN,
           'the run acts as whoever resumed',
+        );
+      });
+
+      test('a pause while a first pass submits its batch leaves the pass to wait on it, and holds the run once it waits', async function (assert) {
+        await switchOn();
+        let submitting = await createAutomationRun(dbAdapter, {
+          automationId: AUTOMATION,
+          realm: REALM,
+          trigger: 'hourly',
+          slot: slotOf('batch_submitting'),
+          actsAs: OWNER,
+        });
+        assert.strictEqual(
+          (await startAutomationRunAttempt(dbAdapter, submitting.id, 1)).kind,
+          'run',
+        );
+        await recordAIBatchSubmit(dbAdapter, {
+          runId: submitting.id,
+          actsAs: OWNER,
+          realm: REALM,
+          automationId: AUTOMATION,
+          model: 'openai/gpt-4.1-mini',
+          requestCount: 1,
+          estimatedUsd: 0.01,
+          runAIReservation: 'reservation-submitting',
+          answerBy: new Date(Date.now() + 60_000),
+        });
+        let plain = await createAutomationRun(dbAdapter, {
+          automationId: AUTOMATION,
+          realm: REALM,
+          trigger: 'hourly',
+          slot: slotOf('batch_none'),
+          actsAs: OWNER,
+        });
+        assert.strictEqual(
+          (await startAutomationRunAttempt(dbAdapter, plain.id, 1)).kind,
+          'run',
+        );
+
+        await pauseAutomation(
+          dbAdapter,
+          { automationId: AUTOMATION, user: OWNER },
+          options(),
+        );
+
+        assert.strictEqual(
+          await stateOf(submitting),
+          'running',
+          'the pass whose submit is in flight goes on',
+        );
+        assert.strictEqual(
+          await stateOf(plain),
+          'canceled',
+          'a first pass that has submitted nothing is canceled',
+        );
+
+        // The submit's batch is recorded and its journal kept, and the pass
+        // ends on it: the run waits, and the pause holds it.
+        await recordAIBatch(dbAdapter, {
+          batchId: 'batch_submitting',
+          runId: submitting.id,
+          actsAs: OWNER,
+          realm: REALM,
+          automationId: AUTOMATION,
+          model: 'openai/gpt-4.1-mini',
+          requestCount: 1,
+          estimatedUsd: 0.01,
+          runAIReservation: 'reservation-submitting',
+          reservedCredits: 2,
+          deadline: new Date(DEADLINE),
+          expiresAt: null,
+          state: 'in_progress',
+        });
+        assert.true(
+          await keepRunJournalAndBase(dbAdapter, submitting.id, 1, [
+            {
+              method: 'resolve',
+              args: '[{"prompt":"summarize"}]',
+              customId: 'r1',
+            },
+          ]),
+          'the run is still there to keep the journal',
+        );
+        let waited = await waitAutomationRun(
+          dbAdapter,
+          submitting.id,
+          1,
+          jobInputOf(submitting),
+        );
+        assert.strictEqual(waited?.state, 'waiting');
+        assert.deepEqual(
+          await startDue(ONE + 7200),
+          [],
+          'the tick leaves the run waiting while the automation is paused',
         );
       });
 

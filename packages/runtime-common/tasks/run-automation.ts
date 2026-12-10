@@ -52,6 +52,7 @@ import {
   addAutomationRunTabTime,
   finishAutomationRun,
   automationRunHoldsOnRefusal,
+  cancelRunPauseSparedForSubmit,
   getAutomationRun,
   returnAutomationRunToWaiting,
   recordAutomationRunAdmitted,
@@ -490,6 +491,17 @@ async function attemptRun(
   let realmURL = ensureTrailingSlash(ctx.virtualNetwork.toURLHref(run.realm));
   // A later pass of a run that waited on a batch (ADR 030 §1.2).
   let waited = run.overlayBaseAttempt !== null;
+  // What the job of the run's next pass carries, should this attempt wait
+  // the run or put it back to waiting: what this job carries.
+  let nextPassJobInput: AutomationJobInput = {
+    runId,
+    scheduledAt: input.scheduledAt,
+    dryRun: input.dryRun,
+    ...(input.triggerKind ? { triggerKind: input.triggerKind } : {}),
+    ...(input.webhookPayload !== undefined
+      ? { webhookPayload: input.webhookPayload }
+      : {}),
+  };
   let [limits, declaration] = await Promise.all([
     // A later pass is held to the caps its first pass was admitted with, as
     // every call the run makes is: a card edited while the run waits changes
@@ -534,7 +546,9 @@ async function attemptRun(
     if (atAdmission) {
       admitted(reason);
     }
-    let held = await returnAutomationRunToWaiting(dbAdapter, runId, attempt);
+    let held = await returnAutomationRunToWaiting(dbAdapter, runId, attempt, {
+      jobInput: nextPassJobInput,
+    });
     if (!held) {
       // A pause this attempt's own refusal made may already have put the
       // run back to waiting, keeping this attempt as its last.
@@ -605,6 +619,9 @@ async function attemptRun(
     }
     return refused;
   }
+  // A run that waited through a pause acts as whoever resumed its
+  // automation from here on (ADR 030 §1.5).
+  run = identity.run;
 
   let { caps } = limits;
   let runLimitSeconds = Math.min(caps.seconds, MAX_RUN_SECONDS);
@@ -994,15 +1011,12 @@ async function attemptRun(
     // The pass sent the AI requests its script waits on as one batch: the
     // run waits on it, keeping what the pass staged as the base of its next
     // pass (ADR 030 §1.2).
-    let waiting = await waitAutomationRun(dbAdapter, runId, attempt, {
+    let waiting = await waitAutomationRun(
+      dbAdapter,
       runId,
-      scheduledAt: input.scheduledAt,
-      dryRun: input.dryRun,
-      ...(input.triggerKind ? { triggerKind: input.triggerKind } : {}),
-      ...(input.webhookPayload !== undefined
-        ? { webhookPayload: input.webhookPayload }
-        : {}),
-    });
+      attempt,
+      nextPassJobInput,
+    );
     if (!waiting) {
       log.info(`${tag} left alone: another attempt owns the run, or it ended`);
       return { state: 'left', reason: 'superseded' };
@@ -1043,6 +1057,36 @@ async function attemptRun(
       `${tag} recorded no script end: another attempt owns the run, or it ended`,
     );
   }
+  // A first pass a pause left running for its batch submit, whose submit
+  // didn't become a batch, is canceled as the pause would have canceled it.
+  if (!waited) {
+    let canceled = await cancelRunPauseSparedForSubmit(
+      dbAdapter,
+      runId,
+      attempt,
+    );
+    if (canceled) {
+      await ctx.reportRunChange?.(runId);
+      log.info(
+        `${tag} canceled: its automation was paused while its batch submit was in flight, and the submit didn't become a batch`,
+      );
+      return { state: 'left', reason: 'canceled' };
+    }
+  }
+  // A commit refused because the sessions of the person the run acts as
+  // were revoked after the check above holds a run that has waited, as a
+  // refused call does (ADR 030 §1.5): the realms refuse that before the
+  // commit is claimed, so nothing has landed.
+  let holdIfRevoked = async () =>
+    waited &&
+    (await isSessionRevoked(dbAdapter, run.actsAs, tokenIssuedBy)) &&
+    (await automationRunHoldsOnRefusal(dbAdapter, runId))
+      ? await hold(
+          'session-revoked',
+          'Boxel revoked the sessions of the person the run acts as before its commit',
+          { atAdmission: false },
+        )
+      : undefined;
   return await commit(
     ctx,
     tag,
@@ -1052,6 +1096,7 @@ async function attemptRun(
     realmURL,
     commitToken,
     writeRealms,
+    holdIfRevoked,
   );
 }
 
@@ -1096,6 +1141,12 @@ async function commit(
   // The worker's commit token, which only the commit routes admit.
   commitToken: string,
   writeRealms: string[],
+  // Holds the run when a refusal before the commit's claim came from the
+  // revoked sessions of the person it acts as. Answers how the attempt ends
+  // when it held the run; anything else, the commit's refusal ends it.
+  holdIfRevoked: () => Promise<
+    AutomationAttemptResult | undefined
+  > = async () => undefined,
 ): Promise<AutomationAttemptResult> {
   let staged = new Set(
     await stagedRunOverlayRealms(ctx.dbAdapter, { runId: run.id, attempt }),
@@ -1105,9 +1156,16 @@ async function commit(
     .filter((url) => staged.has(url));
   if (others.length === 0) {
     let answer = await commitRealm(ctx, ids, realmURL, commitToken, true);
-    return answer.ok
-      ? await finish(ctx, tag, run.id, attempt, { state: 'complete' })
-      : await finishAfterCommit(ctx, tag, run.id, attempt, answer.outcome);
+    if (answer.ok) {
+      return await finish(ctx, tag, run.id, attempt, { state: 'complete' });
+    }
+    if (answer.status === 401) {
+      let held = await holdIfRevoked();
+      if (held?.state === 'waiting') {
+        return held;
+      }
+    }
+    return await finishAfterCommit(ctx, tag, run.id, attempt, answer.outcome);
   }
   let order = [...others, realmURL];
   for (let realm of order) {
@@ -1118,6 +1176,10 @@ async function commit(
       realm === realmURL,
     );
     if (!checked.ok) {
+      let held = await holdIfRevoked();
+      if (held?.state === 'waiting') {
+        return held;
+      }
       await logRunPlatformLine(ctx.dbAdapter, run.id, {
         kind: 'commit',
         level: 'error',

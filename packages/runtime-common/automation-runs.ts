@@ -1109,7 +1109,10 @@ export async function cancelAutomationRunIn(
 // `caps-raised`) in `error_reason`. With `pendingOnly`, a running run is left
 // to finish and only pending runs are canceled. With `keepWaited`, a run
 // that has waited on a batch, waiting or not, is left for the caller to hold
-// (`holdWaitedAutomationRuns`) rather than canceled. The caller writes each
+// (`holdWaitedAutomationRuns`) rather than canceled, and so is a running run
+// whose first pass has submitted a batch, or is submitting one, which its
+// submit hasn't yet made a run that has waited: the pass is left to wait on
+// its batch, and its next pass is held (ADR 030 §1.5). The caller writes each
 // canceled run's last log line with `logAutomationRunEnded` once its
 // transaction commits.
 export async function cancelUnfinishedAutomationRuns(
@@ -1133,7 +1136,14 @@ export async function cancelUnfinishedAutomationRuns(
     pendingOnly
       ? "AND state = 'pending'"
       : "AND (state IN ('pending', 'waiting') OR (state = 'running' AND commit_started_at IS NULL))",
-    ...(keepWaited ? ['AND overlay_base_attempt IS NULL'] : []),
+    ...(keepWaited
+      ? [
+          'AND overlay_base_attempt IS NULL',
+          "AND NOT (state = 'running' AND (",
+          'EXISTS (SELECT 1 FROM ai_batch_submits s WHERE s.run_id = automation_runs.id AND s.reported_at IS NULL)',
+          'OR EXISTS (SELECT 1 FROM ai_batches b WHERE b.run_id = automation_runs.id)))',
+        ]
+      : []),
     'RETURNING *',
   ]);
   await discardOverlays(
@@ -1141,6 +1151,46 @@ export async function cancelUnfinishedAutomationRuns(
     rows.map((row) => String(row.id)),
   );
   return rows.map(runFromRow);
+}
+
+// Cancels a running first pass whose automation was paused while the pass
+// ran, and which a pause left running only for its batch submit
+// (`cancelUnfinishedAutomationRuns` with `keepWaited`), once the submit
+// leaves it nothing to wait on: the pause would have canceled it (ADR 030
+// §1.5). The realm server calls it when a submit sends nothing or OpenRouter
+// refuses it, before the submit's record is dropped; the worker calls it
+// before the pass's commit, which catches a submit of unknown outcome, whose
+// record stays, and a batch recorded whose journal couldn't be kept, either
+// of which leaves the pass with no base and so going on. A pass that started
+// while its automation was already paused, as a Run now run may, is left
+// alone, and so is one paused by a pause that leaves running passes to
+// finish (`invalid-declaration`) or held by a wait for a key approval.
+// Returns the run when it canceled it, once its last log line is written.
+export async function cancelRunPauseSparedForSubmit(
+  dbAdapter: DBAdapter,
+  id: string,
+  attempt: number,
+): Promise<AutomationRun | undefined> {
+  let [row] = await query(dbAdapter, [
+    "UPDATE automation_runs r SET state = 'canceled', finished_at = now(), canceled_by = a.paused_by, error_reason = a.pause_reason",
+    'FROM automations a WHERE a.automation_id = r.automation_id',
+    "AND a.state = 'paused' AND a.pause_reason <> 'invalid-declaration'",
+    'AND a.updated_at > COALESCE(r.pass_started_at, r.started_at)',
+    'AND r.id =',
+    param(id),
+    "AND r.state = 'running' AND r.commit_started_at IS NULL AND r.overlay_base_attempt IS NULL AND r.attempt =",
+    param(attempt),
+    'AND (EXISTS (SELECT 1 FROM ai_batch_submits s WHERE s.run_id = r.id)',
+    'OR EXISTS (SELECT 1 FROM ai_batches b WHERE b.run_id = r.id))',
+    'RETURNING r.*',
+  ]);
+  if (!row) {
+    return undefined;
+  }
+  await discardOverlays(dbAdapterQuerier(dbAdapter), [String(row.id)]);
+  let run = runFromRow(row);
+  await logAutomationRunEnded(dbAdapter, run);
+  return run;
 }
 
 // Holds the automation's runs that have waited on a batch and haven't ended,
@@ -1153,32 +1203,57 @@ export async function cancelUnfinishedAutomationRuns(
 // replays. A waiting one stays as it is. One whose commit was claimed is
 // left to finish, since its writes may already be landing. With `runId`,
 // only that run is held; with `pendingOnly`, a running one is left to
-// finish. Returns the runs it put back to waiting, which the caller logs and
-// reports once its transaction commits; the tick starts each again once its
-// automation is active.
+// finish. A running one is held only once it has gone to waiting before
+// (`HAS_WAITED`) and its pass has sent nothing out of the realm its journal
+// doesn't hold, as a refusal mid-pass holds it: its next pass would send the
+// rest again (ADR 030 §1.6). With `jobInput` too, a running first pass
+// that has kept its batch's journal and base but hasn't gone to waiting is
+// held as well, and keeps `jobInput` as the input its next pass starts from,
+// as its wait would have kept it. Returns the runs it put back to waiting,
+// which the caller logs and reports once its transaction commits; the tick
+// starts each again once its automation is active.
 export async function holdWaitedAutomationRuns(
   querier: Querier,
   automationId: RealmResourceIdentifier,
   {
     runId,
     pendingOnly = false,
-  }: { runId?: string; pendingOnly?: boolean } = {},
+    jobInput,
+  }: {
+    runId?: string;
+    pendingOnly?: boolean;
+    // Only with `runId`.
+    jobInput?: AutomationJobInput;
+  } = {},
 ): Promise<AutomationRun[]> {
+  let firstPass = Boolean(runId && jobInput);
   let rows = await querier([
     'UPDATE automation_runs SET',
     ...WAITING_RUN,
     'WHERE automation_id =',
     param(automationId),
     'AND overlay_base_attempt IS NOT NULL',
-    pendingOnly
-      ? "AND state = 'pending'"
-      : "AND (state = 'pending' OR (state = 'running' AND commit_started_at IS NULL))",
+    ...(pendingOnly
+      ? ["AND state = 'pending'"]
+      : [
+          "AND (state = 'pending' OR (state = 'running' AND commit_started_at IS NULL AND NOT pass_sent_out",
+          ...(firstPass ? [] : ['AND', ...HAS_WAITED]),
+          '))',
+        ]),
     ...(runId ? ['AND id =', param(runId)] : []),
     'RETURNING *',
   ]);
   let held = rows.map(runFromRow);
-  for (let run of held) {
+  for (let [index, run] of held.entries()) {
     await dropPassFiles(querier, run);
+    if (firstPass) {
+      await keepJobInputUnlessKept(
+        querier,
+        run.id,
+        jobInput!,
+        rows[index].script_hash,
+      );
+    }
   }
   return held;
 }
@@ -1191,11 +1266,19 @@ export async function holdWaitedAutomationRuns(
 // is also refused unless the run has gone to waiting before
 // (`HAS_WAITED`), and once the pass has sent anything out of the realm
 // (`passSentOut`), which its next pass would send again.
+//
+// `jobInput` is what the attempt's job carries. It is kept with the run's
+// journal when the journal keeps none: an attempt that took a pass over
+// right after its batch submit, before that pass's worker waited the run,
+// holds a run whose job input only the jobs carry (ADR 030 §1.2).
 export async function returnAutomationRunToWaiting(
   dbAdapter: DBAdapter,
   id: string,
   attempt: number,
-  { midPass = false }: { midPass?: boolean } = {},
+  {
+    midPass = false,
+    jobInput,
+  }: { midPass?: boolean; jobInput?: AutomationJobInput } = {},
 ): Promise<AutomationRun | undefined> {
   return await dbAdapter.withTransaction(async (txQuery) => {
     let [row] = await txQuery([
@@ -1213,8 +1296,53 @@ export async function returnAutomationRunToWaiting(
     }
     let run = runFromRow(row);
     await dropPassFiles(txQuery, run);
+    if (jobInput) {
+      await keepJobInputUnlessKept(txQuery, id, jobInput, row.script_hash);
+    }
     return run;
   });
+}
+
+// Makes `payer` the identity of a run that has waited on a batch and still
+// acts as `from`, as a resume that made `payer` the automation's payer while
+// the run's pass was going leaves it (ADR 030 §1.5). Returns the run, or
+// undefined when it doesn't act as `from`, or hasn't waited.
+export async function actAsPayerFromResume(
+  dbAdapter: DBAdapter,
+  id: string,
+  from: string,
+  payer: string,
+): Promise<AutomationRun | undefined> {
+  let [row] = await query(dbAdapter, [
+    'UPDATE automation_runs SET acts_as =',
+    param(payer),
+    'WHERE id =',
+    param(id),
+    'AND acts_as =',
+    param(from),
+    'AND overlay_base_attempt IS NOT NULL',
+    'RETURNING *',
+  ]);
+  return row ? runFromRow(row) : undefined;
+}
+
+// Keeps `jobInput`, and the hash of the script the run's passes ran, with
+// the run's journal, unless the journal keeps a job input already.
+async function keepJobInputUnlessKept(
+  txQuery: Querier,
+  id: string,
+  jobInput: AutomationJobInput,
+  scriptHash: unknown,
+) {
+  await txQuery([
+    'INSERT INTO automation_run_journals (run_id, entries, chars, job_input, script_hash) VALUES (',
+    param(id),
+    ", '[]'::jsonb, 0,",
+    param(JSON.stringify(jobInput)),
+    '::jsonb,',
+    param(scriptHash == null ? null : String(scriptHash)),
+    ') ON CONFLICT (run_id) DO UPDATE SET job_input = COALESCE(automation_run_journals.job_input, EXCLUDED.job_input), script_hash = COALESCE(automation_run_journals.script_hash, EXCLUDED.script_hash)',
+  ]);
 }
 
 // Puts a run that has waited on a batch back to waiting once its pass is
