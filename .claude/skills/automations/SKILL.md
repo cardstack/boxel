@@ -980,7 +980,11 @@ anything but a reserved path, such as an oversize automation card) answers
 staged as both a file and a directory among the run's own files either (409
 `path-clash`). The token's
 `run.writesCap` bounds how many files the attempt stages (403 `writes-cap`,
-titled `Writes cap reached`), and `RUN_OVERLAY_MAX_BYTES` (100 MiB) bounds their bytes together
+titled `Writes cap reached`). A file past the cap also ends the run, as a
+call past one of its call caps does (`endRunAtCap`): an error with reason
+`hit-a-cap` and the message `The run hit its writes cap`, which drops what
+the run staged, so a script that catches the refusal commits nothing.
+`RUN_OVERLAY_MAX_BYTES` (100 MiB) bounds the staged files' bytes together
 (413). Rewriting a staged path replaces it and doesn't count again. The run's
 row is locked for the check, so racing writes can't pass the cap or stage a
 path as both a file and a directory, and a write after the run stopped
