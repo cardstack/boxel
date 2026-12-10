@@ -408,7 +408,15 @@ test.describe('Commands', () => {
     // verify that command result event was created correctly
     await expect(async () => {
       let events = (await getRoomEvents(username, password, roomId)) || [];
-      expect(events.length).toBeGreaterThan(numEventsBeforeResponse + 2);
+      expect(
+        events
+          .slice(numEventsBeforeResponse)
+          .some(
+            (event) =>
+              event.content?.msgtype ===
+              APP_BOXEL_TOOL_RESULT_WITH_NO_OUTPUT_MSGTYPE,
+          ),
+      ).toBe(true);
     }).toPass();
 
     let message = (await getRoomEvents(username, password, roomId))
