@@ -649,14 +649,16 @@ import {
   clearanceOf,
   oauthRequester,
   refusalOf,
+  requesterOf,
   runRequester,
   wordedRefusal,
+  type Answer,
   type Clearance,
+  type Level,
 } from './realm-procedures/clearance.ts';
 import {
   coarseRefusalKindOf,
   isRefusal,
-  refusalKindOf,
   type Refusal,
   type RefusalReason,
 } from './realm-procedures/refusal.ts';
@@ -3673,8 +3675,8 @@ export type RequestContext = {
   // with exactly that refusal for any route that does not consume the outcome
   // (see `RouteOptions.consumesCoarseOutcome`). Unset for a realm-internal
   // dispatch, which the ACL does not judge. A `HEAD` of bytes a grant can
-  // reach, which the ACL admits from anyone, records the refusal its read
-  // probe got here as well (see `#grantableBytesDispatch`).
+  // reach, which the ACL admits from anyone, records the refusal its re-ask
+  // at `read` got here as well (see `#grantableBytesDispatch`).
   coarseAllowed?: boolean;
   coarseRefusal?: CoarseRefusal;
   // For a request the ACL declined for writing, whether it would have allowed
@@ -4267,6 +4269,14 @@ export class Realm {
   #callApi: CallApiSender | undefined;
   #policyWriteAuditor: PolicyWriteAuditor | undefined;
   #oauth: RealmOAuthResource | undefined;
+  // The clearance Clear granted each call it admitted, held for the call's
+  // route to ask again (`Clearance.ask`, ADR 056 §1.3), since a route's
+  // handler is given the request and its context but not the clearance.
+  #clearances = new WeakMap<RequestContext, Clearance>();
+  // The scopes of the resource an OAuth caller's token is for, which a tab
+  // token can name apart from the Boxel API, held for its re-asks to word a
+  // ceiling refusal as Clear's admission does.
+  #oauthResourceScopes = new WeakMap<RequestContext, readonly OAuthScope[]>();
   #mediaCacheAdapter: MediaCacheAdapter | undefined;
   // The change journal every write appends to, and the reader the history
   // operations read from. Absent in a realm that records no history, such as
@@ -10243,8 +10253,8 @@ export class Realm {
       return { coarseDeclined: 'none' };
     }
     let readAllowed = requestContext.coarseAllowed === true;
-    let write = await this.#permissionProbe(request, requestContext, 'write');
-    if (write.allowed) {
+    let write = await this.#askHeld(requestContext, 'write');
+    if (write === 'allowed') {
       return { coarseDeclined: readAllowed ? 'none' : 'all' };
     }
     let coarseDeclined: CoarseDeclined = readAllowed ? 'writes' : 'all';
@@ -10255,7 +10265,7 @@ export class Realm {
     // anyone read it, as long as the policy opens a write to such callers and
     // the realm doesn't refuse their address.
     let policyJudgesWrite = await this.#policyJudges(
-      write.refusal,
+      write.coarse,
       requestContext,
     );
     // A caller the realm let in through its ACL rather than its policy has
@@ -10265,7 +10275,7 @@ export class Realm {
     let writeCaller =
       !policyJudgesWrite &&
       !requestContext.anonymousCaller &&
-      write.refusal instanceof CoarseAuthenticationRequired &&
+      write.coarse instanceof CoarseAuthenticationRequired &&
       !requestContext.authenticatedUser
         ? await this.#anonymous.callerFor(request, ANONYMOUS_WRITE_CHECK)
         : undefined;
@@ -11901,8 +11911,13 @@ export class Realm {
           ),
         );
       }
+      let clearance: Clearance = {
+        ...clearanceOf(requestContext, level),
+        ask: (asked) => this.#ask(request, requestContext, asked),
+      };
+      this.#clearances.set(requestContext, clearance);
       return {
-        outcome: clearanceOf(requestContext, level),
+        outcome: clearance,
         dispatch,
         level,
         requestContext,
@@ -12229,14 +12244,14 @@ export class Realm {
       anonymous: ANONYMOUS_BYTES_READ,
       handle: async () => {
         if (request.method === 'HEAD' && requestContext.coarseAllowed) {
-          let probe = await this.#readProbe(request, requestContext);
-          if (!probe.allowed) {
-            let { refusal } = probe;
-            if (!isCoarseRefusal(refusal)) {
+          let read = await this.#askHeld(requestContext, 'read');
+          if (read !== 'allowed') {
+            let { coarse } = read;
+            if (!coarse) {
               return this.realmIdentityResponse(requestContext);
             }
             requestContext.coarseAllowed = false;
-            requestContext.coarseRefusal = refusal;
+            requestContext.coarseRefusal = coarse;
             if (
               !(await this.#admitsDespiteCoarseRefusal(
                 request,
@@ -12297,9 +12312,8 @@ export class Realm {
         requiredPermission === 'write' &&
         (await this.#policyJudges(e, requestContext))
       ) {
-        requestContext.coarseReadAllowed = (
-          await this.#readProbe(request, requestContext)
-        ).allowed;
+        requestContext.coarseReadAllowed =
+          (await this.#ask(request, requestContext, 'read')) === 'allowed';
       }
     }
   }
@@ -12497,22 +12511,22 @@ export class Realm {
   // may not read is, so the route says nothing about the path. That answer
   // carries the realm-identity headers, which are all a client discovering
   // the realm before it holds credentials reads. The refusal is the read
-  // probe's, with its kind, carried as that answer.
+  // question's, with its kind, carried as that answer. Clear asks it before
+  // it has granted a clearance, so it asks the realm directly, as the
+  // clearance's `ask` would.
   async #headForNonReader(
     request: Request,
     requestContext: RequestContext,
   ): Promise<Refusal | undefined> {
-    let probe = await this.#readProbe(request, requestContext);
-    if (probe.allowed) {
+    let read = await this.#ask(request, requestContext, 'read');
+    if (read === 'allowed') {
       return undefined;
     }
     return wordedRefusal(
       requestContext,
-      refusalKindOf(probe.refusal, 'read') ?? 'final',
+      read.refused,
       this.realmIdentityResponse(requestContext),
-      probe.refusal instanceof Error
-        ? probe.refusal.message
-        : 'the caller may not read the realm',
+      read.refusal.message,
     );
   }
 
@@ -16105,22 +16119,8 @@ export class Realm {
       let message = `requires ${requiredPermission}, scopes allow ${permissionCeiling ?? 'nothing'}`;
       this.#log.info(`OAuth token refused for ${described}: ${message}`);
       this.#oauthRefused(oauth, caller, 'insufficient-scope', resource);
-      // The challenge names the scopes to sign in again for (ADR 021 §1.3),
-      // unless the scopes already allow this and the tab's purpose is what
-      // refused it: a capture never writes, whatever its grant holds, so
-      // there is nothing to sign in again for.
-      let scopesAllow =
-        scopeCeiling === 'write' || scopeCeiling === requiredPermission;
       return refuse(
-        {
-          code: 'ceiling-exceeded',
-          scope: stepUpScopes(
-            caller.scopes,
-            scopesAllow
-              ? []
-              : realmPermissionScopes(resourceScopes, requiredPermission),
-          ),
-        },
+        ceilingExceeded(resourceScopes, caller.scopes, requiredPermission),
         message,
         oauthCaller,
       );
@@ -16138,6 +16138,7 @@ export class Realm {
       );
     }
     requestContext.oauthCaller = oauthCaller;
+    this.#oauthResourceScopes.set(requestContext, resourceScopes);
     request.headers.delete('Authorization');
     return undefined;
   }
@@ -16233,9 +16234,9 @@ export class Realm {
   // session's user is. Its grant was checked by the lookup, against the
   // user's OAuth cutoff, so `isSessionRevoked` is never asked about it (ADR
   // 021 §1.9). The ceiling its scopes set is decided by Clear before the ACL
-  // is asked (`exceedsCeiling`, ADR 056 §1.4), and a re-ask reads that record
-  // (`#permissionProbe`), so this asks only the ACL. A new ask after Clear
-  // goes through `#permissionProbe`, never here directly.
+  // is asked (`exceedsCeiling`, ADR 056 §1.4), and a re-ask applies it from
+  // the requester (`#ask`), so this asks only the ACL. A new ask after Clear
+  // goes through `Clearance.ask`, never here directly.
   async #checkOAuthCallerPermission(
     request: Request,
     requestContext: RequestContext,
@@ -22800,16 +22801,18 @@ export class Realm {
     // answered by the realm's policy, as their `GET` is, where the policy has
     // them to judge, including a caller who isn't signed in where the policy
     // opens `read` to one. Everyone else it refuses gets the discovery answer.
-    let probe = await this.#readProbe(request, requestContext);
+    let read = await this.#askHeld(requestContext, 'read');
     let coarseDeclined: { coarseDeclined?: true } = {};
-    if (!probe.allowed) {
+    if (read !== 'allowed') {
       if (
-        !(await this.#policyJudges(probe.refusal, requestContext)) &&
+        !(await this.#policyJudges(read.coarse, requestContext)) &&
         !(await this.#admitsAnonymous(
           request,
           requestContext,
           ANONYMOUS_CARD_READ,
-          probe.refusal,
+          // The ACL's refusal, or none: `undefined` would read the
+          // context's own.
+          read.coarse ?? null,
         ))
       ) {
         return this.realmIdentityResponse(requestContext);
@@ -22987,47 +22990,119 @@ export class Realm {
     return createResponse({ init: { status: 200 }, requestContext });
   }
 
-  // Whether this caller may read the realm — asked, not enforced — with the
-  // refusal when it may not. The realm-wide `HEAD` exemption is deliberately
-  // not taken: it exists so a discovery probe can be answered without
-  // credentials, and a caller riding it has shown nothing about what it may
-  // read. A `HEAD` that answers a card's real headers is a read, so it asks the
-  // question a `GET` would.
-  async #readProbe(
-    request: Request,
+  // Asks again for a call Clear admitted, through the clearance Clear granted
+  // it (`Clearance.ask`, ADR 056 §1.3). A handler is reached only through
+  // Clear, which holds the clearance before it hands over the dispatch, so a
+  // context with none is a handler run around Clear, which fails rather than
+  // asking around the clearance.
+  async #askHeld(
     requestContext: RequestContext,
-  ): Promise<{ allowed: true } | { allowed: false; refusal: unknown }> {
-    return await this.#permissionProbe(request, requestContext, 'read');
+    level: Level,
+  ): Promise<Answer> {
+    let clearance = this.#clearances.get(requestContext);
+    if (!clearance) {
+      throw new Error(
+        'a route asked again for a call Clear granted no clearance to',
+      );
+    }
+    return await clearance.ask(level);
   }
 
-  // Whether the realm ACL would admit this caller to `action`, asked rather
-  // than enforced: a refusal is an answer the caller has a use for and never
-  // the request's outcome.
-  async #permissionProbe(
+  // The answer to asking whether a caller may act at `level` (`Clearance.ask`
+  // is this, bound to the call). Asked, not enforced: a refusal is an answer
+  // the caller has a use for, never logged as a failed request.
+  //
+  // An OAuth caller's ceiling is Clear's decision (ADR 056 §1.4), and the
+  // requester carries it, so an ask for more than it is refused outright,
+  // before the ACL is asked and as a refusal the policy never judges: a
+  // read-only token is never told it may write. Past that, an OAuth caller
+  // and an automation run were fully identified when Clear admitted them, so
+  // only the ACL is asked, as the user they act for. Anyone else is put
+  // through the permission check again, without the realm-wide `HEAD`
+  // exemption: a caller who rode it has shown nothing about what it may
+  // read, and on a `HEAD` or a public read Clear checked only the session's
+  // signature, so the revocation, claim-match and assume-user checks run
+  // here.
+  async #ask(
     request: Request,
     requestContext: RequestContext,
-    action: 'read' | 'write',
-  ): Promise<{ allowed: true } | { allowed: false; refusal: unknown }> {
-    // An OAuth caller's ceiling is Clear's decision (ADR 056 §1.4), recorded
-    // on the context when Clear admitted the call at its own level. A re-ask
-    // for more reads that record: it is refused outright, as a refusal the
-    // policy never judges, so a read-only token is never told it may write.
-    let { oauthCaller } = requestContext;
-    if (oauthCaller && exceedsCeiling(oauthCaller.permissionCeiling, action)) {
-      return { allowed: false, refusal: oauthCeilingRefusal() };
-    }
-    try {
-      await this.checkPermission(request, requestContext, action, {
-        probe: true,
-      });
-      return { allowed: true };
-    } catch (e) {
-      if (e instanceof AuthenticationError || e instanceof AuthorizationError) {
-        return { allowed: false, refusal: e };
+    level: Level,
+  ): Promise<Answer> {
+    let requester = requesterOf(requestContext);
+    if (
+      requester.kind === 'user' &&
+      requester.oauth &&
+      exceedsCeiling(requester.limits.ceiling, level)
+    ) {
+      let oauth = this.#oauth;
+      if (!oauth) {
+        throw new Error(
+          'an OAuth requester reached a realm that is no OAuth resource',
+        );
       }
-      throw e;
+      let { authenticatedUser } = requestContext;
+      return {
+        refused: 'final',
+        refusal: {
+          refusal: true,
+          kind: 'final',
+          reason: ceilingExceeded(
+            this.#oauthResourceScopes.get(requestContext) ?? oauth.scopes,
+            requester.oauth.scopes,
+            level,
+          ),
+          requester,
+          ...(authenticatedUser ? { effectiveUser: authenticatedUser } : {}),
+          message: 'This OAuth token does not allow this action',
+        },
+      };
+    }
+    let noWarning = () => {};
+    try {
+      let { oauthCaller, automationRun } = requestContext;
+      if (oauthCaller) {
+        await this.#checkOAuthCallerPermission(
+          request,
+          requestContext,
+          oauthCaller,
+          level,
+          noWarning,
+        );
+      } else if (automationRun) {
+        await this.#checkRunPermission(
+          request,
+          requestContext,
+          automationRun,
+          level,
+          noWarning,
+        );
+      } else {
+        await this.checkPermission(request, requestContext, level, {
+          probe: true,
+        });
+      }
+      return 'allowed';
+    } catch (e) {
+      let refusal =
+        e instanceof AuthenticationError || e instanceof AuthorizationError
+          ? refusalOf(requestContext, level, e)
+          : undefined;
+      if (!refusal) {
+        throw e;
+      }
+      // A final refusal goes to neither the policy nor anonymous admission,
+      // so it carries no ACL refusal for them to judge, even where the ACL
+      // made it (administration).
+      return {
+        refused: refusal.kind,
+        refusal,
+        ...(isCoarseRefusal(e) && refusal.kind !== 'final'
+          ? { coarse: e }
+          : {}),
+      };
     }
   }
+
   private async getCard(
     request: Request,
     requestContext: RequestContext,
@@ -27689,11 +27764,25 @@ export class Realm {
   }
 }
 
-// The refusal an OAuth caller gets for asking more than its ceiling after
-// Clear. One class and one wording, since `#capabilityLanes` branches on the
-// class to keep such a refusal from the policy.
-function oauthCeilingRefusal(): AuthorizationError {
-  return new AuthorizationError('This OAuth token does not allow this action');
+// Why an OAuth caller asking for `level` is refused at its ceiling, whether
+// Clear refuses the call or a re-ask is refused. It names the scopes to sign
+// in again for (ADR 021 §1.3), unless the scopes already allow this and the
+// tab's purpose is what refused it: a capture never writes, whatever its
+// grant holds, so there is nothing to sign in again for.
+function ceilingExceeded(
+  resourceScopes: readonly OAuthScope[],
+  held: readonly string[],
+  level: Level,
+): RefusalReason {
+  let scopeCeiling = realmPermissionCeiling(resourceScopes, held);
+  let scopesAllow = scopeCeiling === 'write' || scopeCeiling === level;
+  return {
+    code: 'ceiling-exceeded',
+    scope: stepUpScopes(
+      held,
+      scopesAllow ? [] : realmPermissionScopes(resourceScopes, level),
+    ),
+  };
 }
 
 function visibilityOf(permissions: RealmPermissions): RealmVisibility {
