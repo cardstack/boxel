@@ -55,7 +55,10 @@ index, and the overlay MUST NOT change the index. A search MUST return the
 staged version of each card it finds, and MUST omit a card the run has
 staged for deletion. Which cards match, and their order, MUST follow the
 indexed values, so a returned card's staged version MAY no longer match the
-query. Staged files MUST NOT be indexed.
+query. Staged files MUST NOT be indexed. So a staged file has nothing that
+indexing makes from a file, such as its html, markdown or captures, and a
+read of one of those for a path the run staged MUST be refused rather than
+answered from the index.
 
 ### 1.4. One batch at the end, or nothing
 
