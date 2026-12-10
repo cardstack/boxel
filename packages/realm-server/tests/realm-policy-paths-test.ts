@@ -1723,6 +1723,57 @@ module(basename(import.meta.filename), function (hooks) {
       }
     });
 
+    test('_capabilities refuses a pair outside every grant before anything about the target is read', async function (assert) {
+      await usePolicy([
+        {
+          targetType: FILE_DEF,
+          grants: [{ operation: 'readSource', paths: ['notes/'] }],
+        },
+      ]);
+      let check = (pairs: { target: string; operation: string }[]) =>
+        request
+          .post(`${path(EDUCATION)}_capabilities`)
+          .set('Accept', SupportedMimeType.JSON)
+          .set('Content-Type', SupportedMimeType.JSON)
+          .set('Authorization', AUTH.teacher())
+          .send({ checks: pairs });
+
+      let before = education.__testOnlyPolicyTargetReads();
+      let refused = await check([
+        { target: OTHER_FILE, operation: 'readSource' },
+        { target: `${EDUCATION}styles/site.css`, operation: 'readSource' },
+        { target: `${EDUCATION}styles/site.css`, operation: 'update' },
+      ]);
+      assert.strictEqual(refused.status, 200);
+      assert.deepEqual(
+        (refused.body as { checks: CapabilityAnswer[] }).checks.map(
+          ({ allowed }) => allowed,
+        ),
+        [false, false, false],
+        'a readSource outside notes/, and an update no grant names',
+      );
+      assert.strictEqual(
+        education.__testOnlyPolicyTargetReads(),
+        before,
+        'no index row and no stored bytes were read',
+      );
+
+      let admitted = await check([
+        { target: NOTE_FILE, operation: 'readSource' },
+      ]);
+      assert.deepEqual(
+        (admitted.body as { checks: CapabilityAnswer[] }).checks.map(
+          ({ allowed }) => allowed,
+        ),
+        [true],
+        'a readSource under notes/',
+      );
+      assert.true(
+        education.__testOnlyPolicyTargetReads() > before,
+        'which reads the bytes it is typed from',
+      );
+    });
+
     test('_capabilities judges a create where it is aimed, as the create itself is judged', async function (assert) {
       let pairs = [
         { target: POST, operation: 'create', directory: 'blog/' },
