@@ -25,7 +25,6 @@ export default function handleRealmInfo({
   reconciler: RealmRegistryReconciler;
   serverURL: string;
 }): (ctxt: Koa.Context) => Promise<void> {
-  let protocol = new URL(serverURL).protocol;
   return async function (ctxt: Koa.Context) {
     let { realmList } = getMultiRealmAuthorization(ctxt);
     let consumingRealm = sanitizeConsumingRealmHeader(
@@ -44,7 +43,7 @@ export default function handleRealmInfo({
     let hostURLs = await hostURLsOfRealms(
       dbAdapter,
       realmInstances.flatMap((realm) => (realm ? [realm.url] : [])),
-      protocol,
+      serverURL,
     );
 
     let data: { id: string; type: 'realm-info'; attributes: RealmInfo }[] = [];

@@ -415,17 +415,28 @@ export async function deleteRealmHostURLs(
   return rows.map((row) => String(row.host));
 }
 
+// A stored host URL as the realm server reports it: written with
+// `serverURL`'s protocol, ending in `/`. `/_host-urls` and
+// `/_federated-info` both report host URLs this way, so the app links the
+// same address from either.
+export function hostURLOfRow(
+  row: { host: string; path_prefix: string },
+  serverURL: string,
+): string {
+  return `${new URL(serverURL).protocol}//${row.host}${row.path_prefix}`;
+}
+
 // Each realm's host URLs, for the realm info `/_federated-info` serves
 // (ADR 033 §1.9), read in one query for the whole batch. The canonical host
-// URL comes first, then the others in the order they were added. A host URL
-// is written with `protocol`, the realm server's own, as `/_host-urls`
-// writes it. Read from the table on every call, never cached, so a mount, an
+// URL comes first, then the others in the order they were added, each as
+// `hostURLOfRow` writes it. Read from the table on every call, never cached,
+// so a mount, an
 // unmount or a new canonical host URL shows in the next read on every
 // process (ADR 033 §1.3). A realm with no host URLs has no entry.
 export async function hostURLsOfRealms(
   dbAdapter: DBAdapter,
   realmURLs: string[],
-  protocol: string,
+  serverURL: string,
 ): Promise<Map<string, RealmHostURL[]>> {
   let byRealm = new Map<string, RealmHostURL[]>();
   if (realmURLs.length === 0) {
@@ -450,7 +461,7 @@ export async function hostURLsOfRealms(
       byRealm.set(row.url, list);
     }
     list.push({
-      url: `${protocol}//${row.host}${row.path_prefix}`,
+      url: hostURLOfRow(row, serverURL),
       isCanonical: Boolean(row.is_canonical),
     });
   }

@@ -609,14 +609,17 @@ class RealmResource {
       return;
     }
     let { info, isPublic } = await this.fetchInfoFromServer();
-    // `_info` always returns the full RealmInfo attribute set (unset fields
-    // come back as explicit `null`), so assigning onto the existing object
-    // can't strand a stale key. Preserve client-managed publish state:
-    // publish()/unpublish() own `lastPublishedAt`, and `_info` may not yet
-    // reflect a just-published realm, so a rename refresh must not clobber it.
+    // Assigning onto the existing object keeps the fields only the federated
+    // `/_info` batch serves (`createdAt`, `updatedAt`, `hostURLs`), which
+    // this realm's own `_info` leaves out. `hostURLs` is kept explicitly as
+    // well, because the dashboard counts the realm as hosted from it.
+    // Preserve client-managed publish state: publish()/unpublish() own
+    // `lastPublishedAt`, and `_info` may not yet reflect a just-published
+    // realm, so a rename refresh must not clobber it.
     Object.assign(this.info, info, {
       isPublic,
       lastPublishedAt: this.info.lastPublishedAt,
+      hostURLs: this.info.hostURLs,
     });
   });
 
