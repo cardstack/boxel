@@ -638,6 +638,55 @@ export class Memo extends CardDef {
     );
   });
 
+  test('an atomic write past the writes cap ends the run, so its later calls are refused', async function (assert) {
+    let { token, run } = await createAutomationRunToken(
+      dbAdapter,
+      realm,
+      OWNER,
+      { writesCap: 1 },
+    );
+    let first = await atomic(token, [updateAda('Ada Lovelace')]);
+    assert.strictEqual(first.status, 201, first.text);
+    let refused = await atomic(token, [
+      {
+        op: 'add',
+        href: './people/grace.json',
+        data: {
+          type: 'card',
+          attributes: { name: 'Grace', nicknames: [] },
+          meta: { adoptsFrom: { module: '../person', name: 'Person' } },
+        },
+      },
+    ]);
+    assert.strictEqual(refused.status, 403, refused.text);
+    assert.strictEqual(
+      JSON.parse(refused.text).errors?.[0]?.code,
+      'writes-cap',
+    );
+    let [row] = (await dbAdapter.execute(
+      `SELECT state, error_reason, error_message FROM automation_runs WHERE id = '${run.id}'`,
+    )) as { state: string; error_reason: string; error_message: string }[];
+    assert.deepEqual(
+      row,
+      {
+        state: 'error',
+        error_reason: 'hit-a-cap',
+        error_message: 'The run hit its writes cap',
+      },
+      'the run ended at its writes cap',
+    );
+    assert.deepEqual(
+      await overlayRows(run.id),
+      [],
+      'ending the run dropped what it staged',
+    );
+    assert.strictEqual(
+      (await atomic(token, [updateAda('Ada again')])).status,
+      401,
+      'a call after the run ended is refused as not running',
+    );
+  });
+
   test('a run may not write realm.json', async function (assert) {
     let { token, run } = await createAutomationRunToken(
       dbAdapter,
