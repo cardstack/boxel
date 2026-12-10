@@ -58,9 +58,10 @@ export function isCoarseRefusal(error: unknown): error is CoarseRefusal {
 export class ArchivedRealmError extends Error {}
 // A run-token call refused because the person the run acts as is not a direct
 // writer of the run's realm. It answers 403 with the `not-a-direct-writer`
-// code the commit's own check answers. The refusal also ends the run with that
-// reason (`endAutomationRunNotADirectWriter`), so the run's row says why it
-// ended whether the refused call was the commit or one the script made.
+// code the commit's own check answers. The refusal also stops the run
+// (`stopAutomationRunNotADirectWriter`): it ends with that reason, so the
+// run's row says why it ended whether the refused call was the commit or one
+// the script made, or, when it has waited on a batch, goes back to waiting.
 export class RunActsAsNoDirectWriter extends AuthorizationError {}
 // A `const` object (rather than a TS `enum`) so the declaration is
 // erasable and runs under Node's native `--experimental-strip-types`.

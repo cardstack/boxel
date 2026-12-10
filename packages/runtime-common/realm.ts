@@ -231,7 +231,7 @@ import { automationRef } from './automation-declaration.ts';
 import {
   addAutomationRunCounts,
   automationRunForCall,
-  endAutomationRunNotADirectWriter,
+  stopAutomationRunNotADirectWriter,
   getAutomationRun,
   runActsAsDirectWriter,
   recordAutomationRunCommitted,
@@ -15515,7 +15515,8 @@ export class Realm {
   // whichever realm the call reaches. All of this is read on every call, so a
   // cancel, a pause that cancels the run, its finish, a newer attempt taking
   // it over, or the person losing direct write refuses the next call. A call
-  // refused for direct write also ends the run, so the calls after it, and
+  // refused for direct write also stops the run (ending it, or putting one
+  // that has waited on a batch back to waiting), so the calls after it, and
   // the tab's run-state check, answer that the run is not running, which
   // stops the script.
   async #admitRunCall(
@@ -15680,10 +15681,10 @@ export class Realm {
     }
     if (!directWriter) {
       this.#log.warn(
-        `run-token call ${described} refused: ${context.actsAs}, whom run ${context.runId} acts as, is not a direct writer of ${call.run.realm}; the run ends`,
+        `run-token call ${described} refused: ${context.actsAs}, whom run ${context.runId} acts as, is not a direct writer of ${call.run.realm}; the run stops`,
       );
       if (
-        await endAutomationRunNotADirectWriter(
+        await stopAutomationRunNotADirectWriter(
           this.#dbAdapter,
           context.runId,
           context.attempt,

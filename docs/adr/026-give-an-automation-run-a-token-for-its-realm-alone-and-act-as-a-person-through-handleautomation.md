@@ -132,7 +132,8 @@ from the tab. Each automation call MUST be recorded in `key_uses` with
 Every call and write of a run MUST take the full permission check as the
 run's identity (ADR 006). The run's identity MUST be a direct writer of the
 automation's realm when the run is admitted and at each of the run's calls,
-and a call that finds it is not MUST end the run. That MUST be confirmed
+and a call that finds it is not MUST stop the run: end it, or hold a run
+that has waited on a batch as ADR 030 §1.5 says. That MUST be confirmed
 again just before the run's writes commit. A run MUST NOT act as the realm's own
 user, as a service identity, or through `assume-user`. A policy grant MUST
 NOT make a user a payer or a run's identity.

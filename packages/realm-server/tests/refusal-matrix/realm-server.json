@@ -1507,16 +1507,6 @@
       ],
       "telemetry": []
     },
-    "9045dac0f2": {
-      "status": 403,
-      "headers": "f1fd6cd519",
-      "body": "{\"errors\":[\"The person this run acts as is not a direct writer of the automation's workspace, so the run has ended\"]}",
-      "logs": [
-        "info realm:requests: <-- POST undefined <origin>/_ai-batches",
-        "info realm:requests: --> POST undefined <origin>/_ai-batches: 403 dur=<n>"
-      ],
-      "telemetry": []
-    },
     "904f637750": {
       "status": 401,
       "headers": "257e0a35e1",
@@ -1707,6 +1697,16 @@
       "logs": [
         "info realm:requests: <-- POST undefined <origin>/_openrouter/chat/completions?token=REDACTED",
         "info realm:requests: --> POST undefined <origin>/_openrouter/chat/completions?token=REDACTED: 401 dur=<n>"
+      ],
+      "telemetry": []
+    },
+    "a8d9041ff2": {
+      "status": 403,
+      "headers": "f1fd6cd519",
+      "body": "{\"errors\":[\"The person this run acts as is not a direct writer of the automation's workspace, so the run has stopped\"]}",
+      "logs": [
+        "info realm:requests: <-- POST undefined <origin>/_ai-batches",
+        "info realm:requests: --> POST undefined <origin>/_ai-batches: 403 dur=<n>"
       ],
       "telemetry": []
     },
@@ -3660,7 +3660,7 @@
       "POST /_ai-batches": {
         "assume-user: realm's own user as reader": "a61ba88f68",
         "automation run token: acts as a revoked user": "3a2409bdd9",
-        "automation run token: acts as the realm's own user": "9045dac0f2",
+        "automation run token: acts as the realm's own user": "a8d9041ff2",
         "automation run token: another realm": "20daeadf0f",
         "automation run token: finished run": "64d948fd81",
         "automation run token: may only read this realm": "20daeadf0f",
