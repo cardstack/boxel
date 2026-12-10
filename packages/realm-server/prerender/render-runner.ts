@@ -35,7 +35,11 @@ import {
   commandRequestId,
 } from '@cardstack/runtime-common/command-request-storage';
 import type { ConsoleErrorEntry, PagePool } from './page-pool.ts';
-import { renderSessionOf, toAffinityKey } from './affinity.ts';
+import {
+  isRunAffinityKey,
+  renderSessionOf,
+  toAffinityKey,
+} from './affinity.ts';
 import { batchStaleAfterMs } from './prerender-constants.ts';
 import { raceNodeTimeout, TIMED_OUT } from './node-race.ts';
 import type { UnresponsiveTabReport } from './unresponsive-tab-tracker.ts';
@@ -848,7 +852,12 @@ export class RenderRunner {
           error: waitResult.error.message,
         };
         markTimeout(response.status);
-        await this.#closeUnansweredCommandTab(affinityKey, poolInfo, 'timeout');
+        await this.#closeUnansweredCommandTab(
+          affinityKey,
+          pageId,
+          poolInfo,
+          'timeout',
+        );
         let renderMs = Date.now() - renderStart;
         let resetMs = poolInfo.evicted
           ? undefined
@@ -930,7 +939,12 @@ export class RenderRunner {
         throw e;
       }
       log.error('Error running command in headless chrome:', e);
-      await this.#closeUnansweredCommandTab(affinityKey, poolInfo, 'unusable');
+      await this.#closeUnansweredCommandTab(
+        affinityKey,
+        pageId,
+        poolInfo,
+        'unusable',
+      );
       if (!poolInfo.evicted) {
         await this.#retireTabAfterThrow(affinityKey, pageId);
       }
@@ -3629,13 +3643,32 @@ export class RenderRunner {
   // A command that didn't answer may still be running in the tab, holding
   // its sessions in the page's memory: the host drops a command's sessions
   // only as the command answers. Closing the tab ends both, so the pool never
-  // hands that page to another visit.
+  // hands that page to another visit. A run's affinity holds its one tab, so
+  // the affinity goes. Any other command's affinity may hold tabs still
+  // serving other commands, and a tab never passes to another affinity, so
+  // only this tab is retired.
   async #closeUnansweredCommandTab(
     affinityKey: string,
+    pageId: string,
     poolInfo: PoolInfo,
     reason: 'timeout' | 'unusable',
   ) {
-    await this.#evictAffinity(affinityKey, 'command-runner', reason);
+    if (isRunAffinityKey(affinityKey)) {
+      await this.#evictAffinity(affinityKey, 'command-runner', reason);
+    } else {
+      log.warn(
+        `retiring tab ${pageId} for ${affinityKey}: its command did not answer (${reason})`,
+      );
+      try {
+        await this.#pagePool.retireUnresettableTab(
+          affinityKey,
+          pageId,
+          'render-threw',
+        );
+      } catch (e) {
+        log.warn(`Error retiring unanswered command tab ${pageId}:`, e);
+      }
+    }
     poolInfo.evicted = true;
   }
 

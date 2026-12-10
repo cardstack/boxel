@@ -3087,7 +3087,7 @@ export class PagePool {
   }
 
   // Per-affinity count of tabs retired because the capture or command they
-  // served threw, on the same terms as the count above.
+  // served threw or never answered, on the same terms as the count above.
   getTabsRetiredAfterThrow(): Record<string, number> {
     return Object.fromEntries(this.#tabsRetiredAfterThrow);
   }
