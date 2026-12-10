@@ -30,7 +30,7 @@ function makeDBAdapter(
       }
       let realmURL = opts?.bind?.[0];
       if (/WHERE realm_url IN \(/i.test(sql)) {
-        let named = new Set(opts?.bind ?? []);
+        let named = new Set<unknown>(opts?.bind ?? []);
         return rows.filter((row) => named.has(row.realm_url)) as any;
       }
       if (/WHERE realm_url =/i.test(sql) && typeof realmURL === 'string') {
