@@ -9,22 +9,43 @@ SCRIPTS_DIR="$(cd "$(dirname "$0")" && pwd)"
 cd "$SCRIPTS_DIR/.."
 PATH="./node_modules/.bin:$PATH"
 export PATH
+# Some setup steps write realm content straight onto the realms' disks,
+# outside the realm server, so each realm they rsync gets a scan event that
+# attributes what changed to this deploy in its history. The scan follows its
+# own realm's step directly, so a sweep of the realm that saw the copied files
+# finds the scan before it commits. Each names the realm by the --path and
+# --username it is mounted with below. A realm added to or dropped from the
+# rsync, or whose --username changes, changes here too:
+# tests/deploy-scan-realms-test.ts fails until it does. Each scan may take up
+# to 30 s. Once one finds the database unreadable (exit 3), the rest are
+# skipped, so a database that doesn't answer holds up the realm server once;
+# one that answers slowly can still take up to that long for each scan.
+SKIP_DEPLOY_SCANS=
+scan_deployed_realm() {
+  if [ -n "$SKIP_DEPLOY_SCANS" ]; then
+    echo "[start-staging] skipping the scan of $1, since an earlier scan found the database unreadable" >&2
+  else
+    sh "$SCRIPTS_DIR/scan-deployed-realms.sh" stack.cards "$1"
+    if [ $? -eq 3 ]; then
+      SKIP_DEPLOY_SCANS=1
+    fi
+  fi
+}
 pnpm setup:base-in-deployment
+scan_deployed_realm '/persistent/base:base_realm'
 pnpm setup:experiments-in-deployment
+scan_deployed_realm '/persistent/experiments:experiments_realm'
 pnpm setup:catalog-in-deployment
 pnpm setup:skills-in-deployment
 pnpm setup:pretui-in-deployment
+scan_deployed_realm '/persistent/pretui:pretui_realm'
 pnpm setup:software-factory-in-deployment
+scan_deployed_realm '/persistent/software-factory:software_factory_realm'
 pnpm setup:boxel-homepage-in-deployment
 pnpm setup:openrouter-in-deployment
+scan_deployed_realm '/persistent/openrouter:openrouter_realm'
 pnpm setup:choreo-gallery-in-deployment
-# The setup steps above write realm content straight onto the realms' disks,
-# outside the realm server, so each rsynced realm gets a scan event that
-# attributes what changed to this deploy in its history. scan-deployed-realms.sh
-# lists those realms with the --path and --username each is mounted with below.
-# A realm added to or dropped from the rsync, or whose --username changes,
-# changes there too: tests/deploy-scan-realms-test.ts fails until it does.
-sh "$SCRIPTS_DIR/scan-deployed-realms.sh" stack.cards
+scan_deployed_realm '/persistent/choreo-gallery:choreo_gallery_realm'
 # The secure origin's pages are served from their build, which the realm
 # server reads once, at startup, and refuses to start without. The image
 # holds a build of its own sources, so this normally only checks it, in well
