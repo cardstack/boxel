@@ -79,8 +79,8 @@ The worker MUST commit a run's writes with a token of its own, which it
 never hands to the tab, minted with the run token so a revocation that
 refuses one refuses the other. Once the run's commit is decided (§1.6), the
 worker MAY finish it with a token of its own that admits only the realm's
-commit route, which a later revocation doesn't refuse, since a decided commit
-is never undone. A realm's commit routes MUST admit only a
+commit route, minted for each try rather than with the run token, since a
+decided commit is never undone. A realm's commit routes MUST admit only a
 token the worker holds, and MUST refuse the token the run's tab holds
 (ADR 025 §1.4). The worker's commit token MUST NOT admit any other call.
 
@@ -97,11 +97,11 @@ is still running, its time limit has not passed, its caps are not spent, and
 the run's identity is a direct writer of the automation's realm (§1.5). The
 worker's token that finishes a decided commit (§1.2) is the one exception: it
 reaches only the realm's commit route, and is admitted while that realm's
-batch hasn't landed and the run's identity is a direct writer. A cancel MUST
-stop the run's next call, and so MUST a pause, except that a run whose commit
-was claimed finishes it, a pass ADR 030 §1.5 lets finish finishes, and a
-pause for a card that no longer reads as a declaration lets a running run
-finish.
+batch hasn't landed and the run's identity is a direct writer. A cancel or a
+pause MUST stop the run's next call, except that a run whose commit was
+claimed finishes it. A pause MUST also let a pass that ADR 030 §1.5 lets
+finish finish, and, when it pauses for a card that no longer reads as a
+declaration, let a running run finish.
 
 A realm-server route that serves a run's requests to no realm, such as
 forwarding its AI requests or the batch path (ADR 030), MUST make the same
@@ -181,9 +181,11 @@ reaches nothing the payer didn't agree to. A Preview or Run now acts as the
 person who clicked, whom admission finds a direct writer of every realm the
 card names, so its token admits what the card names.
 
-A run MUST read a named realm only as data: file text, card documents as the
-realm serves them, directory listings and search results. The tab MUST hold
-no session for a named realm: each request to one carries the run token.
+A run's script MUST read a named realm only as data: file text, card
+documents as the realm serves them, directory listings and search results.
+The tab MUST hold no session for a named realm: each call the script makes
+to one carries the run token. A module that a run's cards load from a named
+realm loads as it would for anyone, with no session (§1.2).
 
 A named realm with `write` access MUST take a run's writes the way the
 automation's realm does: staged in the run's overlay, held to the same
@@ -249,8 +251,12 @@ choice. A module from a public realm already runs in every visitor's
 browser, administrators' included, with each visitor's full sessions. A run
 token reaches less than those sessions do: the realms the run names, within
 the payer's caps, until the run's time limit, with every call checked on the
-server. Refusing those modules in a run would guard the narrower token more
-tightly than the platform guards the wider sessions.
+server. A run does give a module's author something a browser doesn't: a
+trigger that runs their code unattended, as a direct writer, on a schedule.
+The administrators who adopt the module accept that, as they accept what a
+policy-granted module write can do. Refusing those modules in a run would
+guard the narrower token more tightly than the platform guards the wider
+sessions.
 
 Who can change a realm's own modules is its administrators' decision. A
 policy grant that gives write to module source widens who can change the
@@ -312,10 +318,10 @@ realm, and switching on is that administrator's consent. Asking again at each
 admission and each call stops a run in the payer's name as soon as the payer
 loses that standing, as §1.5 does for the automation's own realm.
 
-A run reads a named realm with its own token, so the tab holds no session
-there that page code could take. Data needs no module: the realm serves its
-card documents with their computed fields, and its index answers searches.
-So a run reads a named realm as data.
+A run's script reads a named realm with the run token, so the tab holds no
+session there that page code could take. The script needs no module to read
+data: the realm serves its card documents with their computed fields, and
+its index answers searches. So the script reads a named realm as data.
 
 Realms commit separately, each under its own write lock and index pass, so no
 one database transaction covers a run's writes to two realms, and undoing a
