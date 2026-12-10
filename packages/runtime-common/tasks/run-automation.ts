@@ -903,8 +903,8 @@ async function attemptRun(
     scriptEvent(ids, tabStartedAt, tabMs, answered, answer),
   );
   if (waited) {
-    // A call the pass made was refused for something only a person can fix,
-    // and the realm server put the run back to waiting rather than ending it
+    // A call the pass made was refused for a key approval, or for the person
+    // the run acts as losing direct write or their sessions, and the realm server put the run back to waiting rather than ending it
     // (`holdWaitedAutomationRunOnRefusal`), which stopped the script. Nothing
     // the pass staged lands, whatever the tab answered.
     let current = await getAutomationRun(dbAdapter, runId);

@@ -1222,9 +1222,10 @@ export async function returnAutomationRunToWaiting(
 }
 
 // Puts a run that has waited on a batch back to waiting once its pass is
-// refused for something only a person can fix (`reason`, said as
-// `message`): a key approval its script needs, or the person it acts as
-// losing direct write or their sessions. Ending it would leave its batch's
+// refused (`reason`, said as `message`) for a key approval its script needs,
+// or for the person it acts as losing direct write or their sessions. A
+// credential the vendor rejects still ends the run, since admission would
+// refuse its next pass the same way. Ending it would leave its batch's
 // results unread (ADR 030 §1.5). The pass's staged files are dropped, as a
 // pause drops them, and the realm server refuses the pass's next call, which
 // stops its tab. The run's next pass replays the journal its last batch
