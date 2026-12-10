@@ -9418,6 +9418,28 @@ export class Realm {
             meta: { entry: write.entry.position },
           });
         }
+
+        // A run's `callApi` calls are metered against its row and its
+        // automation, and what they end or hold is reported to the
+        // automation's own realm, so a run sends them there alone. Another
+        // realm the run reaches, even one its card gives `write`, refuses
+        // them before anything is counted or sent (ADR 026 §1.4).
+        let callsOutside = requestContext.automationRun.ownRealm
+          ? undefined
+          : resolved.find(({ definition }) => definition.base === 'callApi');
+        if (callsOutside) {
+          throw new OperationFailure({
+            ...(callsOutside.entry.href ? { id: callsOutside.entry.href } : {}),
+            status: 403,
+            code: 'run-call-not-own-realm',
+            title: 'Forbidden',
+            detail:
+              `operation "${callsOutside.entry.name}" sends a request to an ` +
+              `outside service, and an automation run sends those only ` +
+              `through its automation's own realm, not ${this.url}`,
+            meta: { entry: callsOutside.entry.position },
+          });
+        }
       }
 
       // A request sent outside the realm cannot be taken back, so it travels in

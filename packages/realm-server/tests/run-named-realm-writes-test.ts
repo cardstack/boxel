@@ -3,7 +3,7 @@ const { module, test } = QUnit;
 import { basename } from 'path';
 import type { Readable } from 'stream';
 import type { PgAdapter } from '@cardstack/postgres';
-import { getAutomationRun } from '@cardstack/runtime-common';
+import { getAutomationRun, SupportedMimeType } from '@cardstack/runtime-common';
 import type { Realm } from '@cardstack/runtime-common';
 import {
   readAutomationRunReport,
@@ -39,8 +39,9 @@ import { nodeStreamToBuffer } from '../stream.ts';
 // Writes in another realm an automation's card gives `write` (ADR 026 §1.6).
 // The realm stages a run's writes there in the run's overlay, under that
 // realm, with the same refusals as the automation's own realm, and the run
-// reads what it staged. The `writes` cap counts every realm's files
-// together. Each realm commits its own files as one batch, the automation's
+// reads what it staged. It refuses the run's `callApi` calls, which go only
+// through the automation's own realm. The `writes` cap counts every realm's
+// files together. Each realm commits its own files as one batch, the automation's
 // own realm last: it refuses to commit while another realm's staged files
 // haven't landed, and a realm commits only once every realm that claimed
 // before it has landed.
@@ -52,6 +53,22 @@ const calendarURL = new URL('http://127.0.0.1:4446/named-writes-calendar/');
 const OWNER = '@owner:localhost';
 const SOURCE = 'application/vnd.card+source';
 const JSONAPI = 'application/vnd.api+json';
+const OPERATIONS = SupportedMimeType.BoxelOperations;
+
+// A card type in the roster realm with an operation that calls an outside
+// service. The address is never reached: a run's call there is refused
+// before anything is sent.
+const directoryModule = `
+  import { CardDef } from "@cardstack/base/card-api";
+  import { operation } from "@cardstack/base/operations";
+
+  export class Directory extends CardDef {
+    @operation static lookup = {
+      base: 'callApi',
+      url: 'http://127.0.0.1:1/lookup',
+    };
+  }
+`;
 
 module(basename(import.meta.filename), function (hooks) {
   let own: Realm;
@@ -75,7 +92,10 @@ module(basename(import.meta.filename), function (hooks) {
           [OWNER]: ['read', 'write'],
           '@node-test_realm:localhost': ['read', 'realm-owner'],
         },
-        fileSystem: { 'people.txt': 'Ada\n' },
+        fileSystem: {
+          'people.txt': 'Ada\n',
+          'directory.gts': directoryModule,
+        },
       },
       {
         realmURL: calendarURL.href,
@@ -223,6 +243,59 @@ module(basename(import.meta.filename), function (hooks) {
       status: 200,
       text: 'Ada\n',
     });
+  });
+
+  test('a realm the card gives write refuses the run’s callApi, and nothing is counted or reported', async function (assert) {
+    let { token, run } = await startRun();
+    let reported: unknown[] = [];
+    let originals = [own, roster].map((realm) => {
+      let original = realm.broadcastAutomationEvent;
+      realm.broadcastAutomationEvent = async (event) => {
+        reported.push(event);
+        await original.call(realm, event);
+      };
+      return () => (realm.broadcastAutomationEvent = original);
+    });
+    try {
+      let response = (await roster.handle(
+        new Request(`${roster.url}_operations`, {
+          method: 'POST',
+          headers: {
+            Accept: OPERATIONS,
+            'Content-Type': OPERATIONS,
+            Authorization: `Bearer ${token}`,
+          },
+          body: JSON.stringify({
+            'boxel:operations': [
+              {
+                op: 'invoke',
+                'boxel:name': 'lookup',
+                data: {
+                  meta: {
+                    adoptsFrom: {
+                      module: `${roster.url}directory`,
+                      name: 'Directory',
+                    },
+                  },
+                },
+              },
+            ],
+          }),
+        }),
+      ))!;
+      let body = await response.json();
+      let error = body.errors?.[0] ?? body['boxel:results']?.[0]?.error;
+      assert.strictEqual(response.status, 403, JSON.stringify(body));
+      assert.strictEqual(error?.code, 'run-call-not-own-realm');
+    } finally {
+      originals.forEach((restore) => restore());
+    }
+
+    let row = (await getAutomationRun(dbAdapter, run.id))!;
+    assert.strictEqual(row.state, 'running', 'the run goes on');
+    assert.strictEqual(row.callApiCalls, 0, 'the call is not counted');
+    assert.strictEqual(row.callApiResponseBytes, 0);
+    assert.deepEqual(reported, [], 'no automation event is sent');
   });
 
   test('the writes cap counts the files staged in every realm together', async function (assert) {
