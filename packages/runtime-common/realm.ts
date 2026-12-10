@@ -7537,7 +7537,27 @@ export class Realm {
         // source — the same thing a save outside a batch resolves against
         // once a module pass's definition phase has run (see
         // `RealmIndexUpdater.incrementalIndexingAffectingStaging`).
+        //
+        // That drop is best-effort where the bytes land, so a module whose
+        // drop failed is recorded, and its definitions are dropped again here,
+        // as a pass's definition phase would drop them, before any card is
+        // serialized. A drop that fails again refuses the batch: a card
+        // serialized against the module's previous definition would be stored
+        // without every field only the new one declares.
         if (serializesCards) {
+          let writtenModules = urls.filter((url) =>
+            hasExecutableExtension(url.href),
+          );
+          if (writtenModules.length > 0) {
+            try {
+              await this.#runDefinitionPhase(asUpdates(writtenModules));
+            } catch (err: unknown) {
+              throw new CardError(
+                `the definitions of the modules this batch wrote could not be refreshed, so its cards were not written; retry shortly: ${stringifyErrorForLog(err)}`,
+                { status: 503, title: 'Definitions not refreshed' },
+              );
+            }
+          }
           serializedCards = await this.#serializeBatchCards(
             cardsToSerialize,
             addedFiles.length + updatedFiles.length > 0,
@@ -7882,6 +7902,49 @@ export class Realm {
         } catch (persistErr: unknown) {
           this.#log.error(
             `could not record the file meta of a write to ${this.url} that failed partway: ${stringifyErrorForLog(persistErr)}`,
+          );
+        }
+      }
+      // The files changed before the failure are on disk, so they are
+      // indexed: a card serialization that refuses the batch comes after its
+      // modules are written, and a retry with the same module bytes changes
+      // nothing and so queues nothing. The caller has its refusal, so the pass
+      // runs after it.
+      let landed: IndexChange[] = [
+        ...asUpdates(urls),
+        ...deleteURLs.map((url) => ({ url, operation: 'delete' as const })),
+      ];
+      if (landed.length > 0) {
+        try {
+          let { settled } =
+            await this.enqueueIndexUpdateAndCollectInvalidations(landed, {
+              clientRequestId,
+              broadcastRealmEvents,
+              initiatedBy: initiatingUser,
+              requestActor,
+              runIndexing,
+              onSettled: (landedInvalidations, meta) => {
+                this.broadcastIncrementalInvalidationEvent(
+                  landedInvalidations,
+                  {
+                    clientRequestId,
+                    generation: meta.generation,
+                    invalidatedTypes: meta.invalidatedTypes,
+                    passes: [meta.sharedPass],
+                    broadcastRealmEvents,
+                    initiatedBy: requestActor,
+                  },
+                );
+              },
+            });
+          settled.catch((indexErr: unknown) => {
+            this.#log.error(
+              `indexing the files a failed write to ${this.url} left changed did not settle: ${stringifyErrorForLog(indexErr)}`,
+            );
+          });
+        } catch (enqueueErr: unknown) {
+          this.#log.error(
+            `could not queue indexing of the files a failed write to ${this.url} left changed: ${stringifyErrorForLog(enqueueErr)}`,
           );
         }
       }
@@ -8512,6 +8575,43 @@ export class Realm {
     opts?: { identicalAddSucceeds?: boolean },
   ): Promise<AtomicPayloadValidationError[]> {
     let errors: AtomicPayloadValidationError[] = [];
+    // A card is compared as the realm would serialize it now, against the
+    // definitions the realm holds before the batch. A batch that changes a
+    // module serializes its cards against the module's new definition, which
+    // can keep attributes the old one drops, so its card adds are refused as
+    // before. A batch whose modules all match what is stored, as a retry of
+    // one that landed does, changes no definition.
+    let changesModule = false;
+    if (opts?.identicalAddSucceeds) {
+      for (let operation of operations) {
+        if (
+          (operation.op !== 'add' && operation.op !== 'update') ||
+          !operation.href ||
+          !isModuleResource(operation.data)
+        ) {
+          continue;
+        }
+        let stored: string | undefined;
+        try {
+          stored = (
+            await this.readFileAsText(
+              this.paths.local(
+                new URL(
+                  this.#resolveAtomicHref(operation.href),
+                  this.paths.url,
+                ),
+              ),
+            )
+          )?.content;
+        } catch {
+          stored = undefined;
+        }
+        if (stored !== (operation.data.attributes?.content ?? '')) {
+          changesModule = true;
+          break;
+        }
+      }
+    }
     await Promise.all(
       operations.map(async (operation) => {
         if (
@@ -8555,7 +8655,9 @@ export class Realm {
           exists &&
           !(
             opts?.identicalAddSucceeds &&
-            (await this.#atomicAddMatchesStored(operation, localPath))
+            (await this.#atomicAddMatchesStored(operation, localPath, {
+              cards: !changesModule,
+            }))
           )
         ) {
           errors.push({
@@ -8576,12 +8678,14 @@ export class Realm {
   }
 
   // Whether the file at `localPath` already holds what the `add` would write:
-  // a module's bytes as sent, or a card's document as the write serializes
-  // it, compared by JSON value as the write's own unchanged-file check
-  // compares one. A card that can't be serialized here doesn't match.
+  // a module's bytes as sent, or, when `cards` allows it, a card's document as
+  // the write serializes it, compared by JSON value as the write's own
+  // unchanged-file check compares one. A card that can't be serialized here
+  // doesn't match.
   async #atomicAddMatchesStored(
     operation: AtomicOperation,
     localPath: LocalPath,
+    { cards }: { cards: boolean },
   ): Promise<boolean> {
     let stored = (await this.readFileAsText(localPath))?.content;
     if (stored === undefined) {
@@ -8591,7 +8695,7 @@ export class Realm {
     if (isModuleResource(resource)) {
       return stored === (resource.attributes?.content ?? '');
     }
-    if (!isCardResource(resource)) {
+    if (!cards || !isCardResource(resource)) {
       return false;
     }
     let content = JSON.stringify({ data: resource }, null, 2);
