@@ -343,7 +343,7 @@ async function approvalsOf(
   automationId: string,
 ): Promise<Map<string, RecordedApproval>> {
   let rows = await query(dbAdapter, [
-    'SELECT binding_id, capability_key, caps, version_key, call_api_calls, updated_at FROM automation_key_approvals WHERE automation_id =',
+    'SELECT binding_id, capability_key, caps, updated_at FROM automation_key_approvals WHERE automation_id =',
     param(automationId),
   ]);
   return new Map(
@@ -353,8 +353,6 @@ async function approvalsOf(
         ...recordedVersionKey({
           capabilityKey: row.capability_key,
           caps: row.caps,
-          versionKey: row.version_key,
-          callApiCalls: row.call_api_calls,
         }),
         approvedAt: new Date(row.updated_at as string | Date).toISOString(),
       },

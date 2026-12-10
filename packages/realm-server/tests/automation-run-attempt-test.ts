@@ -50,7 +50,11 @@ import {
 } from '@cardstack/runtime-common/automation-run-milestones';
 import { AUTOMATION_FAILURES_BEFORE_PAUSE } from '@cardstack/runtime-common/automations';
 import { AUTOMATION_TAB_GRACE_MS } from '@cardstack/runtime-common/automation-run-command';
-import { runOverlayFiles } from '@cardstack/runtime-common/run-overlay';
+import {
+  RUN_COMMIT_CHECK_PATH,
+  RUN_COMMIT_PATH,
+  runOverlayFiles,
+} from '@cardstack/runtime-common/run-overlay';
 import type { MeteredCharges } from '@cardstack/runtime-common/metered-charges';
 import {
   addToCreditsLedger,
@@ -94,6 +98,7 @@ const SCRIPT_PATH = `${TEST_AUTOMATION_PATH}-script.js`;
 const REALM_USER = '@node-test_realm:localhost';
 const READER = '@attempt-reader:localhost';
 const SOURCE = 'application/vnd.card+source';
+const JSONAPI = 'application/vnd.api+json';
 
 const log = logger('automation-run-attempt-test');
 
@@ -158,7 +163,9 @@ module(basename(import.meta.filename), function (hooks) {
       answer,
     }: {
       writes?: Record<string, string>;
-      answer: (() => RunCommandResponse) | AutomationScriptOutcome;
+      answer:
+        | (() => RunCommandResponse | Promise<RunCommandResponse>)
+        | AutomationScriptOutcome;
     },
   ): Prerenderer {
     return {
@@ -183,7 +190,7 @@ module(basename(import.meta.filename), function (hooks) {
           }
         }
         if (typeof answer === 'function') {
-          return answer();
+          return await answer();
         }
         return {
           status: 'ready',
@@ -430,6 +437,108 @@ module(basename(import.meta.filename), function (hooks) {
     );
   });
 
+  test("page code in the run's tab can't commit the run's writes before its script finishes", async function (assert) {
+    let run = await newRun();
+    let calls: TabCall[] = [];
+    let script = stubTab(calls, {
+      writes: { 'out/result.txt': 'from the run' },
+      answer: { state: 'complete' },
+    });
+    let refusals: number[] = [];
+    let landedEarly: string | undefined;
+    let tab = {
+      async runCommand(args: RunCommandArgs) {
+        let answer = await script.runCommand(args);
+        // Card modules a run loads are page code in its tab, and reach the
+        // token the tab holds.
+        let token = (JSON.parse(args.auth) as Record<string, string>)[
+          realm.url
+        ];
+        for (let path of [RUN_COMMIT_PATH, RUN_COMMIT_CHECK_PATH]) {
+          let response = await virtualNetwork.fetch(
+            `${realm.url}${path.slice(1)}`,
+            {
+              method: 'POST',
+              headers: { Accept: JSONAPI, Authorization: `Bearer ${token}` },
+            },
+          );
+          refusals.push(response.status);
+          await response.body?.cancel();
+        }
+        landedEarly = await readFile('out/result.txt');
+        return answer;
+      },
+    } as unknown as Prerenderer;
+
+    let result = await attempt(run, tab);
+
+    assert.deepEqual(
+      refusals,
+      [403, 403],
+      "the realm refuses the tab's token at the commit and at the check",
+    );
+    assert.strictEqual(
+      landedEarly,
+      undefined,
+      'nothing reached the realm while the script ran',
+    );
+    assert.deepEqual(
+      result,
+      { state: 'complete' },
+      "the worker's commit lands",
+    );
+    assert.strictEqual(await readFile('out/result.txt'), 'from the run');
+  });
+
+  test("a revocation of the run identity's sessions while its script runs refuses the commit", async function (assert) {
+    let run = await newRun();
+    let calls: TabCall[] = [];
+    let script = stubTab(calls, {
+      writes: { 'out/result.txt': 'from the run' },
+      answer: { state: 'complete' },
+    });
+    let tab = {
+      async runCommand(args: RunCommandArgs) {
+        let answer = await script.runCommand(args);
+        // Revoked in the second after the run's tokens were minted, once
+        // that second has begun: a token minted from here on is issued at
+        // or after the revocation, and only the run's own issue time refuses
+        // the commit.
+        let { iat } = JSON.parse(
+          Buffer.from(calls[0].token.split('.')[1], 'base64url').toString(),
+        ) as { iat: number };
+        while (Date.now() < (iat + 1) * 1000) {
+          await new Promise((resolve) => setTimeout(resolve, 50));
+        }
+        await dbAdapter.execute(
+          `INSERT INTO users (matrix_user_id, sessions_revoked_at)
+             VALUES ($1, $2)
+             ON CONFLICT (matrix_user_id)
+             DO UPDATE SET sessions_revoked_at = EXCLUDED.sessions_revoked_at`,
+          { bind: [OWNER, iat + 1] },
+        );
+        return answer;
+      },
+    } as unknown as Prerenderer;
+
+    try {
+      let result = await attempt(run, tab);
+      assert.strictEqual(result.state, 'error', JSON.stringify(result));
+      assert.strictEqual(
+        await readFile('out/result.txt'),
+        undefined,
+        'nothing the run staged reached the realm',
+      );
+      let after = await getAutomationRun(dbAdapter, run.id);
+      assert.strictEqual(after?.committedAt, null, 'no commit is recorded');
+    } finally {
+      await dbAdapter.execute(
+        `UPDATE users SET sessions_revoked_at = NULL WHERE matrix_user_id = $1`,
+        { bind: [OWNER] },
+      );
+    }
+  });
+
   test('a script that throws commits nothing and records its line', async function (assert) {
     let run = await newRun();
     let result = await attempt(
@@ -553,6 +662,43 @@ module(basename(import.meta.filename), function (hooks) {
       after?.errorMessage,
       `The run waited 120 s for a tab while another run in this workspace, acting as ${OWNER}, held the tab. The run's time limit passed before the run's script could start. A run started after the other run ends gets a tab.`,
     );
+    assert.strictEqual(after?.prerenderTabMs, 0, 'the run held no tab time');
+  });
+
+  test('a tab call that never gets a tab adds no tab time, however long the call takes and whatever measure its answer lacks', async function (assert) {
+    let run = await newRun();
+    let events: AutomationRunEvent[] = [];
+    setAutomationRunTelemetrySink((event) => events.push(event));
+    try {
+      await attempt(
+        run,
+        stubTab([], {
+          // The call outlasts several clock ticks and its answer carries no
+          // timings, so the wall clock around it is not 0 ms.
+          answer: async () => {
+            await new Promise((resolve) => setTimeout(resolve, 20));
+            return {
+              status: 'error',
+              error:
+                'waited 120000 ms for a tab while the prerender server had no tab free for it',
+              tabWait: { waitedMs: 120_000, heldByAnotherRun: false },
+            };
+          },
+        }),
+      );
+    } finally {
+      setAutomationRunTelemetrySink(undefined);
+    }
+    let script = events.find((e) => e.kind === 'script') as
+      | Extract<AutomationRunEvent, { kind: 'script' }>
+      | undefined;
+    assert.strictEqual(
+      script?.tabMs,
+      0,
+      "the run's script event reports no tab time",
+    );
+    let after = await getAutomationRun(dbAdapter, run.id);
+    assert.strictEqual(after?.errorReason, 'run-failed');
     assert.strictEqual(after?.prerenderTabMs, 0, 'the run held no tab time');
   });
 

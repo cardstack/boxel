@@ -33,10 +33,19 @@ export const CAPABILITY_CHECK_CAP = 100;
 //
 // A pair that also asks for `readiness` is asked whether the call would get
 // the credentials it sends, and what would fix it if not (`KeyReadiness`).
+//
+// A pair about a type may say where the card it would create goes, as a create
+// does: `directory`, the realm-relative directory the create is aimed at, as a
+// `POST` to that directory is, or `creationPath`, the path the card would be
+// stored at. A grant's paths are matched against where the card lands. A pair
+// that names neither is judged where a create that names neither lands: in
+// the directory its declaration names, or at the realm's root.
 export interface CapabilityCheck {
   target: string | ResolvedCodeRef;
   operation: string;
   readiness?: true;
+  directory?: string;
+  creationPath?: string;
 }
 
 // Whether a `callApi` would have the credentials it sends when this caller
@@ -78,6 +87,8 @@ export interface CapabilityAnswer {
   // about and a client that reorders its own list cannot misread one.
   operation: string;
   target: string | ResolvedCodeRef;
+  directory?: string;
+  creationPath?: string;
   // Whether the gate would admit the invocation. For a caller who may not read
   // the realm this is the whole answer.
   allowed: boolean;

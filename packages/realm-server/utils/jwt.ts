@@ -3,6 +3,7 @@ import {
   AuthenticationErrorMessages,
 } from '@cardstack/runtime-common/router';
 import {
+  carriesRealmAuthorityOutOfPlace,
   commandSessionSecret,
   diagnosticSessionSecret,
   isSessionRevoked,
@@ -20,9 +21,12 @@ const { JsonWebTokenError, sign, TokenExpiredError, verify } = jsonwebtoken;
 export interface RealmServerTokenClaim {
   user: string;
   sessionRoom: string;
-  // Carried by a realm-authority session (`TokenClaims.realmAuthority`), which
-  // the federated endpoints accept for the `user` claim both token families
-  // share.
+  // Carried by a realm-authority session (`TokenClaims.realmAuthority`): a
+  // render session or a diagnostic session, each signed under its own key. A
+  // token under the bare seed that carries it is refused by `retrieveTokenClaim`
+  // (`carriesRealmAuthorityOutOfPlace`), so no ordinary session acts as the
+  // realm. The federated endpoints accept it for the `user` claim both
+  // realm-authority families (render and diagnostic) share.
   realmAuthority?: true;
   // Carried by a delegated session (`TokenClaims.delegated`): a read-only
   // session minted for a user on the one realm named by `realm`, which it reads
@@ -120,6 +124,10 @@ export function retrieveTokenClaim(
       throw new AuthenticationError(AuthenticationErrorMessages.TokenInvalid);
     }
     if (claimedFamily(claims) !== family) {
+      throw new AuthenticationError(AuthenticationErrorMessages.TokenInvalid);
+    }
+    // Only a render session and a diagnostic session carry realm authority.
+    if (carriesRealmAuthorityOutOfPlace(claims)) {
       throw new AuthenticationError(AuthenticationErrorMessages.TokenInvalid);
     }
     return claims;

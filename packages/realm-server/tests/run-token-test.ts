@@ -149,6 +149,21 @@ module(basename(import.meta.filename), function (hooks) {
     assert.strictEqual(verifyRunToken(apply, realmSecretSeed), undefined);
   });
 
+  test('the worker’s commit token verifies as nothing on the realm server’s own routes', async function (assert) {
+    let { run } = await createAutomationRunToken(dbAdapter, realm, OWNER);
+    let commitToken = mintRunToken({
+      realmSecretSeed,
+      run,
+      realmURL: realm.url,
+      readRealms: [],
+      writesCap: 100,
+      realmServerURL: realm.realmServerURL,
+      timeLimitSeconds: 600,
+      commit: true,
+    });
+    assert.strictEqual(verifyRunToken(commitToken, realmSecretSeed), undefined);
+  });
+
   test('a run reads and writes its own realm', async function (assert) {
     let { token } = await createAutomationRunToken(dbAdapter, realm, OWNER);
     let response = (await read(token))!;
