@@ -1594,6 +1594,19 @@ try {
       }),
       'a run that deletes nothing keeps the room mode',
     );
+    assert.deepEqual(
+      RunRealmCodeTool.clickReasonsFor({
+        code: `await realm.fs.delete('notes/first.md');`,
+      }),
+      [
+        {
+          call: 'realm.fs.delete',
+          reason:
+            "Deletes a file. If the workspace's history is recorded, it can be restored from there.",
+        },
+      ],
+      'the approval panel says a deleted file can be restored only where history is recorded',
+    );
   });
 
   test('realm.fs.delete deletes files that were there before the run, and the result reports them', async function (assert) {

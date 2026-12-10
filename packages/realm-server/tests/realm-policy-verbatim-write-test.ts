@@ -4,13 +4,32 @@ import supertest from 'supertest';
 import type { Test, SuperTest, Response } from 'supertest';
 import { basename, join } from 'path';
 import { dirSync } from 'tmp';
-import { rri, SupportedMimeType } from '@cardstack/runtime-common';
+import {
+  internalKeyFor,
+  ri,
+  rri,
+  SupportedMimeType,
+} from '@cardstack/runtime-common';
 import type {
   QueuePublisher,
   QueueRunner,
   Realm,
+  RealmAdapter,
 } from '@cardstack/runtime-common';
 import type { LocalPath } from '@cardstack/runtime-common/paths';
+import {
+  automationRef,
+  readAutomationDeclaration,
+} from '@cardstack/runtime-common/automation-declaration';
+import {
+  pauseAutomation,
+  switchOnAutomation,
+  type AutomationActorOptions,
+} from '@cardstack/runtime-common/automations';
+import {
+  setPolicyDecisionSink,
+  type PolicyDecisionEvent,
+} from '@cardstack/runtime-common/card-operations';
 import type { PgAdapter } from '@cardstack/postgres';
 import { resetCatalogRealms } from '../handlers/handle-fetch-catalog-realms.ts';
 import type { RealmHttpServer as Server } from '../server.ts';
@@ -63,6 +82,10 @@ const JSON_FILE_DEF = {
   name: 'JsonFileDef',
 };
 const FILE_DEF = { module: rri('@cardstack/base/card-api'), name: 'FileDef' };
+const TS_FILE_DEF = {
+  module: rri('@cardstack/base/ts-file-def'),
+  name: 'TsFileDef',
+};
 const TEXT_FILE_DEF = {
   module: rri('@cardstack/base/text-file-def'),
   name: 'TextFileDef',
@@ -141,10 +164,13 @@ const EDUCATION_RULES: Rule[] = [
   },
 ];
 
-// Every file's update, which reaches a file whose extension names no file
-// def of its own, such as a stylesheet.
+// Every data file's update, which reaches a file whose extension names no
+// file def of its own, such as a stylesheet, and a script's. A rule on
+// `FileDef` never reaches module source, so the script is granted by its own
+// rule.
 const FILE_RULES: Rule[] = [
   { targetType: FILE_DEF, grants: [{ operation: 'update' }] },
+  { targetType: TS_FILE_DEF, grants: [{ operation: 'update' }] },
 ];
 
 function policyCard(rules: Rule[]) {
@@ -178,11 +204,64 @@ function classroom(title: string, teacherIds: string[]) {
   return card(relative.classroom, { title, teacherIds });
 }
 
+const SCRIPT = "await realm.fs.writeText('imported.txt', 'done');\n";
+const AUTOMATION = `${EDUCATION}automations/nightly`;
+
+function automationCard({
+  script = '../scripts/nightly.js',
+  expression = '30 2 * * *',
+}: { script?: string; expression?: string } = {}) {
+  return JSON.stringify({
+    data: {
+      type: 'card',
+      attributes: {
+        cardInfo: { name: 'Nightly import' },
+        triggers: [
+          {
+            kind: 'cron',
+            label: 'nightly',
+            expression,
+            timeZone: 'America/Chicago',
+            untilDate: null,
+            untilTime: null,
+            count: null,
+            date: null,
+            time: null,
+            webhookPath: null,
+          },
+        ],
+        operations: [],
+        caps: {
+          callApiCalls: 0,
+          responseBytes: 0,
+          resolveCalls: 0,
+          aiCredits: 0,
+          writes: 5,
+          seconds: 300,
+          dailyCredits: 50,
+          monthlyCredits: 500,
+        },
+        params: [],
+        batchedAI: false,
+        batchDeadlineMinutes: null,
+      },
+      relationships: {
+        script: { links: { self: script } },
+      },
+      meta: { adoptsFrom: automationRef },
+    },
+  });
+}
+
 module(basename(import.meta.filename), function (hooks) {
   let education: Realm;
+  // Writes to the education realm's files without indexing them: the file
+  // watcher is off in this suite.
+  let educationFiles: RealmAdapter;
   let org: Realm;
   let request: SuperTest<Test>;
   let server: Server;
+  let db: PgAdapter;
 
   setupCatalogTestSubset(hooks);
 
@@ -214,6 +293,8 @@ module(basename(import.meta.filename), function (hooks) {
             'styles.css': 'body { color: black; }',
             'data/schedule.json': JSON.stringify({ day: 'Friday' }),
             'minutes.txt': 'Approved',
+            'scripts/nightly.js': SCRIPT,
+            'automations/nightly.json': automationCard(),
             'classrooms/room-204.json': classroom('Room 204', [TEACHER]),
             'classrooms/room-205.json': classroom('Room 205', [COLLEAGUE]),
             'bulletins/b1.json': card(relative.bulletin, {
@@ -245,9 +326,14 @@ module(basename(import.meta.filename), function (hooks) {
       runner,
       matrixURL,
     });
+    db = dbAdapter;
     server = result.testRealmHttpServer;
     request = supertest(server);
-    education = result.realms.find((realm) => realm.url === EDUCATION)!;
+    let educationIndex = result.realms.findIndex(
+      (realm) => realm.url === EDUCATION,
+    );
+    education = result.realms[educationIndex];
+    educationFiles = result.realmAdapters[educationIndex];
     org = result.realms.find((realm) => realm.url === ORG)!;
   }
 
@@ -879,6 +965,270 @@ module(basename(import.meta.filename), function (hooks) {
         `a grant on FileDef updates a stylesheet: ${status(response)}`,
       );
       assert.strictEqual(await stored('styles.css'), 'body { color: blue; }');
+    });
+  });
+
+  // A run acts as its automation's payer, a direct writer, so a grant never
+  // changes the script a switched-on automation runs (ADR 028 §1.2).
+  module('a switched-on automation’s script', function () {
+    function options(): AutomationActorOptions {
+      return {
+        matrixServerName: 'localhost',
+        virtualNetwork: createVirtualNetwork(),
+      };
+    }
+
+    async function switchOn() {
+      let virtualNetwork = createVirtualNetwork();
+      let entry = await education.realmIndexQueryEngine.instance(
+        new URL(AUTOMATION),
+      );
+      if (entry?.type !== 'instance') {
+        throw new Error(`the automation card is not indexed: ${entry?.type}`);
+      }
+      let read = readAutomationDeclaration(
+        {
+          url: AUTOMATION,
+          realmURL: entry.realmURL,
+          types: entry.types,
+          instance: entry.instance,
+        },
+        {
+          automationTypeKey: internalKeyFor(
+            automationRef,
+            undefined,
+            virtualNetwork,
+          ),
+          virtualNetwork,
+        },
+      );
+      if (!read.ok) {
+        throw new Error(
+          `the automation card doesn't read: ${JSON.stringify(read.problems)}`,
+        );
+      }
+      let result = await switchOnAutomation(
+        db,
+        {
+          automationId: rri(AUTOMATION),
+          realm: ri(EDUCATION),
+          user: ADMIN,
+          declaration: read.declaration,
+        },
+        options(),
+      );
+      if (!result.ok) {
+        throw new Error(`expected switch-on, got ${result.reason}`);
+      }
+    }
+
+    test('a grant that covers the script writes it only until the automation is switched on', async function (assert) {
+      await pointAt('policies/files');
+      let before = await writeSource(
+        'scripts/nightly.js',
+        AUTH.teacher(),
+        '// before\n',
+      );
+      assert.strictEqual(
+        before.status,
+        204,
+        `a grant on TsFileDef updates a script no automation has switched on: ${status(before)}`,
+      );
+      await writeSource('scripts/nightly.js', AUTH.admin(), SCRIPT);
+
+      await switchOn();
+      let source = await writeSource(
+        'scripts/nightly.js',
+        AUTH.teacher(),
+        '// grantee\n',
+      );
+      assert.strictEqual(
+        source.status,
+        404,
+        `a card+source write is refused: ${status(source)}`,
+      );
+      let bytes = await writeBytes(
+        'scripts/nightly.js',
+        AUTH.teacher(),
+        '// grantee\n',
+      );
+      assert.strictEqual(
+        bytes.status,
+        404,
+        `so is an octet-stream write: ${status(bytes)}`,
+      );
+      let viaAtomic = await atomic(AUTH.teacher(), {
+        op: 'update',
+        href: './scripts/nightly.js',
+        text: '// grantee\n',
+      });
+      assert.strictEqual(
+        viaAtomic.status,
+        404,
+        `and /_atomic: ${status(viaAtomic)}`,
+      );
+      let enveloped = await operations(AUTH.teacher(), {
+        op: 'invoke',
+        'boxel:name': 'update',
+        href: `${EDUCATION}scripts/nightly.js`,
+        data: { content: '// grantee\n' },
+      });
+      assert.strictEqual(
+        enveloped.status,
+        404,
+        `and the operations envelope: ${status(enveloped)}`,
+      );
+      assert.strictEqual(
+        await stored('scripts/nightly.js'),
+        SCRIPT,
+        'the script is untouched',
+      );
+
+      let other = await writeSource('styles.css', AUTH.teacher(), 'b {}');
+      assert.strictEqual(
+        other.status,
+        204,
+        `the same grant still updates a file no automation names: ${status(other)}`,
+      );
+
+      let paused = await pauseAutomation(
+        db,
+        { automationId: rri(AUTOMATION), user: ADMIN },
+        options(),
+      );
+      assert.true(paused.ok, 'the automation pauses');
+      let whilePaused = await writeSource(
+        'scripts/nightly.js',
+        AUTH.teacher(),
+        '// grantee\n',
+      );
+      assert.strictEqual(
+        whilePaused.status,
+        404,
+        `a paused automation runs its script again once resumed, so the write is still refused: ${status(whilePaused)}`,
+      );
+
+      let admin = await writeSource(
+        'scripts/nightly.js',
+        AUTH.admin(),
+        '// admin\n',
+      );
+      assert.strictEqual(
+        admin.status,
+        204,
+        `a direct writer still changes the script: ${status(admin)}`,
+      );
+      assert.strictEqual(await stored('scripts/nightly.js'), '// admin\n');
+
+      // The refusal is this rule's, not a grant that doesn't reach the script.
+      let decisions: PolicyDecisionEvent[] = [];
+      setPolicyDecisionSink((event) => decisions.push(event));
+      try {
+        await writeSource('scripts/nightly.js', AUTH.teacher(), '// again\n');
+      } finally {
+        setPolicyDecisionSink(undefined);
+      }
+      assert.deepEqual(
+        decisions.map(({ outcome, reason }) => [outcome, reason]),
+        [['deny', 'automation-script']],
+        'the gate names the switched-on automation as the reason',
+      );
+    });
+
+    test('a card that doesn’t read as a declaration keeps its script closed to a grant', async function (assert) {
+      await pointAt('policies/files');
+      await switchOn();
+      await education.write(
+        'automations/nightly.json',
+        automationCard({ expression: 'not a schedule' }),
+      );
+      await education.indexing();
+      let written = await writeSource(
+        'scripts/nightly.js',
+        AUTH.teacher(),
+        '// grantee\n',
+      );
+      assert.strictEqual(
+        written.status,
+        404,
+        `the automation stays switched on and runs the script once its card reads again: ${status(written)}`,
+      );
+      assert.strictEqual(await stored('scripts/nightly.js'), SCRIPT);
+
+      // A card whose index row is an error carries no document there; its
+      // stored document still names the script.
+      let unindexable = JSON.parse(automationCard()) as {
+        data: { meta: { adoptsFrom: unknown } };
+      };
+      unindexable.data.meta.adoptsFrom = {
+        module: '../missing-module',
+        name: 'Missing',
+      };
+      await education.write(
+        'automations/nightly.json',
+        JSON.stringify(unindexable),
+      );
+      await education.indexing();
+      let erroring = await writeSource(
+        'scripts/nightly.js',
+        AUTH.teacher(),
+        '// grantee\n',
+      );
+      assert.strictEqual(
+        erroring.status,
+        404,
+        `so is a card whose index row is an error: ${status(erroring)}`,
+      );
+      assert.strictEqual(await stored('scripts/nightly.js'), SCRIPT);
+    });
+
+    test('the script the index names is closed to a grant while the stored card names another', async function (assert) {
+      await pointAt('policies/files');
+      await switchOn();
+      // A run reads its declaration from the index, so the script the index
+      // names stays closed even once the stored card names another file.
+      await educationFiles.write(
+        'automations/nightly.json',
+        automationCard({ script: '../scripts/other.js' }),
+      );
+      assert.true(
+        (await stored('automations/nightly.json'))?.includes(
+          '../scripts/other.js',
+        ),
+        'the stored card names another script',
+      );
+      let written = await writeSource(
+        'scripts/nightly.js',
+        AUTH.teacher(),
+        '// grantee\n',
+      );
+      assert.strictEqual(
+        written.status,
+        404,
+        `the indexed script is refused: ${status(written)}`,
+      );
+      assert.strictEqual(await stored('scripts/nightly.js'), SCRIPT);
+    });
+
+    test('a script link spelled with a query names the file a write targets', async function (assert) {
+      await pointAt('policies/files');
+      await education.write(
+        'automations/nightly.json',
+        automationCard({ script: '../scripts/nightly.js?v=1' }),
+      );
+      await education.indexing();
+      await switchOn();
+      let written = await writeSource(
+        'scripts/nightly.js',
+        AUTH.teacher(),
+        '// grantee\n',
+      );
+      assert.strictEqual(
+        written.status,
+        404,
+        `the run reads scripts/nightly.js, so the write is refused: ${status(written)}`,
+      );
+      assert.strictEqual(await stored('scripts/nightly.js'), SCRIPT);
     });
   });
 });

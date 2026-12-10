@@ -560,9 +560,6 @@
       "vary": "Accept",
       "x-boxel-realm-url": "<realm>/"
     },
-    "e7d325062a": {
-      "content-type": "text/plain;charset=UTF-8"
-    },
     "ec46b0922a": {
       "access-control-allow-origin": "*",
       "access-control-expose-headers": "X-Boxel-Realm-Url,X-Boxel-Realm-Public-Readable,X-Boxel-Realm-Archived,X-Boxel-Canonical-Path,X-Boxel-Not-Ready,Authorization,Cache-Control,ETag,Retry-After,Content-Range,Accept-Ranges,Content-Length,Content-Disposition,WWW-Authenticate",
@@ -1783,6 +1780,16 @@
         "info realm:requests: <-- HEAD application/json <realm>/person-1",
         "info diagnostic-render: diagnostic session a-mint presented on HEAD <realm>/person-1 as @matrix-reader:localhost; minted for card <realm>/person-1, operator note: \"refusal matrix\"",
         "info realm:requests: --> HEAD application/json <realm>/person-1: 200 dur=<n>"
+      ],
+      "telemetry": []
+    },
+    "19fae69943": {
+      "status": 400,
+      "headers": "d46356d977",
+      "body": "{\"errors\":[{\"message\":\"The request body was not json: Unexpected token 'o', \\\"not json\\\" is not valid JSON\",\"status\":400,\"title\":\"Bad Request\",\"id\":null,\"isCardError\":true,\"additionalErrors\":null,\"realm\":\"<realm>/\"}]}",
+      "logs": [
+        "info realm:requests: <-- PATCH application/vnd.card+json <realm>/person-1",
+        "info realm:requests: --> PATCH application/vnd.card+json <realm>/person-1: 400 dur=<n>"
       ],
       "telemetry": []
     },
@@ -3746,15 +3753,6 @@
       ],
       "telemetry": []
     },
-    "3f6817652e": {
-      "status": 500,
-      "headers": "e7d325062a",
-      "body": "unexpected exception in realm SyntaxError: Unexpected token 'o', \"not json\" is not valid JSON",
-      "logs": [
-        "error realm:router: SyntaxError: Unexpected token 'o', \"not json\" is not valid JSON"
-      ],
-      "telemetry": []
-    },
     "3f6d0ab68e": {
       "status": 401,
       "headers": "514117a73b",
@@ -4418,6 +4416,16 @@
         "info realm:requests: <-- POST application/vnd.card+json <realm>/",
         "warn realm: JWT verification failed for POST <realm>/ (accept: application/vnd.card+json): jwt malformed",
         "info realm:requests: --> POST application/vnd.card+json <realm>/: 401 dur=<n>"
+      ],
+      "telemetry": []
+    },
+    "52cf9d05d0": {
+      "status": 400,
+      "headers": "712155664f",
+      "body": "{\"errors\":[{\"message\":\"The request body was not json: Unexpected token 'o', \\\"not json\\\" is not valid JSON\",\"status\":400,\"title\":\"Bad Request\",\"id\":null,\"isCardError\":true,\"additionalErrors\":null,\"realm\":\"<realm>/\"}]}",
+      "logs": [
+        "info realm:requests: <-- PATCH application/vnd.card+json <realm>/person-1",
+        "info realm:requests: --> PATCH application/vnd.card+json <realm>/person-1: 400 dur=<n>"
       ],
       "telemetry": []
     },
@@ -5259,6 +5267,19 @@
         "info realm:requests: --> HEAD application/vnd.card+source <realm>/person-1.json: 403 dur=<n>"
       ],
       "telemetry": []
+    },
+    "6435f2e8a9": {
+      "status": 400,
+      "headers": "712155664f",
+      "body": "{\"errors\":[{\"message\":\"The request body was not json: Unexpected token 'o', \\\"not json\\\" is not valid JSON\",\"status\":400,\"title\":\"Bad Request\",\"id\":null,\"isCardError\":true,\"additionalErrors\":null,\"realm\":\"<realm>/\"}]}",
+      "logs": [
+        "info realm:requests: <-- PATCH application/vnd.card+json <realm>/person-1",
+        "warn realm: auth failed for PATCH <realm>/person-1 (accept: application/vnd.card+json), for user @matrix-reader:localhost permissions insufficient. requires write, but user permissions: [\"read\"]",
+        "info realm:requests: --> PATCH application/vnd.card+json <realm>/person-1: 400 dur=<n>"
+      ],
+      "telemetry": [
+        "{\"kind\":\"policy-decision\",\"realmURL\":\"<realm>/\",\"actor\":\"@matrix-reader:localhost\",\"operation\":\"update\",\"base\":\"update\",\"targetType\":\"<realm>/person/Person\",\"transport\":\"card-json\",\"route\":\"PATCH\",\"coarseDeclined\":\"writes\",\"decidedAt\":\"gate\",\"outcome\":\"pending\",\"reason\":\"pending\",\"rule\":null,\"grant\":null,\"rules\":\"rules[0]\",\"grants\":\"rules[0].grants[3]\",\"tier\":\"none\",\"predicates\":0,\"predicateMs\":0,\"evaluationMs\":0,\"hypothetical\":false}"
+      ]
     },
     "647ba91652": {
       "status": 403,
@@ -6276,20 +6297,6 @@
         "info realm:requests: --> GET application/vnd.api+json <realm>/_info: 403 dur=<n>"
       ],
       "telemetry": []
-    },
-    "787cdf1378": {
-      "status": 500,
-      "headers": "c814fa5239",
-      "body": "unexpected exception in realm SyntaxError: Unexpected token 'o', \"not json\" is not valid JSON",
-      "logs": [
-        "info realm:requests: <-- PATCH application/vnd.card+json <realm>/person-1",
-        "warn realm: auth failed for PATCH <realm>/person-1 (accept: application/vnd.card+json), for user @matrix-stranger:localhost permissions insufficient. requires write, but user permissions: []",
-        "error realm:router: SyntaxError: Unexpected token 'o', \"not json\" is not valid JSON",
-        "info realm:requests: --> PATCH application/vnd.card+json <realm>/person-1: 500 dur=<n>"
-      ],
-      "telemetry": [
-        "{\"kind\":\"policy-decision\",\"realmURL\":\"<realm>/\",\"actor\":\"@matrix-stranger:localhost\",\"operation\":\"update\",\"base\":\"update\",\"targetType\":\"<realm>/person/Person\",\"transport\":\"card-json\",\"route\":\"PATCH\",\"coarseDeclined\":\"all\",\"decidedAt\":\"gate\",\"outcome\":\"pending\",\"reason\":\"pending\",\"rule\":null,\"grant\":null,\"rules\":\"rules[0]\",\"grants\":\"rules[0].grants[3]\",\"tier\":\"none\",\"predicates\":0,\"predicateMs\":0,\"evaluationMs\":0,\"hypothetical\":false}"
-      ]
     },
     "79203c0a00": {
       "status": 403,
@@ -7528,17 +7535,6 @@
         "info realm:requests: <-- POST application/vnd.api+json <realm>/_run-commit-check?token=REDACTED",
         "warn realm: auth failed for POST <realm>/_run-commit-check?token=REDACTED (accept: application/vnd.api+json) missing auth header",
         "info realm:requests: --> POST application/vnd.api+json <realm>/_run-commit-check?token=REDACTED: 401 dur=<n>"
-      ],
-      "telemetry": []
-    },
-    "94be93fd1f": {
-      "status": 500,
-      "headers": "c814fa5239",
-      "body": "unexpected exception in realm SyntaxError: Unexpected token 'o', \"not json\" is not valid JSON",
-      "logs": [
-        "info realm:requests: <-- PATCH application/vnd.card+json <realm>/person-1",
-        "error realm:router: SyntaxError: Unexpected token 'o', \"not json\" is not valid JSON",
-        "info realm:requests: --> PATCH application/vnd.card+json <realm>/person-1: 500 dur=<n>"
       ],
       "telemetry": []
     },
@@ -9679,20 +9675,6 @@
       ],
       "telemetry": []
     },
-    "c67c274f6b": {
-      "status": 500,
-      "headers": "c814fa5239",
-      "body": "unexpected exception in realm SyntaxError: Unexpected token 'o', \"not json\" is not valid JSON",
-      "logs": [
-        "info realm:requests: <-- PATCH application/vnd.card+json <realm>/person-1",
-        "warn realm: auth failed for PATCH <realm>/person-1 (accept: application/vnd.card+json), for user @matrix-reader:localhost permissions insufficient. requires write, but user permissions: [\"read\"]",
-        "error realm:router: SyntaxError: Unexpected token 'o', \"not json\" is not valid JSON",
-        "info realm:requests: --> PATCH application/vnd.card+json <realm>/person-1: 500 dur=<n>"
-      ],
-      "telemetry": [
-        "{\"kind\":\"policy-decision\",\"realmURL\":\"<realm>/\",\"actor\":\"@matrix-reader:localhost\",\"operation\":\"update\",\"base\":\"update\",\"targetType\":\"<realm>/person/Person\",\"transport\":\"card-json\",\"route\":\"PATCH\",\"coarseDeclined\":\"writes\",\"decidedAt\":\"gate\",\"outcome\":\"pending\",\"reason\":\"pending\",\"rule\":null,\"grant\":null,\"rules\":\"rules[0]\",\"grants\":\"rules[0].grants[3]\",\"tier\":\"none\",\"predicates\":0,\"predicateMs\":0,\"evaluationMs\":0,\"hypothetical\":false}"
-      ]
-    },
     "c6c6d4d31b": {
       "status": 401,
       "headers": "a5809e8204",
@@ -9969,6 +9951,19 @@
         "info realm:requests: --> POST application/vnd.api+json <realm>/_invalidate: 401 dur=<n>"
       ],
       "telemetry": []
+    },
+    "cd0cffa290": {
+      "status": 400,
+      "headers": "712155664f",
+      "body": "{\"errors\":[{\"message\":\"The request body was not json: Unexpected token 'o', \\\"not json\\\" is not valid JSON\",\"status\":400,\"title\":\"Bad Request\",\"id\":null,\"isCardError\":true,\"additionalErrors\":null,\"realm\":\"<realm>/\"}]}",
+      "logs": [
+        "info realm:requests: <-- PATCH application/vnd.card+json <realm>/person-1",
+        "warn realm: auth failed for PATCH <realm>/person-1 (accept: application/vnd.card+json), for user @matrix-stranger:localhost permissions insufficient. requires write, but user permissions: []",
+        "info realm:requests: --> PATCH application/vnd.card+json <realm>/person-1: 400 dur=<n>"
+      ],
+      "telemetry": [
+        "{\"kind\":\"policy-decision\",\"realmURL\":\"<realm>/\",\"actor\":\"@matrix-stranger:localhost\",\"operation\":\"update\",\"base\":\"update\",\"targetType\":\"<realm>/person/Person\",\"transport\":\"card-json\",\"route\":\"PATCH\",\"coarseDeclined\":\"all\",\"decidedAt\":\"gate\",\"outcome\":\"pending\",\"reason\":\"pending\",\"rule\":null,\"grant\":null,\"rules\":\"rules[0]\",\"grants\":\"rules[0].grants[3]\",\"tier\":\"none\",\"predicates\":0,\"predicateMs\":0,\"evaluationMs\":0,\"hypothetical\":false}"
+      ]
     },
     "cd2537d02c": {
       "status": 400,
@@ -12771,7 +12766,7 @@
         "realm session: stale permissions": "5a6c82e5de",
         "realm session: stranger": "60ec611020",
         "realm session: writer": "1f8a886f7b",
-        "realm-internal": "3f6817652e",
+        "realm-internal": "6db2ad248b",
         "realm-server session: expired": "969bff3482",
         "realm-server session: expired over a week ago": "969bff3482",
         "realm-server session: owner": "ddc5d7852c",
@@ -13823,7 +13818,7 @@
         "realm session: stale permissions": "e51106e412",
         "realm session: stranger": "acab374668",
         "realm session: writer": "99379c8a90",
-        "realm-internal": "3f6817652e",
+        "realm-internal": "055caad7cc",
         "realm-server session: expired": "9b2da6e92d",
         "realm-server session: expired over a week ago": "9b2da6e92d",
         "realm-server session: owner": "682fbc90dd",
@@ -14843,13 +14838,13 @@
         "webhook signature": "a83e501c4c"
       },
       "PATCH card+json": {
-        "assume-user: realm's own user as reader": "c67c274f6b",
+        "assume-user: realm's own user as reader": "6435f2e8a9",
         "automation run token: acts as a revoked user": "1d10319ca7",
         "automation run token: acts as the realm's own user": "8b7e6af2a4",
         "automation run token: another realm": "44eabdc05e",
         "automation run token: finished run": "7cfabbabd7",
         "automation run token: may only read this realm": "f30b5c9c3c",
-        "automation run token: this realm": "94be93fd1f",
+        "automation run token: this realm": "52cf9d05d0",
         "capture-URL token: reader": "e84564cfcd",
         "delegated session: reader, another realm": "59f1ff3947",
         "delegated session: reader, this realm": "e1d458b1d8",
@@ -14861,27 +14856,27 @@
         "monitoring token": "a30b3992f4",
         "none": "f4fd774c60",
         "OAuth tab token: capture": "f2399288b4",
-        "OAuth tab token: run-command": "94be93fd1f",
-        "OAuth tab token: run-command, boxel:spend-credit": "94be93fd1f",
+        "OAuth tab token: run-command": "52cf9d05d0",
+        "OAuth tab token: run-command, boxel:spend-credit": "52cf9d05d0",
         "OAuth token: boxel:read": "3f0f9b8017",
         "OAuth token: boxel:read, assuming the reader": "3f0f9b8017",
         "OAuth token: boxel:spend-credit": "b05b2c2622",
-        "OAuth token: boxel:write": "94be93fd1f",
+        "OAuth token: boxel:write": "52cf9d05d0",
         "operator token: system-keys": "893b6eb5df",
         "realm session: expired": "969bff3482",
-        "realm session: owner": "94be93fd1f",
-        "realm session: reader": "c67c274f6b",
+        "realm session: owner": "52cf9d05d0",
+        "realm session: reader": "6435f2e8a9",
         "realm session: revoked": "b2176f42db",
         "realm session: stale permissions": "5a6c82e5de",
-        "realm session: stranger": "787cdf1378",
-        "realm session: writer": "94be93fd1f",
-        "realm-internal": "3f6817652e",
+        "realm session: stranger": "cd0cffa290",
+        "realm session: writer": "52cf9d05d0",
+        "realm-internal": "6db2ad248b",
         "realm-server session: expired": "969bff3482",
         "realm-server session: expired over a week ago": "969bff3482",
         "realm-server session: owner": "ddc5d7852c",
         "realm-server session: revoked": "b2176f42db",
-        "realm's own Matrix user": "94be93fd1f",
-        "render session: owner": "94be93fd1f",
+        "realm's own Matrix user": "52cf9d05d0",
+        "render session: owner": "52cf9d05d0",
         "webhook signature": "f4fd774c60"
       },
       "POST /_atomic": {
@@ -15901,7 +15896,7 @@
         "automation run token: another realm": "f8c399224e",
         "automation run token: finished run": "7cfabbabd7",
         "automation run token: may only read this realm": "f30b5c9c3c",
-        "automation run token: this realm": "94be93fd1f",
+        "automation run token: this realm": "52cf9d05d0",
         "capture-URL token: reader": "0c26d58453",
         "delegated session: reader, another realm": "c3136ac849",
         "delegated session: reader, this realm": "e1d458b1d8",
@@ -15913,27 +15908,27 @@
         "monitoring token": "a30b3992f4",
         "none": "6da8e89ad9",
         "OAuth tab token: capture": "f2399288b4",
-        "OAuth tab token: run-command": "94be93fd1f",
-        "OAuth tab token: run-command, boxel:spend-credit": "94be93fd1f",
+        "OAuth tab token: run-command": "52cf9d05d0",
+        "OAuth tab token: run-command, boxel:spend-credit": "52cf9d05d0",
         "OAuth token: boxel:read": "3f0f9b8017",
         "OAuth token: boxel:read, assuming the reader": "3f0f9b8017",
         "OAuth token: boxel:spend-credit": "b05b2c2622",
-        "OAuth token: boxel:write": "94be93fd1f",
+        "OAuth token: boxel:write": "52cf9d05d0",
         "operator token: system-keys": "893b6eb5df",
         "realm session: expired": "969bff3482",
-        "realm session: owner": "94be93fd1f",
+        "realm session: owner": "52cf9d05d0",
         "realm session: reader": "c5018294d9",
         "realm session: revoked": "b2176f42db",
         "realm session: stale permissions": "5a6c82e5de",
         "realm session: stranger": "60ec611020",
-        "realm session: writer": "94be93fd1f",
-        "realm-internal": "3f6817652e",
+        "realm session: writer": "52cf9d05d0",
+        "realm-internal": "6db2ad248b",
         "realm-server session: expired": "969bff3482",
         "realm-server session: expired over a week ago": "969bff3482",
         "realm-server session: owner": "ddc5d7852c",
         "realm-server session: revoked": "b2176f42db",
-        "realm's own Matrix user": "94be93fd1f",
-        "render session: owner": "94be93fd1f",
+        "realm's own Matrix user": "52cf9d05d0",
+        "render session: owner": "52cf9d05d0",
         "webhook signature": "6da8e89ad9"
       },
       "POST /_atomic": {
@@ -16953,7 +16948,7 @@
         "automation run token: another realm": "146cb7d665",
         "automation run token: finished run": "3ac55d5970",
         "automation run token: may only read this realm": "f30b5c9c3c",
-        "automation run token: this realm": "94be93fd1f",
+        "automation run token: this realm": "19fae69943",
         "capture-URL token: reader": "69451c5409",
         "delegated session: reader, another realm": "745dca2c30",
         "delegated session: reader, this realm": "e1d458b1d8",
@@ -16965,27 +16960,27 @@
         "monitoring token": "30b6d64dd5",
         "none": "76ca006285",
         "OAuth tab token: capture": "926ad06251",
-        "OAuth tab token: run-command": "94be93fd1f",
-        "OAuth tab token: run-command, boxel:spend-credit": "94be93fd1f",
+        "OAuth tab token: run-command": "19fae69943",
+        "OAuth tab token: run-command, boxel:spend-credit": "19fae69943",
         "OAuth token: boxel:read": "5765b43b0d",
         "OAuth token: boxel:read, assuming the reader": "5765b43b0d",
         "OAuth token: boxel:spend-credit": "d8618872bf",
-        "OAuth token: boxel:write": "94be93fd1f",
+        "OAuth token: boxel:write": "19fae69943",
         "operator token: system-keys": "1520fe9389",
         "realm session: expired": "9b2da6e92d",
-        "realm session: owner": "94be93fd1f",
+        "realm session: owner": "19fae69943",
         "realm session: reader": "c5018294d9",
         "realm session: revoked": "fe305427e4",
         "realm session: stale permissions": "e51106e412",
         "realm session: stranger": "acab374668",
-        "realm session: writer": "94be93fd1f",
-        "realm-internal": "3f6817652e",
+        "realm session: writer": "19fae69943",
+        "realm-internal": "055caad7cc",
         "realm-server session: expired": "9b2da6e92d",
         "realm-server session: expired over a week ago": "9b2da6e92d",
         "realm-server session: owner": "682fbc90dd",
         "realm-server session: revoked": "fe305427e4",
-        "realm's own Matrix user": "94be93fd1f",
-        "render session: owner": "94be93fd1f",
+        "realm's own Matrix user": "19fae69943",
+        "render session: owner": "19fae69943",
         "webhook signature": "76ca006285"
       },
       "POST /_atomic": {

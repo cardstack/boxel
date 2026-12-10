@@ -1,0 +1,124 @@
+// The contract suite (`src/realm-access-contract.ts`) run against an
+// in-memory reference implementation of `RealmAccess`, which holds each
+// user's workspace list and permissions in a map. This proves the suite
+// itself, and is the one implementation the package can test without a realm
+// server. The realm server runs the same suite against its in-process
+// implementation.
+
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+
+import type { McpCaller } from '../src/types.ts';
+import {
+  realmAccessWith,
+  type RealmAccess,
+  type Workspace,
+} from '../src/realm-access.ts';
+import {
+  realmAccessContract,
+  type RealmAccessHarness,
+  type WorkspaceSeed,
+} from '../src/realm-access-contract.ts';
+
+const BASE = 'https://memory.example/';
+
+// What the reference implementation knows of a caller: the user, beside the
+// scopes every caller carries.
+interface MemoryCaller extends McpCaller {
+  user: string;
+}
+
+interface Stored {
+  url: string;
+  archived: boolean;
+  actions: Set<'read' | 'write'>;
+}
+
+// The reference implementation. It answers as the realm server's does: the
+// list in order; a workspace only where the user may do something there,
+// an archived one only where they may write it; each workspace's actions
+// held to the ceiling the caller's scopes give; and a workspace the
+// connection may do nothing in left out.
+function memoryRealmAccess(
+  store: Map<string, Stored[]>,
+): RealmAccess<MemoryCaller> {
+  return realmAccessWith<MemoryCaller>({
+    async listWorkspaces(_input, caller) {
+      let ceiling = caller.scopes.includes('boxel:write')
+        ? 'write'
+        : caller.scopes.includes('boxel:read')
+          ? 'read'
+          : undefined;
+      if (!ceiling) {
+        return {
+          refused: 'ceiling-exceeded',
+          message: 'requires read, scopes allow nothing',
+        };
+      }
+      let workspaces: Workspace[] = [];
+      for (let stored of store.get(caller.user) ?? []) {
+        let reachable = stored.archived
+          ? stored.actions.has('write')
+          : stored.actions.size > 0;
+        if (!reachable) {
+          continue;
+        }
+        let permission: Workspace['permission'] | undefined =
+          stored.actions.has('write') && ceiling === 'write'
+            ? 'write'
+            : stored.actions.has('read')
+              ? 'read'
+              : undefined;
+        if (permission) {
+          workspaces.push({
+            url: stored.url,
+            archived: stored.archived,
+            permission,
+          });
+        }
+      }
+      return { workspaces };
+    },
+  });
+}
+
+function harness(): RealmAccessHarness<MemoryCaller> {
+  let store = new Map<string, Stored[]>();
+  let access = memoryRealmAccess(store);
+  let users = 0;
+  return {
+    access: () => access,
+    async userWith(seeds: readonly WorkspaceSeed[], { readOnly = false } = {}) {
+      let user = `@user-${users++}:memory.example`;
+      store.set(
+        user,
+        seeds.map(({ url, permission, archived = false }) => ({
+          url,
+          archived,
+          actions: new Set(
+            permission === 'write'
+              ? (['read', 'write'] as const)
+              : permission === 'read'
+                ? (['read'] as const)
+                : [],
+          ),
+        })),
+      );
+      return {
+        user,
+        scopes: readOnly ? ['boxel:read'] : ['boxel:read', 'boxel:write'],
+      };
+    },
+    async removePermission(caller, url) {
+      for (let stored of store.get(caller.user) ?? []) {
+        if (stored.url === url) {
+          stored.actions.clear();
+        }
+      }
+    },
+  };
+}
+
+for (let [name, run] of Object.entries(realmAccessContract(harness(), BASE))) {
+  test(name, () => run(assert));
+}

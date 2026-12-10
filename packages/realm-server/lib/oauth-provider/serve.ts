@@ -7,6 +7,8 @@ import {
   handleMCPMethodNotAllowed,
   mcpHandler,
 } from '../../handlers/handle-mcp.ts';
+import { inProcessRealmAccess } from '../mcp-realm-access.ts';
+import type { WorkspaceListDeps } from '../workspace-list.ts';
 import {
   OAUTH_AUTHORIZATION_PATH,
   OAUTH_ERROR_PATH,
@@ -21,6 +23,7 @@ import {
 } from './device.ts';
 import {
   OAUTH_PROTECTED_RESOURCE_PATH,
+  bearerChallenge,
   protectedResourceMetadataHandler,
   resourcePath,
 } from './resource.ts';
@@ -34,6 +37,13 @@ import {
   type OAuthProviderService,
 } from './provider.ts';
 import { MCP_RESOURCE_PATH } from './registry.ts';
+
+// What the provider's routes need of the realm server beyond the provider
+// itself: the consent and connections pages' deps, and what the connector's
+// tools reach through its in-process `RealmAccess`.
+export interface OAuthRouteDeps extends ConsentRouteDeps {
+  workspaceList: WorkspaceListDeps;
+}
 
 // Registers the provider's routes on the realm server's router. The library
 // is a whole Koa app that answers every path it knows (its signing keys, its
@@ -76,7 +86,7 @@ export function registerOAuthProviderRoutes(
     resourceController,
     mcpTools,
   }: OAuthProviderService,
-  consentDeps: ConsentRouteDeps,
+  { workspaceList, ...consentDeps }: OAuthRouteDeps,
 ) {
   let { handleConsentDetails, handleConsentDecision } =
     consentHandlers(consentDeps);
@@ -125,7 +135,21 @@ export function registerOAuthProviderRoutes(
   );
   if (mcp) {
     let controller = resourceController(mcp);
-    let handleMCP = mcpHandler({ issuer, resource: mcp, tools: mcpTools });
+    // The tools' procedures are hosted here, where the `/mcp` resource is
+    // known: a ceiling refusal names its step-up scopes from it.
+    let resource = mcp;
+    let handleMCP = mcpHandler({
+      issuer,
+      resource,
+      tools: mcpTools,
+      realmAccess: inProcessRealmAccess({
+        ...workspaceList,
+        oauthResource: {
+          scopes: resource.scopes,
+          challenge: (options) => bearerChallenge(issuer, resource, options),
+        },
+      }),
+    });
     router.post(
       MCP_RESOURCE_PATH,
       onIssuerHost((ctxt) =>
