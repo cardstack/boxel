@@ -1929,8 +1929,7 @@ interface IndexPassResult extends IncrementalIndexMeta {
 }
 
 // Accumulates the type sets of every index pass standing behind one
-// broadcast — a `writeMany` flushes modules ahead of the instances that depend
-// on them, so a single event can cover several passes. A pass that couldn't
+// broadcast, so a single event can cover several passes. A pass that couldn't
 // report its types poisons the accumulation for good rather than being skipped
 // over: the event speaks for every pass behind it, and a set that quietly
 // omitted one would let a subscriber sit out a re-run it needed.
@@ -3174,19 +3173,11 @@ export interface WriteOptions {
   clientAuthored?: string[];
   serializeFile?: boolean | null;
   // When false, the write returns as soon as the source bytes are durable;
-  // the *final* index flush kicks off in the background. Callers that need
-  // to know when indexing has settled can `await realm.incrementalIndexing()`.
+  // the index pass kicks off in the background. Callers that need to know
+  // when indexing has settled can `await realm.incrementalIndexing()`.
   // Defaults to true (preserve the synchronous-indexing semantic existing
-  // callers depend on).
-  //
-  // Note: in a mixed-batch `writeMany` call where a module is followed by
-  // an instance, the *intermediate* index flush ahead of the instance's
-  // serialization is still awaited inline regardless of this flag (see the
-  // flush in `_batchWriteUnlocked`). This flag governs only the final
-  // indexing await. `/_atomic` does write mixed batches and
-  // so does reach that intermediate flush; the per-file `+source` POST and
-  // the JSON-API card handlers do not, writing a single file and instances
-  // respectively.
+  // callers depend on). Either way, every file of a batch — its modules and
+  // its cards — is written before its one index pass starts.
   waitForIndex?: boolean | null;
   // The longest a write that waits for its index pass waits for it, in
   // milliseconds. Past it the write returns with the bytes durable and its
@@ -3195,9 +3186,9 @@ export interface WriteOptions {
   // covers it until that broadcast is sent. Absent, the wait is unbounded.
   // Ignored when `waitForIndex` is false, which does not wait at all.
   //
-  // Only the write's own final pass is bounded. The drain ahead of staging
-  // (which waits for a module pass only until its definition phase has run)
-  // and a mixed batch's module flush are awaited in full.
+  // Only the write's own pass is bounded. The drain ahead of staging, which
+  // waits for a module pass only until its definition phase has run, is
+  // awaited in full.
   indexWaitBudgetMs?: number;
   // When false, the commit broadcasts none of its realm events — the
   // initiation, the file `update` and the `incremental` index event — while
@@ -5989,11 +5980,6 @@ export class Realm {
       // publishes it indexed, one entry per pass. Absent for a broadcast no
       // pass stands behind.
       passes?: (SharedIndexPass | undefined)[];
-      // What this broadcaster's own request wrote or removed, spelled as
-      // `invalidations` spells a card. Lets its write stand in the event's
-      // `coalescedWrites` beside the others' when only some of its passes were
-      // shared — the rest name it nowhere else.
-      ownChanges?: string[];
       // False for a writer that asked not to announce its write (see
       // `WriteOptions.broadcastRealmEvents`).
       broadcastRealmEvents?: boolean;
@@ -6074,21 +6060,6 @@ export class Realm {
       realmURL: this.url,
     };
     let attributedWrites = coalescedWritesFor(passes, invalidations);
-    if (attributedWrites && passes.some((pass) => pass === undefined)) {
-      // A write whose module flush was shared but whose closing pass was not:
-      // the list holds the flush's writers, which name this request only for
-      // the modules. Its own entry covers the rest, or a tab looking for its
-      // own write would find its instances changed by nobody and re-read them.
-      let invalidated = new Set(invalidations);
-      attributedWrites.push({
-        actor: opts?.initiatedBy ?? undefined,
-        clientRequestId: opts?.clientRequestId ?? null,
-        changed: opts?.ownChanges
-          ? opts.ownChanges.filter((url) => invalidated.has(url))
-          : null,
-        ...(clientAuthored ? { clientAuthored } : {}),
-      });
-    }
     let coalescedWrites = attributedWrites?.map(withoutActor);
     let delivery = opts?.recipients
       ? { recipients: opts.recipients }
@@ -6808,11 +6779,10 @@ export class Realm {
   // realm, and two events would let a subscriber observe the batch
   // half-applied.
   //
-  // Writes land first, then appends, then removals. The write leg carries a
-  // mid-loop index flush that a module followed by an instance depends on, so
-  // it has an ordering constraint of its own; an append and a removal each
-  // touch no definition and have nothing to contribute to that flush or to
-  // gain from running ahead of it. Writing before appending is what makes a
+  // Writes land first, then appends, then removals. The write leg writes its
+  // modules ahead of its cards, so a card serializes against its module's new
+  // definition; an append and a removal each touch no definition and have
+  // nothing to gain from running ahead of it. Writing before appending is what makes a
   // caller's own ordering hold when it both replaces a file's content and adds
   // to the end of it: the append lands on the content the write left.
   //
@@ -7425,7 +7395,6 @@ export class Realm {
       contentHash?: string;
       contentSize?: number;
     }[] = [];
-    let lastWriteType: 'module' | 'instance' | undefined;
     // Whether this batch has already minted a loader epoch. The token only
     // has to differ from whatever a prerender tab is holding, so one per
     // batch covers every module in it; minting per file would cost each warm
@@ -7462,25 +7431,15 @@ export class Realm {
       initiationSent = true;
       this.sendIndexInitiationEvent(url.href);
     };
-    // The module→instance flush below runs an index pass whose invalidation
-    // set is every dependent of the modules written so far — including the
-    // instances this very batch is about to write, whose on-disk content at
-    // flush time is still the pre-write version. Rendering that set now would
-    // render content the same write supersedes moments later, and the write's
-    // own pass would render it a second time. So the flush defers its
-    // prerender and parks the set here; whichever pass closes the write folds
-    // it into the one prerender_html job the write pays for.
+    // Set when this write's pass joined a pass that deferred its render (an
+    // incremental job queued with `deferPrerenderHtml`): no render job was
+    // spawned for the set, so this write enqueues it once its pass lands.
     let deferredPrerenderHtml: DeferredPrerenderHtml | undefined;
-    let carriedPrerenderHtmlChanges = () =>
-      deferredPrerenderHtml?.changes ?? [];
     // What each pass this write ran reported about sharing it, in order, so
     // the broadcast can tell whether any of them is left for this write to
     // announce.
     let passes: (SharedIndexPass | undefined)[] = [];
-    let performIndex = async (
-      changes: IndexChange[],
-      opts?: { deferPrerenderHtml?: boolean },
-    ) => {
+    let performIndex = async (changes: IndexChange[]) => {
       let {
         invalidations: workingInvalidations,
         generation,
@@ -7490,9 +7449,7 @@ export class Realm {
       } = await this.updateIndexAndCollectInvalidations(changes, {
         clientRequestId,
         ...(clientAuthored ? { clientAuthored } : {}),
-        // A deferring pass is the module flush ahead of this write's own
-        // pass, which is the one it announces after.
-        announcesPass: !opts?.deferPrerenderHtml,
+        announcesPass: true,
         broadcastRealmEvents,
         initiatedBy: initiatingUser,
         requestActor,
@@ -7501,21 +7458,11 @@ export class Realm {
         readsOwnWrite: true,
         announcesOwnWrite: true,
         ...(stageCursor ? { stageCursor } : {}),
-        ...(opts?.deferPrerenderHtml ? { deferPrerenderHtml: true } : {}),
-        // Handed over either way: a pass that renders folds this into the job
-        // it spawns, and a pass that defers folds it into the set it returns.
-        carriedPrerenderHtmlChanges: carriedPrerenderHtmlChanges(),
         runIndexing,
       });
-      // A deferring pass returns the set it declined to render, already
-      // unioned with whatever it was handed. A non-deferring pass normally
-      // returns nothing, having folded the carried set into the job it
-      // spawned — but it can still return a set if it coalesced onto a
-      // running pass that was itself deferring, in which case no job was
-      // spawned and the set is ours again.
       deferredPrerenderHtml = deferred;
-      // A run's deferring pass hands back the run's indexing with its set;
-      // any other pass took the run's indexing on and charges it.
+      // A deferred set carries the run's indexing back with it; otherwise the
+      // pass took the run's indexing on and charges it.
       if (runIndexing) {
         runIndexing = deferred?.runIndexing ?? null;
       }
@@ -7530,13 +7477,11 @@ export class Realm {
       passes.push(sharedPass);
     };
 
-    // Iterate modules (executable extensions) before everything else so
-    // any instance in the same batch finds its module indexed when
-    // fileSerialization runs. Without this, a batch that contains both
-    // `foo.gts` and `FooCard/instance.json` iterated in the client's
-    // natural (often alphabetical) order leaves the instance ahead of
-    // the module, the flush-on-transition below never fires, and
-    // fileSerialization throws FilterRefersToNonexistentTypeError.
+    // Write modules (executable extensions) before everything else, so a
+    // card in the same batch serializes against its module's new source
+    // whatever order the client sent them in. A card serialized ahead of its
+    // module would resolve the type the realm held before the batch, or fail
+    // with FilterRefersToNonexistentTypeError for a module new to the realm.
     // Stable within each group — only the module/non-module partition
     // changes, not the relative order inside it.
     let orderedFiles = [...files].sort(([pathA], [pathB]) => {
@@ -7583,37 +7528,15 @@ export class Realm {
           cardsToSerialize.size > 0 &&
           currentWriteType !== 'module';
 
-        // Flush any modules written so far in this batch to the index
-        // before the batch's cards are serialized or its first instance is
-        // written. The flush awaits the modules' whole index pass, its
-        // re-indexing of their dependents included, while the batch holds its
-        // write locks. That is more than the serialization resolves:
-        // fileSerialization reaches the type through lookupDefinition, which
-        // reads no index row, and the write path dropped each module's cached
-        // definition as its bytes landed — what a module pass's definition
-        // phase does, and all a save outside a batch waits for (see
-        // `RealmIndexUpdater.incrementalIndexingAffectingStaging`). A card
-        // after a module in the batch is serialized behind the flush all the
-        // same, so this is the one save path that still waits out a module's
-        // fan-out.
-        // TODO: we could be more precise here and keep track of what
-        // modules the instances depend on and only flush when an instance
-        // depends on a module that is part of this operation.
-        if (
-          lastWriteType === 'module' &&
-          (currentWriteType === 'instance' || serializesCards)
-        ) {
-          // The bytes written so far belong to this batch's durable write, not
-          // to the index pass about to run. Closed here so each pass's files
-          // are reported ahead of the queue insert that follows them, the same
-          // order the single-pass case reports them in.
-          stageCursor?.mark('persist');
-          await performIndex(asUpdates(urls), { deferPrerenderHtml: true });
-          urls = [];
-          // The modules written so far are indexed now, so nothing written
-          // before the next module owes another flush.
-          lastWriteType = undefined;
-        }
+        // The batch's cards are serialized once its modules are on disk, and
+        // nothing is indexed in between: the whole batch lands before its one
+        // index pass starts. Serialization reaches a card's type through
+        // `lookupDefinition`, which reads no index row. Each module written
+        // above dropped its cached definitions and minted a loader epoch as
+        // its bytes landed, so the lookup re-derives the type from the new
+        // source — the same thing a save outside a batch resolves against
+        // once a module pass's definition phase has run (see
+        // `RealmIndexUpdater.incrementalIndexingAffectingStaging`).
         if (serializesCards) {
           serializedCards = await this.#serializeBatchCards(
             cardsToSerialize,
@@ -7622,10 +7545,7 @@ export class Realm {
         }
 
         if (isSplicedSource(content)) {
-          // A splice edits a stored card, so it neither needs a module flushed
-          // to the index ahead of it — nothing about it is serialized — nor
-          // stands in for the instance that does. `lastWriteType` is therefore
-          // left as the last write that did serialize.
+          // A splice edits a stored card, so nothing about it is serialized.
           announceIndexing(url);
           let written = await this.#writeSplicedUnlocked(path, content);
           results.push(written.result);
@@ -7747,12 +7667,6 @@ export class Realm {
               ? content.size
               : computeContentSize(content),
           });
-          // The module flush above has already run for this file if it was
-          // owed. Recording the file's kind keeps the next instance from
-          // running it again over no URLs, which would replace the flush's
-          // parked prerender set with an empty one and leave the changed
-          // module's dependents unrendered.
-          lastWriteType = currentWriteType ?? lastWriteType;
           continue;
         }
         // From the open above rather than from a read, which a file whose
@@ -7865,7 +7779,6 @@ export class Realm {
         results.push({ path, lastModified, contentHash });
         fileMetaRows.push({ path, contentHash, contentSize });
         urls.push(url);
-        lastWriteType = currentWriteType ?? lastWriteType;
       }
 
       // The append leg. Each path gets the same per-file treatment a write does
@@ -7931,8 +7844,7 @@ export class Realm {
           (existed ? updatedFiles : addedFiles).push(path);
         }
         // Pushed unless it is already pending, which is a different question
-        // from whether the write leg handled it: a mid-loop flush empties this,
-        // and a file indexed from its pre-append state needs indexing again.
+        // from whether the write leg handled it.
         if (!urls.some((pending) => pending.href === url.href)) {
           urls.push(url);
         }
@@ -8060,12 +7972,6 @@ export class Realm {
       ...asUpdates(urls),
       ...deleteURLs.map((url) => ({ url, operation: 'delete' as const })),
     ];
-    let ownChanges = [
-      ...new Set([
-        ...Object.keys(versions),
-        ...changes.map(({ url }) => url.href.replace(/\.json$/, '')),
-      ]),
-    ];
     // Set when the write stops waiting for its own index pass at its budget:
     // the pass and everything that follows it, which the write no longer
     // waits for.
@@ -8084,7 +7990,6 @@ export class Realm {
             generation: indexGeneration,
             invalidatedTypes: invalidatedTypes.value,
             passes,
-            ownChanges,
             broadcastRealmEvents,
             initiatedBy: requestActor,
           });
@@ -8098,9 +8003,7 @@ export class Realm {
           await landing;
         } else {
           // The bytes are durable and the pass is queued, so the write answers
-          // now and reports no generation. A mixed batch's module flush has
-          // already landed by this point and may have set one, but that is the
-          // flush's generation, not this write's.
+          // now and reports no generation.
           indexGeneration = undefined;
           stageCursor?.mark('awaitIndex');
           landingAfterAnswer = landing.then(() =>
@@ -8129,22 +8032,8 @@ export class Realm {
         // Deferred is registered synchronously inside enqueueUpdate before
         // any await, so realm.incrementalIndexing() reflects this work as
         // pending the moment we return.
-        // Snapshot any invalidations from in-loop intermediate flushes (the
-        // module-then-instance gate at line 1262) so the broadcast unions
-        // them with the deferred-flush results. Without this, mixed-batch
-        // writeMany calls with waitForIndex:false would silently drop the
-        // earlier flushes' invalidations and leave subscribers with stale
-        // state for those URLs. Single-file callers (+source / binary)
-        // never hit the intermediate path, so this snapshot is empty for
-        // them — but it's correct for the primitive in general.
-        let priorInvalidations = [...invalidations];
-        let priorTypes = invalidatedTypes.value;
-        let priorPasses = [...passes];
-        let carried = carriedPrerenderHtmlChanges();
+        // Handed off: this pass's prerender job charges the run's indexing.
         let carriedRunIndexing = runIndexing;
-        // Handed off: this pass's prerender job renders the deferred set too,
-        // and charges the run's indexing.
-        deferredPrerenderHtml = undefined;
         runIndexing = null;
         let { settled } = await this.enqueueIndexUpdateAndCollectInvalidations(
           changes,
@@ -8154,7 +8043,6 @@ export class Realm {
             broadcastRealmEvents,
             initiatedBy: initiatingUser,
             requestActor,
-            ...(carried.length ? { carriedPrerenderHtmlChanges: carried } : {}),
             runIndexing: carriedRunIndexing,
             // Route the post-worker broadcast through onSettled so it runs
             // INSIDE the indexing deferred lifecycle. Without this, the
@@ -8166,10 +8054,9 @@ export class Realm {
             // throws on serverState).
             onSettled: (deferredInvalidations, meta) => {
               let types = makeInvalidatedTypeAccumulator();
-              types.add({ invalidatedTypes: priorTypes });
               types.add(meta);
               this.broadcastIncrementalInvalidationEvent(
-                [...new Set([...priorInvalidations, ...deferredInvalidations])],
+                [...new Set(deferredInvalidations)],
                 {
                   clientRequestId,
                   ...(clientAuthored ? { clientAuthored } : {}),
@@ -8179,8 +8066,7 @@ export class Realm {
                   versions,
                   generation: meta.generation ?? indexGeneration,
                   invalidatedTypes: types.value,
-                  passes: [...priorPasses, meta.sharedPass],
-                  ownChanges,
+                  passes: [meta.sharedPass],
                   broadcastRealmEvents,
                   initiatedBy: requestActor,
                 },
@@ -8208,50 +8094,31 @@ export class Realm {
       // Nothing changed on disk: every file's content was already what the
       // caller staged.
       //
-      // A module flush that ran ahead of byte-identical instances is the only
-      // pass that can stand behind this event, and what it invalidated is
-      // owed to every subscriber like any other pass — unless it was shared
-      // with a writer that announces it, whose event already carries these
-      // invalidations, so `passes` goes along and this broadcast stands down.
-      //
-      // Without such a pass the request changed nothing anyone else could be
-      // holding, so it is not announced to every subscriber of the realm: a
-      // public realm has a session room for every user, and a bulk writer
-      // re-sending unchanged content would cost each of them an event per
-      // request. The one party that can still be waiting on it is the writer,
-      // whose client may key a wait on the event carrying its request id. So
-      // a request that named an id hears it back in its writer's own session
-      // room, and one that named none hears nothing. A request admitted
-      // without a user — an anonymous write to a world-writable realm — names
-      // no room to narrow to, so its event goes to every subscriber as the
-      // only way to reach a writer that may be waiting on it.
+      // No pass stands behind this event, so the request changed nothing anyone
+      // else could be holding, and it is not announced to every subscriber of
+      // the realm: a public realm has a session room for every user, and a
+      // bulk writer re-sending unchanged content would cost each of them an
+      // event per request. The one party that can still be waiting on it is
+      // the writer, whose client may key a wait on the event carrying its
+      // request id. So a request that named an id hears it back in its
+      // writer's own session room, and one that named none hears nothing. A
+      // request admitted without a user — an anonymous write to a
+      // world-writable realm — names no room to narrow to, so its event goes
+      // to every subscriber as the only way to reach a writer that may be
+      // waiting on it.
       //
       // The versions are still reported, and they are still the file's own: a
       // write that found the bytes it staged already there left the file
       // holding exactly what it would have written.
-      //
-      // This is the branch where the member and `invalidations` come apart
-      // most visibly — nothing was queued for indexing, so the set holds only
-      // whatever a mid-loop flush put there, and usually nothing at all. That
-      // is why the member is documented as describing what the request wrote
-      // rather than as a companion to the list beside it.
-      let passOwed =
-        invalidations.size > 0 ||
-        passes.some((pass) => pass !== undefined && !pass.announcedByPeer);
-      if (passOwed || clientRequestId) {
-        this.broadcastIncrementalInvalidationEvent([...invalidations], {
+      if (clientRequestId) {
+        this.broadcastIncrementalInvalidationEvent([], {
           clientRequestId,
           ...(clientAuthored ? { clientAuthored } : {}),
           versions,
-          generation: indexGeneration,
           invalidatedTypes: invalidatedTypes.value,
-          passes,
-          ownChanges,
           broadcastRealmEvents,
           initiatedBy: requestActor,
-          ...(!passOwed && initiatingUser
-            ? { recipients: [initiatingUser] }
-            : {}),
+          ...(initiatingUser ? { recipients: [initiatingUser] } : {}),
         });
       } else {
         this.#log.debug(
@@ -8259,10 +8126,8 @@ export class Realm {
         );
       }
     }
-    // A mixed batch whose instances all turned out to be byte-identical
-    // leaves the flush's deferred set with no later pass to fold it into.
-    // Those URLs are real dependents of a module that did change, so the
-    // commit still owes them a render — enqueue the job the flush skipped.
+    // A pass that joined a deferring pass got its render set back rather
+    // than a render job, so the commit still owes those URLs a render.
     // A write that answered ahead of its pass does this once the pass lands.
     if (!landingAfterAnswer) {
       await this.enqueueDeferredPrerenderHtml(
@@ -8636,8 +8501,15 @@ export class Realm {
     return [...paths];
   }
 
+  // `identicalAddSucceeds` lets an `add` of a path that already holds what
+  // the operation would write go ahead as the write that leaves it unchanged,
+  // so a caller retrying a batch whose answer it never received gets the same
+  // answer as the first attempt. Only a batch whose writes are stored as sent
+  // asks for it: an `add` a card type declares runs that type's own `create`,
+  // which a repeat would carry out again.
   private async checkBeforeAtomicWrite(
     operations: AtomicOperation[],
+    opts?: { identicalAddSucceeds?: boolean },
   ): Promise<AtomicPayloadValidationError[]> {
     let errors: AtomicPayloadValidationError[] = [];
     await Promise.all(
@@ -8678,7 +8550,14 @@ export class Realm {
         }
 
         let exists = await this.#adapter.exists(localPath);
-        if (operation.op === 'add' && exists) {
+        if (
+          operation.op === 'add' &&
+          exists &&
+          !(
+            opts?.identicalAddSucceeds &&
+            (await this.#atomicAddMatchesStored(operation, localPath))
+          )
+        ) {
           errors.push({
             title: 'Resource already exists',
             detail: `Resource ${operation.href} already exists`,
@@ -8694,6 +8573,37 @@ export class Realm {
       }),
     );
     return errors;
+  }
+
+  // Whether the file at `localPath` already holds what the `add` would write:
+  // a module's bytes as sent, or a card's document as the write serializes
+  // it, compared by JSON value as the write's own unchanged-file check
+  // compares one. A card that can't be serialized here doesn't match.
+  async #atomicAddMatchesStored(
+    operation: AtomicOperation,
+    localPath: LocalPath,
+  ): Promise<boolean> {
+    let stored = (await this.readFileAsText(localPath))?.content;
+    if (stored === undefined) {
+      return false;
+    }
+    let resource = operation.data;
+    if (isModuleResource(resource)) {
+      return stored === (resource.attributes?.content ?? '');
+    }
+    if (!isCardResource(resource)) {
+      return false;
+    }
+    let content = JSON.stringify({ data: resource }, null, 2);
+    try {
+      let serialized = await this.#serializedCardDocument(
+        content,
+        this.paths.fileURL(localPath),
+      );
+      return sameJSON(stored, serialized ?? content);
+    } catch {
+      return false;
+    }
   }
 
   validate(json: any): AtomicPayloadValidationError[] {
@@ -8852,8 +8762,10 @@ export class Realm {
       } catch (err: unknown) {
         return this.#atomicRefusal(await admission.seenBy(err), requestContext);
       }
-      let atomicCheckErrors =
-        await this.checkBeforeAtomicWrite(atomicOperations);
+      let atomicCheckErrors = await this.checkBeforeAtomicWrite(
+        atomicOperations,
+        { identicalAddSucceeds: true },
+      );
       if (atomicCheckErrors.length > 0) {
         return createResponse({
           body: JSON.stringify({ errors: atomicCheckErrors }),
@@ -8873,43 +8785,6 @@ export class Realm {
         let localPath = this.paths.local(
           new URL(this.#resolveAtomicHref(href), this.paths.url),
         );
-        let exists = await this.#adapter.exists(localPath);
-        if (operation.op === 'add' && exists) {
-          return createResponse({
-            body: JSON.stringify({
-              errors: [
-                {
-                  title: 'Resource already exists',
-                  detail: `Resource ${href} already exists`,
-                  status: 409,
-                },
-              ],
-            }),
-            init: {
-              status: 409,
-              headers: { 'content-type': SupportedMimeType.JSONAPI },
-            },
-            requestContext,
-          });
-        }
-        if (operation.op === 'update' && !exists) {
-          return createResponse({
-            body: JSON.stringify({
-              errors: [
-                {
-                  title: 'Resource does not exist',
-                  detail: `Resource ${href} does not exist`,
-                  status: 404,
-                },
-              ],
-            }),
-            init: {
-              status: 404,
-              headers: { 'content-type': SupportedMimeType.JSONAPI },
-            },
-            requestContext,
-          });
-        }
         if (isModuleResource(resource)) {
           let content = resource.attributes?.content ?? '';
           this.assertWriteSize(content, 'file', localPath);
@@ -8958,11 +8833,10 @@ export class Realm {
             // on the POST URL. The query-param path is intended for
             // one-shot CLI / agent flows where Matrix subscription is
             // impractical and a search poll-loop would race indexing
-            // latency. Mixed module+instance batches are still
-            // serialized correctly: the batch's modules are written and
-            // flushed to the index before any of its cards is serialized,
-            // and that flush is always awaited, so a card's
-            // fileSerialization sees its module already indexed.
+            // latency. Every file in the batch, modules and cards alike, is
+            // written before its one index pass starts: the modules first,
+            // then the cards, serialized against the modules' new
+            // definitions.
             //
             // A card whose type can't be loaded refuses the batch with a
             // `CardError` that names it, raised before any card is written.
