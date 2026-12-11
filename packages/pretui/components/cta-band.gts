@@ -234,9 +234,10 @@ export class CtaBand extends Component<CtaBandSignature> {
            whose card has a hue of its own can't pull every tone toward it.
            The headline mixes the ink toward --foreground for 4.5:1 on the
            tint, then raises chroma at that lightness. The eyebrow and lead
-           take a little ink over a hue-less muted gray, firmed with 25%
-           --foreground: the theme guarantees --muted-foreground only on
-           its surfaces, and the dark tints are lighter than the card. */
+           take a little ink over a hue-less muted gray, firmed with
+           --foreground: 10% on light tints, which keeps them lighter than
+           the headline, and 25% on dark, whose tints are lighter than the
+           card --muted-foreground is guaranteed on. */
         .pretui-cta:is(
           [data-appearance='filled'],
           [data-appearance='filled-outlined']
@@ -246,6 +247,7 @@ export class CtaBand extends Component<CtaBandSignature> {
               color-mix(in oklch, var(--pretui-tone-ink) 80%, var(--foreground))
               l calc(c * 1.5) h
           );
+          --_pretui-cta-quiet-firm: 10%;
           --pretui-band-ink-quiet: color-mix(
             in oklch,
             var(--pretui-tone-ink) 30%,
@@ -253,12 +255,34 @@ export class CtaBand extends Component<CtaBandSignature> {
               from
                 color-mix(
                   in oklch,
-                  var(--muted-foreground) 75%,
-                  var(--foreground)
+                  var(--muted-foreground),
+                  var(--foreground) var(--_pretui-cta-quiet-firm)
                 )
                 l 0 none
             )
           );
+        }
+        @container style(--boxel-color-scheme: dark) {
+          .pretui-cta:is(
+            [data-appearance='filled'],
+            [data-appearance='filled-outlined']
+          ) {
+            --_pretui-cta-quiet-firm: 25%;
+          }
+        }
+        /* The style query reads ancestors, so a band that sets the scheme
+           on itself is matched here. */
+        .pretui-cta:is(.dark, [data-theme='dark']):is(
+            [data-appearance='filled'],
+            [data-appearance='filled-outlined']
+          ) {
+          --_pretui-cta-quiet-firm: 25%;
+        }
+        .pretui-cta[data-theme='light']:is(
+            [data-appearance='filled'],
+            [data-appearance='filled-outlined']
+          ) {
+          --_pretui-cta-quiet-firm: 10%;
         }
         .pretui-cta[data-appearance='filled'] {
           background-color: color-mix(
