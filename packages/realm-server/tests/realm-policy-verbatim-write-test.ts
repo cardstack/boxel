@@ -1105,18 +1105,33 @@ module(basename(import.meta.filename), function (hooks) {
           href,
           data: { content: 'b {}' },
         });
-      let before = education.__testOnlyPolicyTargetReads();
-      let uncovered = await update(AUTH.teacher(), `${EDUCATION}styles.css`);
-      let missing = await update(AUTH.teacher(), `${EDUCATION}missing.css`);
-      assert.notStrictEqual(uncovered.status, 200, status(uncovered));
-      assert.strictEqual(
-        uncovered.status,
-        missing.status,
-        `a caller who may not read the realm is refused as a path that holds nothing is: ${status(uncovered)} / ${status(missing)}`,
+      // Resolving an envelope update reads the target's index row whatever
+      // the path holds. An update no grant covers at the path reads nothing
+      // more: the stored bytes are never opened, so a stored file and a path
+      // that holds nothing each cost that one read.
+      let reads = async (href: string) => {
+        let before = education.__testOnlyPolicyTargetReads();
+        let response = await update(AUTH.teacher(), href);
+        return {
+          response,
+          reads: education.__testOnlyPolicyTargetReads() - before,
+        };
+      };
+      let uncovered = await reads(`${EDUCATION}styles.css`);
+      let missing = await reads(`${EDUCATION}missing.css`);
+      assert.notStrictEqual(
+        uncovered.response.status,
+        200,
+        status(uncovered.response),
       );
       assert.strictEqual(
-        education.__testOnlyPolicyTargetReads(),
-        before,
+        uncovered.response.status,
+        missing.response.status,
+        `a caller who may not read the realm is refused as a path that holds nothing is: ${status(uncovered.response)} / ${status(missing.response)}`,
+      );
+      assert.deepEqual(
+        [uncovered.reads, missing.reads],
+        [1, 1],
         'what the path holds was never read',
       );
       assert.strictEqual(await stored('styles.css'), 'body { color: black; }');
