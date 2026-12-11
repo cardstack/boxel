@@ -23,11 +23,13 @@ import {
   type RealmRefusalCode,
   type Workspace,
 } from '@cardstack/mcp-server/src/realm-access';
+import { executeProcedure } from '@cardstack/runtime-common/realm-procedures/contract';
 import {
   isRefusal,
   type Refusal,
 } from '@cardstack/runtime-common/realm-procedures/refusal';
 import type { ReachableRealm, Realm } from '@cardstack/runtime-common';
+import type { UserRequester } from '@cardstack/runtime-common/realm-procedures/requester';
 import { isRefused } from '@cardstack/runtime-common/realm';
 import {
   LIST_DIRECTORY,
@@ -35,12 +37,12 @@ import {
 } from '@cardstack/runtime-common/realm-procedures/procedures/list-directory';
 import { MCP_CHANNEL, type RealmServerMcpCaller } from './mcp-telemetry.ts';
 import { pseudonym } from './oauth-provider/events.ts';
-import { clear, type ClearHost } from '../realm-procedures/clear.ts';
+import type { ClearHost } from '../realm-procedures/clear.ts';
 import {
   listWorkspaces,
-  listWorkspacesDescriptor,
   type ListWorkspacesHost,
 } from '../realm-procedures/procedures/list-workspaces.ts';
+import { realmServerProcedures } from '../realm-procedures/server.ts';
 
 const log = logger(MCP_CHANNEL);
 
@@ -55,6 +57,10 @@ export type InProcessRealmAccessHost = ListWorkspacesHost &
 export function inProcessRealmAccess(
   host: InProcessRealmAccessHost,
 ): RealmAccess<RealmServerMcpCaller> {
+  let realmServer = realmServerProcedures<
+    InProcessRealmAccessHost,
+    UserRequester
+  >(host);
   return realmAccessWith<RealmServerMcpCaller>({
     // Through the realm's own Clear, as the directory route is, and then its
     // procedure, so the tool and the route give one answer for one user (ADR
@@ -132,17 +138,18 @@ export function inProcessRealmAccess(
     async listWorkspaces(_input, caller) {
       let outcome;
       try {
-        // Clear, then the procedure, as the route's middleware and adapter
-        // do: a throw from either is the same failure to the caller.
-        let clearance = await clear(
-          caller.requester,
-          listWorkspacesDescriptor,
-          { kind: 'caller' },
-          host,
+        // Through `executeProcedure`, as the route is served: a throw from
+        // Clear or from the work is the same failure to the caller.
+        outcome = await executeProcedure(
+          listWorkspaces,
+          {
+            requester: caller.requester,
+            target: {},
+            input: async () => ({}),
+            transport: 'mcp',
+          },
+          realmServer,
         );
-        outcome = isRefusal(clearance)
-          ? clearance
-          : await listWorkspaces({}, clearance, host);
       } catch (e: any) {
         log.error(
           `could not read the workspace list of user ${pseudonym(caller.oauthCaller.userId)}; the error is in Sentry`,
@@ -157,14 +164,14 @@ export function inProcessRealmAccess(
         return connectorRefusal(outcome);
       }
       // The route answers this 404: this server keeps no list for the user.
-      if (outcome === undefined) {
+      if (outcome.result === undefined) {
         return {
           refused: 'not-found',
           message: 'this server keeps no workspace list for you',
         };
       }
       return {
-        workspaces: outcome.reachableRealms.flatMap((realm) => {
+        workspaces: outcome.result.reachableRealms.flatMap((realm) => {
           let workspace = workspaceOf(realm);
           return workspace ? [workspace] : [];
         }),

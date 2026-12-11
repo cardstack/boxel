@@ -21,7 +21,8 @@ import {
   buildRegistry,
 } from '../../lib/oauth-provider/registry.ts';
 import { ensureMatrixAdminUser, setupDB } from '../helpers/index.ts';
-import { clear } from '../../realm-procedures/clear.ts';
+import { executeProcedure } from '@cardstack/runtime-common/realm-procedures/contract';
+import { realmServerProcedures } from '../../realm-procedures/server.ts';
 import {
   clearedDepsFor,
   listWorkspacesHost,
@@ -72,19 +73,15 @@ module(`realm-procedures/${basename(import.meta.filename)}`, function (hooks) {
     return listWorkspacesHost(db);
   }
 
-  // Clear, then the procedure, as every caller in the process calls it: the
-  // procedure admits nobody itself.
+  // Through `executeProcedure`, as every caller calls it: Clear, then the
+  // procedure, which admits nobody itself.
   async function outcomeFor(requester: Requester) {
-    let clearance = await clear(
-      requester,
-      listWorkspacesDescriptor,
-      { kind: 'caller' },
-      clearedDepsFor(db, SERVER),
+    let executed = await executeProcedure(
+      listWorkspaces,
+      { requester, target: {}, input: async () => ({}), transport: 'http' },
+      realmServerProcedures({ ...clearedDepsFor(db, SERVER), ...host() }),
     );
-    if (isRefusal(clearance)) {
-      return clearance;
-    }
-    return await listWorkspaces({}, clearance, host());
+    return isRefusal(executed) ? executed : executed.result;
   }
 
   async function listed(requester: Requester) {

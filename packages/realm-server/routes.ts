@@ -24,14 +24,11 @@ import handleDeleteRealm from './handlers/handle-delete-realm.ts';
 import {
   handleFetchDisplayName,
   handleEditWorkspaceList,
-  handleFetchWorkspaceList,
+  workspaceListCodec,
 } from './handlers/handle-workspace-list.ts';
-import {
-  callerTarget,
-  cleared,
-  type ClearedDeps,
-} from './middleware/cleared.ts';
-import { listWorkspacesDescriptor } from './realm-procedures/procedures/list-workspaces.ts';
+import type { ClearedDeps } from './middleware/cleared.ts';
+import { serve } from './realm-procedures/http.ts';
+import { listWorkspaces } from './realm-procedures/procedures/list-workspaces.ts';
 import {
   handleDataKeyReseal,
   handleDataKeyStatus,
@@ -549,8 +546,15 @@ export function createRoutes(args: CreateRoutesArgs) {
   router.get(
     '/_user-realms',
     jwtMiddleware(args.realmSecretSeed, args.dbAdapter),
-    cleared(listWorkspacesDescriptor, clearedDeps, callerTarget),
-    handleFetchWorkspaceList(args),
+    serve(
+      listWorkspaces,
+      {
+        ...args,
+        ...clearedDeps,
+        challenge: clearedDeps.oauthResource?.challenge,
+      },
+      workspaceListCodec,
+    ),
   );
   router.patch(
     '/_user-realms',
