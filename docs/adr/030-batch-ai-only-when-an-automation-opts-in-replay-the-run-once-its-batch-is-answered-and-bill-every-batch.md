@@ -1,5 +1,5 @@
 ---
-status: proposed
+status: accepted
 date: 2026-11-10
 scope:
   - packages/host/app/lib/realm-runner/research.ts
@@ -106,6 +106,14 @@ cost OpenRouter reports, the same as a plain AI call, with no margin. A batch
 that ends with no reported cost MUST be billed at the batch price of its
 requests, estimated at submit.
 
+A submit counts only once OpenRouter's answer names its batch and the run's
+journal is kept. A submit whose outcome is unknown (no answer, a server
+error, or an answer with no batch id) MUST count as refused: the pass sends
+the requests at the normal price and goes on. The realm server MUST record
+each submit before sending it, and MUST report one whose outcome stays
+unknown for an operator to look up; a batch an operator records that way is
+billed as any batch is.
+
 Wherever the platform bounds a run's AI spending before a request is sent (a
 run's caps, its payer's minimum balance and its estimate), each batched
 request MUST count at twice the most it can cost at the normal price: once
@@ -119,15 +127,34 @@ and a pause MUST NOT end a run that has submitted a batch. A pause MUST put
 such a run whose next pass hasn't started back to waiting, with the overlay
 and journal its last batch left, and MUST let a pass that is going finish,
 or end on another batch: holding it would send its calls again (§1.6). A
+first pass whose batch submit is in flight at the pause MUST be left
+running too: if the submit becomes a batch, the run waits and the pause
+holds it; if not, the pass MUST be canceled before its commit, as the pause
+cancels a first pass that has submitted nothing. A
 resume MUST start each run the pause held: at once when its batch has
 reached a final state or its deadline has passed, and otherwise as §1.2
 says.
+
+A refusal during a later pass for a key approval the script needs, or for
+the run's identity losing direct write or its sessions, MUST put the run
+back to waiting in the same way, while the
+pass's commit is unclaimed and the pass has sent nothing out of the realm
+that the run's journal doesn't hold: no `callApi` call and no AI request
+since the journal was last kept. A pass that has sent one MUST end, since
+its next pass would send it again (§1.6). The run's next pass MUST be admitted as any later pass is, so a
+refusal that still stands pauses its automation or ends it. A credential
+the vendor rejects MUST still end the run, since admission refuses
+`credential-rejected` too and holding the run would only put off its end.
 
 A resume MUST make the person who resumed the automation the identity of each
 run it holds, from the resume on: the run's later passes act as that person,
 and the run's charge, which covers all its passes, is billed to them. The
 resume MUST tell them so before they confirm. Each batch MUST stay billed to
-the identity of the run that submitted it (§1.4).
+the identity of the run that submitted it (§1.4). A run whose pass was still
+going at the resume wasn't held, and keeps its identity through that pass. A
+trigger's run MUST then act as the payer from its next pass, since a
+trigger's run acts as the payer (ADR 026 §1.1). A Run now run MUST go on
+acting as whoever started it.
 
 A pass that starts after its batch's deadline MUST use the batch's results
 when the batch has completed and OpenRouter still holds them. Otherwise,
@@ -155,7 +182,8 @@ answered or the script makes a call the journal doesn't hold. A pass that
 ends with journaled calls the script never made MUST end the run as an error
 that says the script took another path, and MUST NOT commit. A later pass
 whose script isn't the one its earlier passes ran MUST end the run the same
-way. The script's clock MUST read the time the run's first pass started, plus the time spent in
+way. A pass stopped by the run's time limit MUST end the run at its time
+limit, whatever journaled calls it never reached. The script's clock MUST read the time the run's first pass started, plus the time spent in
 the current pass, so a script that names the date in a request asks the same
 thing again.
 
@@ -230,6 +258,16 @@ author who opts in keeps the discount. OpenRouter's docs report the cost of a
 completed batch. They don't say whether an expired one is charged. Billing it
 at the submit estimate means we never pay for work we didn't bill.
 
+A submit whose outcome is unknown isn't held until it is known. The realm
+server learns a batch's id only from the submit's answer, so it has nothing
+to ask OpenRouter about a submit that got no usable answer, and finding out
+takes an operator. Treating it as refused lets the
+pass go on at the normal price, which the run's bounds already allow for,
+since each batched request counts twice. A batch OpenRouter did accept is
+then paid for and unused, which is the same cost as a missed deadline, and
+recording each submit before it is sent means an operator can find and bill
+it.
+
 A pause is how a person, or the platform for the payer (the payer losing
 access, a raised cap or `batchedAI` waiting for the payer to confirm, a run of
 failures), stops an automation. A pass writes to the realm when its script
@@ -296,6 +334,10 @@ case, batches exactly as one that names none.
   automation, including while a raised cap waits for the payer to confirm.
 - **Put a running pass back to waiting at a pause.** Its calls since its
   last batch are in no journal, so the replay would send them again.
+- **Hold a run whose submit has an unknown outcome until the outcome is
+  known.** The realm server has no batch id to ask OpenRouter about, so
+  the run would wait on an operator, past its batch's deadline and for as
+  long as no one looks.
 - **Give each pass the whole time limit.** A run could then take its
   ceiling once per pass, past what its minimum balance and estimate hold.
 - **Bill only completed batches.** An expired or late batch we stopped
@@ -320,7 +362,3 @@ case, batches exactly as one that names none.
 - Temporal, [Workflow execution](https://docs.temporal.io/workflow-execution):
   a workflow resumes by replaying its code against its event history, and
   its code must be deterministic for the replay to reach the same state.
-
-## 5. Remediation
-
-Known gaps are listed in [remediation/030.md](remediation/030.md).

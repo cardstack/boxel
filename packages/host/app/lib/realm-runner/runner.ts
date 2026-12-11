@@ -203,7 +203,15 @@ export default function runRealmCode(
       );
     }, BOOT_TIMEOUT_MS);
 
-    let answer = (message: RealmRunnerRequest) => worker.postMessage(message);
+    // The `callResult` messages posted to the worker, which hands them to
+    // the script in the order they were posted.
+    let answersPosted = 0;
+    let answer = (message: RealmRunnerRequest) => {
+      if (message.type === 'callResult') {
+        answersPosted++;
+      }
+      worker.postMessage(message);
+    };
     // The host's backstop for the script's time limit, re-armed when a
     // question to a person paused it.
     let scriptEndsAt = 0;
@@ -231,8 +239,20 @@ export default function runRealmCode(
     // The pass has made a call its journal doesn't hold, so it is past where
     // the last pass stopped.
     let pastJournal = false;
-    let replaying = () =>
-      !!journal && !pastJournal && journal.untakenEntries > 0;
+    // How many answers had been posted when the journal answered its latest
+    // call. The script has every journaled answer once the worker has handed
+    // it that many (`settled`).
+    let journalAnsweredThrough = 0;
+    // Whether a call or one-way call the script made with `settled` answers
+    // in hand comes before the point the last pass stopped at: the journal
+    // holds calls the script hasn't made, or the script hasn't yet been
+    // handed every answer the journal gave. A line the script makes in the
+    // same turn as its last journaled call is still a replayed one, since it
+    // made it before it had that call's answer (ADR 030 §1.6).
+    let replaying = (settled: number) =>
+      !!journal &&
+      !pastJournal &&
+      (journal.untakenEntries > 0 || settled < journalAnsweredThrough);
     let held = new Map<number, HeldCall>();
     let stuck = false;
     let answerHeld = (
@@ -317,6 +337,7 @@ export default function runRealmCode(
                 ? { error: entry.error }
                 : { value: entry.value }),
             });
+            journalAnsweredThrough = answersPosted;
             return;
           }
           pastJournal = true;
@@ -325,7 +346,7 @@ export default function runRealmCode(
             return;
           }
         }
-        if (method === 'activity' && replaying()) {
+        if (method === 'activity' && replaying(message.settled)) {
           answer({ type: 'callResult', id, value: 'null' });
           return;
         }
@@ -379,7 +400,7 @@ export default function runRealmCode(
         return;
       }
       if (message.type === 'notify') {
-        if (!replaying()) {
+        if (!replaying(message.settled)) {
           onCall(message.method, message.args).catch(() => undefined);
         } else {
           replay?.observe?.(message.method, message.args);

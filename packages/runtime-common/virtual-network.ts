@@ -1351,7 +1351,7 @@ export async function buildRequest(
   // our local server then expects HTTP/2 connection which is currently not
   // supported in our local server. To avoid all these issues, we resort to
   // reading the body of the original request and creating a new Request with
-  // the new url and the body as a Uint8Array.
+  // the new url and the body's bytes, unchanged so binary uploads survive.
 
   // Server-side routing transfers the sole body stream; buffering or cloning
   // here would undo streaming uploads before the realm can enforce its cap.
@@ -1364,9 +1364,9 @@ export async function buildRequest(
       ...(originalRequest.body ? { duplex: 'half' } : {}),
     });
   }
-  let body = null;
+  let body: ArrayBuffer | null = null;
   if (['POST', 'PUT', 'PATCH', 'QUERY'].includes(originalRequest.method)) {
-    body = await originalRequest.clone().text();
+    body = await originalRequest.clone().arrayBuffer();
   }
 
   return new Request(url, {

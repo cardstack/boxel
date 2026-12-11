@@ -7,6 +7,7 @@ import { module, skip, test } from 'qunit';
 import { Command } from '@cardstack/runtime-common';
 import type { Loader } from '@cardstack/runtime-common/loader';
 
+import { aiToolContext } from '@cardstack/host/lib/host-base-tool';
 import RealmService from '@cardstack/host/services/realm';
 import type { SearchCardsByQueryTool as SearchCardsByQueryCommandType } from '@cardstack/host/tools/search-cards';
 import TransformCardsTool from '@cardstack/host/tools/transform-cards';
@@ -22,6 +23,7 @@ import {
   realmConfigCardJSON,
 } from '../../helpers';
 import { setupMockMatrix } from '../../helpers/mock-matrix';
+import { recordWrites } from '../../helpers/record-writes';
 import { setupRenderingTest } from '../../helpers/setup';
 
 import type * as CommandModule from '@cardstack/base/command';
@@ -327,6 +329,44 @@ module('Integration | tools | transform-cards', function (hooks) {
     let bobContent = await response.text();
     let bobData = JSON.parse(bobContent);
     assert.strictEqual(bobData.data.attributes.name, 'Bob');
+  });
+
+  test('marks the writes of the tools it runs as the AI assistant tool call they answer', async function (assert) {
+    let toolService = getService('tool-service');
+    let transformCommand = new TransformCardsTool(
+      aiToolContext(toolService.toolContext, {
+        roomId: '!room:localhost',
+        toolCallId: 'call-9',
+      }),
+    );
+    let recorded = recordWrites();
+    try {
+      await transformCommand.execute({
+        query: {
+          filter: {
+            contains: { cardTitle: 'Alice' },
+            on: {
+              module: testRRI('person'),
+              name: 'Person',
+            },
+          },
+        },
+        commandRef: {
+          module: testRRI('uppercase-name-command'),
+          name: 'default',
+        },
+      });
+    } finally {
+      recorded.stop();
+    }
+    let { channel, room, toolCall } = recorded.writeHeadersOf(
+      `${testRealmURL}Person/alice.json`,
+    );
+    assert.deepEqual(
+      { channel, room, toolCall },
+      { channel: 'ai-assistant', room: '!room:localhost', toolCall: 'call-9' },
+      'the write of the tool it builds carries its tool call',
+    );
   });
 
   test('transforms Pet cards with different command', async function (assert) {

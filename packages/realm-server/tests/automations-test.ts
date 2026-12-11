@@ -1546,7 +1546,27 @@ module(basename(import.meta.filename), function () {
 
       test('deleting the realm removes its automations, so a realm made at the same URL starts with none on', async function (assert) {
         await switchOn();
-        await removeRealmDatabaseArtifacts({ dbAdapter, realmURL: REALM });
+        await removeRealmDatabaseArtifacts({
+          dbAdapter,
+          realmURL: REALM,
+          virtualNetwork: new VirtualNetwork(),
+        });
+        assert.strictEqual(
+          await getAutomation(dbAdapter, AUTOMATION),
+          undefined,
+        );
+      });
+
+      test('deleting the realm removes its automations when it is served at another URL than the one they name it by', async function (assert) {
+        await switchOn();
+        let servedAt = 'http://127.0.0.1:4444/served-automations/';
+        await removeRealmDatabaseArtifacts({
+          dbAdapter,
+          realmURL: servedAt,
+          virtualNetwork: {
+            unresolveURL: (url: string) => rri(url === servedAt ? REALM : url),
+          },
+        });
         assert.strictEqual(
           await getAutomation(dbAdapter, AUTOMATION),
           undefined,
@@ -2787,6 +2807,7 @@ module(basename(import.meta.filename), function () {
           let readers = await removeRealmDatabaseArtifacts({
             dbAdapter,
             realmURL: ROSTER_URL,
+            virtualNetwork: new VirtualNetwork(),
           });
           assert.deepEqual(readers, [AUTOMATION]);
           assert.deepEqual(
@@ -2823,6 +2844,27 @@ module(basename(import.meta.filename), function () {
             'a card that still names the deleted realm can’t be resumed',
           );
           assert.true((await resumeAs(OWNER, CALENDAR_URL)).ok);
+        });
+
+        test('deleting a realm takes it out of the snapshots that name it as automations spell it, not as it is served', async function (assert) {
+          await switchOn(OWNER, reading(ROSTER_URL, CALENDAR_URL));
+          // The realm is served at another URL than the one automations name
+          // it by.
+          let servedAt = 'http://127.0.0.1:4444/served-roster/';
+          let readers = await removeRealmDatabaseArtifacts({
+            dbAdapter,
+            realmURL: servedAt,
+            virtualNetwork: {
+              unresolveURL: (url: string) =>
+                rri(url === servedAt ? ROSTER_URL : url),
+            },
+          });
+          assert.deepEqual(readers, [AUTOMATION]);
+          assert.deepEqual(
+            (await getAutomation(dbAdapter, AUTOMATION))?.capsSnapshot
+              .readRealms,
+            [CALENDAR_URL],
+          );
         });
 
         test('a realm’s list names each automation by the title its payer agreed to, and opens only what the viewer can read', async function (assert) {
@@ -3236,6 +3278,85 @@ module(basename(import.meta.filename), function () {
           );
           assert.deepEqual(await deliver('unagreed'), [], 'no candidate');
           assert.strictEqual(reads, 1, 'the card is read only as a candidate');
+        });
+
+        // The index hook pauses an automation for an edit that asks for more
+        // than its snapshot, and a delivery pauses it too, so the pause holds
+        // where the hook's sync of the edit failed (ADR 028 §1.3).
+        test('a delivery to an automation whose card raised a cap pauses it and starts no run', async function (assert) {
+          await switchOn(OWNER, webhookDeclaration(OWNER_WEBHOOK));
+          let raised = webhookDeclaration(OWNER_WEBHOOK);
+          raised = { ...raised, caps: { ...raised.caps, writes: 5_000 } };
+          let outcomes = await startWebhookAutomationRuns(
+            dbAdapter,
+            {
+              webhookPath: OWNER_WEBHOOK,
+              owner: OWNER,
+              deliveryId: 'raised',
+              payload: {},
+            },
+            {
+              queue: {} as QueuePublisher,
+              readDeclaration: async () => ({ ok: true, declaration: raised }),
+              virtualNetwork: options.virtualNetwork,
+              matrixServerName: 'localhost',
+            },
+          );
+          assert.deepEqual(outcomes, [
+            { kind: 'paused', automationId: AUTOMATION, reason: 'caps-raised' },
+          ]);
+          let automation = await getAutomation(dbAdapter, AUTOMATION);
+          assert.deepEqual(
+            [automation?.state, automation?.pauseReason],
+            ['paused', 'caps-raised'],
+          );
+          let [{ count }] = (await dbAdapter.execute(
+            `SELECT count(*)::int AS count FROM automation_runs WHERE automation_id = $1`,
+            { bind: [AUTOMATION] },
+          )) as { count: number }[];
+          assert.strictEqual(count, 0, 'no run started');
+        });
+
+        // The card is judged as it stands against the row as it stands: one
+        // edited back within the snapshot, and resumed, while the delivery
+        // waited for the row's lock is no reason to pause.
+        test('a delivery reads the card while it holds the automation row', async function (assert) {
+          await switchOn(OWNER, webhookDeclaration(OWNER_WEBHOOK));
+          let rowWasHeld: boolean | undefined;
+          let outcomes = await startWebhookAutomationRuns(
+            dbAdapter,
+            {
+              webhookPath: OWNER_WEBHOOK,
+              owner: OWNER,
+              deliveryId: 'held',
+              payload: {},
+            },
+            {
+              queue: {} as QueuePublisher,
+              readDeclaration: async () => {
+                try {
+                  await dbAdapter.execute(
+                    `SELECT 1 FROM automations WHERE automation_id = $1 FOR UPDATE NOWAIT`,
+                    { bind: [AUTOMATION] },
+                  );
+                  rowWasHeld = false;
+                } catch (error) {
+                  // lock_not_available: another transaction holds the row.
+                  if ((error as { code?: string }).code !== '55P03') {
+                    throw error;
+                  }
+                  rowWasHeld = true;
+                }
+                return { ok: false, message: 'stop here' };
+              },
+              virtualNetwork: options.virtualNetwork,
+              matrixServerName: 'localhost',
+            },
+          );
+          assert.true(rowWasHeld, 'the card is read under the row lock');
+          assert.deepEqual(outcomes, [
+            { kind: 'skipped', automationId: AUTOMATION, reason: 'unreadable' },
+          ]);
         });
 
         test('an automation paused for an invalid declaration whose fixed card names another webhook pauses for the webhook', async function (assert) {

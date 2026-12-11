@@ -59,7 +59,6 @@ import { detectStackItemTypeForTarget } from '../../lib/stack-item';
 import Overlays from './overlays';
 
 import type ActionFailuresService from '../../services/action-failures';
-import type OperatorModeStateService from '../../services/operator-mode-state-service';
 import type RealmExtensionsService from '../../services/realm-extensions';
 import type StoreService from '../../services/store';
 import type WorkspacePinsService from '../../services/workspace-pins';
@@ -84,7 +83,6 @@ function shouldRenderCompact(width: number, height: number): boolean {
 export default class OperatorModeOverlays extends Overlays {
   overlayClassName = 'actions-overlay';
   @service declare private actionFailures: ActionFailuresService;
-  @service declare private operatorModeStateService: OperatorModeStateService;
   @service declare private realmExtensions: RealmExtensionsService;
   @service declare private store: StoreService;
   @service declare private workspacePins: WorkspacePinsService;
@@ -391,7 +389,9 @@ export default class OperatorModeOverlays extends Overlays {
         if (this.isFileMetaTarget(renderedCard)) {
           return false;
         }
-        return this.realm.canWrite(this.getCardId(renderedCard.cardDefOrId));
+        return this.operatorModeStateService.canEditCard(
+          this.getCardId(renderedCard.cardDefOrId),
+        );
       default:
         return false;
     }
@@ -662,7 +662,7 @@ export default class OperatorModeOverlays extends Overlays {
     const cardMenuItems = this.realmExtensions.menuItems(
       cardDefOrId as CardDef | FileDef,
       {
-        canEdit: this.realm.canWrite(cardId),
+        canEdit: this.operatorModeStateService.canEditCard(cardId),
         // A field overlay offers no Delete, so it asks the realm nothing.
         canDelete:
           !isField && this.operatorModeStateService.canDeleteCard(cardId),

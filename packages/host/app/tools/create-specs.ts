@@ -1,5 +1,7 @@
 import { service } from '@ember/service';
 
+import { v4 as uuidv4 } from 'uuid';
+
 import {
   loadCardDef,
   specRef,
@@ -202,6 +204,10 @@ export default class CreateSpecTool extends HostBaseTool<
         }) as Spec;
         let savedSpec = (await this.store.add<Spec>(spec, {
           realm: targetRealm,
+          clientRequestId: this.aiWriteClientRequestId(
+            'create-specs',
+            `instance:${uuidv4()}`,
+          ),
         })) as Spec;
         createdSpecRes = { spec: savedSpec, new: true };
       }
@@ -214,6 +220,10 @@ export default class CreateSpecTool extends HostBaseTool<
 
       let savedSpec = (await this.store.add<Spec>(spec, {
         realm: targetRealm,
+        clientRequestId: this.aiWriteClientRequestId(
+          'create-specs',
+          `instance:${uuidv4()}`,
+        ),
       })) as Spec;
       createdSpecRes = { spec: savedSpec, new: true };
     }
