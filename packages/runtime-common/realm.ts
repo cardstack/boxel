@@ -450,6 +450,7 @@ import {
   resolveGatedOperation,
   runOperation,
   scopeCallerFor,
+  storedFileUpdateOptions,
 } from './card-operations/dispatch.ts';
 import type {
   CreatePlacement,
@@ -9841,6 +9842,16 @@ export class Realm {
         target.kind === 'instance' && target.url !== entry.href
           ? { ...entry, href: target.url }
           : entry;
+      // An `update` of a file is judged as the file stored at its URL, as the
+      // verbatim write routes and the capability check judge it (see
+      // `storedFileUpdateOptions`): a `.css` or a `.yml` is the file it is,
+      // and the executor replaces its bytes.
+      let storedFile = await storedFileUpdateOptions(
+        core,
+        target,
+        canonical.name,
+        scope,
+      );
       let placement: CreatePlacement | undefined;
       let { definition, decision } = await resolveGatedOperation(
         core,
@@ -9848,6 +9859,7 @@ export class Realm {
         canonical.name,
         scope,
         {
+          ...storedFile,
           // Where the entry's card lands if it creates one: a named create
           // mints the type its declaration names, and the base create the
           // type its resource adopts. An envelope create names no directory,
