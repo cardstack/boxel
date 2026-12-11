@@ -1,9 +1,11 @@
 // The realm server's `RealmAccess` (`@cardstack/mcp-server/src/realm-access`),
-// in process: each call the connector's tools make is cleared by the realm
-// server's Clear and served through the procedure the route shares (ADR 057
-// §1.1, ADR 056 §1.5), with the requester the `/mcp` controller built for the
-// caller, so a tool and the route give one answer for one user. The calls served are the ones named below; every other call
-// is refused `not-implemented` as a value (`realmAccessWith`).
+// in process: each call the connector's tools make runs through
+// `executeProcedure`, cleared by the Clear of the server whose route it
+// shares and served by that route's procedure (ADR 057 §1.1, ADR 056 §1.5),
+// with the requester the `/mcp` controller built for the caller, so a tool and
+// the route give one answer for one user. The calls served are the ones named
+// below; every other call is refused `not-implemented` as a value
+// (`realmAccessWith`).
 //
 // Nothing here decides a permission: Clear refuses what the credential can't
 // do, and the procedure holds each workspace's actions to the caller's
@@ -23,18 +25,17 @@ import {
   type RealmRefusalCode,
   type Workspace,
 } from '@cardstack/mcp-server/src/realm-access';
-import { executeProcedure } from '@cardstack/runtime-common/realm-procedures/contract';
+import {
+  ClearFailed,
+  executeProcedure,
+} from '@cardstack/runtime-common/realm-procedures/contract';
 import {
   isRefusal,
   type Refusal,
 } from '@cardstack/runtime-common/realm-procedures/refusal';
 import type { ReachableRealm, Realm } from '@cardstack/runtime-common';
 import type { UserRequester } from '@cardstack/runtime-common/realm-procedures/requester';
-import { isRefused } from '@cardstack/runtime-common/realm';
-import {
-  LIST_DIRECTORY,
-  listDirectory,
-} from '@cardstack/runtime-common/realm-procedures/procedures/list-directory';
+import { listDirectory } from '@cardstack/runtime-common/realm-procedures/procedures/list-directory';
 import { MCP_CHANNEL, type RealmServerMcpCaller } from './mcp-telemetry.ts';
 import { pseudonym } from './oauth-provider/events.ts';
 import type { ClearHost } from '../realm-procedures/clear.ts';
@@ -62,9 +63,10 @@ export function inProcessRealmAccess(
     UserRequester
   >(host);
   return realmAccessWith<RealmServerMcpCaller>({
-    // Through the realm's own Clear, as the directory route is, and then its
-    // procedure, so the tool and the route give one answer for one user (ADR
-    // 057 §1.1). A URL no realm on this server holds is not found.
+    // Through `executeProcedure` against the realm's own Clear, as the
+    // directory route is cleared, so the tool and the route give one answer
+    // for one user (ADR 057 §1.1). A URL no realm on this server holds is not
+    // found.
     async listDirectory(input, caller) {
       let url: URL;
       try {
@@ -95,40 +97,32 @@ export function inProcessRealmAccess(
           };
         }
         let call = { url: named.href };
-        let cleared = await realm.clear({
-          requester: { ...requester, oauth: requester.oauth },
-          entry: {
-            kind: 'mcp',
-            descriptor: LIST_DIRECTORY,
-            input: call,
-            url: call.url,
-            resource,
+        let executed = await executeProcedure(
+          listDirectory,
+          {
+            requester: { ...requester, oauth: requester.oauth },
+            target: call,
+            input: async () => call,
+            transport: 'mcp',
           },
-        });
-        if (isRefused(cleared)) {
-          return connectorRefusal(cleared.outcome);
-        }
-        let listing = await listDirectory(
-          call,
-          cleared.outcome,
-          realm.procedureHost,
+          realm.proceduresWith({ resourceScopes: resource.scopes }),
         );
-        if (isRefusal(listing)) {
-          return connectorRefusal(listing);
+        if (isRefusal(executed)) {
+          return connectorRefusal(executed);
         }
         // The route answers this 404.
-        if (!listing) {
+        if (!executed.result) {
           return {
             refused: 'not-found',
             message: `there is no directory at ${call.url}`,
           };
         }
-        return listing;
+        return executed.result;
       } catch (e: any) {
         log.error(
           `could not list a directory for user ${pseudonym(caller.oauthCaller.userId)}; the error is in Sentry`,
         );
-        Sentry.captureException(e);
+        Sentry.captureException(e instanceof ClearFailed ? e.cause : e);
         return {
           refused: 'unavailable',
           message: 'The directory could not be listed. Try again.',
@@ -154,7 +148,7 @@ export function inProcessRealmAccess(
         log.error(
           `could not read the workspace list of user ${pseudonym(caller.oauthCaller.userId)}; the error is in Sentry`,
         );
-        Sentry.captureException(e);
+        Sentry.captureException(e instanceof ClearFailed ? e.cause : e);
         return {
           refused: 'unavailable',
           message: 'Your workspace list could not be read. Try again.',

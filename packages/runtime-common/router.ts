@@ -81,7 +81,7 @@ export const AuthenticationErrorMessages = {
 export type AuthenticationErrorMessages =
   (typeof AuthenticationErrorMessages)[keyof typeof AuthenticationErrorMessages];
 
-type Handler = (
+export type RouteHandler = (
   request: Request,
   requestContext: RequestContext,
 ) => Promise<Response>;
@@ -398,7 +398,7 @@ export interface RegisteredRoute {
 }
 
 export interface Route {
-  handler: Handler;
+  handler: RouteHandler;
   registered: RegisteredRoute;
   descriptor: RouteDescriptor;
   consumesCoarseOutcome: boolean;
@@ -445,6 +445,26 @@ export function routeFlagsOf(posture: RouteOptions) {
   };
 }
 
+// A route served from a procedure (`Realm.serve`): it registers under the
+// procedure's descriptor, and is answered by the adapter that runs it.
+export interface ServedRoute {
+  descriptor: RouteDescriptor;
+  handle: RouteHandler;
+}
+
+function routeOf(
+  handler: RouteHandler | ServedRoute,
+  descriptor: RouteDescriptor | undefined,
+): [RouteHandler, RouteDescriptor] {
+  if (typeof handler !== 'function') {
+    return [handler.handle, handler.descriptor];
+  }
+  if (!descriptor) {
+    throw new Error('a route registered with a handler needs its descriptor');
+  }
+  return [handler, descriptor];
+}
+
 export class Router {
   #routeTable: RouteTable<Route> = new Map<
     SupportedMimeType,
@@ -456,58 +476,104 @@ export class Router {
     this.#paths = new RealmPaths(mountURL);
   }
 
+  get(path: string, mimeType: SupportedMimeType, served: ServedRoute): Router;
   get(
     path: string,
     mimeType: SupportedMimeType,
-    handler: Handler,
+    handler: RouteHandler,
     descriptor: RouteDescriptor,
+  ): Router;
+  get(
+    path: string,
+    mimeType: SupportedMimeType,
+    handler: RouteHandler | ServedRoute,
+    descriptor?: RouteDescriptor,
   ): Router {
-    this.setRoute(mimeType, 'GET', path, handler, descriptor);
+    this.setRoute(mimeType, 'GET', path, ...routeOf(handler, descriptor));
     return this;
   }
+  query(path: string, mimeType: SupportedMimeType, served: ServedRoute): Router;
   query(
     path: string,
     mimeType: SupportedMimeType,
-    handler: Handler,
+    handler: RouteHandler,
     descriptor: RouteDescriptor,
+  ): Router;
+  query(
+    path: string,
+    mimeType: SupportedMimeType,
+    handler: RouteHandler | ServedRoute,
+    descriptor?: RouteDescriptor,
   ): Router {
-    this.setRoute(mimeType, 'QUERY', path, handler, descriptor);
+    this.setRoute(mimeType, 'QUERY', path, ...routeOf(handler, descriptor));
     return this;
   }
+  post(path: string, mimeType: SupportedMimeType, served: ServedRoute): Router;
   post(
     path: string,
     mimeType: SupportedMimeType,
-    handler: Handler,
+    handler: RouteHandler,
     descriptor: RouteDescriptor,
+  ): Router;
+  post(
+    path: string,
+    mimeType: SupportedMimeType,
+    handler: RouteHandler | ServedRoute,
+    descriptor?: RouteDescriptor,
   ): Router {
-    this.setRoute(mimeType, 'POST', path, handler, descriptor);
+    this.setRoute(mimeType, 'POST', path, ...routeOf(handler, descriptor));
     return this;
   }
+  patch(path: string, mimeType: SupportedMimeType, served: ServedRoute): Router;
   patch(
     path: string,
     mimeType: SupportedMimeType,
-    handler: Handler,
+    handler: RouteHandler,
     descriptor: RouteDescriptor,
+  ): Router;
+  patch(
+    path: string,
+    mimeType: SupportedMimeType,
+    handler: RouteHandler | ServedRoute,
+    descriptor?: RouteDescriptor,
   ): Router {
-    this.setRoute(mimeType, 'PATCH', path, handler, descriptor);
+    this.setRoute(mimeType, 'PATCH', path, ...routeOf(handler, descriptor));
     return this;
   }
   delete(
     path: string,
     mimeType: SupportedMimeType,
-    handler: Handler,
+    served: ServedRoute,
+  ): Router;
+  delete(
+    path: string,
+    mimeType: SupportedMimeType,
+    handler: RouteHandler,
     descriptor: RouteDescriptor,
+  ): Router;
+  delete(
+    path: string,
+    mimeType: SupportedMimeType,
+    handler: RouteHandler | ServedRoute,
+    descriptor?: RouteDescriptor,
   ): Router {
-    this.setRoute(mimeType, 'DELETE', path, handler, descriptor);
+    this.setRoute(mimeType, 'DELETE', path, ...routeOf(handler, descriptor));
     return this;
   }
+  head(path: string, mimeType: SupportedMimeType, served: ServedRoute): Router;
   head(
     path: string,
     mimeType: SupportedMimeType,
-    handler: Handler,
+    handler: RouteHandler,
     descriptor: RouteDescriptor,
+  ): Router;
+  head(
+    path: string,
+    mimeType: SupportedMimeType,
+    handler: RouteHandler | ServedRoute,
+    descriptor?: RouteDescriptor,
   ): Router {
-    this.setRoute(mimeType, 'HEAD', path, handler, descriptor);
+    this.setRoute(mimeType, 'HEAD', path, ...routeOf(handler, descriptor));
     return this;
   }
 
@@ -518,7 +584,7 @@ export class Router {
     mimeType: SupportedMimeType,
     method: Method,
     path: string,
-    handler: Handler,
+    handler: RouteHandler,
     descriptor: RouteDescriptor,
   ) {
     let routeFamily = this.#routeTable.get(mimeType);
