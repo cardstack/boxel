@@ -144,7 +144,7 @@ function validateAttributes(opts: {
       );
       continue;
     }
-    if (field.computeVia) {
+    if (field.computeVia || field.derived) {
       sink.add(
         `"${path}" is a computed field of ${typeName}; its value is derived, so the written value will be ignored`,
       );
@@ -261,7 +261,7 @@ async function validateRelationships(opts: {
       continue;
     }
     let { field, typeName } = resolved;
-    if (field.computeVia) {
+    if (field.computeVia || field.derived) {
       sink.add(
         `"${entry.fieldName}" is a computed field of ${typeName}; its value is derived, so the written value will be ignored`,
       );

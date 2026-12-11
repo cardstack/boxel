@@ -441,7 +441,10 @@ export async function renderFileForIndexing({
   // itself. Both visits below get it: each one enters the render route on its
   // own transition and would otherwise read the file again.
   let cardSource = cardSourceForVisit({
-    source: content,
+    // With the values its realm's rules filled, where it has any.
+    source: parsedCardResource
+      ? await batch.sourceForRender(url.href, content)
+      : content,
     realmURL: realmURL.href,
     lastModified,
     isCardInstance: Boolean(parsedCardResource),

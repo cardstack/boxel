@@ -628,6 +628,7 @@ function parseIncrementalResult(
     generation,
     deferredPrerenderHtml,
     coalescedCallers,
+    phaseTimings,
   } = result as Record<string, PgPrimitive>;
   if (
     !Array.isArray(invalidations) ||
@@ -639,6 +640,9 @@ function parseIncrementalResult(
   ) {
     return undefined;
   }
+  let followUpJobId = isObjectLike(phaseTimings)
+    ? (phaseTimings as Record<string, unknown>).followUpJobId
+    : undefined;
   // A result from a worker predating the type-carrying event simply has no
   // `invalidatedTypes`; dropping a malformed one has the same effect, which is
   // that subscribers re-run unconditionally the way they always did.
@@ -657,6 +661,11 @@ function parseIncrementalResult(
     ...(deferred ? { deferredPrerenderHtml: deferred } : {}),
     ...(Array.isArray(coalescedCallers)
       ? { coalescedCallers: parseCoalescedCallers(coalescedCallers) }
+      : {}),
+    // Of the timings, only the follow-up job its commit enqueued, which the
+    // realm waits for (see `RealmIndexUpdater.onFollowUp`).
+    ...(typeof followUpJobId === 'number'
+      ? { phaseTimings: { followUpJobId } }
       : {}),
   };
 }

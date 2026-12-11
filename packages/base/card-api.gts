@@ -52,6 +52,21 @@ import {
   isField,
   isFieldInstance,
   isRelationship,
+  annotationsFor,
+  derivedContextFor,
+  derivedGuideEntries,
+  pendingWhereDue,
+  changeNow,
+  installAnnotationTracking,
+  loadDocumentAnnotations,
+  setAnnotation,
+  type Annotations,
+  type CardAnnotations,
+  type DerivedContext,
+  type DerivedFieldState,
+  type DerivedGuideEntries,
+  type GuideConstraintResult,
+  type GuidePill,
   loadCardDef,
   loadCardDocument,
   localId,
@@ -131,6 +146,7 @@ import { isSavedInstance } from './-private';
 import { untitledCardTitle } from './untitled-card-title';
 import type { ComponentLike } from '@glint/template';
 import { dropComputedTurnMemo } from './computed-turn-memo';
+import { TrackedWeakMap } from 'tracked-built-ins';
 import { initSharedState } from './shared-state';
 import DefaultFittedTemplate from './default-templates/fitted';
 import DefaultEmbeddedTemplate from './default-templates/embedded';
@@ -298,6 +314,130 @@ export const formatQuery = Symbol.for('cardstack-format-query');
 export const realmInfo = Symbol.for('cardstack-realm-info');
 export const emptyValue = Symbol.for('cardstack-empty-value');
 
+// Annotations are read per field and per kind, so each has a tag of its own
+// here: reading one consumes its tag and a change writes it.
+const annotationTags = initSharedState(
+  'annotationTags',
+  () => new TrackedWeakMap<object, boolean>(),
+);
+installAnnotationTracking({
+  read(tag) {
+    annotationTags.get(tag);
+  },
+  write(tag) {
+    annotationTags.set(tag, true);
+  },
+});
+
+// What is true of a card, or of one of its fields, besides its value:
+// whether the server is still updating it, what changed it last, and
+// whatever other kinds are registered (`runtime-common/annotations.ts`).
+// Always an object, and `status.phase` is 'settled' for a subject with
+// nothing to say, 'pending' while the server is refreshing it, and 'behind'
+// when it is out of date until someone reads it fresh:
+//
+//   annotations(this.args.model, 'totals').status.pending
+//   annotations(this.args.model, 'totals').derived?.lag
+//   annotations(this.args.model).fields.status.pending
+//
+// With no field name it answers for the card itself, and its `fields` member
+// folds the status over the card's fields. Read-only, and tracked for each
+// subject and kind read.
+export function annotations(instance: BaseDef): CardAnnotations;
+export function annotations(instance: BaseDef, fieldName: string): Annotations;
+export function annotations(
+  instance: BaseDef,
+  fieldName?: string,
+): Annotations {
+  let key = annotationKey(instance);
+  return fieldName === undefined
+    ? annotationsFor(key)
+    : annotationsFor(key, fieldName);
+}
+
+// How each derived field of a card stands, by field name: whether it is due,
+// its cadence, why its last refresh failed, whether a save wrote over it and
+// whether it was ever computed. This is the object an expression evaluator
+// is handed as the context root `.@derived`. Read-only, and tracked: what
+// reads it runs again when a field's state changes.
+//
+//   derivedContext(this.args.model).total?.pending
+export function derivedContext(instance: BaseDef): DerivedContext {
+  return derivedContextFor(annotationKey(instance));
+}
+
+// What a field's evaluated guide shows for a derived field's state (a pill,
+// and entries among its constraint results), and the mark a constraint
+// result gets when a field its expression read is due.
+export {
+  derivedGuideEntries,
+  pendingWhereDue,
+  type DerivedContext,
+  type DerivedFieldState,
+  type DerivedGuideEntries,
+  type GuideConstraintResult,
+  type GuidePill,
+};
+
+// Whether a reload brought a field a value other than the one it had. Plain
+// values are compared as they are, a compound value or a list by what it
+// serializes to, and a link by the card it names.
+function fieldValueDiffers(field: Field, had: any, has: any): boolean {
+  if (had === has) {
+    return false;
+  }
+  let plain = (v: any) => v === null || typeof v !== 'object';
+  if (plain(had) && plain(has)) {
+    return true;
+  }
+  try {
+    if (field.fieldType === 'linksTo' || field.fieldType === 'linksToMany') {
+      let named = (v: any): unknown =>
+        Array.isArray(v) ? v.map(named) : (v?.id ?? v?.reference ?? null);
+      return JSON.stringify(named(had)) !== JSON.stringify(named(has));
+    }
+    let doc = { data: { type: 'card' } } as JSONAPISingleResourceDocument;
+    let written = (v: any) =>
+      JSON.stringify(field.serialize(v, doc, new Set(), undefined as any));
+    return written(had) !== written(has);
+  } catch {
+    // A value that cannot be compared is not reported as a change.
+    return false;
+  }
+}
+
+// Takes what a card document just loaded says of the card's fields: the
+// kinds the realm server writes (`meta.annotations`), and a `changes` entry
+// for each field the reload gave a different value. A realm's own render of
+// its cards keeps none of this.
+function noteLoadedDocument(
+  resource: { id?: string; meta?: any },
+  reloaded: string[] | undefined,
+) {
+  if (!resource.id || (globalThis as any).__boxelRenderContext) {
+    return;
+  }
+  let generation = resource.meta?.generation;
+  for (let fieldName of reloaded ?? []) {
+    setAnnotation(
+      resource.id,
+      fieldName,
+      'changes',
+      changeNow('server', typeof generation === 'number' ? { generation } : {}),
+    );
+  }
+  loadDocumentAnnotations(resource.id, resource.meta?.annotations);
+}
+
+// Annotations are kept by card id. A card not saved yet has its local id.
+function annotationKey(instance: BaseDef): string | undefined {
+  if (!_isCardInstance(instance)) {
+    return undefined;
+  }
+  let card = instance as CardDef;
+  return card.id ?? card[localId];
+}
+
 export type BaseInstanceType<T extends BaseDefConstructor> = T extends {
   [primitive]: infer P;
 }
@@ -370,6 +510,66 @@ export type ByteStream = ReadableStream<Uint8Array> | Uint8Array;
 // make a link reached *through* that contained value searchable.
 export type Searchable = true | string | string[];
 
+// A field the realm server fills from a query over other cards, declared as
+// data with `deriveVia`:
+//
+//   @field openCount = contains(NumberField, {
+//     deriveVia: {
+//       query: { type: Task, filter: { eq: { listId: '$this.listId' } } },
+//       transform: bxl`map(.points) | add`,
+//       lag: '5s',
+//     },
+//   });
+//
+// The transform is written with the `bxl` tag of `@cardstack/base/operations`,
+// which keeps the program's backslashes and takes no substitutions: what the
+// program reads it reads as data (`$this`, `$today`), never spliced into its
+// text. The server reads the declaration from the field's definition and keeps the
+// value current. Nothing here evaluates it: in a tab and in a render the
+// field holds what the card's document carries for it. `computeVia` keeps its
+// meaning (a function, or an expression over the card's own fields, computed
+// at once), so a reader can tell at the declaration whether a value can lag.
+export interface DerivedFieldDeclaration {
+  query: {
+    // The queried card type: its class, a function returning the class (for
+    // one declared later in the module), the name it is exported under in
+    // this module, `'./module/Name'`, or `{ module, name }`.
+    type?: unknown;
+    [key: string]: unknown;
+  };
+  // What the `bxl` tag gives. A plain string is refused by the server.
+  transform?: { readonly $bxl: string };
+  // How far behind its sources the value may run: 0 keeps it current with
+  // each write, a period such as '5s' refreshes it at most that often,
+  // 'with-reader' refreshes it when a field that reads it is refreshed, and
+  // 'on-read' when a read asks for it.
+  lag?: 0 | 'with-reader' | 'on-read' | (string & {});
+  [key: string]: unknown;
+}
+
+// True for an object of the shape `deriveVia` takes: a plain object with a
+// `query` object. A `computeVia` written in this shape is the spelling
+// `deriveVia` replaced, and is refused (see `DerivedRefusalCode`).
+export function isDerivedFieldDeclaration(
+  declared: unknown,
+): declared is DerivedFieldDeclaration {
+  if (declared === null || typeof declared !== 'object') {
+    return false;
+  }
+  let proto = Object.getPrototypeOf(declared);
+  if (proto !== Object.prototype && proto !== null) {
+    return false;
+  }
+  let query = (declared as { query?: unknown }).query;
+  return query !== null && typeof query === 'object' && !Array.isArray(query);
+}
+
+// Why a field declared as derived fills nothing, recorded on the field for
+// its definition to report. `use-deriveVia`: the field gave its query to
+// `computeVia`, which takes a function or an expression; the query form is
+// declared with `deriveVia`.
+export type DerivedRefusalCode = 'use-deriveVia';
+
 interface Options {
   computeVia?: () => unknown;
   description?: string;
@@ -377,6 +577,61 @@ interface Options {
   searchable?: Searchable;
   // Optional: per-usage configuration provider merged with FieldDef-level configuration
   configuration?: ConfigurationInput<any>;
+}
+
+// What `contains` and `containsMany` take: `deriveVia` declares a derived
+// field. A field has `computeVia` or `deriveVia`, never both.
+interface ContainsOptions extends Options {
+  deriveVia?: DerivedFieldDeclaration;
+  /** @deprecated use deriveVia */
+  rollupVia?: DerivedFieldDeclaration;
+}
+
+// Reads the `computeVia` and `deriveVia` options of a field into the function
+// a computed runs, the declaration of a derived field, and why a declaration
+// is refused. `rollupVia`, the option's earlier name, is read as `deriveVia`.
+// A field given two of them is an error, thrown where the class is defined. A
+// `computeVia` in the shape of a `deriveVia` (the spelling that came before
+// both names) is not run and not filled: the field is held as a derived field
+// would be, so the tab neither runs nor saves it, and its definition reports
+// it refused.
+function readComputeOptions(
+  fieldName: string,
+  options: ContainsOptions | undefined,
+): {
+  computeVia: undefined | (() => unknown);
+  derived: undefined | DerivedFieldDeclaration;
+  derivedRefusal?: DerivedRefusalCode;
+} {
+  let computeVia = options?.computeVia as unknown;
+  let deriveVia = options?.deriveVia;
+  let rollupVia = options?.rollupVia;
+  if (deriveVia !== undefined && rollupVia !== undefined) {
+    throw new Error(
+      `the field "${fieldName}" has both deriveVia and rollupVia: rollupVia is the earlier name of deriveVia, so a field has one or the other`,
+    );
+  }
+  let derivedOption = rollupVia !== undefined ? 'rollupVia' : 'deriveVia';
+  let derived = deriveVia ?? rollupVia;
+  if (computeVia !== undefined && derived !== undefined) {
+    throw new Error(
+      `the field "${fieldName}" has both computeVia and ${derivedOption}: computeVia computes a value from the card itself and ${derivedOption} fills it from a query, so a field has one or the other`,
+    );
+  }
+  if (derived !== undefined) {
+    return { computeVia: undefined, derived };
+  }
+  if (isDerivedFieldDeclaration(computeVia)) {
+    return {
+      computeVia: undefined,
+      derived: computeVia,
+      derivedRefusal: 'use-deriveVia',
+    };
+  }
+  return {
+    computeVia: computeVia as undefined | (() => unknown),
+    derived: undefined,
+  };
 }
 
 interface RelationshipOptions extends Options {
@@ -479,6 +734,8 @@ export interface CardContext<T extends CardDef = CardDef> {
 export interface FieldConstructor<T> {
   cardThunk: () => T;
   computeVia: undefined | (() => unknown);
+  derived?: DerivedFieldDeclaration;
+  derivedRefusal?: DerivedRefusalCode;
   declaredCardThunk?: () => T;
   isPolymorphic?: true;
   searchable?: Searchable;
@@ -794,6 +1051,15 @@ export interface Field<
   name: string;
   fieldType: FieldType;
   computeVia: undefined | (() => unknown);
+  // Set when the field is a derived one, declared with `deriveVia`: the realm
+  // server fills it from this declaration. `computeVia` is then undefined and
+  // the field reads its value from the card's data, as a stored field does.
+  derived?: DerivedFieldDeclaration;
+  // Set when the field's declaration of a derived field is refused where the
+  // class is read (see `DerivedRefusalCode`). `derived` holds what was
+  // declared, so the tab treats the field as derived, and the field's
+  // definition records the refusal instead of the declaration.
+  derivedRefusal?: DerivedRefusalCode;
   // Optional per-usage configuration stored on the field descriptor
   configuration?: ConfigurationInput<any>;
   // Declarative relationship query definition, if provided
@@ -883,6 +1149,8 @@ class ContainsMany<FieldT extends FieldDefConstructor> implements Field<
   readonly fieldType = 'containsMany';
   private cardThunk: () => FieldT;
   readonly computeVia: undefined | (() => unknown);
+  readonly derived: undefined | DerivedFieldDeclaration;
+  readonly derivedRefusal: undefined | DerivedRefusalCode;
   readonly name: string;
   readonly description: string | undefined;
   readonly isPolymorphic: undefined | true;
@@ -891,12 +1159,16 @@ class ContainsMany<FieldT extends FieldDefConstructor> implements Field<
   constructor({
     cardThunk,
     computeVia,
+    derived,
+    derivedRefusal,
     name,
     isPolymorphic,
     searchable,
   }: FieldConstructor<FieldT>) {
     this.cardThunk = cardThunk;
     this.computeVia = computeVia;
+    this.derived = derived;
+    this.derivedRefusal = derivedRefusal;
     this.name = name;
     this.isPolymorphic = isPolymorphic;
     this.searchable = searchable;
@@ -1210,6 +1482,8 @@ class Contains<CardT extends FieldDefConstructor> implements Field<CardT, any> {
   readonly fieldType = 'contains';
   private cardThunk: () => CardT;
   readonly computeVia: undefined | (() => unknown);
+  readonly derived: undefined | DerivedFieldDeclaration;
+  readonly derivedRefusal: undefined | DerivedRefusalCode;
   readonly name: string;
   readonly description: string | undefined;
   readonly isPolymorphic: undefined | true;
@@ -1218,12 +1492,16 @@ class Contains<CardT extends FieldDefConstructor> implements Field<CardT, any> {
   constructor({
     cardThunk,
     computeVia,
+    derived,
+    derivedRefusal,
     name,
     isPolymorphic,
     searchable,
   }: FieldConstructor<CardT>) {
     this.cardThunk = cardThunk;
     this.computeVia = computeVia;
+    this.derived = derived;
+    this.derivedRefusal = derivedRefusal;
     this.name = name;
     this.isPolymorphic = isPolymorphic;
     this.searchable = searchable;
@@ -2685,14 +2963,20 @@ export const field = function (
 
 export function containsMany<FieldT extends FieldDefConstructor>(
   field: FieldT,
-  options?: Options,
+  options?: ContainsOptions,
 ): BaseInstanceType<FieldT>[] {
   return {
     setupField(fieldName: string, ownerPrototype: BaseDef) {
-      let { computeVia, searchable } = options ?? {};
+      let { searchable } = options ?? {};
+      let { computeVia, derived, derivedRefusal } = readComputeOptions(
+        fieldName,
+        options,
+      );
       let instance = new ContainsMany({
         cardThunk: cardThunk(field, { fieldName, ownerPrototype }),
         computeVia,
+        derived,
+        derivedRefusal,
         name: fieldName,
         searchable,
       });
@@ -2705,14 +2989,20 @@ export function containsMany<FieldT extends FieldDefConstructor>(
 
 export function contains<FieldT extends FieldDefConstructor>(
   field: FieldT,
-  options?: Options,
+  options?: ContainsOptions,
 ): BaseInstanceType<FieldT> {
   return {
     setupField(fieldName: string, ownerPrototype: BaseDef) {
-      let { computeVia, searchable } = options ?? {};
+      let { searchable } = options ?? {};
+      let { computeVia, derived, derivedRefusal } = readComputeOptions(
+        fieldName,
+        options,
+      );
       let instance = new Contains({
         cardThunk: cardThunk(field, { fieldName, ownerPrototype }),
         computeVia,
+        derived,
+        derivedRefusal,
         name: fieldName,
         searchable,
       });
@@ -5848,6 +6138,12 @@ async function _updateFromSerialized<T extends BaseDefConstructor>({
       instance[isSavedInstance] = false;
     }
     let deserialized = getDataBucket(instance);
+    // The fields a reload of a saved card gives a different value, for its
+    // `changes` annotation. A first load changes nothing.
+    let reloaded: string[] | undefined =
+      wasSaved && resource.id != null && !isFieldInstance(instance)
+        ? []
+        : undefined;
 
     for (let [field, value] of values) {
       if (!field) {
@@ -5855,6 +6151,14 @@ async function _updateFromSerialized<T extends BaseDefConstructor>({
       }
       if (field.name !== 'id' && keepField?.(field.name as string)) {
         continue;
+      }
+      if (
+        reloaded &&
+        field.name !== 'id' &&
+        deserialized.has(field.name as string) &&
+        fieldValueDiffers(field, deserialized.get(field.name as string), value)
+      ) {
+        reloaded.push(field.name as string);
       }
       if (field.name === 'id' && wasSaved && originalId !== value) {
         throw new Error(
@@ -5882,6 +6186,7 @@ async function _updateFromSerialized<T extends BaseDefConstructor>({
     // assign the realm meta before we compute as computeds may be relying on this
     if (!isFieldInstance(instance) && resource.id != null) {
       (instance as any)[meta] = resource.meta;
+      noteLoadedDocument(resource, reloaded);
     }
     if (realmURLString && isFieldInstance(instance)) {
       setRealmContextOnField(instance, realmURLString);
@@ -5958,9 +6263,10 @@ function makeDescriptor<
   descriptor.get = function (this: BaseInstanceType<CardT>) {
     return field.getter(this);
   };
-  if (field.computeVia) {
+  if (field.computeVia || field.derived) {
     descriptor.set = function () {
-      // computeds should just no-op when an assignment occurs
+      // computeds should just no-op when an assignment occurs, and so does a
+      // derived field: its value arrives in the card's document
     };
   } else {
     descriptor.set = function (this: BaseInstanceType<CardT>, value: any) {

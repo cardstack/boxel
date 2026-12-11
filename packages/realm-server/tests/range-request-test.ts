@@ -557,6 +557,31 @@ module(basename(import.meta.filename), function () {
       );
     });
 
+    // A browser asks for current filled fields with one header and reads
+    // whether the answer is behind from another.
+    test('preflight approves the fresh-read header, and a response exposes the behind header', async function (assert) {
+      let preflight = await serverRequest
+        .options('/test/preflight.png')
+        .set('Origin', 'https://app.example')
+        .set('Access-Control-Request-Method', 'GET')
+        .set('Access-Control-Request-Headers', 'x-boxel-fresh-read');
+      assert.strictEqual(preflight.status, 204, 'HTTP 204 status');
+      let allowed = (preflight.headers['access-control-allow-headers'] ?? '')
+        .toLowerCase()
+        .split(/,\s*/);
+      assert.true(allowed.includes('x-boxel-fresh-read'));
+
+      await uploadSample('/cors-derived.png');
+      let response = await getSample('/cors-derived.png').set(
+        'Origin',
+        'https://app.example',
+      );
+      let exposed = (response.headers['access-control-expose-headers'] ?? '')
+        .toLowerCase()
+        .split(/,\s*/);
+      assert.true(exposed.includes('x-boxel-derived-behind'));
+    });
+
     // The card+source GET is the other route that serves a path's stored
     // bytes, and where it reads them straight from the file it answers a range
     // the same way: a data file always, and a `.json` when the request asks it

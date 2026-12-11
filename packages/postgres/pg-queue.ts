@@ -606,6 +606,27 @@ export class PgQueuePublisher implements QueuePublisher {
     return job;
   }
 
+  // Waits for a job this publisher did not publish, such as the follow-up a
+  // commit enqueues in its own transaction. The notifications' look for
+  // finished jobs runs now as well as on each notification, so a job that
+  // finished before this was called resolves at once.
+  waitFor<TResult = PgPrimitive>(
+    jobId: number,
+    mapResult?: QueueResultMapper<TResult>,
+  ): Promise<TResult> {
+    let deferred = new Deferred<TResult>();
+    let mapper =
+      mapResult == null
+        ? (identityResultMapper as QueueResultMapper<TResult>)
+        : mapResult;
+    let running = this.#notificationRunner !== undefined;
+    this.addWaiter(jobId, makeQueueWaiter(deferred, mapper));
+    if (running) {
+      this.#notificationRunner!.wake();
+    }
+    return deferred.promise;
+  }
+
   async destroy() {
     this.#isDestroyed = true;
     if (this.#notificationRunner) {
