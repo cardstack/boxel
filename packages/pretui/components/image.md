@@ -64,12 +64,12 @@ The styles sit in `@layer PretComposite`, above AspectRatio's `PretComponent` la
 
 ## React ecosystem
 
-| Agent types                            | Give them                                 |
-| -------------------------------------- | ----------------------------------------- |
-| `<img src alt>`                        | `<Image @src @alt />`                     |
-| Ant `fallback` / Mantine `fallbackSrc` | `@fallback`                               |
-| Ant `preview`                          | `@preview` (plain), or **Lightbox**       |
-| Ant `placeholder`                      | the built-in loading shimmer              |
-| Mantine `fit="contain"` / `radius`     | `@fit='contain'` / `@radius`              |
-| `style={{ objectPosition: 'top' }}`    | `@position='top'`                         |
-| Next.js `<Image width height>`         | `@width` / `@height` (they set the ratio) |
+| Agent types                                             | Give them                                 |
+| ------------------------------------------------------- | ----------------------------------------- |
+| `<img src alt>`                                         | `<Image @src @alt />`                     |
+| Ant `fallback` / Mantine `fallbackSrc`                  | `@fallback`                               |
+| Ant `preview`                                           | `@preview` (plain), or **Lightbox**       |
+| Ant `placeholder`                                       | the built-in loading shimmer              |
+| Mantine `fit="contain"` / `radius`                      | `@fit='contain'` / `@radius`              |
+| Chakra `objectPosition` / MUI `sx={{ objectPosition }}` | `@position='top'`                         |
+| Next.js `<Image width height>`                          | `@width` / `@height` (they set the ratio) |

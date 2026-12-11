@@ -12,7 +12,7 @@ const PHOTO =
   );
 const BROKEN = 'data:image/png;base64,AAAA';
 const FIT_OPTIONS = ['cover', 'contain'];
-const POSITION_OPTIONS = ['center', 'top', 'bottom'];
+const POSITION_OPTIONS = ['center', 'top', 'bottom', 'left', 'right', 'center 30%'];
 
 export class ImageUsage extends Component {
   fitOptions = FIT_OPTIONS;
@@ -130,6 +130,14 @@ export class ImageUsage extends Component {
         <Args.Action @name='onStatusChange' @description='loading, loaded or error, whenever it changes.' />
         <Args.Yield @name='fallback' @description='What shows when every source has failed.' />
       </:api>
+      <:cssVars as |Css|>
+        <Css.Basic
+          @name='pretui-image-position'
+          @type='string'
+          @defaultValue='center'
+          @description='The object-position the img reads. @position sets it on the img; set it on an ancestor to give a whole grid of thumbnails one crop.'
+        />
+      </:cssVars>
     </FreestyleUsage>
     <style scoped>
       .img-demo {
