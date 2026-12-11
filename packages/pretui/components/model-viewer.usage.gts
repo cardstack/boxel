@@ -65,7 +65,7 @@ class ModelViewerUsage extends Component {
         <Args.String
           @name='src'
           @value={{this.src}}
-          @description='URL of a .glb or .gltf. NETWORKED on this page — the only fixture in the media territory that is.'
+          @description='URL of a .glb or self-contained .gltf, fetched through the card loader. NETWORKED on this page — the only fixture in the media territory that is.'
           @hideControls={{true}}
         />
         <Args.String

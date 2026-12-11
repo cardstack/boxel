@@ -2,81 +2,7 @@ import { waitForPromise } from '@ember/test-waiters';
 
 import type { VirtualNetwork } from '@cardstack/runtime-common';
 
-// Written by the `bundled-base-scoped-css` vite plugin: each bundled base
-// module registers the scoped-CSS specifiers its compiled source imports and
-// the sibling base modules it pulls in, as it is evaluated.
-// See packages/host/lib/bundled-base-scoped-css.mjs.
-interface BundledBaseModuleImports {
-  css: string[];
-  imports: string[];
-}
-
-const scopedCSSRegistry = () =>
-  (
-    globalThis as {
-      __boxelBundledBaseScopedCSS?: Record<string, BundledBaseModuleImports>;
-    }
-  ).__boxelBundledBaseScopedCSS;
-
-// The stylesheet specifiers of `name` together with those of every base module
-// reachable from it. A module the loader is never asked for — one only ever
-// reached from inside another module's chunk — gets no chance to declare its
-// own stylesheet, so whatever pulls it in declares it on its behalf.
-function scopedCSSDepsFor(name: string): string[] {
-  let registry = scopedCSSRegistry();
-  if (!registry) {
-    return [];
-  }
-  let deps: string[] = [];
-  let seen = new Set<string>();
-  let queue = [name];
-  while (queue.length) {
-    let current = queue.shift()!;
-    if (seen.has(current)) {
-      continue;
-    }
-    seen.add(current);
-    let entry = registry[current];
-    if (!entry) {
-      continue;
-    }
-    for (let specifier of entry.css) {
-      deps.push(rebaseSpecifier(name, current, specifier));
-    }
-    queue.push(...entry.imports);
-  }
-  return deps;
-}
-
-// A declared dep is resolved against the URL of the module that declared it,
-// so a specifier borrowed from elsewhere in the bundle has to be rewritten to
-// point at the same file from the borrower's directory. `./embedded.gts…css`,
-// as `default-templates/embedded` spells it, becomes `./default-templates/
-// embedded.gts…css` when `card-api` declares it.
-function rebaseSpecifier(
-  fromName: string,
-  declaringName: string,
-  specifier: string,
-): string {
-  if (fromName === declaringName) {
-    return specifier;
-  }
-  let target = declaringName.split('/').slice(0, -1);
-  for (let part of specifier.split('/')) {
-    if (part === '.' || part === '') {
-      continue;
-    } else if (part === '..') {
-      target.pop();
-    } else {
-      target.push(part);
-    }
-  }
-  let up = fromName
-    .split('/')
-    .slice(0, -1)
-    .map(() => '..');
-  return [...(up.length ? up : ['.']), ...target].join('/');
-}
+import { declaredDeps } from './bundled-scoped-css';
 
 // Base modules compiled into the host bundle, keyed by their path under
 // `@cardstack/base/`. Each is served to the loader in place of a fetch of the
@@ -477,7 +403,7 @@ export function shimBundledBase(virtualNetwork: VirtualNetwork) {
       // module has been evaluated. Naming the import to the test waiters keeps
       // `settled()` waiting for it, as it waits for the fetch this replaces.
       resolve: () => waitForPromise(resolve(), `bundled base: ${name}`),
-      deps: () => scopedCSSDepsFor(name),
+      deps: () => declaredDeps(virtualNetwork, 'base', name),
     });
   }
 }

@@ -63,7 +63,7 @@ class WaveformUsage extends Component {
         <Args.String
           @name='src'
           @value={{this.src}}
-          @description='URL of the audio. Passed through untouched — the component never creates or revokes an object URL, so a blob URL stays yours to revoke. Here it is a data:audio/wav URL of a speech-shaped desk note over a twelve-note bed, so this page works on a plane and the peaks look like a voice memo rather than twelve bricks.'
+          @description='URL of the audio, fetched through the card loader; a blob or data URL is used as given, so a blob URL stays yours to revoke. Here it is a data:audio/wav URL of a speech-shaped desk note over a twelve-note bed, so this page works on a plane and the peaks look like a voice memo rather than twelve bricks.'
           @hideControls={{true}}
         />
         <Args.String

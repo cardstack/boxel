@@ -14,7 +14,9 @@
     "lint:usage-proof": "node scripts/usage-proof.mjs"
   },
   "dependencies": {
+    "@floating-ui/dom": "catalog:",
     "ember-modifier": "^4.1.0",
+    "ember-modify-based-class-resource": "catalog:",
     "glimmer-motion": "workspace:*"
   },
   "devDependencies": {

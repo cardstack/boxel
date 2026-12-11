@@ -21,6 +21,7 @@ import { mayBeLiveRender } from '@cardstack/runtime-common/render-context';
 import config from '@cardstack/host/config/environment';
 
 import { shimBundledBase } from '../lib/bundled-base';
+import { shimBundledPretui } from '../lib/bundled-pretui';
 import { shimExternals } from '../lib/externals';
 import { RequestLimiter } from '../lib/request-limiter';
 import { authErrorEventMiddleware } from '../utils/auth-error-guard';
@@ -271,6 +272,7 @@ export default class NetworkService extends Service {
     }
     shimExternals(virtualNetwork);
     shimBundledBase(virtualNetwork);
+    shimBundledPretui(virtualNetwork);
     virtualNetwork.addImportMap('@cardstack/boxel-icons/', (rest) => {
       return `${config.iconsURL}/@cardstack/boxel-icons/v1/icons/${rest}.js`;
     });

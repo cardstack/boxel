@@ -12,7 +12,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { scopedCSS } from 'glimmer-scoped-css/rollup';
 
-import { bundledBaseScopedCSS } from './lib/bundled-base-scoped-css.mjs';
+import { bundledScopedCSS } from './lib/bundled-scoped-css.mjs';
 import { boxelUIChecksumPlugin } from './lib/build/boxel-ui-checksum-plugin.mjs';
 import { versionStableShellReferencesPlugin } from './lib/build/version-stable-shell-references.mjs';
 import { glimmerMotionSource } from '../glimmer-motion/scripts/source-resolution.mjs';
@@ -54,6 +54,29 @@ const _devHttps = devHttpsConfig();
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
 const require = createRequire(import.meta.url);
+
+// Pret UI's library modules are bundled too (app/lib/bundled-pretui.ts), and
+// one of them imports base. Pret UI can't depend on base, which depends on it,
+// so nothing resolves `@cardstack/base/` from packages/pretui. Host depends on
+// both: resolve a Pret UI module's base import as host's own, so it reaches the
+// same bundled base module.
+function pretuiBaseImports() {
+  let pretuiDir = path.join(__dirname, '..', 'pretui') + path.sep;
+  let hostImporter = path.join(__dirname, 'app', 'app.ts');
+  return {
+    name: 'pretui-base-imports',
+    enforce: 'pre',
+    resolveId(id, importer, options) {
+      if (
+        id.startsWith('@cardstack/base/') &&
+        importer?.split('?')[0].startsWith(pretuiDir)
+      ) {
+        return this.resolve(id, hostImporter, { ...options, skipSelf: true });
+      }
+      return null;
+    },
+  };
+}
 
 // Base-realm modules served from the host bundle (see shimBundledBase in
 // app/lib/bundled-base.ts) import host tools as
@@ -364,7 +387,8 @@ export default defineConfig(({ mode }) => ({
   },
   plugins: [
     glimmerMotionSource(),
-    bundledBaseScopedCSS(),
+    pretuiBaseImports(),
+    bundledScopedCSS(),
     scopedCSS(),
     classicEmberSupport(),
     ember(),

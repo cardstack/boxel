@@ -7,7 +7,7 @@ Use it when the shape of the audio matters — reviewing a recording, finding a 
 ## The contract
 
 ```
-@src (required)   — URL of the audio; passed through untouched
+@src (required)   — URL of the audio; fetched through the card loader
 @label (required) — accessible name of the scrubber
 @height?          — drawing height in px. Default 96
 @barWidth?        — bar width in px, or 0 for a continuous waveform. Default 3
@@ -20,7 +20,7 @@ Use it when the shape of the audio matters — reviewing a recording, finding a 
 @onPlayingChange? — fires when playback starts or stops
 ```
 
-**`@src` is passed through untouched.** The component never creates or revokes an object URL, so a blob URL stays the caller's to revoke.
+**`@src` is fetched through the card loader**, so a file in a private realm loads with the realm's credentials. A blob or data URL is used as given, so a blob URL stays the caller's to revoke.
 
 **`@label` is required in practice, and the type says so.** A `slider` with no name is the single most common failure in this category.
 

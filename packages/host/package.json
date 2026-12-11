@@ -16,6 +16,7 @@
     "lint": "concurrently \"pnpm:lint:*(!fix)\" --names \"lint:\"",
     "lint:fix": "concurrently \"pnpm:lint:*:fix\" --names \"fix:\"",
     "lint:bundled-base": "node scripts/check-bundled-base.mjs",
+    "lint:bundled-pretui": "node scripts/check-bundled-pretui.mjs",
     "lint:hbs": "ember-template-lint .",
     "lint:hbs:fix": "ember-template-lint . --fix",
     "lint:js": "eslint . --report-unused-disable-directives --cache",
