@@ -5,6 +5,7 @@ import {
   checkDomainAvailability,
   fetchPublishabilityReport,
   fetchPublishProgress,
+  fetchSettledPublishabilityReport,
   publishRealm,
   ReadinessTimeoutError,
   RealmOperationError,
@@ -240,6 +241,69 @@ module(basename(import.meta.filename), function () {
       });
       assert.true(report.publishable);
       assert.deepEqual(report.violations, []);
+    });
+
+    test('fetchSettledPublishabilityReport asks again until indexing settles', async function (assert) {
+      // A pass that fixes a card is still in flight on the first ask, so the
+      // stale error document is listed beside `index-pending`.
+      let { client, calls } = makeClient((_url, _init, callIndex) =>
+        jsonResponse(200, {
+          data: {
+            attributes:
+              callIndex === 0
+                ? {
+                    publishable: false,
+                    realmURL: 'https://realms.example/mike/notes/',
+                    violations: [
+                      {
+                        kind: 'error-document',
+                        resource: 'https://realms.example/mike/notes/Card/1',
+                      },
+                    ],
+                    warningTypes: ['has-error-card-documents', 'index-pending'],
+                  }
+                : {
+                    publishable: true,
+                    realmURL: 'https://realms.example/mike/notes/',
+                    violations: [],
+                    warningTypes: [],
+                  },
+          },
+        }),
+      );
+
+      let report = await fetchSettledPublishabilityReport(client, {
+        realmURL: 'https://realms.example/mike/notes/',
+        timeoutMs: 5000,
+        pollIntervalMs: 1,
+      });
+      assert.strictEqual(calls.length, 2);
+      assert.true(report.publishable);
+      assert.deepEqual(report.violations, []);
+    });
+
+    test('fetchSettledPublishabilityReport returns the pending report at its deadline', async function (assert) {
+      let { client, calls } = makeClient(() =>
+        jsonResponse(200, {
+          data: {
+            attributes: {
+              publishable: false,
+              realmURL: 'https://realms.example/mike/notes/',
+              violations: [],
+              warningTypes: ['index-pending'],
+            },
+          },
+        }),
+      );
+
+      let report = await fetchSettledPublishabilityReport(client, {
+        realmURL: 'https://realms.example/mike/notes/',
+        timeoutMs: 30,
+        pollIntervalMs: 5,
+      });
+      assert.ok(calls.length > 1, 'asked again before giving up');
+      assert.false(report.publishable);
+      assert.deepEqual(report.warningTypes, ['index-pending']);
     });
 
     test('waitForReady resolves once readiness returns ok', async function (assert) {

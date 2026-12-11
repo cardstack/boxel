@@ -528,6 +528,41 @@ module('Acceptance | host submode', function (hooks) {
       assert.dom('[data-test-publish-button]').isNotDisabled();
     });
 
+    test('the publish modal warns while the workspace is still indexing and checks again on request', async function (assert) {
+      let realm = getService('realm') as RealmService;
+      let original = realm.fetchPrivateDependencyReport;
+      let checks = 0;
+      realm.fetchPrivateDependencyReport = async (realmURL: string) => ({
+        realmURL,
+        violations: [],
+        ...(checks++ === 0
+          ? { publishable: false, warningTypes: ['index-pending'] }
+          : { publishable: true, warningTypes: [] }),
+      });
+      try {
+        await visitOperatorMode({
+          submode: 'host',
+          trail: [`${testRealmURL}Person/1.json`],
+        });
+        await click('[data-test-publish-realm-button]');
+        await waitFor('[data-test-index-pending-warning]');
+        assert
+          .dom('[data-test-index-pending-warning]')
+          .containsText('still indexing');
+
+        await click('[data-test-index-pending-recheck]');
+        assert
+          .dom('[data-test-index-pending-warning]')
+          .doesNotExist('a report from a settled index clears the warning');
+        assert
+          .dom('[data-test-recheck-clean]')
+          .containsText('Indexing finished', 'the clean result is stated')
+          .isFocused('focus moves to the stated result');
+      } finally {
+        realm.fetchPrivateDependencyReport = original;
+      }
+    });
+
     test('an empty selection reports itself as empty, not as unpublishable', async function (assert) {
       await visitOperatorMode({
         submode: 'host',

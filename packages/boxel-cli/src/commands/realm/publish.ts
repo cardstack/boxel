@@ -1,14 +1,17 @@
 import type { Command } from 'commander';
 import { ensureTrailingSlash } from '@cardstack/runtime-common/paths';
 import {
-  fetchPublishabilityReport,
+  fetchSettledPublishabilityReport,
   publishRealm as publishRealmOperation,
   type PublishProgress,
   type PublishRealmOutput,
   RealmOperationError,
   waitForReady,
 } from '@cardstack/runtime-common/realm-operations';
-import type { PublishabilityViolation } from '@cardstack/runtime-common/publishability';
+import type {
+  PublishabilityViolation,
+  PublishabilityWarningType,
+} from '@cardstack/runtime-common/publishability';
 import { buildCliRealmClient } from '../../lib/realm-client.ts';
 import {
   getProfileManager,
@@ -121,13 +124,20 @@ export async function publishRealm(
 
   // Pre-publish gate: refuse to publish a realm with private-dependency or
   // error-document violations (which would break the published site) unless
-  // the caller forces it.
+  // the caller forces it. A realm still indexing, such as one just pushed to,
+  // is waited for within the same time budget as the readiness wait.
   if (!options.force) {
-    let report = await fetchPublishabilityReport(client, {
+    let report = await fetchSettledPublishabilityReport(client, {
       realmURL: normalizedSource,
+      timeoutMs: Math.min(
+        DEFAULT_TIMEOUT_MS,
+        options.timeoutMs ?? DEFAULT_TIMEOUT_MS,
+      ),
     });
     if (!report.publishable) {
-      throw new Error(describeViolations(report.violations));
+      throw new Error(
+        describeViolations(report.violations, report.warningTypes),
+      );
     }
   }
 
@@ -312,7 +322,11 @@ export function registerPublishCommand(realm: Command): void {
 // Mirrors the host PublishRealmCommand's gate messaging.
 export function describeViolations(
   violations: PublishabilityViolation[],
+  warningTypes: PublishabilityWarningType[] = [],
 ): string {
+  if (violations.length === 0 && warningTypes.includes('index-pending')) {
+    return `The realm was still indexing when the wait timed out, so whether it can be published isn't known yet. Try again once indexing finishes.`;
+  }
   let privateCount = violations.filter(
     (v) => v.kind === 'private-dependency',
   ).length;
