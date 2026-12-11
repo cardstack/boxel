@@ -1,8 +1,6 @@
-import { createServer, type Server } from 'node:net';
+import type { Server } from 'node:net';
 
-import { logger } from '../../src/logger.ts';
-
-let log = logger('software-factory:playwright');
+import { listenPortHolder } from '@cardstack/realm-test-harness';
 
 // Port-allocation strategy for per-worker service blocks:
 //
@@ -128,40 +126,18 @@ export type TestWorkerPortReservation = TestWorkerPortSet & {
 };
 
 async function bindHolderSocket(port: number): Promise<Server | null> {
-  // Bind a `net.Server` to the given port and return it (still listening).
-  // Returns null if the port is already in use.
-  //
-  // The holder only reserves the port; it serves nothing. A client can still
-  // connect while it is bound: the compat proxy retrying a request after the
-  // realm child it targeted has exited is the usual one. Reset each such
-  // connection at once. Left open, the client's request sits unread, so the
-  // holder never sees the client close the connection, even after it gives
-  // up (undici after 300s). `server.close()` in `release()` then never
-  // resolves, and the next realm child never spawns.
-  return await new Promise<Server | null>((resolvePromise, rejectPromise) => {
-    let s = createServer((socket) => {
-      log.info(
-        `port-holder: reset a connection from ${socket.remoteAddress}:${socket.remotePort} ` +
-          `to held port ${port}; nothing serves this port while it is held`,
-      );
-      socket.resetAndDestroy();
-    });
-    let onError = (error: NodeJS.ErrnoException) => {
-      s.close();
-      if (error.code === 'EADDRINUSE' || error.code === 'EACCES') {
-        resolvePromise(null);
-      } else {
-        rejectPromise(error);
-      }
-    };
-    s.once('error', onError);
-    s.listen(port, '127.0.0.1', () => {
-      s.off('error', onError);
-      // Swallow late errors so they don't become unhandled 'error' events.
-      s.on('error', () => {});
-      resolvePromise(s);
-    });
-  });
+  // Returns the listening holder, or null if the port is already in use.
+  // `listenPortHolder` resets every connection the holder accepts, so a
+  // client that reaches a held port can't stall `release()`.
+  try {
+    return await listenPortHolder(port, '127.0.0.1');
+  } catch (error) {
+    let code = (error as NodeJS.ErrnoException).code;
+    if (code === 'EADDRINUSE' || code === 'EACCES') {
+      return null;
+    }
+    throw error;
+  }
 }
 
 async function closeHolderSocket(server: Server): Promise<void> {
