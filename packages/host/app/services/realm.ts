@@ -166,7 +166,8 @@ export interface PrivateDependencyReference {
 
 export type PublishabilityWarningType =
   | 'has-private-dependencies'
-  | 'has-error-card-documents';
+  | 'has-error-card-documents'
+  | 'index-pending';
 
 export type PublishabilityViolation =
   | PrivateDependencyViolation

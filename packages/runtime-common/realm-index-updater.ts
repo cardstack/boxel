@@ -154,6 +154,10 @@ type IncrementalPass = PendingPass & {
   // The changed modules' URLs without their extensions, the way a card's
   // index row names the modules it was built from.
   changedModuleHrefs?: string[];
+  // This process's count of incremental passes when the pass registered, so
+  // a gate can tell the passes registered after some read from the ones it
+  // saw. See `incrementalIndexingAffectingIndexedValues`.
+  seq: number;
 };
 
 // What a pass over changed modules runs before anything else, handed the
@@ -225,6 +229,7 @@ export class RealmIndexUpdater {
   // Every deferred, from-scratch included, also carries a `PendingPass` so
   // `describeIndexing()` can name what a stalled wait is stuck behind.
   #incrementalIndexingDeferreds = new Map<Deferred<void>, IncrementalPass>();
+  #incrementalPassSeq = 0;
   #fullIndexingDeferreds = new Map<Deferred<void>, PendingPass>();
 
   constructor({
@@ -536,28 +541,52 @@ export class RealmIndexUpdater {
   // would otherwise be stale with nothing written to the card at all.
   //
   // `dependsOnModules` narrows that to the module passes the cards being read
-  // were built from: the modules their index rows name, extension-less. A
-  // pass over a module none of them depends on re-renders other cards, so
-  // their rows are as current before it lands as after, and the batch waits
-  // for it only until its definition phase has run, as any write does.
-  // Absent, every module pass is waited for to its end.
+  // were built from: the modules their index rows name, extension-less, as
+  // read when this process had registered `asOf` passes (see
+  // `modulePassesPending`). A pass over a module none of them depends on
+  // re-renders other cards, so their rows are as current before it lands as
+  // after, and the batch waits for it only until its definition phase has
+  // run, as any write does. A module pass registered after the read is
+  // waited for to its end whatever it touches: a pass the batch waited for
+  // can have added an import the read could not see, and a pass over that
+  // import is one of these. Absent, every module pass is waited for to its
+  // end.
   incrementalIndexingAffectingIndexedValues(opts?: {
-    dependsOnModules?: Set<string>;
+    dependsOnModules?: { modules: Set<string>; asOf: number };
   }): Promise<void> | undefined {
     let dependsOn = opts?.dependsOnModules;
     let pending = [...this.#incrementalIndexingDeferreds.entries()]
-      .map(([deferred, { changesModules, changedModuleHrefs, stagingHold }]) =>
-        changesModules &&
-        (!dependsOn ||
-          (changedModuleHrefs ?? []).some((href) => dependsOn.has(href)))
-          ? deferred.promise
-          : stagingHold?.promise,
+      .map(
+        ([
+          deferred,
+          { changesModules, changedModuleHrefs, seq, stagingHold },
+        ]) =>
+          changesModules &&
+          (!dependsOn ||
+            seq > dependsOn.asOf ||
+            (changedModuleHrefs ?? []).some((href) =>
+              dependsOn.modules.has(href),
+            ))
+            ? deferred.promise
+            : stagingHold?.promise,
       )
       .filter((promise): promise is Promise<void> => promise !== undefined);
     if (pending.length === 0) {
       return undefined;
     }
     return Promise.all(pending).then(() => undefined);
+  }
+
+  // How many incremental passes this process has registered, and whether any
+  // pass over changed modules is pending now. A reader that narrows its wait
+  // by what it read names the count it read against.
+  modulePassesPending(): { pending: boolean; asOf: number } {
+    return {
+      pending: [...this.#incrementalIndexingDeferreds.values()].some(
+        ({ changesModules }) => changesModules,
+      ),
+      asOf: this.#incrementalPassSeq,
+    };
   }
 
   // Ends `pass`'s hold on the write-path gate, if it still has one.
@@ -768,6 +797,7 @@ export class RealmIndexUpdater {
       fileCount: changes.length,
       firstFile: changes[0]?.url.href,
       initiatedBy: opts?.initiatedBy ?? undefined,
+      seq: ++this.#incrementalPassSeq,
       ...(changedModules.length > 0 || changesRealmConfig
         ? { stagingHold: new Deferred<void>() }
         : {}),

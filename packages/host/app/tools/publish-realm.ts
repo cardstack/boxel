@@ -14,7 +14,10 @@ import HostBaseTool from '../lib/host-base-tool';
 import { PublishPendingError } from '../services/realm';
 
 import type RealmService from '../services/realm';
-import type { PublishabilityViolation } from '../services/realm';
+import type {
+  PublishabilityViolation,
+  PublishabilityWarningType,
+} from '../services/realm';
 import type * as BaseToolModule from '@cardstack/base/command';
 
 // Publishes a realm to one or more destinations (subdirectory Boxel Spaces or
@@ -79,7 +82,9 @@ export default class PublishRealmTool extends HostBaseTool<
     if (!input.force) {
       let report = await this.realm.fetchPrivateDependencyReport(realmURL);
       if (!report.publishable) {
-        throw new Error(describeViolations(report.violations));
+        throw new Error(
+          describeViolations(report.violations, report.warningTypes),
+        );
       }
     }
 
@@ -125,7 +130,13 @@ export default class PublishRealmTool extends HostBaseTool<
   }
 }
 
-function describeViolations(violations: PublishabilityViolation[]): string {
+function describeViolations(
+  violations: PublishabilityViolation[],
+  warningTypes: PublishabilityWarningType[] = [],
+): string {
+  if (violations.length === 0 && warningTypes.includes('index-pending')) {
+    return `The realm is still indexing, so whether it can be published isn't known yet. Try again once indexing finishes, or pass force=true to override.`;
+  }
   let privateCount = violations.filter(
     (v) => v.kind === 'private-dependency',
   ).length;

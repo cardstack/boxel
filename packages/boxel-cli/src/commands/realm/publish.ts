@@ -8,7 +8,10 @@ import {
   RealmOperationError,
   waitForReady,
 } from '@cardstack/runtime-common/realm-operations';
-import type { PublishabilityViolation } from '@cardstack/runtime-common/publishability';
+import type {
+  PublishabilityViolation,
+  PublishabilityWarningType,
+} from '@cardstack/runtime-common/publishability';
 import { buildCliRealmClient } from '../../lib/realm-client.ts';
 import {
   getProfileManager,
@@ -127,7 +130,9 @@ export async function publishRealm(
       realmURL: normalizedSource,
     });
     if (!report.publishable) {
-      throw new Error(describeViolations(report.violations));
+      throw new Error(
+        describeViolations(report.violations, report.warningTypes),
+      );
     }
   }
 
@@ -312,7 +317,11 @@ export function registerPublishCommand(realm: Command): void {
 // Mirrors the host PublishRealmCommand's gate messaging.
 export function describeViolations(
   violations: PublishabilityViolation[],
+  warningTypes: PublishabilityWarningType[] = [],
 ): string {
+  if (violations.length === 0 && warningTypes.includes('index-pending')) {
+    return `The realm is still indexing, so whether it can be published isn't known yet. Try again once indexing finishes, or pass --force to override.`;
+  }
   let privateCount = violations.filter(
     (v) => v.kind === 'private-dependency',
   ).length;

@@ -173,12 +173,16 @@ export interface BatchCore {
   // `indexedModuleDependencies`).
   drainIndexing(opts?: {
     readsIndexedValues?: boolean;
-    dependsOnModules?: Set<string>;
+    dependsOnModules?: { modules: Set<string>; asOf: number };
   }): Promise<void> | undefined;
   // The modules the index rows of these cards name, resolved and without
-  // their extensions, or undefined when the index cannot say for one of them.
+  // their extensions, with the realm's pass count they were read against
+  // (passes registered after it are waited for whole). Undefined when there
+  // is nothing to narrow or the index cannot say for one of the cards.
   // Absent, a batch that reads index rows waits for every module pass to end.
-  indexedModuleDependencies?(urls: URL[]): Promise<Set<string> | undefined>;
+  indexedModuleDependencies?(
+    urls: URL[],
+  ): Promise<{ modules: Set<string>; asOf: number } | undefined>;
   // Whether the realm's ignore rules exclude this URL. An ignored file is
   // never visited by indexing, so it never gets an index row.
   isIgnored(url: URL): Promise<boolean>;
@@ -579,9 +583,10 @@ export async function commitBatch(
     entry.op === 'transform' ? [new URL(entry.href)] : [],
   );
   let readsIndexedValues = readCards.length > 0;
-  // Read once, before the first wait: a card's row names the modules it was
-  // built from, and a pass that lands while the batch waits re-renders the
-  // card against the same modules, so the set does not move under it.
+  // Read once, before the first wait. The set can move under the batch — a
+  // pass it waits for can add an import — but only through a pass, and every
+  // module pass registered after the read is waited for to its end, so the
+  // modules such a pass adds are covered without reading the rows again.
   let dependsOnModules =
     drains && readsIndexedValues
       ? await core.indexedModuleDependencies?.(readCards)

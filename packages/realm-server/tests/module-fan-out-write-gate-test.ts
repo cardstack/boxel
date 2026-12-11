@@ -999,6 +999,15 @@ module(basename(import.meta.filename), function () {
           JSON.parse(result.text).meta?.indexPending,
           `${path} says indexing is still pending`,
         );
+        if (path === '/_publishability') {
+          let { publishable, warningTypes } = JSON.parse(result.text).data
+            .attributes;
+          assert.false(
+            publishable,
+            'a publishability report answered mid-pass is not publishable',
+          );
+          assert.deepEqual(warningTypes, ['index-pending'], 'and says why');
+        }
       }
 
       hold!.release();
