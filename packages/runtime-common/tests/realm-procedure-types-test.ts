@@ -61,6 +61,8 @@ function describeRequester(requester: Requester): string {
       return `anonymous${requester.address ? ` at ${requester.address}` : ''}`;
     case 'realm-internal':
       return 'realm-internal';
+    case 'capture':
+      return `capture beside ${describeRequester(requester.presented)}`;
     default: {
       let unknown: never = requester;
       throw new Error(`unknown requester ${JSON.stringify(unknown)}`);
