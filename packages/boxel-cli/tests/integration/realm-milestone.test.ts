@@ -45,6 +45,9 @@ describe('realm milestone (integration)', () => {
     it('returns empty list for uninitialized workspace', async () => {
       let res = await runBoxel(['realm', 'milestone', workspaceDir, '--json']);
       expect(res.ok, res.stderr).toBe(true);
+      expect(res.stderr).toContain(
+        'Local checkpoints in .boxel-history/ are deprecated',
+      );
       let result = res.json<MilestoneResult>();
       expect(result.ok).toBe(true);
       expect(result.milestones).toEqual([]);

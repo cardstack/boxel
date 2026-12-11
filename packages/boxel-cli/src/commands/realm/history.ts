@@ -6,6 +6,18 @@ import {
 } from '../../lib/checkpoint-manager.ts';
 import { findCheckpoint } from '../../lib/find-checkpoint.ts';
 import { prompt } from '../../lib/prompt.ts';
+import { isPrefixForm } from '@cardstack/runtime-common/realm-identifiers';
+import { cliLog } from '../../lib/cli-log.ts';
+import { warnLocalCheckpointsDeprecated } from '../../lib/local-checkpoints-deprecation.ts';
+import {
+  groupPushes,
+  readRealmHistory,
+  type HistoryEntry,
+  type HistoryPage,
+  type PendingWrite,
+  type RevisionSummary,
+} from '../../lib/realm-history.ts';
+import { resolveRealmNetwork } from '../../lib/resolve-realm-identifier.ts';
 import {
   BOLD,
   DIM,
@@ -239,7 +251,7 @@ function formatSourceTag(source: 'local' | 'remote' | 'manual'): string {
   return `${FG_MAGENTA}MANUAL${RESET}`;
 }
 
-function formatRelativeDate(date: Date): string {
+export function formatRelativeDate(date: Date): string {
   const diffMs = Date.now() - date.getTime();
   const minutes = Math.floor(diffMs / 60_000);
   const hours = Math.floor(minutes / 60);
@@ -287,8 +299,8 @@ function printCheckpoints(
   );
 }
 
-function parseLimit(raw: string | undefined): number | null {
-  if (raw === undefined) return DEFAULT_LIMIT;
+function parseLimit(raw: string | undefined, fallback: number): number | null {
+  if (raw === undefined) return fallback;
   if (!/^\d+$/.test(raw)) return null;
   const n = parseInt(raw, 10);
   return n > 0 ? n : null;
@@ -299,90 +311,443 @@ function bailout(msg: string): never {
   process.exit(1);
 }
 
+// ---------------------------------------------------------------------------
+// The realm's own history: every revision realm-historian recorded, read
+// from the realm server.
+// ---------------------------------------------------------------------------
+
+// How many revisions `boxel realm history --realm` lists by default.
+const DEFAULT_SERVER_LIMIT = 20;
+const MAX_SERVER_LIMIT = 500;
+
+export function authorLabel(
+  author: string,
+  authors: Record<string, string>,
+): string {
+  let name = authors[author];
+  return name ? `${name} <${author}>` : author;
+}
+
+export function revisionMeta(
+  revision: RevisionSummary,
+  authors: Record<string, string>,
+): string {
+  let channel = revision.trailers?.['Boxel-Channel']?.[0];
+  return [
+    authorLabel(revision.author, authors),
+    channel,
+    formatRelativeDate(new Date(revision.timestamp)),
+  ]
+    .filter(Boolean)
+    .join(' · ');
+}
+
+const DIFF_OMITTED: Record<string, string> = {
+  binary: 'binary file',
+  'too-large': 'diff too large to show',
+  budget:
+    "past this answer's diff budget; `boxel realm show <revision>` shows it",
+  'content-not-kept': 'content not kept',
+};
+
+export function colorDiffLine(line: string): string {
+  if (line.startsWith('+++') || line.startsWith('---'))
+    return `${BOLD}${line}${RESET}`;
+  if (line.startsWith('+')) return `${FG_GREEN}${line}${RESET}`;
+  if (line.startsWith('-')) return `${FG_RED}${line}${RESET}`;
+  if (line.startsWith('@@')) return `${FG_CYAN}${line}${RESET}`;
+  return line;
+}
+
+/**
+ * A revision as `boxel realm history` and `boxel realm show` print it: its id
+ * and subject, who made it, how and when, and the paths it changed, with each
+ * change's diff when `diff` is set and the revision carries them.
+ */
+export function revisionLines(
+  revision: RevisionSummary,
+  authors: Record<string, string>,
+  opts: { diff?: boolean; fullId?: boolean } = {},
+): string[] {
+  let [subject, ...body] = revision.message.trimEnd().split('\n');
+  let id = opts.fullId ? revision.id : revision.id.slice(0, 10);
+  let lines = [
+    `${FG_YELLOW}${id}${RESET} ${subject}${revision.gap ? ` ${DIM}[recorded after the fact]${RESET}` : ''}`,
+    `    ${DIM}${revisionMeta(revision, authors)}${RESET}`,
+  ];
+  for (let line of body) {
+    if (line.trim()) lines.push(`    ${DIM}${line}${RESET}`);
+  }
+  for (let change of revision.changes) {
+    lines.push(`    ${change.status} ${change.path}`);
+  }
+  // A write a later write replaced before it was recorded: realm-historian
+  // records that it happened, by whom, but not what it held.
+  let superseded = revision.trailers?.['Boxel-Superseded'] ?? [];
+  if (revision.changes.length === 0 && superseded.length > 0) {
+    for (let path of superseded) {
+      lines.push(
+        `    ${DIM}~ ${path} (replaced by a later write; content not kept)${RESET}`,
+      );
+    }
+  }
+  if (opts.diff) {
+    for (let change of revision.changes) {
+      if (change.diff) {
+        lines.push('');
+        for (let line of change.diff.trimEnd().split('\n')) {
+          lines.push(colorDiffLine(line));
+        }
+      } else if (change.diffOmitted) {
+        lines.push(
+          `    ${DIM}${change.path}: no diff (${DIFF_OMITTED[change.diffOmitted] ?? change.diffOmitted})${RESET}`,
+        );
+      }
+    }
+  }
+  return lines;
+}
+
+function pendingLines(
+  pending: PendingWrite[],
+  authors: Record<string, string>,
+  truncated: boolean,
+): string[] {
+  let lines = [
+    `${FG_MAGENTA}Not yet recorded${RESET} ${DIM}(${pending.length}${truncated ? '+' : ''} write${pending.length === 1 ? '' : 's'}, newest first)${RESET}`,
+  ];
+  for (let write of [...pending].reverse()) {
+    lines.push(
+      `  ${FG_MAGENTA}•${RESET} ${DIM}${[authorLabel(write.author, authors), write.channel, formatRelativeDate(new Date(write.occurredAt))].join(' · ')}${RESET}`,
+    );
+    let shown = write.paths.slice(0, 5);
+    for (let path of shown) {
+      lines.push(`      ${path}`);
+    }
+    if (write.paths.length > shown.length) {
+      lines.push(
+        `      ${DIM}and ${write.paths.length - shown.length} more${RESET}`,
+      );
+    }
+    if (write.paths.length === 0) {
+      lines.push(`      ${DIM}(the whole realm)${RESET}`);
+    }
+  }
+  return lines;
+}
+
+function pushLines(
+  entry: Extract<HistoryEntry, { kind: 'push' }>,
+  authors: Record<string, string>,
+  opts: { diff?: boolean },
+): string[] {
+  let members = entry.revisions.filter(({ inPush }) => inPush);
+  let newest = members[0].revision;
+  let changes = members.reduce(
+    (sum, { revision }) => sum + revision.changes.length,
+    0,
+  );
+  let lines = [
+    `${BOLD}Push ${entry.pushId.slice(0, 8)}${RESET} ${DIM}${[
+      authorLabel(newest.author, authors),
+      `${members.length} revisions`,
+      `${changes} change${changes === 1 ? '' : 's'}`,
+      formatRelativeDate(new Date(newest.timestamp)),
+    ].join(' · ')}${RESET}`,
+  ];
+  for (let { revision, inPush } of entry.revisions) {
+    let [first, ...rest] = revisionLines(revision, authors, opts);
+    let bar = inPush ? '│' : `${DIM}┆${RESET}`;
+    lines.push(
+      `  ${bar} ${first}${inPush ? '' : ` ${DIM}(another write, made during the push)${RESET}`}`,
+    );
+    for (let line of rest) {
+      lines.push(`  ${bar} ${line}`);
+    }
+  }
+  return lines;
+}
+
+export function historyPageLines(
+  page: HistoryPage,
+  opts: { diff?: boolean; nextCommand?: (before: string) => string } = {},
+): string[] {
+  let lines: string[] = [];
+  if (page.pending.length > 0) {
+    lines.push(
+      ...pendingLines(
+        page.pending,
+        page.authors,
+        Boolean(page.pendingTruncated),
+      ),
+      '',
+    );
+  }
+  if (page.revisions.length === 0) {
+    lines.push(
+      page.pending.length > 0
+        ? `${DIM}No revisions recorded for ${page.path} yet.${RESET}`
+        : `No revisions recorded for ${page.path}.`,
+    );
+  }
+  for (let entry of groupPushes(page.revisions)) {
+    lines.push(
+      ...(entry.kind === 'push'
+        ? pushLines(entry, page.authors, opts)
+        : revisionLines(entry.revision, page.authors, opts)),
+      '',
+    );
+  }
+  lines.push(
+    `${DIM}Recorded through journal entry ${page.recordedThrough}.${RESET}`,
+  );
+  if (page.diffsTruncated) {
+    lines.push(
+      `${DIM}Some diffs were left out to keep this answer small; \`boxel realm show <revision>\` shows one revision's.${RESET}`,
+    );
+  }
+  let last = page.revisions[page.revisions.length - 1];
+  let before = page.nextBefore ?? last?.id;
+  if (page.hasMore && before && opts.nextCommand) {
+    lines.push(`${DIM}More: ${opts.nextCommand(before)}${RESET}`);
+  }
+  return lines;
+}
+
+/**
+ * Where a history command reads: the realm, and the path in it (`/` for the
+ * whole realm). A full @cardstack/ identifier carries its own realm, placed
+ * by the realm server's network; otherwise `--realm` names the realm and the
+ * path is relative to it.
+ */
+export async function resolveHistoryTarget(
+  path: string | undefined,
+  realm: string | undefined,
+): Promise<
+  { ok: true; realm: string; path: string } | { ok: false; error: string }
+> {
+  if (path && isPrefixForm(path)) {
+    if (realm) {
+      return {
+        ok: false,
+        error:
+          'Pass either a full @cardstack/ identifier as [path] or --realm with a realm-relative path, not both',
+      };
+    }
+    let resolved = await resolveRealmNetwork();
+    if (!resolved.ok) {
+      return resolved;
+    }
+    let ownRealm = resolved.network.realmForReference(path);
+    if (!ownRealm) {
+      return {
+        ok: false,
+        error: `cannot resolve ${JSON.stringify(path)}: no registered realm prefix matches it (registered: ${resolved.network.knownRealms().join(', ')})`,
+      };
+    }
+    return {
+      ok: true,
+      realm: ownRealm,
+      path: resolved.network.pathBelowNamespace(path) || '/',
+    };
+  }
+  if (!realm) {
+    return {
+      ok: false,
+      error:
+        '--realm is required unless [path] is a full @cardstack/ identifier',
+    };
+  }
+  return { ok: true, realm, path: path || '/' };
+}
+
+function quoteArg(arg: string): string {
+  return /^[\w@%+=:,./-]+$/.test(arg) ? arg : `'${arg.replace(/'/g, `'\\''`)}'`;
+}
+
+interface HistoryCliOptions {
+  realm?: string;
+  before?: string;
+  diff?: boolean;
+  json?: boolean;
+  restore?: string;
+  message?: string;
+  yes?: boolean;
+  limit?: string;
+}
+
 export function registerHistoryCommand(realm: Command): void {
   realm
     .command('history')
     .alias('hist')
     .description(
-      'View, restore, or create local checkpoints stored under .boxel-history/',
+      "List a realm's revisions, newest first: every change made in the app, by the AI assistant, or with the CLI, with who made it, how and when. Writes not yet recorded are listed above them. Without --realm, lists the local checkpoints of a workspace directory (deprecated)",
     )
-    .argument('<local-dir>', 'The local workspace directory')
+    .argument(
+      '[path]',
+      'A file, a directory ending in /, or a full @cardstack/ identifier (default: the whole realm). Without --realm, the local workspace directory whose checkpoints to list (deprecated)',
+    )
+    .option(
+      '--realm <realm-url>',
+      'The realm URL or @cardstack/<realm>/ identifier whose history to read (required unless [path] is a full @cardstack/ identifier)',
+    )
+    .option(
+      '--limit <n>',
+      `Maximum number of revisions to list (default: ${DEFAULT_SERVER_LIMIT}, at most ${MAX_SERVER_LIMIT}), or of local checkpoints to list or consider for --restore (default: ${DEFAULT_LIMIT})`,
+    )
+    .option(
+      '--before <revision>',
+      'List the revisions older than this one, to read the next page',
+    )
+    .option('--diff', "Include each change's diff")
+    .option('--json', "Output the realm's answer as JSON")
     .option(
       '-r, --restore <ref>',
-      'Restore the workspace to a checkpoint (1-based index, short hash, or full hash)',
+      'Deprecated. Restore the local workspace directory to a checkpoint (1-based index, short hash, or full hash)',
     )
     .option(
       '-m, --message <message>',
-      'Create a manual checkpoint with the given message',
+      'Deprecated. Create a manual checkpoint in the local workspace directory with the given message',
     )
     .option(
       '-y, --yes',
       'Skip the interactive confirmation prompt before --restore',
     )
-    .option(
-      '--limit <n>',
-      `Maximum number of checkpoints to list or consider for --restore (default: ${DEFAULT_LIMIT})`,
-    )
-    .action(async (localDir: string, opts: HistoryCliOptions) => {
-      if (opts.restore !== undefined && opts.message !== undefined) {
-        bailout('Only one of --restore or --message may be specified.');
-      }
-
-      const limit = parseLimit(opts.limit);
-      if (limit === null) {
-        bailout('--limit must be a positive integer.');
-      }
-
-      if (opts.message !== undefined) {
-        const r = await createManualCheckpointStep(localDir, opts.message);
-        if (!r.ok) bailout(r.error);
-        console.log(
-          `${FG_GREEN}✓${RESET} Checkpoint created: ${FG_YELLOW}${r.created.shortHash}${RESET} ${r.created.message}`,
-        );
+    .action(async (pathArg: string | undefined, opts: HistoryCliOptions) => {
+      let local =
+        opts.restore !== undefined ||
+        opts.message !== undefined ||
+        (!opts.realm && pathArg !== undefined && !isPrefixForm(pathArg));
+      if (local) {
+        await localCheckpointsAction(pathArg, opts);
         return;
       }
-
-      if (opts.restore !== undefined) {
-        const resolved = await resolveCheckpointRefStep(
-          localDir,
-          opts.restore,
-          limit,
-        );
-        if (!resolved.ok) bailout(resolved.error);
-        const target = resolved.target;
-
-        if (!opts.yes) {
-          if (!process.stdin.isTTY) {
-            bailout(
-              '--restore overwrites local files. Pass --yes to confirm in non-interactive mode.',
-            );
-          }
-          console.log(
-            `\n${BOLD}Restoring to:${RESET} ${FG_YELLOW}${target.shortHash}${RESET} - ${target.message}`,
-          );
-          console.log(`${DIM}${formatRelativeDate(target.date)}${RESET}\n`);
-          const answer = await prompt(
-            `${FG_YELLOW}This will overwrite current files. Continue? (y/N) ${RESET}`,
-          );
-          if (!/^y/i.test(answer)) {
-            console.log(`${DIM}Restore cancelled.${RESET}`);
-            return;
-          }
-        }
-
-        const restored = await restoreCheckpointStep(localDir, target.hash);
-        if (!restored.ok) bailout(restored.error);
-        console.log(
-          `${FG_GREEN}✓${RESET} Restored to ${FG_YELLOW}${target.shortHash}${RESET} ${target.message}`,
-        );
-        console.log(
-          `${DIM}Run 'boxel realm sync <local-dir> <realm-url> --prefer-local' to push the restored state to the realm.${RESET}`,
-        );
-        return;
-      }
-
-      const r = await listCheckpointsStep(localDir, limit);
-      if (!r.ok) bailout(r.error);
-      printCheckpoints(r.checkpoints, r.truncated, limit);
+      await serverHistoryAction(pathArg, opts);
     });
+}
+
+async function serverHistoryAction(
+  pathArg: string | undefined,
+  opts: HistoryCliOptions,
+): Promise<void> {
+  let limit = parseLimit(opts.limit, DEFAULT_SERVER_LIMIT);
+  if (limit === null || limit > MAX_SERVER_LIMIT) {
+    bailout(`--limit must be a whole number from 1 to ${MAX_SERVER_LIMIT}.`);
+  }
+  let target = await resolveHistoryTarget(pathArg, opts.realm);
+  if (!target.ok) bailout(target.error);
+  let result = await readRealmHistory(target.realm, target.path, {
+    limit,
+    includeDiffs: opts.diff === true,
+    ...(opts.before ? { before: opts.before } : {}),
+  });
+  if (!result.ok) bailout(result.error);
+  let answer = result.answer;
+  if (opts.json) {
+    cliLog.output(JSON.stringify(answer, null, 2));
+    if (answer.kind !== 'history') process.exitCode = 1;
+    return;
+  }
+  if (answer.kind === 'history-unavailable') {
+    bailout(`${target.realm} does not record revision history.`);
+  }
+  if (answer.kind === 'revision-not-found') {
+    bailout(
+      `--before ${opts.before} names no revision in the realm's history.`,
+    );
+  }
+  let realmArg = target.realm;
+  let pathPart = target.path === '/' ? '' : ` ${quoteArg(target.path)}`;
+  let nextCommand = (before: string) =>
+    `boxel realm history${pathPart} --realm ${quoteArg(realmArg)}${opts.limit ? ` --limit ${limit}` : ''}${opts.diff ? ' --diff' : ''} --before ${before}`;
+  cliLog.output(
+    historyPageLines(answer, { diff: opts.diff, nextCommand }).join('\n'),
+  );
+}
+
+async function localCheckpointsAction(
+  localDir: string | undefined,
+  opts: HistoryCliOptions,
+): Promise<void> {
+  if (opts.restore !== undefined && opts.message !== undefined) {
+    bailout('Only one of --restore or --message may be specified.');
+  }
+  if (opts.realm) {
+    bailout(
+      '--restore and --message act on local checkpoints, and take the local workspace directory as [path], not --realm.',
+    );
+  }
+  if (!localDir) {
+    bailout(
+      '--restore and --message need the local workspace directory as [path].',
+    );
+  }
+  if (/^https?:\/\//.test(localDir)) {
+    bailout(
+      `${localDir} is not a local directory. To read a realm's history, pass it as --realm: boxel realm history --realm ${localDir}`,
+    );
+  }
+  for (let flag of ['before', 'diff', 'json'] as const) {
+    if (opts[flag]) {
+      bailout(`--${flag} reads the realm's history: pass --realm <realm-url>.`);
+    }
+  }
+  warnLocalCheckpointsDeprecated();
+
+  const limit = parseLimit(opts.limit, DEFAULT_LIMIT);
+  if (limit === null) {
+    bailout('--limit must be a positive integer.');
+  }
+
+  if (opts.message !== undefined) {
+    const r = await createManualCheckpointStep(localDir, opts.message);
+    if (!r.ok) bailout(r.error);
+    console.log(
+      `${FG_GREEN}✓${RESET} Checkpoint created: ${FG_YELLOW}${r.created.shortHash}${RESET} ${r.created.message}`,
+    );
+    return;
+  }
+
+  if (opts.restore !== undefined) {
+    const resolved = await resolveCheckpointRefStep(
+      localDir,
+      opts.restore,
+      limit,
+    );
+    if (!resolved.ok) bailout(resolved.error);
+    const target = resolved.target;
+
+    if (!opts.yes) {
+      if (!process.stdin.isTTY) {
+        bailout(
+          '--restore overwrites local files. Pass --yes to confirm in non-interactive mode.',
+        );
+      }
+      console.log(
+        `\n${BOLD}Restoring to:${RESET} ${FG_YELLOW}${target.shortHash}${RESET} - ${target.message}`,
+      );
+      console.log(`${DIM}${formatRelativeDate(target.date)}${RESET}\n`);
+      const answer = await prompt(
+        `${FG_YELLOW}This will overwrite current files. Continue? (y/N) ${RESET}`,
+      );
+      if (!/^y/i.test(answer)) {
+        console.log(`${DIM}Restore cancelled.${RESET}`);
+        return;
+      }
+    }
+
+    const restored = await restoreCheckpointStep(localDir, target.hash);
+    if (!restored.ok) bailout(restored.error);
+    console.log(
+      `${FG_GREEN}✓${RESET} Restored to ${FG_YELLOW}${target.shortHash}${RESET} ${target.message}`,
+    );
+    console.log(
+      `${DIM}Run 'boxel realm sync <local-dir> <realm-url> --prefer-local' to push the restored state to the realm.${RESET}`,
+    );
+    return;
+  }
+
+  const r = await listCheckpointsStep(localDir, limit);
+  if (!r.ok) bailout(r.error);
+  printCheckpoints(r.checkpoints, r.truncated, limit);
 }

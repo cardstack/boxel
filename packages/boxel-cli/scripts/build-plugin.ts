@@ -48,6 +48,8 @@ const SKILL_SPECS: SkillSpec[] = [
     skill: 'realm-history',
     commands: [
       'realm history',
+      'realm show',
+      'realm revert',
       'realm wait-for-ready',
       'realm cancel-indexing',
     ],

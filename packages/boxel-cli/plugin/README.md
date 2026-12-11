@@ -83,15 +83,15 @@ Skills appear under each plugin's namespace — `/boxel-cli:<name>` and
 
 Hand-authored / generated from the Commander tree by `pnpm build:plugin`. These document the `boxel` CLI itself.
 
-| Skill                             | Use it for                                                                                           |
-| --------------------------------- | ---------------------------------------------------------------------------------------------------- |
-| `/boxel-cli:boxel-file-structure` | File and directory naming rules, `adoptsFrom` module paths, link relationship semantics.             |
-| `/boxel-cli:realm-sync`           | `boxel realm sync/watch/push/pull/create/remove/list` — moving files between local disk and a realm. |
-| `/boxel-cli:realm-history`        | `boxel realm history/wait-for-ready/cancel-indexing` — inspecting and steering realm indexing.       |
-| `/boxel-cli:file-ops`             | `boxel file read/write/list/delete/lint/touch` — single-file operations against a realm.             |
-| `/boxel-cli:search`               | `boxel search` — federated search across realms.                                                     |
-| `/boxel-cli:profile`              | `boxel profile list/add/switch/remove/migrate` — managing realm-server credentials.                  |
-| `/boxel-cli:browser-sign-in`      | `boxel browse` — signing a browser in as a profile, including hosts on local or custom origins.      |
+| Skill                             | Use it for                                                                                                                      |
+| --------------------------------- | ------------------------------------------------------------------------------------------------------------------------------- |
+| `/boxel-cli:boxel-file-structure` | File and directory naming rules, `adoptsFrom` module paths, link relationship semantics.                                        |
+| `/boxel-cli:realm-sync`           | `boxel realm sync/watch/push/pull/create/remove/list` — moving files between local disk and a realm.                            |
+| `/boxel-cli:realm-history`        | `boxel realm history/show/revert/wait-for-ready/cancel-indexing` — a realm's revisions, undoing changes, and steering indexing. |
+| `/boxel-cli:file-ops`             | `boxel file read/write/list/delete/lint/touch` — single-file operations against a realm.                                        |
+| `/boxel-cli:search`               | `boxel search` — federated search across realms.                                                                                |
+| `/boxel-cli:profile`              | `boxel profile list/add/switch/remove/migrate` — managing realm-server credentials.                                             |
+| `/boxel-cli:browser-sign-in`      | `boxel browse` — signing a browser in as a profile, including hosts on local or custom origins.                                 |
 
 ### Skills from `cardstack/boxel-skills`
 

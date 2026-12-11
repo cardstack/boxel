@@ -17,6 +17,12 @@ export {
   type WaitForFileOptions,
   type AtomicResult,
   type CancelIndexingResult,
+  type AtRevisionAnswer,
+  type HistoryAnswer,
+  type HistoryCallResult,
+  type ReadHistoryOptions,
+  type RevertAnswer,
+  type RevertPlanAnswer,
 } from './src/lib/boxel-cli-client.ts';
 
 export {

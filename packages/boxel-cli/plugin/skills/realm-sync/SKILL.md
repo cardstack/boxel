@@ -38,8 +38,10 @@ A profile must be active. If `boxel profile list` shows none, the user has to ru
 - `--prefer-local` — local content wins on conflict.
 - `--prefer-remote` — remote content wins on conflict.
 - `--prefer-newest` — pick whichever side has the newer mtime. Usually the safest "stay in sync" choice.
-- `--delete` — propagate deletions both ways (destructive — pair with a checkpoint).
+- `--delete` — propagate deletions both ways (destructive; a deletion pushed to the realm can be undone with `boxel realm revert`, see `/boxel-cli:realm-history`).
 - `--dry-run` — preview without writing. Good for first-time runs.
+
+`push`, `pull`, `sync`, `watch start` and `ingest-card` still write a local checkpoint to `.boxel-history/` and print a deprecation notice the first time: local checkpoints are going away. The realm's own history (`/boxel-cli:realm-history`) replaces them, but it can't hold work that was never pushed.
 
 `push` and `pull` have their own `--delete` and `--dry-run` flags but no `--prefer-*` flags (they're one-directional). When in doubt, dry-run first.
 
