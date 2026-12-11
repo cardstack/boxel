@@ -49,8 +49,7 @@ export interface BaseClearance<R extends Requester = Requester> extends Minted {
 }
 
 // Marks a clearance as Clear's. The brand is a type: nothing is written to
-// the object. `C` is what is being minted, which may be a view of a
-// clearance (a realm's `ClearanceView`, which cannot be asked again).
+// the object. `C` is the clearance being minted.
 export function mint<C extends Minted>(clearance: Omit<C, keyof Minted>): C {
   return clearance as C;
 }

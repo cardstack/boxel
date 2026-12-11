@@ -648,7 +648,9 @@ import {
   routedPath,
 } from './router.ts';
 import {
-  clearanceOf,
+  clearanceFrom,
+  contextOf,
+  type ClearanceDraft,
   oauthRequester,
   refusalOf,
   requesterOf,
@@ -3873,6 +3875,14 @@ interface McpEntry {
   resource: { scopes: readonly OAuthScope[] };
 }
 
+// What `Realm.observeClearance` is told as the realm judges calls.
+export interface ClearanceObserver {
+  verified?(): void;
+  rowsRead?(): void;
+  cleared?(): void;
+  asked?(): void;
+}
+
 // What Clear is asked: who is calling, as their transport identified them,
 // and how the call came in. `/mcp` takes only an OAuth caller.
 export type ClearCall =
@@ -4429,6 +4439,9 @@ export class Realm {
   // route to ask again (`Clearance.ask`, ADR 056 §1.3), since a route's
   // handler is given the request and its context but not the clearance.
   #clearances = new WeakMap<RequestContext, Clearance>();
+  // The draft of each call Clear is judging, until it has judged it.
+  #drafts = new WeakMap<RequestContext, ClearanceDraft>();
+  #clearanceObserver: ClearanceObserver | undefined;
   // The scopes of the resource an OAuth caller's token is for, which a tab
   // token can name apart from the Boxel API, held for its re-asks to word a
   // ceiling refusal as Clear's admission does.
@@ -11885,6 +11898,7 @@ export class Realm {
   // judge, is a `realm-internal` requester. An HTTP call carrying a run token
   // (`handleAutomation`) is admitted as the run or refused.
   async clear(call: ClearCall): Promise<Cleared> {
+    this.#clearanceObserver?.cleared?.();
     let { requester, entry } = call;
     let http = entry.kind === 'http' ? entry : undefined;
     let mcp = entry.kind === 'mcp' ? entry : undefined;
@@ -11925,6 +11939,13 @@ export class Realm {
           : requester,
       entry: decisionEntry,
     });
+    // What Clear's steps learn about the caller, which the clearance is
+    // minted from. Each step records on it through `#record`, which fills the
+    // request context from it as it goes, for the steps and routes that read
+    // the context.
+    let draft: ClearanceDraft = {};
+    this.#drafts.set(requestContext, draft);
+    let capturedAs: string | undefined;
     let dispatch: RequestDispatch | undefined;
     let refused = (outcome: Refusal): Cleared => ({
       outcome,
@@ -11935,12 +11956,14 @@ export class Realm {
 
     try {
       if (http && automation) {
-        requestContext.automationRun = await this.#admitRunCall(
-          requester,
-          http.request,
-          decisionEntry,
-          level,
-        );
+        this.#record(requestContext, {
+          automationRun: await this.#admitRunCall(
+            requester,
+            http.request,
+            decisionEntry,
+            level,
+          ),
+        });
       }
       // Bind: the dispatch that answers, which reads the context the run
       // admission filled. An `/mcp` call runs its procedure itself, so its
@@ -11999,8 +12022,11 @@ export class Realm {
               )
             : undefined;
         if (captureTokenUser !== undefined) {
-          requestContext.authenticatedUser = captureTokenUser;
-          requestContext.coarseAllowed = true;
+          capturedAs = captureTokenUser;
+          this.#record(requestContext, {
+            authenticatedUser: captureTokenUser,
+            coarseAllowed: true,
+          });
         } else {
           await this.#recordCoarsePermission(requestContext, level, dispatch);
         }
@@ -12089,7 +12115,7 @@ export class Realm {
           ) {
             throw seal;
           }
-          requestContext.archivedSeal = seal;
+          this.#record(requestContext, { archivedSeal: seal });
         }
       }
       if (
@@ -12126,10 +12152,14 @@ export class Realm {
           ),
         );
       }
-      let clearance: Clearance = {
-        ...clearanceOf(requestContext, level, entry.kind),
+      let clearance = clearanceFrom(draft, {
+        requester,
+        level,
+        transport: entry.kind,
+        rows: requestContext.permissions,
         ask: (asked) => this.#ask(requestContext, asked),
-      };
+        ...(capturedAs !== undefined ? { capturedAs } : {}),
+      });
       this.#clearances.set(requestContext, clearance);
       return {
         outcome: clearance,
@@ -12146,6 +12176,8 @@ export class Realm {
         throw e;
       }
       return refused(refusal);
+    } finally {
+      this.#drafts.delete(requestContext);
     }
   }
 
@@ -12517,19 +12549,20 @@ export class Realm {
         entry,
         answersWithoutCredentials: dispatch.answersWithoutCredentials,
       });
-      requestContext.coarseAllowed = true;
+      this.#record(requestContext, { coarseAllowed: true });
     } catch (e) {
       if (!isCoarseRefusal(e)) {
         throw e;
       }
-      requestContext.coarseAllowed = false;
-      requestContext.coarseRefusal = e;
+      this.#record(requestContext, { coarseAllowed: false, coarseRefusal: e });
       if (
         requiredPermission === 'write' &&
         (await this.#policyJudges(e, requestContext))
       ) {
-        requestContext.coarseReadAllowed =
-          (await this.#ask(requestContext, 'read')) === 'allowed';
+        this.#record(requestContext, {
+          coarseReadAllowed:
+            (await this.#ask(requestContext, 'read')) === 'allowed',
+        });
       }
     }
   }
@@ -12608,7 +12641,7 @@ export class Realm {
     if (!caller) {
       return false;
     }
-    requestContext.anonymousCaller = caller;
+    this.#record(requestContext, { anonymousCaller: caller });
     return true;
   }
 
@@ -15412,6 +15445,7 @@ export class Realm {
     let session: VerifiedSession;
     let rejected: string | undefined;
     try {
+      this.#clearanceObserver?.verified?.();
       session = this.#verifySession(token, (reason) => (rejected = reason));
     } catch (e: any) {
       return {
@@ -15584,6 +15618,31 @@ export class Realm {
     };
   }
 
+  // Watches what judging calls costs the realm: each session verified, each
+  // read of the permission rows a call is judged against, each Clear and each
+  // re-ask. For a test that holds a request to one of each, plus the re-asks
+  // its route makes. Returns what stops watching.
+  observeClearance(observer: ClearanceObserver): () => void {
+    this.#clearanceObserver = observer;
+    return () => {
+      if (this.#clearanceObserver === observer) {
+        this.#clearanceObserver = undefined;
+      }
+    };
+  }
+
+  // Records what a step learned about a call's caller: on the draft Clear
+  // mints the call's clearance from, while Clear is judging the call, and on
+  // its request context (`contextOf`), which every step and route reads. A
+  // re-ask after Clear (`Clearance.ask`) records on the context alone.
+  #record(requestContext: RequestContext, facts: ClearanceDraft) {
+    let draft = this.#drafts.get(requestContext);
+    if (draft) {
+      Object.assign(draft, facts);
+    }
+    contextOf(facts, requestContext);
+  }
+
   // Who Identify found a call Clear judges to be, and how the call came in.
   #identifiedFor(requestContext: RequestContext): {
     requester: Requester;
@@ -15672,7 +15731,7 @@ export class Realm {
         this.#diagnosticLog.info(line.message);
       }
     }
-    Object.assign(requestContext, decision.record);
+    this.#record(requestContext, decision.record);
     if (decision.outcome === 'allowed') {
       return;
     }
@@ -16108,7 +16167,7 @@ export class Realm {
       this.#dbAdapter,
       this.#matrixClient.serverName,
     );
-    requestContext.authenticatedUser = run.actsAs;
+    this.#record(requestContext, { authenticatedUser: run.actsAs });
     if (
       requiredPermission === 'administer' ||
       !(await checker.can(run.actsAs, requiredPermission))
@@ -16120,7 +16179,7 @@ export class Realm {
         'Insufficient permissions to perform this action',
       );
     }
-    requestContext.principal = run.actsAs;
+    this.#record(requestContext, { principal: run.actsAs });
   }
 
   // OAuth admission (ADR 021 §1.3, §1.5): an OAuth caller Identify found must
@@ -16309,7 +16368,7 @@ export class Realm {
         oauthCaller,
       );
     }
-    requestContext.oauthCaller = oauthCaller;
+    this.#record(requestContext, { oauthCaller });
     this.#oauthResourceScopes.set(requestContext, resourceScopes);
     if (entry.kind === 'http') {
       entry.request.headers.delete('Authorization');
@@ -16436,7 +16495,7 @@ export class Realm {
       this.#dbAdapter,
       this.#matrixClient.serverName,
     );
-    requestContext.authenticatedUser = caller.user;
+    this.#record(requestContext, { authenticatedUser: caller.user });
     if (!(await realmPermissionChecker.can(caller.user, requiredPermission))) {
       warnRefusal(
         `auth failed for ${described}, OAuth client ${caller.clientId} for user ${caller.user}: permissions insufficient, requires ${requiredPermission}`,
@@ -16448,7 +16507,7 @@ export class Realm {
         'Insufficient permissions to perform this action',
       );
     }
-    requestContext.principal = caller.user;
+    this.#record(requestContext, { principal: caller.user });
   }
 
   // Verifies a session presented to this realm: a diagnostic session, a
@@ -23180,6 +23239,7 @@ export class Realm {
   // that a session verified, so the revocation, claim-match and assume-user
   // checks run here.
   async #ask(requestContext: RequestContext, level: Level): Promise<Answer> {
+    this.#clearanceObserver?.asked?.();
     let requester = requesterOf(requestContext);
     let identified = this.#identifiedFor(requestContext);
     if (
@@ -28000,6 +28060,7 @@ export class Realm {
   // user's rows, and on a realm that also has a `users` row that is one
   // account lookup, for the same answer.
   private async createRequestContext(): Promise<RequestContext> {
+    this.#clearanceObserver?.rowsRead?.();
     let permissions: RealmPermissions = {
       [this.#matrixClientUserId]: ['assume-user'],
       ...(await fetchRealmPermissions(this.#dbAdapter, new URL(this.url))),
