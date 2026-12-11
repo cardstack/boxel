@@ -10,7 +10,7 @@ import {
   type RealmClearHost,
 } from '@cardstack/runtime-common/realm-procedures/clear';
 import type { ClearanceDraft } from '@cardstack/runtime-common/realm-procedures/clearance';
-import type { RealmCall } from '@cardstack/runtime-common/realm-procedures/procedure';
+import type { RealmTarget } from '@cardstack/runtime-common/realm-procedures/procedure';
 import {
   isRefusal,
   type Refusal,
@@ -64,8 +64,8 @@ const ADMINISTER: RouteDescriptor = {
   posture: {},
 };
 
-function call(descriptor: RouteDescriptor, url = URL_IN_REALM): RealmCall {
-  return { url, posture: descriptor.posture };
+function target(url = URL_IN_REALM): RealmTarget {
+  return { url };
 }
 
 function dispatch(flags: Partial<RequestDispatch> = {}): RequestDispatch {
@@ -231,7 +231,7 @@ module(`realm-procedures/${basename(import.meta.filename)}`, function () {
       let outcome = await clearRealmCall(
         READER,
         READ,
-        call(READ),
+        target(),
         'http',
         realm.host,
       );
@@ -261,7 +261,7 @@ module(`realm-procedures/${basename(import.meta.filename)}`, function () {
       let outcome = await clearRealmCall(
         ANONYMOUS,
         READ,
-        call(READ),
+        target(),
         'http',
         realm.host,
       );
@@ -286,7 +286,7 @@ module(`realm-procedures/${basename(import.meta.filename)}`, function () {
       let outcome = await clearRealmCall(
         { kind: 'unidentified' },
         READ,
-        call(READ),
+        target(),
         'http',
         realm.host,
       );
@@ -301,7 +301,7 @@ module(`realm-procedures/${basename(import.meta.filename)}`, function () {
       let outcome = await clearRealmCall(
         INTERNAL,
         WRITE,
-        call(WRITE),
+        target(),
         'http',
         realm.host,
       );
@@ -321,7 +321,7 @@ module(`realm-procedures/${basename(import.meta.filename)}`, function () {
           run: { id: 'run-1', attempt: 1 },
         },
         WRITE,
-        call(WRITE),
+        target(),
         'http',
         realm.host,
       );
@@ -343,7 +343,7 @@ module(`realm-procedures/${basename(import.meta.filename)}`, function () {
           run: { id: 'run-1', attempt: 1 },
         },
         WRITE,
-        call(WRITE),
+        target(),
         'http',
         realm.host,
       );
@@ -364,7 +364,7 @@ module(`realm-procedures/${basename(import.meta.filename)}`, function () {
       let outcome = await clearRealmCall(
         READER,
         READ,
-        call(READ),
+        target(),
         'http',
         realm.host,
       );
@@ -382,7 +382,7 @@ module(`realm-procedures/${basename(import.meta.filename)}`, function () {
       let outcome = await clearRealmCall(
         CAPTURE,
         READ,
-        call(READ),
+        target(),
         'http',
         realm.host,
       );
@@ -403,7 +403,7 @@ module(`realm-procedures/${basename(import.meta.filename)}`, function () {
       let outcome = await clearRealmCall(
         CAPTURE,
         READ,
-        call(READ),
+        target(),
         'http',
         realm.host,
       );
@@ -426,7 +426,7 @@ module(`realm-procedures/${basename(import.meta.filename)}`, function () {
         clearRealmCall(
           READER,
           READ,
-          call(READ, 'http://elsewhere.test/dir/'),
+          target('http://elsewhere.test/dir/'),
           'mcp',
           realm.host,
         ),
@@ -446,7 +446,7 @@ module(`realm-procedures/${basename(import.meta.filename)}`, function () {
       let outcome = await clearRealmCall(
         READER,
         READ,
-        call(READ),
+        target(),
         'http',
         realm.host,
       );
@@ -463,7 +463,7 @@ module(`realm-procedures/${basename(import.meta.filename)}`, function () {
       let outcome = await clearRealmCall(
         READER,
         READ,
-        call(READ),
+        target(),
         'http',
         realm.host,
       );
@@ -479,7 +479,7 @@ module(`realm-procedures/${basename(import.meta.filename)}`, function () {
       let outcome = await clearRealmCall(
         READER,
         ADMINISTER,
-        call(ADMINISTER),
+        target(),
         'http',
         realm.host,
       );
@@ -495,7 +495,7 @@ module(`realm-procedures/${basename(import.meta.filename)}`, function () {
       let outcome = await clearRealmCall(
         READER,
         READ,
-        call(READ),
+        target(),
         'http',
         realm.host,
       );
@@ -518,7 +518,7 @@ module(`realm-procedures/${basename(import.meta.filename)}`, function () {
       let outcome = await clearRealmCall(
         READER,
         READ,
-        call(READ),
+        target(),
         'http',
         realm.host,
       );
@@ -538,7 +538,7 @@ module(`realm-procedures/${basename(import.meta.filename)}`, function () {
       let outcome = await clearRealmCall(
         READER,
         READ,
-        call(READ),
+        target(),
         'http',
         realm.host,
       );
@@ -549,7 +549,7 @@ module(`realm-procedures/${basename(import.meta.filename)}`, function () {
       let unavailable = await clearRealmCall(
         READER,
         READ,
-        call(READ),
+        target(),
         'http',
         fakeRealm({ indexUnavailable: true }).host,
       );
@@ -557,7 +557,7 @@ module(`realm-procedures/${basename(import.meta.filename)}`, function () {
       let turnedAway = await clearRealmCall(
         ANONYMOUS,
         READ,
-        call(READ),
+        target(),
         'http',
         fakeRealm({ turnedAway: true }).host,
       );
@@ -578,7 +578,7 @@ module(`realm-procedures/${basename(import.meta.filename)}`, function () {
         },
       };
       await assert.rejects(
-        clearRealmCall(READER, READ, call(READ), 'http', host),
+        clearRealmCall(READER, READ, target(), 'http', host),
         /the database is down/,
       );
       assert.strictEqual(realm.steps.at(-1), 'close', 'closed');

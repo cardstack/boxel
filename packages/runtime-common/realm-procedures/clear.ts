@@ -2,8 +2,8 @@
 // call, as a free function over the realm (`RealmClearHost`), so it reads the
 // realm only through the host's surface and never a `Request`. It takes the
 // caller as their transport identified them (a Requester), never a
-// credential, the descriptor of the operation the call runs, and what the
-// call names (`RealmCall`).
+// credential, the descriptor of the operation the call runs, and the URL the
+// call names (`RealmTarget`).
 //
 // It runs every check in one fixed order, which the refusal matrix records:
 // run admission as one unit; OAuth admission (lookup, route map, scope,
@@ -14,11 +14,11 @@
 // the call runs under, or with a refusal as a value, never a response (ADR
 // 056 §1.2).
 //
-// The host is built for one call by the transport that carries it: over
-// HTTP, by the realm's pipeline, which has already chosen the route the
-// request names and binds each step that reads the request to it; through
-// `/mcp`, by `Realm.proceduresWith`, from the operation's descriptor and the
-// URL its input names. What a step learns about the caller it records on the
+// The realm builds the host for one call (`Realm.#clear`): over HTTP, from
+// the facts the call carries (`HttpCallFacts`), whose steps that still read
+// the request the pipeline bound to it, having chosen the route the request
+// names; through `/mcp`, from the operation's descriptor and the URL its
+// input names. What a step learns about the caller it records on the
 // call's draft, which the clearance is minted from.
 
 import type { RequestContext, RequestDispatch } from '../realm.ts';
@@ -32,7 +32,7 @@ import {
   type ClearanceDraft,
 } from './clearance.ts';
 import type { Level, Transport } from './contract.ts';
-import type { RealmCall, RealmDescriptor } from './procedure.ts';
+import type { RealmDescriptor, RealmTarget } from './procedure.ts';
 import type { Refusal } from './refusal.ts';
 import type { CaptureRequester, Requester } from './requester.ts';
 
@@ -108,14 +108,14 @@ export interface RealmClearHost {
 export async function clearRealmCall(
   identified: Requester,
   descriptor: RealmDescriptor,
-  call: RealmCall,
+  target: RealmTarget,
   transport: Transport,
   host: RealmClearHost,
 ): Promise<Clearance | Refusal> {
   // An `/mcp` call names its URL apart from any request, so it is held to
   // this realm here, as a request's URL is by the router that handed it in.
-  if (transport === 'mcp' && !host.inRealm(call.url)) {
-    throw new Error(`${call.url} is not in the realm ${host.realmURL}`);
+  if (transport === 'mcp' && !host.inRealm(target.url)) {
+    throw new Error(`${target.url} is not in the realm ${host.realmURL}`);
   }
   // A capture-URL token is judged at its own step, below. Every other step
   // judges the call as whoever its other credential identifies.
@@ -234,7 +234,7 @@ export async function clearRealmCall(
         !(await host.admitsDespiteCoarseRefusal(context, dispatch))
       ) {
         let answer = await host.refusalUnderPolicy(
-          call.url,
+          target.url,
           dispatch,
           level,
           context,

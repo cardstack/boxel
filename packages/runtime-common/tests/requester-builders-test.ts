@@ -1,6 +1,9 @@
 import type { SharedTests } from '../helpers/index.ts';
 import type { CaptureURLTokenClaims } from '../capture-url-token.ts';
-import type { OAuthLookupResult } from '../oauth-route-admission.ts';
+import type {
+  OAuthLookupResult,
+  OAuthScope,
+} from '../oauth-route-admission.ts';
 import { RealmPaths } from '../paths.ts';
 import {
   requesterFromRequest,
@@ -15,6 +18,18 @@ const SERVER = 'example.test';
 const READER = `@reader-user:${SERVER}`;
 const ASSUMED = `@assumed-user:${SERVER}`;
 const CAPTURER = `@capture-user:${SERVER}`;
+// The scopes of the realm's own OAuth resource, which an access token
+// presented to it is held to.
+const RESOURCE_SCOPES: readonly OAuthScope[] = [
+  {
+    name: 'boxel:read',
+    description: 'Read your workspaces',
+    label: 'Read',
+    caution: false,
+    routes: [],
+    realmPermission: 'read',
+  },
+];
 // Read when a token is built, not when the module loads, since a long run
 // would see a token built from a load-time clock as expired.
 const now = () => Math.floor(Date.now() / 1000);
@@ -93,6 +108,7 @@ function oauth(
 ): IdentifyOAuthDeps {
   return {
     resource: {
+      scopes: RESOURCE_SCOPES,
       resolve: async (token) =>
         tokens[token] ?? { ok: false, reason: 'unknown token' },
       resolveGrant: async () => ({ ok: false, reason: 'grant gone' }),
@@ -286,6 +302,7 @@ const tests = Object.freeze({
           clientId: 'client-1',
           scopes: ['boxel:read'],
           grant: { id: 'grant-1', userId: 'user-1' },
+          resourceScopes: RESOURCE_SCOPES,
         });
       }
       let refused = await identify(

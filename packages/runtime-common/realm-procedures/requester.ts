@@ -105,10 +105,15 @@ export interface UserRequester {
     // requester was built from the lookup: what the provider's telemetry
     // records a refusal of the caller under.
     grant?: { id: string; userId: string };
-    // The resource a tab token names, with the scopes of its route map, where
-    // it isn't the realm's own: its route map and ceiling are the ones the
-    // caller meets.
-    resource?: { id: string; scopes: readonly OAuthScope[] };
+    // The scopes of the OAuth resource the token was issued for, which set
+    // the ceiling a realm's Clear holds the caller to and name the scopes a
+    // refusal at it asks for: the realm's own for an access token presented
+    // to it, the resource a tab token names, `/mcp`'s for a caller through
+    // the connector. Every Identify that builds an OAuth requester sets them.
+    resourceScopes: readonly OAuthScope[];
+    // The resource a tab token names, where it isn't the realm's own: its
+    // route map is the one the caller meets.
+    resource?: string;
   };
   // The `secure_sessions` row a realm-server session signed in on the secure
   // origin names (ADR 005 §1.2). Set only from a session token that carries
@@ -311,7 +316,7 @@ export interface IdentifyDeps {
 }
 
 export interface IdentifyOAuthDeps {
-  resource: Pick<RealmOAuthResource, 'resolve' | 'resolveGrant'>;
+  resource: Pick<RealmOAuthResource, 'scopes' | 'resolve' | 'resolveGrant'>;
   // A tab token this realm can take, as what it names; undefined for one it
   // can't (minted elsewhere, expired, naming a resource or grant it doesn't
   // know), which is judged as a session that doesn't verify.
@@ -521,7 +526,8 @@ export async function requesterFromOAuth(
       clientId: caller.clientId,
       scopes: caller.scopes,
       grant: { id: caller.grantId, userId: caller.userId },
-      ...(tabResource ? { resource: tabResource } : {}),
+      resourceScopes: tabResource?.scopes ?? oauth.resource.scopes,
+      ...(tabResource ? { resource: tabResource.id } : {}),
     },
     limits: tabPurpose ? { tabPurpose } : {},
     ...(assumes ? { assumes } : {}),

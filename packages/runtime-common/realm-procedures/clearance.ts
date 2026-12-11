@@ -315,7 +315,11 @@ export function oauthRequester(
     kind: 'user',
     bearer: caller.user,
     via: caller.tabPurpose ? 'tab' : 'oauth',
-    oauth: { clientId: caller.clientId, scopes: caller.scopes },
+    oauth: {
+      clientId: caller.clientId,
+      scopes: caller.scopes,
+      resourceScopes: caller.resourceScopes,
+    },
     limits: {
       ...(caller.permissionCeiling
         ? { ceiling: caller.permissionCeiling }

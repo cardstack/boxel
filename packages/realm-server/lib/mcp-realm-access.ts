@@ -63,7 +63,7 @@ export function inProcessRealmAccess(
     UserRequester
   >(host);
   return realmAccessWith<RealmServerMcpCaller>({
-    // Through `executeProcedure` against the realm's own Clear, as the
+    // Through the realm's `execute`, cleared by the realm's own Clear, as the
     // directory route is cleared, so the tool and the route give one answer
     // for one user (ADR 057 §1.1). A URL no realm on this server holds is not
     // found.
@@ -78,8 +78,7 @@ export function inProcessRealmAccess(
         };
       }
       let { requester } = caller;
-      let resource = host.oauthResource;
-      if (requester.kind !== 'user' || !requester.oauth || !resource) {
+      if (requester.kind !== 'user' || !requester.oauth) {
         throw new Error('/mcp called a realm without an OAuth caller');
       }
       try {
@@ -97,18 +96,12 @@ export function inProcessRealmAccess(
           };
         }
         let call = { url: named.href };
-        let inRealm = realm.proceduresWith({ resourceScopes: resource.scopes });
-        let executed = await executeProcedure(
-          listDirectory,
-          {
-            requester: { ...requester, oauth: requester.oauth },
-            target: call,
-            input: async () => call,
-            transport: 'mcp',
-          },
-          inRealm.clear,
-          inRealm.host,
-        );
+        let executed = await realm.execute(listDirectory, {
+          requester,
+          target: call,
+          input: async () => call,
+          transport: 'mcp',
+        });
         if (isRefusal(executed)) {
           return connectorRefusal(executed);
         }

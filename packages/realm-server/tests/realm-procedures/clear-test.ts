@@ -46,6 +46,10 @@ import { setupDB } from '../helpers/index.ts';
 import { clearedDepsFor } from '../helpers/workspace-list.ts';
 import { logLinesDuring } from '../helpers/log-capture.ts';
 import { pseudonym } from '../../lib/oauth-provider/events.ts';
+import {
+  boxelApiResource,
+  buildRegistry,
+} from '../../lib/oauth-provider/registry.ts';
 
 // ============================================================================
 // The realm server's Clear, step by step, with no server mounted: what each
@@ -57,6 +61,7 @@ import { pseudonym } from '../../lib/oauth-provider/events.ts';
 const SERVER = 'http://127.0.0.1:4444/';
 const ISSUED_AT = 1_700_000_000;
 const OTHER_REALM = `${SERVER}someone/other/`;
+const BOXEL_API = boxelApiResource(buildRegistry(SERVER), SERVER);
 
 function descriptor(
   level: ServerDescriptor['level'],
@@ -87,7 +92,7 @@ function oauth(
     bearer: user,
     via: 'oauth',
     issuedAt: ISSUED_AT,
-    oauth: { clientId: 'boxel-cli', scopes },
+    oauth: { clientId: 'boxel-cli', scopes, resourceScopes: BOXEL_API.scopes },
     limits: ceiling ? { ceiling } : {},
   };
 }
@@ -473,7 +478,11 @@ module(`realm-procedures/${basename(import.meta.filename)}`, function (hooks) {
         bearer: user,
         via: 'tab',
         issuedAt: ISSUED_AT,
-        oauth: { clientId: 'boxel-cli', scopes: ['boxel:read', 'boxel:write'] },
+        oauth: {
+          clientId: 'boxel-cli',
+          scopes: ['boxel:read', 'boxel:write'],
+          resourceScopes: BOXEL_API.scopes,
+        },
         limits: { ceiling: 'read', tabPurpose: 'capture' },
       };
       let refusal = await refused(capture, descriptor('write', 'caller'));
