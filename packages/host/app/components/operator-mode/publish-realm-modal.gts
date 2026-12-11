@@ -16,6 +16,7 @@ import { ignoredByPasswordManagers } from '@cardstack/pretui/password-managers';
 import { formatDistance } from 'date-fns';
 import { restartableTask } from 'ember-concurrency';
 import perform from 'ember-concurrency/helpers/perform';
+import { modifier } from 'ember-modifier';
 
 import {
   BoxelButton,
@@ -129,6 +130,7 @@ export default class PublishRealmModal extends Component<Signature> {
   @tracked private errorDocumentViolations: ErrorDocumentViolation[] | null =
     null;
   @tracked private warningTypes: string[] | null = null;
+  @tracked private recheckRequested = false;
   @tracked private danglingRoutingRules: DanglingRoutingRule[] | null = null;
 
   @tracked private initialSelectionsSet = false;
@@ -212,8 +214,26 @@ export default class PublishRealmModal extends Component<Signature> {
 
   @action
   recheckPublishability() {
+    this.recheckRequested = true;
     this.checkPrivateDependenciesTask.perform();
   }
+
+  // A re-check that clears every warning removes the control it was started
+  // from, so the result is stated in the status region and takes focus.
+  get shouldShowRecheckClean() {
+    return (
+      this.recheckRequested &&
+      !this.isCheckingPrivateDependencies &&
+      !this.privateDependencyCheckError &&
+      !this.shouldShowIndexPendingWarning &&
+      !this.shouldShowPrivateDependencyWarning &&
+      !this.shouldShowErrorDocumentWarning
+    );
+  }
+
+  private focusOnInsert = modifier((element: HTMLElement) => {
+    element.focus();
+  });
 
   get isCheckingPrivateDependencies() {
     return this.checkPrivateDependenciesTask.isRunning;
@@ -1069,6 +1089,17 @@ export default class PublishRealmModal extends Component<Signature> {
               Checking for private dependencies…
             </div>
           {{else}}
+            {{#if this.shouldShowRecheckClean}}
+              <div
+                class='publish-warning info'
+                tabindex='-1'
+                {{this.focusOnInsert}}
+                data-test-recheck-clean
+              >
+                Indexing finished. No private dependencies or cards that failed
+                to index were found.
+              </div>
+            {{/if}}
             {{#if this.shouldShowIndexPendingWarning}}
               <div
                 class='publish-warning warning'

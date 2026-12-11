@@ -554,6 +554,10 @@ module('Acceptance | host submode', function (hooks) {
         assert
           .dom('[data-test-index-pending-warning]')
           .doesNotExist('a report from a settled index clears the warning');
+        assert
+          .dom('[data-test-recheck-clean]')
+          .containsText('Indexing finished', 'the clean result is stated')
+          .isFocused('focus moves to the stated result');
       } finally {
         realm.fetchPrivateDependencyReport = original;
       }
