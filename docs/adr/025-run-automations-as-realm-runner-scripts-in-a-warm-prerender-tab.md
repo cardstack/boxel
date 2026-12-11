@@ -97,8 +97,8 @@ every call leaves the sandbox through one host function that checks it.
 
 The tab itself is not a safe place for arbitrary code. It has no egress
 controls: no request interception, no proxy and no `connect-src`. A
-`run-command` job also mints prerender auth for every realm its `runAs` user
-can reach (`prepareRunCommand`), because a card can link across realms. A
+`run-command` job also mints prerender auth for its realm and each realm its
+publisher names (`prepareRunCommand`), because a card can link across realms. A
 host command would run with that network and that reach, whoever chose it.
 A script acts only through the automation surface (§1.4): a pinned allowlist,
 writes held back to land together, and caps (§1.5). So an automation runs
@@ -118,6 +118,13 @@ spreads a burst over warm tabs instead.
 Runs share a tab only with runs of the same realm and identity, because the
 modules a run's cards load run as page code in the tab, and can reach
 whatever the tab holds for any run in it.
+That page code can write the page and its storage, so the worker hears how a
+run's script ended (finished, or sent a batch to wait on) through a channel
+to the host that the prerender server takes as the tab boots, before any card
+module loads, and never from the page. Page code shares the host's
+JavaScript realm, so code that rewrites the built-ins or host classes the
+host runs on can change what the host does. That is the same reach: such
+code can already stage any write with the run's token, which the tab holds.
 
 The assistant already writes Realm Runner scripts, so a description of an
 automation produces code that the platform already runs. The script is an

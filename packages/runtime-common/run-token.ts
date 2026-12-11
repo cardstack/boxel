@@ -2,8 +2,8 @@
  * The run token: the session an automation run's calls carry (ADR 026 §1.2).
  * The realm server mints one per run attempt, for the run's identity, and it
  * names the run and the attempt that owns it. It admits read and write in the
- * automation's realm (the token's `realm`), read in the realms its cards'
- * modules load from (`run.readRealms`: the base and catalog realms), read in
+ * automation's realm (the token's `realm`), read in the base and catalog
+ * realms (`run.readRealms`), read in
  * the other realms its automation's card names (`run.grantedRealms`, ADR 026
  * §1.6), write in those of them the card gives `write` (`run.writeRealms`),
  * and nothing else. Its expiry is the run's time limit, and it carries the run's
@@ -27,8 +27,8 @@ export interface RunTokenClaim {
   // The queue attempt the token was minted for: the run row's `attempt` when
   // the attempt started. A call is refused once another attempt owns the run.
   attempt: number;
-  // The URLs of the realms the run may read besides its own: the realms its
-  // cards' modules load from.
+  // The URLs of the realms every run may read besides its own: the base and
+  // catalog realms.
   readRealms: string[];
   // The realms the automation's card names for its runs to read (ADR 026
   // §1.6). A call there is admitted only while the run's identity is a

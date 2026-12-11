@@ -92,7 +92,14 @@ module(
       hostRoutingRules: Array<Record<string, unknown>>,
       relationships?: Record<string, unknown>,
       // `shop` adds a Category card and a Product card linked to it.
-      opts: { closed?: boolean; shop?: boolean } = {},
+      // `publicRead` lets visitors who are not signed in read the realm.
+      // `policy` is the policy card the realm config names.
+      opts: {
+        closed?: boolean;
+        shop?: boolean;
+        publicRead?: boolean;
+        policy?: string;
+      } = {},
     ) {
       let loader = getService('loader-service').loader;
       let cardApi: typeof import('@cardstack/base/card-api') =
@@ -130,6 +137,7 @@ module(
         mockMatrixUtils,
         permissions: {
           '@testuser:localhost': ['read', 'write', 'realm-owner'],
+          ...(opts.publicRead ? { '*': ['read'] } : {}),
         },
         contents: {
           'pet.gts': { Pet },
@@ -152,7 +160,10 @@ module(
           'realm.json': {
             data: {
               type: 'card',
-              attributes: { hostRoutingRules },
+              attributes: {
+                hostRoutingRules,
+                ...(opts.policy ? { policy: opts.policy } : {}),
+              },
               ...(relationships ? { relationships } : {}),
               meta: {
                 adoptsFrom: {
@@ -1859,6 +1870,68 @@ module(
       assert.deepEqual(await storedRules(), [
         { path: '404', card: './Pet/mango' },
       ]);
+    });
+
+    test('a status page warns when visitors who are not signed in cannot read its card', async function (assert) {
+      await renderRealmConfigEdit([
+        { path: '404', card: './Pet/mango' },
+        { path: '500', card: './Pet/gone' },
+      ]);
+
+      await waitFor(
+        '[data-test-status-page="404"] [data-test-status-page-not-public="no"]',
+      );
+      assert
+        .dom('[data-test-status-page="404"] [data-test-status-page-not-public]')
+        .containsText(
+          'Visitors who aren’t signed in can’t see this card',
+          'the realm has no public read, so the field says visitors cannot see the card',
+        );
+      assert
+        .dom('[data-test-status-page="404"] [data-test-status-page-card]')
+        .exists('the chosen card still shows');
+      await waitFor(
+        '[data-test-status-page="500"] [data-test-status-page-missing]',
+      );
+      assert
+        .dom('[data-test-status-page="500"] [data-test-status-page-not-public]')
+        .doesNotExist('a card that cannot be loaded has its own warning only');
+    });
+
+    test('a status page does not warn when the realm has public read', async function (assert) {
+      await renderRealmConfigEdit(
+        [{ path: '404', card: './Pet/mango' }],
+        undefined,
+        { publicRead: true },
+      );
+
+      await waitFor(
+        '[data-test-status-page="404"] [data-test-status-page-card]',
+      );
+      assert
+        .dom('[data-test-status-page-not-public]')
+        .doesNotExist('visitors can read every card of the realm');
+      assert
+        .dom('[data-test-status-page="500"] [data-test-status-page-not-public]')
+        .doesNotExist('a page with no card has no warning');
+    });
+
+    test('a status page says the policy decides when the realm has a policy and no public read', async function (assert) {
+      await renderRealmConfigEdit(
+        [{ path: '404', card: './Pet/mango' }],
+        undefined,
+        { policy: `${testRealmURL}policies/site` },
+      );
+
+      await waitFor(
+        '[data-test-status-page="404"] [data-test-status-page-not-public="unknown"]',
+      );
+      assert
+        .dom('[data-test-status-page="404"] [data-test-status-page-not-public]')
+        .containsText(
+          'only if the workspace’s policy lets them read it',
+          'the editor cannot tell what the policy opens, so it says the policy decides',
+        );
     });
 
     test('a card by file path route shows an example address and card', async function (assert) {

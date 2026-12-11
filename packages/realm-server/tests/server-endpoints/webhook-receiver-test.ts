@@ -9,7 +9,17 @@ import {
   insertUser,
   setupSecretsKeyring,
 } from '../helpers/index.ts';
-import { param, query, uuidv4 } from '@cardstack/runtime-common';
+import {
+  insertPermissions,
+  param,
+  query,
+  uuidv4,
+} from '@cardstack/runtime-common';
+import type { TaskArgs } from '@cardstack/runtime-common/tasks';
+import {
+  runCommand as runCommandTask,
+  type RunCommandArgs,
+} from '@cardstack/runtime-common/tasks/run-command';
 import { setupServerEndpointsTest } from './helpers.ts';
 import { logLinesDuring } from '../helpers/log-capture.ts';
 import {
@@ -448,6 +458,138 @@ module(`server-endpoints/${basename(import.meta.filename)}`, function () {
         1,
         'command was enqueued for execution',
       );
+    });
+
+    test('runs a webhook command with the realms its registration names, holding a session for a named private realm', async function (assert) {
+      let matrixUserId = '@user:localhost';
+      await insertUser(
+        context.dbAdapter,
+        matrixUserId,
+        'cus_123',
+        'user@example.com',
+      );
+      let workRealm = 'http://localhost:4201/user-work/';
+      let notesRealm = 'http://localhost:4201/user-notes/';
+      // The webhook's owner can write the realm the command runs against and
+      // read a private notes realm. Another private realm the owner can read
+      // is named by nobody.
+      await insertPermissions(context.dbAdapter, new URL(workRealm), {
+        [matrixUserId]: ['read', 'write'],
+      });
+      await insertPermissions(context.dbAdapter, new URL(notesRealm), {
+        [matrixUserId]: ['read'],
+      });
+      await insertPermissions(
+        context.dbAdapter,
+        new URL('http://localhost:4201/user-unnamed/'),
+        { [matrixUserId]: ['read'] },
+      );
+
+      let signingSecret = 'realms-signing-secret';
+      let incomingWebhookId = await insertIncomingWebhookRow(
+        context.dbAdapter,
+        {
+          username: matrixUserId,
+          webhookPath: 'whk_named_realms',
+          signingSecret,
+        },
+      );
+      let authorization = `Bearer ${createRealmServerJWT(
+        { user: matrixUserId, sessionRoom: 'session-room-test' },
+        realmSecretSeed,
+      )}`;
+      let registered = await context.request
+        .post('/_webhook-commands')
+        .set('Accept', 'application/vnd.api+json')
+        .set('Content-Type', 'application/vnd.api+json')
+        .set('Authorization', authorization)
+        .send({
+          data: {
+            type: 'webhook-command',
+            attributes: {
+              incomingWebhookId,
+              command: `${workRealm}summarize-notes/default`,
+              filter: { realmUrl: workRealm },
+              realms: [notesRealm],
+            },
+          },
+        });
+      assert.strictEqual(registered.status, 201, registered.text);
+
+      let payload = JSON.stringify({ action: 'opened' });
+      let signature =
+        'sha256=' +
+        createHmac('sha256', signingSecret)
+          .update(payload, 'utf8')
+          .digest('hex');
+      let response = await context.request
+        .post('/_webhooks/whk_named_realms')
+        .set('Content-Type', 'application/json')
+        .set('X-Hub-Signature-256', signature)
+        .send(payload);
+      assert.strictEqual(response.status, 200, response.text);
+      assert.strictEqual(response.body.commandsExecuted, 1);
+
+      let [job] = (await query(context.dbAdapter, [
+        `SELECT args FROM jobs WHERE job_type = 'run-command' AND args->>'command' = `,
+        param(`${workRealm}summarize-notes/default`),
+      ])) as { args: RunCommandArgs }[];
+      assert.deepEqual(
+        job?.args.realms,
+        [notesRealm],
+        'the job names the realms the registration names',
+      );
+
+      // The worker runs the job: its tab holds a session for the private
+      // realm the registration names, and none for the realm nobody named.
+      let mintedPermissions: Record<string, unknown> | undefined;
+      let ranCommand: { commandInput?: Record<string, any> | null } | undefined;
+      let task = runCommandTask({
+        dbAdapter: context.dbAdapter,
+        queuePublisher: context.publisher,
+        indexWriter: {} as any,
+        prerenderer: {
+          prerenderModule: async () => {
+            throw new Error('not used');
+          },
+          prerenderVisit: async () => {
+            throw new Error('not used');
+          },
+          runCommand: async (args) => {
+            ranCommand = args;
+            return { status: 'ready', cardResultString: '{}' };
+          },
+        },
+        definitionLookup: {} as any,
+        virtualNetwork: context.virtualNetwork,
+        log: {
+          debug: () => {},
+          info: () => {},
+          warn: () => {},
+          error: () => {},
+          trace: () => {},
+        } as any,
+        matrixURL: 'http://localhost:8008',
+        matrixServerName: 'localhost',
+        getReader: () => ({}) as any,
+        getAuthedFetch: async () => fetch,
+        createPrerenderAuth: (_userId, permissions) => {
+          mintedPermissions = permissions;
+          return 'signed-auth-token';
+        },
+        reportStatus: () => {},
+      } as TaskArgs);
+      let result = await task({ ...job.args, jobInfo: { id: 1 } as any });
+
+      assert.strictEqual(result.status, 'ready', 'the command ran');
+      assert.deepEqual(mintedPermissions, {
+        [workRealm]: ['read', 'write'],
+        [notesRealm]: ['read'],
+      });
+      assert.deepEqual(ranCommand?.commandInput?.accessibleRealms, [
+        workRealm,
+        notesRealm,
+      ]);
     });
 
     test('filters commands by event type', async function (assert) {

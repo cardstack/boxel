@@ -168,6 +168,39 @@ module('Pretui | components/code-editor', function (hooks) {
     }
   });
 
+  // A host tab renders cards for its own index in an element it names, while
+  // the editor a person has open elsewhere in the tab stays live.
+  test('while the tab renders for its own index, only the editor inside that render keeps the fallback', async function (assert) {
+    let global = globalThis as {
+      __boxelRenderContext?: unknown;
+      __boxelRenderContextScope?: unknown;
+    };
+    global.__boxelRenderContext = true;
+    global.__boxelRenderContextScope = 'index-render';
+    try {
+      await render(
+        <template>
+          <div data-test-live><CodeEditor @value={{SOURCE}} /></div>
+          <div id='index-render' data-test-indexed>
+            <CodeEditor @value={{SOURCE}} />
+          </div>
+        </template>,
+      );
+      await settled();
+      assert
+        .dom('[data-test-live] [data-test-pretui-code-editor]')
+        .hasAttribute('data-loaded', 'true', 'the editor outside the index render loads');
+      assert.dom('[data-test-live] [data-test-stub-editor]').exists();
+      assert
+        .dom('[data-test-indexed] [data-test-pretui-code-editor]')
+        .hasAttribute('data-loaded', 'false', 'the index render captures the fallback');
+      assert.dom('[data-test-indexed] [data-test-stub-editor]').doesNotExist();
+    } finally {
+      delete global.__boxelRenderContext;
+      delete global.__boxelRenderContextScope;
+    }
+  });
+
   test('a loader without a code editor keeps the fallback, and says so', async function (assert) {
     restore();
     restore = installLoader(async () => ({ EditorView: StubView }));

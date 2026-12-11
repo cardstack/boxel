@@ -61,10 +61,10 @@ const PUBLIC_REALMS = ['public', 'archived-public'];
 // coverage this test gives. A change to the recording or to the inverse
 // that moves these is a deliberate one, re-counted here.
 const WORDED: Record<string, number> = {
-  'authentication-required': 546,
+  'authentication-required': 576,
   archived: 71,
   'token-refused': 110,
-  forbidden: 66,
+  forbidden: 76,
   'insufficient-scope': 48,
 };
 
