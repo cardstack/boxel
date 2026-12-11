@@ -105,7 +105,8 @@
       "refusal-matrix/realm-server-test",
       "refusal-matrix/realm-test",
       "server-endpoints/delegated-session-federated-endpoints-test",
-      "server-endpoints/policy-scoped-search-test"
+      "server-endpoints/policy-scoped-search-test",
+      "v1-site-migration-test"
     ]
   }
 }
