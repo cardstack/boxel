@@ -159,6 +159,7 @@ import { buildCreatePrerenderAuth } from './prerender/auth.ts';
 import { buildCreateOAuthTabAuth } from './lib/oauth-tab-token.ts';
 import type { RealmRegistryReconciler } from './lib/realm-registry-reconciler.ts';
 import type { HostURLResolver } from './lib/realm-host-urls.ts';
+import { translateFederatedSearchAtHostURLs } from './lib/realm-host-urls-boundary.ts';
 import type { HostURLDomains } from './lib/realm-host-urls-domains.ts';
 import {
   KEY_APPROVAL_NOTICES_PATH,
@@ -970,6 +971,7 @@ export function createRoutes(args: CreateRoutesArgs) {
   );
   router.all(
     '/_federated-search',
+    translateFederatedSearchAtHostURLs(args.hostURLResolver),
     multiRealmAuthorization(multiRealmDeps, { unreadableRealms: 'carry' }),
     handleSearch({
       reconciler: args.reconciler,
