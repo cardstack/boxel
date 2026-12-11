@@ -2,6 +2,7 @@ import type Koa from 'koa';
 import {
   dbAdapterQuerier,
   deriveRealmName,
+  type Expression,
   fetchRealmOwnerUserId,
   fetchRealmPermissions,
   isRealmAdministrator,
@@ -75,7 +76,7 @@ const HOST_URL_TYPE = 'host-url';
 const UUID_RE =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
-interface HostURLRow {
+export interface HostURLRow {
   id: string;
   realm_id: string;
   kind: HostURLKind;
@@ -84,7 +85,7 @@ interface HostURLRow {
   is_canonical: boolean;
 }
 
-interface RealmRow {
+export interface RealmRow {
   id: string;
   url: string;
   kind: string;
@@ -95,7 +96,7 @@ interface AdministeredRealm extends RealmRow {
   administrator: string;
 }
 
-type Outcome<T> = { ok: T } | { status: number; message: string };
+export type Outcome<T> = { ok: T } | { status: number; message: string };
 
 export function handleListHostURLs(
   args: CreateRoutesArgs,
@@ -224,27 +225,17 @@ export function handleMountHostURL(
         await sendResponseForUnprocessableEntity(ctxt, check.refused);
         return;
       }
-      let accepted = check.accepted;
-
-      if (accepted.kind === 'boxel-space') {
-        let refused = await boxelSpaceRefusal(args, realm, accepted);
-        if (refused) {
-          await sendResponseForUnprocessableEntity(ctxt, refused);
-          return;
-        }
-      }
-
-      // While v1 published realms exist, an address can be one's URL. A host
-      // URL there would hide the published realm without removing it.
-      if (await isPublishedRealmAddress(dbAdapter, accepted)) {
+      let address = await checkHostURLAddress(args, realm, check.accepted);
+      if ('status' in address) {
         await sendResponseForError(
           ctxt,
-          409,
-          'Conflict',
-          `A published realm is served at ${accepted.host}${accepted.pathPrefix}. Unpublish it before you mount a realm there.`,
+          address.status,
+          statusText(address.status),
+          address.message,
         );
         return;
       }
+      let accepted = address.ok;
 
       let mounted = await reconciler.lookupOrMount(realm.url);
       if (!mounted) {
@@ -261,55 +252,11 @@ export function handleMountHostURL(
         return;
       }
 
-      let outcome = await changeHostURLs(
+      let outcome = await writeHostURL(
         dbAdapter,
-        realm.id,
-        async (q): Promise<Outcome<HostURLRow>> => {
-          if (accepted.kind === 'site-name') {
-            let bound = await bindSiteName(
-              q,
-              dbAdapter,
-              realm.administrator,
-              realm,
-              accepted.host,
-            );
-            if ('status' in bound) {
-              return bound;
-            }
-          }
-          // The realm's first host URL is canonical (ADR 033 §1.4).
-          let existing = await hostURLsOf(q, realm.id);
-          let rows = (await q([
-            `INSERT INTO realm_host_urls (realm_id, kind, host, path_prefix, is_canonical, created_by) VALUES (`,
-            param(realm.id),
-            `,`,
-            param(accepted.kind),
-            `,`,
-            param(accepted.host),
-            `,`,
-            param(accepted.pathPrefix),
-            `,`,
-            param(existing.length === 0),
-            `,`,
-            param(realm.administrator),
-            `) ON CONFLICT (host, path_prefix) DO NOTHING`,
-            `RETURNING id, realm_id, kind, host, path_prefix, is_canonical`,
-          ])) as unknown as HostURLRow[];
-          if (rows.length === 0) {
-            let isThisRealms = existing.some(
-              (row) =>
-                row.host === accepted.host &&
-                row.path_prefix === accepted.pathPrefix,
-            );
-            return {
-              status: 409,
-              message: isThisRealms
-                ? `The realm is already mounted at ${accepted.host}${accepted.pathPrefix}`
-                : `Another realm is mounted at ${accepted.host}${accepted.pathPrefix}`,
-            };
-          }
-          return { ok: rows[0] };
-        },
+        realm,
+        accepted,
+        realm.administrator,
       );
       if ('status' in outcome) {
         await sendResponseForError(
@@ -502,22 +449,132 @@ class RefusedChange<T> extends Error {
   }
 }
 
+// Whether a realm may be mounted at an address its domain accepted, as far as
+// the address tells: a Boxel Space host URL must be the realm's name in its
+// owner's Space, and no v1 published realm may be served there. The caller
+// checks the realm's home page, and the write checks the site name's claim
+// and conflicts with other host URLs.
+//
+// `replacesPublishedRealmURL` is the v1 published realm the mount takes the
+// place of, when the v1 site migration mounts its source realm at the
+// published realm's own address. Any other published realm at the address
+// refuses the mount.
+export async function checkHostURLAddress(
+  args: Pick<CreateRoutesArgs, 'dbAdapter' | 'matrixClient'>,
+  realm: RealmRow,
+  accepted: AcceptedHostURL,
+  opts: { replacesPublishedRealmURL?: string } = {},
+): Promise<Outcome<AcceptedHostURL>> {
+  if (accepted.kind === 'boxel-space') {
+    let refused = await boxelSpaceRefusal(args, realm, accepted);
+    if (refused) {
+      return { status: 422, message: refused };
+    }
+  }
+  // While v1 published realms exist, an address can be one's URL. A host
+  // URL there would hide the published realm without removing it.
+  if (
+    await isPublishedRealmAddress(
+      args.dbAdapter,
+      accepted,
+      opts.replacesPublishedRealmURL,
+    )
+  ) {
+    return {
+      status: 409,
+      message: `A published realm is served at ${accepted.host}${accepted.pathPrefix}. Unpublish it before you mount a realm there.`,
+    };
+  }
+  return { ok: accepted };
+}
+
+// Stores a host URL for the realm, as `actingUser`: binds the site name's
+// claim when it is one, and makes it canonical when it is the realm's first
+// (ADR 033 §1.4). With `dryRun`, makes every check and write in a transaction
+// it then rolls back, so it reports what the write would do and changes
+// nothing. The caller announces the change and renders the realm again.
+export async function writeHostURL(
+  dbAdapter: DBAdapter,
+  realm: RealmRow,
+  accepted: AcceptedHostURL,
+  actingUser: string,
+  opts: { dryRun?: boolean } = {},
+): Promise<Outcome<HostURLRow>> {
+  return await changeHostURLs(
+    dbAdapter,
+    realm.id,
+    async (q): Promise<Outcome<HostURLRow>> => {
+      if (accepted.kind === 'site-name') {
+        let bound = await bindSiteName(
+          q,
+          dbAdapter,
+          actingUser,
+          realm,
+          accepted.host,
+        );
+        if ('status' in bound) {
+          return bound;
+        }
+      }
+      let existing = await hostURLsOf(q, realm.id);
+      let rows = (await q([
+        `INSERT INTO realm_host_urls (realm_id, kind, host, path_prefix, is_canonical, created_by) VALUES (`,
+        param(realm.id),
+        `,`,
+        param(accepted.kind),
+        `,`,
+        param(accepted.host),
+        `,`,
+        param(accepted.pathPrefix),
+        `,`,
+        param(existing.length === 0),
+        `,`,
+        param(actingUser),
+        `) ON CONFLICT (host, path_prefix) DO NOTHING`,
+        `RETURNING id, realm_id, kind, host, path_prefix, is_canonical`,
+      ])) as unknown as HostURLRow[];
+      if (rows.length === 0) {
+        let isThisRealms = existing.some(
+          (row) =>
+            row.host === accepted.host &&
+            row.path_prefix === accepted.pathPrefix,
+        );
+        return {
+          status: 409,
+          message: isThisRealms
+            ? `The realm is already mounted at ${accepted.host}${accepted.pathPrefix}`
+            : `Another realm is mounted at ${accepted.host}${accepted.pathPrefix}`,
+        };
+      }
+      return { ok: rows[0] };
+    },
+    { rollBack: opts.dryRun },
+  );
+}
+
 // Runs `fn` in one transaction, holding the realm's host-URL lock. A refused
 // outcome rolls the transaction back, so a refusal never commits a write `fn`
 // made before it refused: a site name bound before a mount at it lost to a
 // conflict, or the canonical mark cleared before its target turned out to be
-// gone.
+// gone. With `rollBack`, every outcome rolls it back.
 async function changeHostURLs<T>(
   dbAdapter: DBAdapter,
   realmId: string,
   fn: (q: Querier) => Promise<Outcome<T>>,
+  opts: { rollBack?: boolean } = {},
 ): Promise<Outcome<T>> {
   try {
     return await dbAdapter.withWriteLock(
       hostURLsLockKey(realmId),
       async (txQuerier) => {
+        if (opts.rollBack && !txQuerier) {
+          // Without a transaction there is nothing to roll back.
+          throw new Error(
+            'A dry run needs a database that holds the lock in a transaction',
+          );
+        }
         let outcome = await fn(txQuerier ?? dbAdapterQuerier(dbAdapter));
-        if ('status' in outcome) {
+        if ('status' in outcome || opts.rollBack) {
           throw new RefusedChange(outcome);
         }
         return outcome;
@@ -635,7 +692,10 @@ async function boxelSpaceURLOf(
 }
 
 async function boxelSpaceRefusal(
-  { dbAdapter, matrixClient }: CreateRoutesArgs,
+  {
+    dbAdapter,
+    matrixClient,
+  }: Pick<CreateRoutesArgs, 'dbAdapter' | 'matrixClient'>,
   realm: RealmRow,
   accepted: Extract<AcceptedHostURL, { kind: 'boxel-space' }>,
 ): Promise<string | undefined> {
@@ -707,6 +767,7 @@ async function bindSiteName(
 async function isPublishedRealmAddress(
   dbAdapter: DBAdapter,
   accepted: AcceptedHostURL,
+  except: string | undefined,
 ): Promise<boolean> {
   let address = `${accepted.host}${accepted.pathPrefix}`;
   let rows = await query(dbAdapter, [
@@ -715,7 +776,8 @@ async function isPublishedRealmAddress(
     `,`,
     param(`http://${address}`),
     `)`,
-  ]);
+    ...(except ? [`AND url <>`, param(except)] : []),
+  ] as Expression);
   return rows.length > 0;
 }
 
@@ -740,7 +802,7 @@ async function sendCheckUnavailable(
   }
 }
 
-function homePageRefusal(report: AnonymousHomePageReport): string {
+export function homePageRefusal(report: AnonymousHomePageReport): string {
   if (report.redirectTo) {
     return `The realm can't be mounted: its root redirects to ${report.redirectTo}, so it serves no home page.`;
   }

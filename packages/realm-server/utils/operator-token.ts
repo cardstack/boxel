@@ -26,7 +26,8 @@ export type OperatorScope =
   | 'data-keys'
   | 'system-keys'
   | 'platform-secrets'
-  | 'diagnostic-render';
+  | 'diagnostic-render'
+  | 'v1-site-migration';
 
 export interface OperatorTokenClaim {
   operator: OperatorScope;
