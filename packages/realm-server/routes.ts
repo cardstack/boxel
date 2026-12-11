@@ -26,8 +26,7 @@ import {
   handleEditWorkspaceList,
   workspaceListCodec,
 } from './handlers/handle-workspace-list.ts';
-import type { ClearedDeps } from './middleware/cleared.ts';
-import { serve } from './realm-procedures/http.ts';
+import { serve, type ServerClearDeps } from './realm-procedures/http.ts';
 import { listWorkspaces } from './realm-procedures/procedures/list-workspaces.ts';
 import {
   handleDataKeyReseal,
@@ -430,10 +429,10 @@ export function createRoutes(args: CreateRoutesArgs) {
     } = {},
   ) => userTokenMiddleware(secretSeed, dbAdapter, { ...opts, boxelApi });
   let multiRealmDeps = { ...args, boxelApi };
-  // What the realm server's Clear asks, for the routes `cleared` admits
-  // (`middleware/cleared.ts`), with the Boxel API's scopes and challenge for
-  // an OAuth caller it refuses.
-  let clearedDeps: ClearedDeps = {
+  // What the realm server's Clear asks, for the routes served from a
+  // procedure (`serve`), with the Boxel API's scopes and challenge for an
+  // OAuth caller it refuses.
+  let clearedDeps: ServerClearDeps = {
     dbAdapter: args.dbAdapter,
     matrixServerName: args.matrixClient.serverName,
     serverURL: args.serverURL,
@@ -546,15 +545,7 @@ export function createRoutes(args: CreateRoutesArgs) {
   router.get(
     '/_user-realms',
     jwtMiddleware(args.realmSecretSeed, args.dbAdapter),
-    serve(
-      listWorkspaces,
-      {
-        ...args,
-        ...clearedDeps,
-        challenge: clearedDeps.oauthResource?.challenge,
-      },
-      workspaceListCodec,
-    ),
+    serve(listWorkspaces, { ...args, ...clearedDeps }, workspaceListCodec),
   );
   router.patch(
     '/_user-realms',

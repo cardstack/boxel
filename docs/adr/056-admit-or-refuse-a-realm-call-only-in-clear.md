@@ -3,6 +3,7 @@ status: proposed
 date: 2026-12-08
 scope:
   - packages/runtime-common/realm.ts
+  - packages/runtime-common/logged-url.ts
   - packages/runtime-common/realm-procedures/**
   - packages/runtime-common/anonymous-admission.ts
   - packages/runtime-common/oauth-route-admission.ts
@@ -36,10 +37,13 @@ A realm MUST admit or refuse a call only in its Clear, `clearRealmCall`
 (`RealmClearHost`), which each transport builds for one call. Clear MUST take
 the caller as their transport identified them, a `Requester`; the descriptor
 of what the call runs; the call (`RealmCall`: the URL it names, the posture
-resolved for it, the route chosen for it, and what only its transport knows,
-such as a `HEAD` or the resource scopes of an OAuth token); and the transport.
-Clear MUST NOT read a credential or a `Request`: what it needs of a request,
-the HTTP side reads into the call or binds into the host before Clear.
+resolved for it, and the scopes of the OAuth resource a call through `/mcp`
+holds its token to); and the transport. Clear MUST NOT read a credential or a
+`Request`. What its steps still need of a request (the run token's admission,
+the route's dispatch, the OAuth admission, the capture token's binding,
+anonymous admission by address) the HTTP side binds into the host it builds
+for the call (`RealmClearHost`), so the function reads values; narrowing
+that host to values is a known gap (remediation).
 
 Each transport identifies its caller before Clear and does nothing else: HTTP
 with the builders in `realm-procedures/requester.ts` (`requesterFromRequest`,
@@ -130,14 +134,15 @@ archived realm differently. Its steps do not include a run's admission, which
 the routes a run's token reaches still make themselves (Remediation). It MUST
 NOT ask a realm's policy: a realm-server call that a policy could admit
 reaches the realm, which judges it. A route reaches it through
-`executeProcedure`, served by `serve`
-(`packages/realm-server/realm-procedures/http.ts`), or, until every route is
-served, through the `cleared` middleware
-(`packages/realm-server/middleware/cleared.ts`). Before Clear, only two steps
-MAY answer a call: the middleware that verifies the credential, for a
+`executeProcedure` against `realmServerProcedures`
+(`packages/realm-server/realm-procedures/server.ts`), served by `serve`
+(`packages/realm-server/realm-procedures/http.ts`); a route not yet served
+admits its caller itself and is a gap (remediation). Before Clear, only two
+steps MAY answer a call: the middleware that verifies the credential, for a
 credential that fails to verify or a route the OAuth route map doesn't admit
 (ADR 021 §1.3); and the reading of the target, for a realm that is malformed
-or not registered.
+or not registered, which the codec refuses as a value (`invalid-input`,
+`not-found`) that `serve` answers as the route's own 400 or 404.
 
 ### 1.6. What Clear records
 
@@ -145,8 +150,12 @@ The realm's access decision, which Clear and a re-ask both run, MUST be
 `decideAccess` (`realm-procedures/access-decision.ts`): a function of the
 requester, the level, the realm's permission rows, the call and a host for
 its lookups, which answers the decision, what it records about the caller and
-the lines it logs, as a value. The realm maps a refusal to the class it throws
-only where it calls `decideAccess`. Each of Clear's steps MUST record what it
+the lines it logs, as a value. It MUST NOT throw a refusal and MUST NOT write
+to a request context; the realm maps a refusal to the class it throws only
+where it calls `decideAccess`. Its unit tests
+(`packages/runtime-common/tests/access-decision-test.ts`) are the decision's
+specification: a change to what a requester may do at a level is a change
+there first. Each of Clear's steps MUST record what it
 learns about the caller on the call's draft (`ClearanceDraft`), and the
 clearance MUST be minted from that draft. The request context a route not yet
 served from a procedure reads MUST be filled from what Clear recorded

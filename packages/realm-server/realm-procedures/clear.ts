@@ -3,8 +3,9 @@
 // descriptor of the operation the call asks for, and the target the call
 // names, and answers with the clearance the procedure runs under or a
 // refusal as a value. It sends no request and reads no response, so the
-// route's middleware (`middleware/cleared.ts`) and a caller in the process
-// (the connector's `RealmAccess`) get one decision from one piece of code.
+// route's adapter (`serve`, `http.ts`) and a caller in the process (the
+// connector's `RealmAccess`) get one decision from one piece of code, through
+// `executeProcedure` against `realmServerProcedures` (`server.ts`).
 //
 // It runs a realm's Clear's checks in a realm's order (ADR 056 §1.1), with
 // two differences: the realm it judges is the target's, not the URL's, and it

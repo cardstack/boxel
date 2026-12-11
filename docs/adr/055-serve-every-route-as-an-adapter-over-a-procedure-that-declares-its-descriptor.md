@@ -9,7 +9,6 @@ scope:
   - packages/realm-server/routes.ts
   - packages/realm-server/server.ts
   - packages/realm-server/middleware/index.ts
-  - packages/realm-server/middleware/cleared.ts
   - packages/realm-server/handlers/**
   - packages/realm-server/lib/oauth-provider/serve.ts
 ---
@@ -119,10 +118,10 @@ cleared call to its server's limits (`ProcedureServer.limits`, where the
 server holds any); then decodes the input; then runs the procedure. It answers
 `Executed`: the result beside the clearance it ran under, which an HTTP
 encoder may read, or a refusal. A failure of Clear itself MUST surface as
-`ClearFailed`, so an adapter words it apart from a failure in the work. On the
-realm server, `serve` and the `cleared` middleware coexist until every route
-is served; a route behind `cleared` runs its Clear there and is a gap
-(remediation).
+`ClearFailed`, so an adapter words it apart from a failure in the work, with
+the wording the route gave each before it moved. On the realm server, a route
+not yet served admits its caller in its own middleware chain or handler, and
+is a gap (remediation).
 
 ## 2. Rationale
 

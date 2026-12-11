@@ -13,7 +13,7 @@
 
 import type Koa from 'koa';
 import * as Sentry from '@sentry/node';
-import { logger } from '@cardstack/runtime-common';
+import { logger, param, query } from '@cardstack/runtime-common';
 import {
   ClearFailed,
   executeProcedure,
@@ -23,6 +23,7 @@ import type { ChallengeWording } from '@cardstack/runtime-common/realm-procedure
 import {
   isRefusal,
   type Refusal,
+  type RefusalReason,
 } from '@cardstack/runtime-common/realm-procedures/refusal';
 import type {
   Requester,
@@ -39,8 +40,9 @@ import {
 } from '../middleware/index.ts';
 import { pseudonym } from '../lib/oauth-provider/events.ts';
 import { tagGuard } from '../lib/route-guards.ts';
+import { normalizeRealmURL } from '../utils/realm-url.ts';
 import type { ClearHost } from './clear.ts';
-import type { ServerClearance } from './clearance.ts';
+import type { ServerClearance, Target } from './clearance.ts';
 import type { ServerProcedure } from './procedure.ts';
 import { realmServerProcedures } from './server.ts';
 
@@ -130,10 +132,14 @@ function requireChallenge(
 // procedure `serve` runs: the codec that is the whole of a route's own code
 // (ADR 055 §1.1).
 export interface ServeCodec<I extends T, T, O, R extends Requester> {
-  // What the call is about, read before Clear. A target that is malformed
-  // or that this server doesn't hold is a refusal (`invalid-input`,
-  // `not-found`), answered as the route's own 400 or 404.
-  target(ctxt: Koa.Context): T | Refusal | Promise<T | Refusal>;
+  // What the call is about, read before Clear (`callerTarget`,
+  // `realmTarget`). A target that is malformed or that this server doesn't
+  // hold is a refusal (`invalid-input`, `not-found`), answered as the
+  // route's own 400 or 404.
+  target(
+    ctxt: Koa.Context,
+    deps: ClearHost,
+  ): T | Refusal | Promise<T | Refusal>;
   // The rest of the input, decoded only once Clear admits the call.
   input(ctxt: Koa.Context): Promise<I | Refusal>;
   // The answer for a result.
@@ -148,13 +154,73 @@ export interface ServeCodec<I extends T, T, O, R extends Requester> {
   failure: { answer: string; log: string };
 }
 
-// What `serve` needs beside the procedure's host: the deps Clear asks, and
-// the challenge an OAuth refusal is worded with, where the route admits
-// OAuth callers.
-export type ServeDeps<H> = H &
-  ClearHost & {
-    challenge?: ChallengeWording;
+// What the realm server's Clear asks for a served route, with the challenge
+// an OAuth refusal is worded with, where the route admits OAuth callers.
+export interface ServerClearDeps extends ClearHost {
+  oauthResource?: ClearHost['oauthResource'] & { challenge: ChallengeWording };
+}
+
+// What `serve` needs: the procedure's host, and what Clear asks.
+export type ServeDeps<H> = H & ServerClearDeps;
+
+// The target of a call that names nothing but its caller.
+export const callerTarget = (): Target => ({ kind: 'caller' });
+
+// The target of a call that names one realm, read by `extract` from the
+// query or the body: a realm URL, normalised to its registered form (no
+// query or fragment, one trailing slash). A value that is no realm URL is
+// refused `invalid-input`, and a realm `realm_registry` doesn't list
+// `not-found`, before Clear runs; each is answered as the route's own 400 or
+// 404, naming the caller the request identified.
+export function realmTarget(
+  extract: (ctxt: Koa.Context) => unknown | Promise<unknown>,
+): (ctxt: Koa.Context, deps: ClearHost) => Promise<Target | Refusal> {
+  return async (ctxt, { dbAdapter }) => {
+    let named = await extract(ctxt);
+    let realmURL =
+      typeof named === 'string' ? normalizeRealmURL(named) : undefined;
+    if (!realmURL) {
+      return targetRefusal(
+        ctxt,
+        { code: 'invalid-input' },
+        `Invalid realm URL supplied: ${String(named)}`,
+      );
+    }
+    let realm = realmURL.href;
+    let [row] = (await query(dbAdapter, [
+      `SELECT id, disk_id, kind FROM realm_registry WHERE url =`,
+      param(realm),
+    ])) as { id: string; disk_id: string; kind: string }[];
+    if (!row) {
+      return targetRefusal(
+        ctxt,
+        { code: 'not-found', id: realm },
+        `Realm not found: ${realm}`,
+      );
+    }
+    return {
+      kind: 'realm',
+      realm,
+      registry: { id: row.id, diskId: row.disk_id, kind: row.kind },
+    };
   };
+}
+
+function targetRefusal(
+  ctxt: Koa.Context,
+  reason: RefusalReason,
+  message: string,
+): Refusal {
+  let requester = requesterOfRequest(ctxt);
+  return {
+    refusal: true,
+    kind: 'final',
+    reason,
+    requester,
+    ...(requester.kind === 'user' ? { effectiveUser: requester.bearer } : {}),
+    message,
+  };
+}
 
 // The realm server's HTTP adapter over a procedure (ADR 055 §1.1, §1.5):
 // Identify has run (`jwtMiddleware` put the requester on the request), so
@@ -175,13 +241,13 @@ export function serve<
   deps: ServeDeps<H>,
   codec: ServeCodec<I, T, O, R>,
 ): (ctxt: Koa.Context, next: Koa.Next) => Promise<void> {
-  let { challenge } = deps;
+  let challenge = deps.oauthResource?.challenge;
   let server = realmServerProcedures<ServeDeps<H>, R>(deps);
   let handler = async function (ctxt: Koa.Context, _next: Koa.Next) {
     // Read first: a route wired without the middleware that identifies its
     // caller has a wiring fault, and throws as one.
     let requester = requesterOfRequest(ctxt);
-    let target = await codec.target(ctxt);
+    let target = await codec.target(ctxt, deps);
     if (isRefusal(target)) {
       await answerRefusal(ctxt, target, challenge);
       return;
