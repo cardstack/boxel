@@ -292,7 +292,11 @@ module(`realm-procedures/${basename(import.meta.filename)}`, function (hooks) {
       bearer: user.userId,
       via: 'oauth',
       issuedAt: ISSUED_AT,
-      oauth: { clientId: 'boxel-cli', scopes },
+      oauth: {
+        clientId: 'boxel-cli',
+        scopes,
+        resourceScopes: BOXEL_API.scopes,
+      },
       limits: { ceiling },
     });
 
@@ -371,7 +375,11 @@ module(`realm-procedures/${basename(import.meta.filename)}`, function (hooks) {
       bearer: user.userId,
       via: 'oauth',
       issuedAt: ISSUED_AT,
-      oauth: { clientId: 'boxel-cli', scopes: ['boxel:spend-credit'] },
+      oauth: {
+        clientId: 'boxel-cli',
+        scopes: ['boxel:spend-credit'],
+        resourceScopes: BOXEL_API.scopes,
+      },
       limits: {},
     });
     assert.strictEqual(refusal.kind, 'final');

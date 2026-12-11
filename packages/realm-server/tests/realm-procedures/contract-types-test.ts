@@ -14,11 +14,11 @@ import {
   type Procedure,
   type ProcedureRun,
 } from '@cardstack/runtime-common/realm-procedures/contract';
+import type { RealmProcedureHost } from '@cardstack/runtime-common/realm-procedures/procedure';
 import {
   LIST_DIRECTORY,
   listDirectory,
   type DirectoryListing,
-  type ListDirectoryHost,
   type ListDirectoryInput,
 } from '@cardstack/runtime-common/realm-procedures/procedures/list-directory';
 import {
@@ -88,7 +88,7 @@ type DirectoryRun = ProcedureRun<
   ListDirectoryInput,
   DirectoryListing | undefined,
   Clearance,
-  ListDirectoryHost
+  RealmProcedureHost
 >;
 
 // Each server's procedure runs only under its own server's clearance. These
@@ -96,7 +96,7 @@ type DirectoryRun = ProcedureRun<
 export function realmProcedureUnderServerClearance(
   run: DirectoryRun,
   clearance: ServerClearance,
-  host: ListDirectoryHost,
+  host: RealmProcedureHost,
 ) {
   // @ts-expect-error a realm procedure takes a realm's Clearance
   return run({ url: 'http://realm.test/' }, clearance, host);
@@ -111,7 +111,7 @@ export function serverProcedureUnderRealmClearance(
 export function realmProcedureUnderRealmClearance(
   run: DirectoryRun,
   clearance: Clearance,
-  host: ListDirectoryHost,
+  host: RealmProcedureHost,
 ) {
   return (
     describeRealmClearance(clearance) &&

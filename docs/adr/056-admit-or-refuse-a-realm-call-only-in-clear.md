@@ -34,16 +34,22 @@ target a call names and stops short of any realm's policy (§1.5).
 
 A realm MUST admit or refuse a call only in its Clear, `clearRealmCall`
 (`realm-procedures/clear.ts`), a free function over the realm
-(`RealmClearHost`), which each transport builds for one call. Clear MUST take
-the caller as their transport identified them, a `Requester`; the descriptor
-of what the call runs; the call (`RealmCall`: the URL it names, the posture
-resolved for it, and the scopes of the OAuth resource a call through `/mcp`
-holds its token to); and the transport. Clear MUST NOT read a credential or a
-`Request`. What its steps still need of a request (the run token's admission,
-the route's dispatch, the OAuth admission, the capture token's binding,
-anonymous admission by address) the HTTP side binds into the host it builds
-for the call (`RealmClearHost`), so the function reads values; narrowing
-that host to values is a known gap (remediation).
+(`RealmClearHost`), which the realm builds for one call (`Realm.#clear`).
+Clear MUST take the caller as their transport identified them, a
+`Requester`; the descriptor of what the call runs, whose posture Clear treats
+its answer by; the call's target (`RealmTarget`), the URL it names and
+nothing else; and the transport. The scopes of the OAuth resource a token was
+issued for, which set its ceiling, are the requester's
+(`UserRequester.oauth.resourceScopes`), set by every Identify that builds an
+OAuth requester. Clear MUST NOT read a credential or a `Request`. What only an
+HTTP call has travels on the call as values (`HttpCallFacts`: how its log
+lines name it, whether it carries a run token, its in-process search), and
+`/mcp` attaches none. The OAuth caller's token is removed from the request by
+the HTTP side, once Clear has judged the call. Three steps still read the
+request through functions the HTTP side binds to it and hands over in
+`HttpCallFacts`: the run token's admission, the route's dispatch, and
+anonymous admission by address; narrowing them to values is a known gap
+(remediation).
 
 Each transport identifies its caller before Clear and does nothing else: HTTP
 with the builders in `realm-procedures/requester.ts` (`requesterFromRequest`,

@@ -4,6 +4,7 @@ import type { SharedTests } from '../helpers/index.ts';
 import type { RealmPermissions } from '../index.ts';
 import type { Realm, RequestContext } from '../realm.ts';
 import type { RealmResourceIdentifier } from '../realm-identifiers.ts';
+import type { OAuthScope } from '../oauth-route-admission.ts';
 import {
   clearanceFrom,
   requesterOf,
@@ -32,6 +33,17 @@ import {
 const WRITER = '@writer-user:example.test';
 const READER = '@reader-user:example.test';
 const REALM = 'http://realm.test/private/';
+// The scopes of the resource an OAuth caller's token was issued for.
+const RESOURCE_SCOPES: readonly OAuthScope[] = [
+  {
+    name: 'boxel:read',
+    description: 'Read your workspaces',
+    label: 'Read',
+    caution: false,
+    routes: [],
+    realmPermission: 'read',
+  },
+];
 const ROWS: RealmPermissions = {
   [WRITER]: ['read', 'write'],
   [READER]: ['read'],
@@ -155,6 +167,7 @@ const tests = Object.freeze({
           user: WRITER,
           clientId: 'client-1',
           scopes: ['boxel:read'],
+          resourceScopes: RESOURCE_SCOPES,
           permissionCeiling: 'read',
         },
         authenticatedUser: WRITER,
@@ -165,7 +178,11 @@ const tests = Object.freeze({
       kind: 'user',
       bearer: WRITER,
       via: 'oauth',
-      oauth: { clientId: 'client-1', scopes: ['boxel:read'] },
+      oauth: {
+        clientId: 'client-1',
+        scopes: ['boxel:read'],
+        resourceScopes: RESOURCE_SCOPES,
+      },
       limits: { ceiling: 'read' },
     });
   },
@@ -179,6 +196,7 @@ const tests = Object.freeze({
           user: WRITER,
           clientId: 'client-1',
           scopes: [],
+          resourceScopes: RESOURCE_SCOPES,
           permissionCeiling: undefined,
         },
       }),
@@ -199,6 +217,7 @@ const tests = Object.freeze({
           user: WRITER,
           clientId: 'client-1',
           scopes: ['boxel:read', 'boxel:write'],
+          resourceScopes: RESOURCE_SCOPES,
           permissionCeiling: 'write',
           tabPurpose: 'capture',
         },
@@ -208,7 +227,11 @@ const tests = Object.freeze({
       kind: 'user',
       bearer: WRITER,
       via: 'tab',
-      oauth: { clientId: 'client-1', scopes: ['boxel:read', 'boxel:write'] },
+      oauth: {
+        clientId: 'client-1',
+        scopes: ['boxel:read', 'boxel:write'],
+        resourceScopes: RESOURCE_SCOPES,
+      },
       limits: { ceiling: 'write', tabPurpose: 'capture' },
     });
   },
@@ -384,6 +407,7 @@ const tests = Object.freeze({
       user: WRITER,
       clientId: 'client-1',
       scopes: ['realm:read'],
+      resourceScopes: RESOURCE_SCOPES,
       permissionCeiling: undefined,
     };
     let unvouched = {
@@ -944,6 +968,7 @@ const tests = Object.freeze({
           clientId: 'client-1',
           scopes: ['boxel:read'],
           grant: { id: 'grant-1', userId: 'user-1' },
+          resourceScopes: RESOURCE_SCOPES,
         },
         limits: {},
       },
@@ -952,7 +977,11 @@ const tests = Object.freeze({
       kind: 'user',
       bearer: WRITER,
       via: 'oauth',
-      oauth: { clientId: 'client-1', scopes: ['boxel:read'] },
+      oauth: {
+        clientId: 'client-1',
+        scopes: ['boxel:read'],
+        resourceScopes: RESOURCE_SCOPES,
+      },
       limits: { ceiling: 'read' },
     });
   },

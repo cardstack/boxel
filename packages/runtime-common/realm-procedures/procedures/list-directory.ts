@@ -2,16 +2,17 @@
 // §1.3). The work of the directory listing route (`GET <dir>/` with
 // `application/vnd.api+json` for a directory). The route serves it through
 // `Realm.serve`, and `/mcp`'s in-process access runs it through
-// `executeProcedure`, each under the clearance the realm's Clear granted the
+// `Realm.execute`, each under the clearance the realm's Clear granted the
 // call, so both give one answer for one requester (ADR 057 §1.1).
 //
 // The pattern each realm procedure follows: the module exports the
-// procedure as one value, its descriptor beside its work, so the route's
-// registration and every other caller ask Clear for the same level under the
-// same posture. Its work takes typed input, the clearance and a host holding
-// what it reads of the realm. It reads no credential and builds no response.
-// What isn't there is `undefined`, which each adapter words as it words a
-// missing target; a refusal would be a value too.
+// procedure as one value (`defineProcedure`), its descriptor beside its
+// work, so the route's registration and every other caller ask Clear for the
+// same level under the same posture. Its work takes typed input, the
+// clearance and a host holding what it reads of the realm, a `Pick` of
+// `RealmProcedureHost`. It reads no credential and builds no response. What
+// isn't there is `undefined`, which each adapter words as it words a missing
+// target; a refusal would be a value too.
 //
 // A run lists its own staged writes beside the realm's entries: each file it
 // staged under the directory, and each directory a staged file makes. A
@@ -24,11 +25,15 @@ import type {
   FileMeta,
   ResourceObjectWithId,
 } from '../../index.ts';
-import { join, type LocalPath, type RealmPaths } from '../../paths.ts';
-import type { AutomationRunCall, Kind } from '../../realm.ts';
+import { join, type LocalPath } from '../../paths.ts';
+import type { Kind } from '../../realm.ts';
 import type { Clearance } from '../clearance.ts';
 import { defineProcedure } from '../contract.ts';
-import type { RealmDescriptor, RealmProcedure } from '../procedure.ts';
+import type {
+  RealmDescriptor,
+  RealmProcedure,
+  RealmProcedureHost,
+} from '../procedure.ts';
 
 export interface ListDirectoryInput {
   // The directory's URL, in the realm the clearance is for.
@@ -37,28 +42,6 @@ export interface ListDirectoryInput {
 
 export interface DirectoryListing {
   data: ResourceObjectWithId;
-}
-
-// What the procedure reads of the realm.
-export interface ListDirectoryHost {
-  paths: RealmPaths;
-  // The realm's entries directly under the directory, or undefined where it
-  // holds no such directory (or ignores it).
-  directoryEntries(
-    url: URL,
-  ): Promise<{ name: string; kind: Kind; path: LocalPath }[] | undefined>;
-  // The paths a run staged under the directory in this realm, none for a run
-  // that may only read it.
-  stagedPathsUnder(run: AutomationRunCall, dir: LocalPath): Promise<string[]>;
-  // The paths a run staged the removal of under the directory in this realm,
-  // none for a run that may only read it.
-  stagedRemovalsUnder(
-    run: AutomationRunCall,
-    dir: LocalPath,
-  ): Promise<string[]>;
-  lastModified(path: LocalPath): Promise<number | undefined>;
-  createdAt(path: LocalPath): Promise<number | undefined>;
-  warn(message: string): void;
 }
 
 // The file tree is no policy grant's to open, so the listing is coarse read
@@ -70,16 +53,28 @@ export const LIST_DIRECTORY: RealmDescriptor = {
   posture: { coarseReadOnly: true },
 };
 
+// What the procedure reads of the realm.
+type Reads = Pick<
+  RealmProcedureHost,
+  | 'paths'
+  | 'directoryEntries'
+  | 'stagedPathsUnder'
+  | 'stagedRemovalsUnder'
+  | 'lastModified'
+  | 'createdAt'
+  | 'warn'
+>;
+
 export const listDirectory: RealmProcedure<
   ListDirectoryInput,
   DirectoryListing | undefined,
-  ListDirectoryHost
+  Reads
 > = defineProcedure(LIST_DIRECTORY, list);
 
 async function list(
   { url: directory }: ListDirectoryInput,
   clearance: Clearance,
-  host: ListDirectoryHost,
+  host: Reads,
 ): Promise<DirectoryListing | undefined> {
   // a LocalPath has no leading nor trailing slash
   let localPath: LocalPath = host.paths.local(new URL(directory));
