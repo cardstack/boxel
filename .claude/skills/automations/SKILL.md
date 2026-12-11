@@ -946,10 +946,11 @@ What goes through it, for a run-token call in the run's own realm
   first staged. A `delete` operation stages the card's removal (below). A
   result the overlay refuses answers with the status and code below
   (`run-write-refused` where the commit has no code for it). A `callApi` entry still
-  runs at once and isn't staged. The envelope still resolves each entry, and
-  runs its `read` and `readSource` entries, against the realm and its index:
-  a declared operation on a card created in this run doesn't resolve, and a
-  read entry answers the realm's version (`docs/adr/remediation/027.md`).
+  runs at once and isn't staged. The envelope resolves, gates and reads
+  through `Realm.#runOperationCore`, which reads the run's staged files
+  (ADR 027 §1.3): a declared operation on a card the run created resolves
+  against its staged type, a `read` entry answers the staged card, and a
+  linked card the run staged is among its `included` as staged.
 - **Removals** (the card+json `DELETE`, the card+source `DELETE`, and a
   `delete` operation, which is how a script removes a card: `fs.delete` isn't
   on the automation surface): each stages the file's
@@ -1067,7 +1068,26 @@ And the run's reads:
   the index's, so **a search won't find a card created in this run, and
   won't match on a value this run changed**; a card it returns staged may no
   longer match the query. This is the decided shape (ADR 027 §1.3), not a
-  gap: indexing staged cards would cost a render each.
+  gap: indexing staged cards would cost a render each. A search that asks
+  for html is refused (406) once the run has staged anything; ask for
+  `fields[entry]=item`.
+- **Linked cards**: a card+json read of a card the run didn't stage, and a
+  batch `read` of one, carry each linked card the run staged as it staged it
+  in `included`, and leave out one it removed. That holds across realms: a
+  linked card the run staged in another realm it writes (ADR 026 §1.6) is
+  answered as staged too (`Realm.#runStaged` reads every realm's rows), and
+  so is one read in a realm the run may only read (`Realm.#runReadKey`).
+- **What indexing makes** (html, markdown, captures, `_dependencies`,
+  `_card-dependencies`, and a `_search` that asks for html): refused (406)
+  for a path the run staged, and for a card whose index rows depend on a path
+  it staged in any realm it writes, in any realm its token reaches
+  (`Realm.#stagedRenderingRefusal`), since indexing never sees the overlay.
+- **Realm-wide reports** (`_types`, `_publishability`, `_indexing-errors`,
+  `_host-routes`): refused (406) once the run has staged anything in the
+  realm (`Realm.#unlessRunStaged`).
+- **`_mtimes`** lists the run's staged files and leaves out its removals, and
+  a card+source read with no extension resolves among the files the run
+  sees.
 
 A script works around the search limit by keeping what it writes in memory:
 it builds each card's path from a stable key in the upstream data, so it
