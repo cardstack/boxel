@@ -400,4 +400,32 @@ export default defineConfig([
       '@cardstack/boxel/no-literal-realm-urls': 'error',
     },
   },
+  {
+    // Keep heavy editor and crypto barrels out of the eager host boot bundle.
+    // Type-only imports stay allowed; runtime access goes through lazy loaders
+    // (monaco-service) or subpath imports (ethers/address).
+    files: ['app/**/*.{js,ts,gts,gjs}'],
+    ignores: ['app/services/monaco-service.ts'],
+    rules: {
+      '@typescript-eslint/no-restricted-imports': [
+        'error',
+        {
+          paths: [
+            {
+              name: 'monaco-editor',
+              message:
+                'Use `import type` or load Monaco via monacoService to keep monaco-editor lazy-loaded.',
+              allowTypeImports: true,
+            },
+            {
+              name: 'ethers',
+              message:
+                'Import a narrow subpath (e.g. `ethers/address`) or use dynamic `import()` to keep the full ethers barrel out of the boot bundle.',
+              allowTypeImports: true,
+            },
+          ],
+        },
+      ],
+    },
+  },
 ]);

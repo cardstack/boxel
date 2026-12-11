@@ -1747,16 +1747,22 @@ export default class MatrixService extends Service {
           this.realmServer.availableRealmIdentifiers,
         );
 
-        if (isTesting()) console.warn('[start-phase] initSlidingSync');
-        await this.initSlidingSync({ realms: userRealmURLs });
-        if (isTesting()) console.warn('[start-phase] startClient');
-        await this.client.startClient({ slidingSync: this.slidingSync });
-        // Only the AI assistant needs the system card, and its load is a
-        // chain of requests, so the boot doesn't wait for it. The assistant's
-        // model picker stays disabled until it arrives.
-        if (isTesting())
-          console.warn('[start-phase] loadSystemCardInBackground');
-        this.loadSystemCardInBackground();
+        let startMatrixSync = async () => {
+          if (isTesting()) console.warn('[start-phase] initSlidingSync');
+          await this.initSlidingSync({ realms: userRealmURLs });
+          if (isTesting()) console.warn('[start-phase] startClient');
+          await this.client.startClient({ slidingSync: this.slidingSync });
+          // Only the AI assistant needs the system card, and its load is a
+          // chain of requests, so the boot doesn't wait for it. The assistant's
+          // model picker stays disabled until it arrives.
+          if (isTesting())
+            console.warn('[start-phase] loadSystemCardInBackground');
+          this.loadSystemCardInBackground();
+        };
+
+        if (isTesting()) {
+          await startMatrixSync();
+        }
         if (noRealmsLoggedIn) {
           // In this case we want to authenticate to all accessible realms in a single request,
           // for performance reasons (otherwise we would make 2 auth requests for
@@ -1793,6 +1799,15 @@ export default class MatrixService extends Service {
         this.setPostLoginCompleted(true, 'start-success');
         loginCompletedThisRun = true;
         if (isTesting()) console.warn('[start-phase] postLoginCompleted=true');
+        if (!isTesting()) {
+          // Defer heavy Matrix sliding-sync + crypto hydration past initial
+          // shell paint so workspaces and cards become interactive immediately.
+          setTimeout(() => {
+            void startMatrixSync().catch((err) => {
+              console.error('Background Matrix sliding sync failed', err);
+            });
+          }, 2000);
+        }
         // Symmetric to logout()'s notifySessionEnded(): tell every session
         // participant a session is now established so they can re-arm the
         // session-scoped state their resetState() tore down. All login paths

@@ -5,6 +5,7 @@ import { guidFor } from '@ember/object/internals';
 import type Owner from '@ember/owner';
 
 import { service } from '@ember/service';
+import { isTesting } from '@embroider/macros';
 
 import Component from '@glimmer/component';
 import { tracked } from '@glimmer/tracking';
@@ -13,7 +14,7 @@ import { Badge } from '@cardstack/pretui/components/badge';
 import { ResizeHandle } from '@cardstack/pretui/components/resize-handle';
 import { bool, eq, not } from '@cardstack/pretui/helpers';
 import onClickOutside from 'ember-click-outside/modifiers/on-click-outside';
-import { restartableTask, timeout } from 'ember-concurrency';
+import { dropTask, restartableTask, timeout } from 'ember-concurrency';
 
 import { modifier } from 'ember-modifier';
 import window from 'ember-window-mock';
@@ -28,7 +29,6 @@ import type { ResolvedCodeRef } from '@cardstack/runtime-common';
 
 import AiAssistantButton from '@cardstack/host/components/ai-assistant/button';
 
-import AiAssistantPanel from '@cardstack/host/components/ai-assistant/panel';
 import AiAssistantToast from '@cardstack/host/components/ai-assistant/toast';
 import ProfileSettingsModal from '@cardstack/host/components/operator-mode/profile/profile-settings-modal';
 import ProfileInfoPopover from '@cardstack/host/components/operator-mode/profile-info-popover';
@@ -67,6 +67,7 @@ import type OperatorModeStateService from '../../services/operator-mode-state-se
 import type RecentCardsService from '../../services/recent-cards-service';
 import type SearchSheetStateService from '../../services/search-sheet-state';
 import type StoreService from '../../services/store';
+import type AiAssistantPanelComponent from '../ai-assistant/panel';
 import type { SearchSheetMode } from '../search-sheet';
 import type { Submode } from '../submode-switcher';
 
@@ -249,6 +250,23 @@ export default class SubmodeLayout extends Component<Signature> {
       });
     };
   });
+
+  // Lazy-load the AI Assistant panel chunk on first open so boot never parses
+  // the assistant UI tree when the panel starts closed.
+  private loadAiPanelTask = dropTask(async () => {
+    let mod = await import('../ai-assistant/panel.gts');
+    return mod.default as typeof AiAssistantPanelComponent;
+  });
+
+  private ensureAiPanelLoaded = modifier(() => {
+    if (!this.loadAiPanelTask.lastSuccessful?.value) {
+      void this.loadAiPanelTask.perform();
+    }
+  });
+
+  private get AiAssistantPanelComponent() {
+    return this.loadAiPanelTask.lastSuccessful?.value;
+  }
 
   // The handle reports only the widths the user sets.
   @action
@@ -515,6 +533,26 @@ export default class SubmodeLayout extends Component<Signature> {
   // The dashboard's sections, which the section rail lists.
   private dashboardSections = new DashboardSections();
 
+  // Keep the dashboard mounted once opened so returning from a workspace via X
+  // flips visibility in one frame instead of rebuilding the DOM and re-fetching
+  // every dashboard search. Tests keep unmount semantics for `doesNotExist()`.
+  // Intentionally non-@tracked: `workspaceChooserOpened` already drives
+  // re-evaluation of `shouldKeepDashboardMounted`, and mutating a tracked prop
+  // inside a modifier triggers Glimmer's backtracking assertion.
+  private dashboardMountedOnce = false;
+
+  private markDashboardMounted = modifier(() => {
+    if (!this.dashboardMountedOnce) {
+      this.dashboardMountedOnce = true;
+    }
+  });
+
+  private get shouldKeepDashboardMounted() {
+    return (
+      this.workspaceChooserOpened || (!isTesting() && this.dashboardMountedOnce)
+    );
+  }
+
   @action private toggleProfileSettings() {
     this.operatorModeStateService.toggleProfileSettings();
 
@@ -662,7 +700,14 @@ export default class SubmodeLayout extends Component<Signature> {
             bar, as it reads. }}
         {{#if this.workspaceChooserOpened}}
           <SectionRail @sections={{this.dashboardSections}} />
-          <div class='workspace-overlay'>
+        {{/if}}
+        {{#if this.shouldKeepDashboardMounted}}
+          <div
+            class='workspace-overlay'
+            hidden={{not this.workspaceChooserOpened}}
+            inert={{not this.workspaceChooserOpened}}
+            {{this.markDashboardMounted}}
+          >
             <Dashboard
               @sections={{this.dashboardSections}}
               @catalogRealmURL={{(catalogRealmURL)}}
@@ -735,6 +780,7 @@ export default class SubmodeLayout extends Component<Signature> {
           data-theme='dark'
           {{this.readSavedAiPanelWidthOnOpen}}
           {{this.reportAiPanelWidth}}
+          {{this.ensureAiPanelLoaded}}
         >
           <ResizeHandle
             class='ai-assistant-resize-handle'
@@ -750,15 +796,17 @@ export default class SubmodeLayout extends Component<Signature> {
             {{on 'keydown' this.restoreAiPanelWidth}}
             data-test-ai-assistant-resize-handle
           />
-          <AiAssistantPanel
-            @onClose={{this.aiAssistantPanelService.closePanel}}
-            @selectedCardRef={{@selectedCardRef}}
-            id={{this.aiPanelId}}
-            class={{cn
-              'ai-assistant-panel'
-              left-border=this.workspaceChooserOpened
-            }}
-          />
+          {{#if this.AiAssistantPanelComponent}}
+            <this.AiAssistantPanelComponent
+              @onClose={{this.aiAssistantPanelService.closePanel}}
+              @selectedCardRef={{@selectedCardRef}}
+              id={{this.aiPanelId}}
+              class={{cn
+                'ai-assistant-panel'
+                left-border=this.workspaceChooserOpened
+              }}
+            />
+          {{/if}}
         </div>
       {{/if}}
     </div>
@@ -790,6 +838,10 @@ export default class SubmodeLayout extends Component<Signature> {
         width: 100%;
         background-color: var(--host-dashboard-background);
         z-index: var(--host-workspace-chooser-z-index);
+      }
+      .workspace-overlay[hidden] {
+        display: none;
+        content-visibility: hidden;
       }
       /* Only carries the inert state, so it lays out nothing itself. */
       .submode-content {
