@@ -16,10 +16,10 @@ scope:
 
 # 056. Admit or refuse a realm call only in Clear
 
-A realm decides whether a call may run in one method, **Clear**
-(`Realm.clear`), which runs every admission check in one fixed order and
-answers with an `Outcome`: the `Clearance` the call runs under, or a
-`Refusal` as a value. Nothing before Clear refuses a call, and nothing after
+A realm decides whether a call may run in one function, **Clear**
+(`clearRealmCall`), which runs every admission check in one fixed order and
+answers with the `Clearance` the call runs under, or a `Refusal` as a
+value. Nothing before Clear refuses a call, and nothing after
 it verifies a credential or repeats a check; a route that needs the answer
 at another level asks the clearance it holds. So the connector and every
 other in-process caller get the same decision a route gets, from the same
@@ -31,16 +31,26 @@ target a call names and stops short of any realm's policy (§1.5).
 
 ### 1.1. One place
 
-A realm MUST admit or refuse a call only in `Realm.clear`. Clear MUST take
-the caller as its transport identified them, a `Requester`, and how the call
-came in (`ClearEntry`: over HTTP, or through `/mcp`), for every transport, and
-MUST NOT read a credential. Each transport identifies its caller before Clear
-and does nothing else: HTTP in `Realm.clearRequest` (`#identify`), `/mcp` in
-its controller. Identify MUST NOT refuse: a credential that does not verify is
-an `unidentified` requester that says why, and Clear decides what that means
-for the call. Identify checks only what the credential is (a signature, an
-expiry, an OAuth token's provider lookup); revocation, the permission-claim
-match and assume-user are decisions, made in Clear.
+A realm MUST admit or refuse a call only in its Clear, `clearRealmCall`
+(`realm-procedures/clear.ts`), a free function over the realm
+(`RealmClearHost`), which each transport builds for one call. Clear MUST take
+the caller as their transport identified them, a `Requester`; the descriptor
+of what the call runs; the call (`RealmCall`: the URL it names, the posture
+resolved for it, the route chosen for it, and what only its transport knows,
+such as a `HEAD` or the resource scopes of an OAuth token); and the transport.
+Clear MUST NOT read a credential or a `Request`: what it needs of a request,
+the HTTP side reads into the call or binds into the host before Clear.
+
+Each transport identifies its caller before Clear and does nothing else: HTTP
+with the builders in `realm-procedures/requester.ts` (`requesterFromRequest`,
+over one builder per credential family), `/mcp` in its controller. A
+capture-URL token is identified as a `capture` requester, beside the caller
+its other credential identifies. Identify MUST NOT refuse: a credential that
+does not verify is an `unidentified` requester that says why, and Clear
+decides what that means for the call. Identify checks only what the
+credential is (a signature, an expiry, an OAuth token's provider lookup);
+revocation, the permission-claim match and assume-user are decisions, made in
+Clear.
 
 Every check that admits or refuses a call MUST run inside Clear, in this
 order: run admission as one unit; OAuth admission (a token Identify could not
@@ -60,33 +70,39 @@ spent.
 
 ### 1.2. A value, never a response
 
-Clear MUST return an `Outcome` (`realm-procedures/clearance.ts`): a
-`Clearance` or a `Refusal`. A `Clearance` and the realm server's
-`ServerClearance` (§1.5) MUST both extend `BaseClearance`
-(`realm-procedures/contract.ts`): the requester, the user the call acts as,
-and the level. A field both servers' clearances carry MUST be declared there,
-once, with one meaning. A field only one server's clearance carries MUST NOT
-be: it stays on that server's type. The user the call acts as is the
-requester's bearer, except where the server that cleared the call honours
-assume-user; only a realm does. Clear MUST NOT return an HTTP response. A refusal
-MUST name the requester it refused and the user the call acted as. A refusal
-SHOULD have a reason of its own. A check that still words its refusal as a
-response MUST carry that response inside a `Refusal` whose reason is `http`
-(`wordedRefusal`), with the kind the decision had. A refusal's kind
-records the decision the check made (`unauthenticated`, `insufficient` or
-`final`), which the mapper and the refusal matrix read; it does not say
-whether a later check could still admit the call, since none can.
+Clear MUST return a clearance or a `Refusal` (`ClearOutcome`,
+`realm-procedures/contract.ts`; a realm's is `Outcome`). The realm's HTTP side
+wraps that answer with the dispatch and the request context its routes read
+(`Cleared`, from `Realm.clearRequest`); the wrapper is not Clear's answer. A
+`Clearance` and the realm server's `ServerClearance` (§1.5) MUST both extend
+`BaseClearance` (`realm-procedures/contract.ts`): the requester, the user the
+call acts as, the level and the transport. Only a Clear makes one (ADR 055
+§1.3). A clearance's requester MUST be the requester Clear was given, with
+what Clear resolved about it (a run's automation card, an OAuth ceiling), not
+one rebuilt from what a request context records. A field both servers'
+clearances carry MUST be declared there, once, with one meaning. A field only
+one server's clearance carries MUST NOT be: it stays on that server's type.
+The user the call acts as is the requester's bearer, except where the server
+that cleared the call honours assume-user; only a realm does. Clear MUST NOT
+return an HTTP response. A refusal MUST name the requester it refused and the
+user the call acted as. A refusal SHOULD have a reason of its own. A check
+that still words its refusal as a response MUST carry that response inside a
+`Refusal` whose reason is `http` (`wordedRefusal`), with the kind the decision
+had. A refusal's kind records the decision the check made (`unauthenticated`,
+`insufficient` or `final`), which the mapper and the refusal matrix read; it
+does not say whether a later check could still admit the call, since none can.
 
 ### 1.3. Nothing after Clear decides again
 
 After Clear, a route, a handler or a dispatch MUST NOT verify a credential and
 MUST NOT run a check Clear ran. A route that needs the ACL's answer at another
-level or posture (a `HEAD` that answers a read, the capabilities check, a
-byte serve a grant may reach) MAY ask the clearance it holds again, and MUST
-do so through the clearance (`Clearance.ask`), not by running the permission
-check anew. A re-ask MUST decide from the requester Identify found when the
-call reached Clear, and MUST NOT verify its credential again. The policy gate judges an operation under the clearance's inputs
-(`Clearance.gateInputs`); it is not a second admission.
+level or posture (a `HEAD` that answers a read, the capabilities check, a byte
+serve a grant may reach) MAY ask the clearance it holds again, and MUST do so
+through the clearance (`Clearance.ask`), not by running the permission check
+anew. A re-ask MUST decide from the requester Identify found when the call
+reached Clear, and MUST NOT verify its credential again. The policy gate
+judges an operation under the clearance's inputs (`Clearance.gateInputs`); it
+is not a second admission.
 
 ### 1.4. The OAuth ceiling is Clear's
 
@@ -100,23 +116,41 @@ any other.
 
 The realm server MUST admit or refuse a call only in its own Clear, `clear`
 (`packages/realm-server/realm-procedures/clear.ts`), a free function of the
-caller's requester, the operation's descriptor, the target the call names
-(its caller, one realm, several realms, or the server itself) and a host of
-collaborators. It MUST return a `ServerClearance`, which extends
-`BaseClearance` (§1.2), or a `Refusal`, and §1.2
-and §1.3 hold for it as for a realm's Clear. It MUST run its checks in this
-order: who may call; what the credential itself allows; a secure session,
-where the route's posture asks for one; the OAuth ceiling against the level;
-the target's ACL decision; the archived seal. The seal MUST apply only where
-the route's posture asks for it, and never at `administer`, since restoring
-a realm has to reach it: routes answer an archived realm differently. Its
-steps do not include a run's admission, which the routes a run's token
-reaches still make themselves (Remediation). It MUST NOT ask a realm's
-policy: a realm-server call that a policy could admit reaches the realm,
-which judges it. Before Clear, only two steps MAY answer a call: the middleware that verifies the credential, for a
+caller's requester, the operation's descriptor, the target the call names (its
+caller, one realm, several realms, or the server itself) and a host of
+collaborators. It also takes the call's transport, which it records on the
+clearance. It MUST return a `ServerClearance`, which extends `BaseClearance`
+(§1.2), or a `Refusal`, and §1.2 and §1.3 hold for it as for a realm's Clear.
+It MUST run its checks in this order: who may call; what the credential itself
+allows; a secure session, where the route's posture asks for one; the OAuth
+ceiling against the level; the target's ACL decision; the archived seal. The
+seal MUST apply only where the route's posture asks for it, and never at
+`administer`, since restoring a realm has to reach it: routes answer an
+archived realm differently. Its steps do not include a run's admission, which
+the routes a run's token reaches still make themselves (Remediation). It MUST
+NOT ask a realm's policy: a realm-server call that a policy could admit
+reaches the realm, which judges it. A route reaches it through
+`executeProcedure`, served by `serve`
+(`packages/realm-server/realm-procedures/http.ts`), or, until every route is
+served, through the `cleared` middleware
+(`packages/realm-server/middleware/cleared.ts`). Before Clear, only two steps
+MAY answer a call: the middleware that verifies the credential, for a
 credential that fails to verify or a route the OAuth route map doesn't admit
 (ADR 021 §1.3); and the reading of the target, for a realm that is malformed
 or not registered.
+
+### 1.6. What Clear records
+
+The realm's access decision, which Clear and a re-ask both run, MUST be
+`decideAccess` (`realm-procedures/access-decision.ts`): a function of the
+requester, the level, the realm's permission rows, the call and a host for
+its lookups, which answers the decision, what it records about the caller and
+the lines it logs, as a value. The realm maps a refusal to the class it throws
+only where it calls `decideAccess`. Each of Clear's steps MUST record what it
+learns about the caller on the call's draft (`ClearanceDraft`), and the
+clearance MUST be minted from that draft. The request context a route not yet
+served from a procedure reads MUST be filled from what Clear recorded
+(`contextOf`), and never the draft from the context.
 
 ## 2. Rationale
 
@@ -126,7 +160,7 @@ and the handler call in between. Whether a given call would be refused, and
 by which check first, could only be read by following that method end to
 end, and could only be tested through HTTP. The connector (`/mcp`) needs the
 same decision without an HTTP request, and each check or re-ask added to the
-realm needs one known place to go. One method with one return type is that
+realm needs one known place to go. One function with one return type is that
 place. A refusal as a value is what a test can assert the caller of, and what
 an in-process caller can act on; the bytes stay the HTTP mapper's (ADR 055
 §1.4).
@@ -147,14 +181,16 @@ shape, as `authorizeRealms` already was.
 
 ## 3. Considered options
 
-- **One public method on `Realm` (chosen).** The checks read about a dozen of
-  the realm's private members (the database, the OAuth resource, the
-  anonymous admission, the run admission, the route table). A method reaches
-  them without widening the realm's surface, and a test calls the real thing.
-- **A free function `seekClearance(host, …)` in `realm-procedures/`.**
-  Rejected: it needs a host interface naming every private member the checks
-  read, which would be a second description of the realm to keep in step.
-  Moving the checks out of `Realm` would reopen it.
+- **A free function over a host the transport builds for each call
+  (chosen).** The host names what the checks read of the realm, and the
+  transport binds what they read of the call to it, so the connector gets the
+  realm's decision without an HTTP entry, and a test runs Clear against a
+  fake host.
+- **One public method on `Realm`.** Rejected after it was built: it took how
+  the call came in (a request, or an `/mcp` entry) and chose and bound the
+  route itself, so every in-process caller had to take the HTTP shape (an
+  `/mcp` call carried a dispatch that threw if run), and its steps could be
+  tested only through a realm.
 - **Keep the checks in the pipeline and extract only the mapping.** Rejected:
   the connector could then get the realm's decision only by sending a
   request, which ADR 055 §3 rejected, and a new check could still land in a
@@ -169,6 +205,11 @@ shape, as `authorizeRealms` already was.
   type for both servers.** Rejected: the policy gate's inputs, the deferred
   seal and the admitted anonymous caller would be empty for every
   realm-server call, and no procedure runs on both servers.
+- **Clear's steps write the request context, and the clearance is read back
+  from it.** Rejected: the context records less than Clear learns (under
+  assume-user only the assumed user, a delegated session as a session), so a
+  clearance read from it named a different requester from the one Clear
+  judged.
 - **Two unrelated clearance types.** Rejected after it was built: the
   requester, the user the call acts as and the level were declared twice,
   and a procedure had two shapes, which ADR 055 §1.1 set out to avoid.
