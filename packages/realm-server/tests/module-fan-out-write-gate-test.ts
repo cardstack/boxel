@@ -50,6 +50,14 @@ const OTHER_WRITER = '@other-writer:localhost';
 // held pass.
 const SAVE_BUDGET_MS = 60_000;
 
+// The realm's read-your-writes budget, shortened so a module pass outlives it
+// within a test.
+const READ_DRAIN_BUDGET_MS = 3_000;
+
+// A request that does not wait on the held pass answers well inside this; one
+// that waits out the read budget does not.
+const NO_WAIT_CEILING_MS = 2_000;
+
 const studentGts = `
   import { contains, field, CardDef } from "@cardstack/base/card-api";
   import StringField from "@cardstack/base/string";
@@ -76,6 +84,22 @@ const honorsGts = `
   import { Student } from "./student";
 
   export class Honors extends Student {}
+`;
+
+// A card type with nothing to do with Student, carrying a transform.
+const noteGts = `
+  import { contains, field, CardDef } from "@cardstack/base/card-api";
+  import StringField from "@cardstack/base/string";
+  import { operation } from "@cardstack/base/operations";
+
+  export class Note extends CardDef {
+    @field status = contains(StringField);
+
+    @operation static archive = {
+      base: 'transform',
+      set: { status: 'archived' },
+    };
+  }
 `;
 
 function honorsDoc(
@@ -184,7 +208,16 @@ module(basename(import.meta.filename), function () {
         'student-3.json': studentDoc({ name: 'Ringo' }),
         'honors.gts': honorsGts,
         'honors-1.json': honorsDoc({ name: 'Hassan' }),
+        'note.gts': noteGts,
+        'note-1.json': {
+          data: {
+            type: 'card',
+            attributes: { status: 'open' },
+            meta: { adoptsFrom: { module: rri('./note'), name: 'Note' } },
+          },
+        },
       },
+      readIndexDrainBudgetMs: READ_DRAIN_BUDGET_MS,
       onRealmSetup(args: {
         testRealm: Realm;
         request: SuperTest<Test>;
@@ -795,6 +828,195 @@ module(basename(import.meta.filename), function () {
       } finally {
         CachingDefinitionLookup.prototype.invalidate = originalInvalidate;
       }
+    });
+
+    async function timed<T>(
+      work: Promise<T>,
+    ): Promise<{ result: T; elapsedMs: number }> {
+      let startedAt = Date.now();
+      let result = await work;
+      return { result, elapsedMs: Date.now() - startedAt };
+    }
+
+    test("the author's card reads stop waiting for the fan-out once it has outlived the read budget", async function (assert) {
+      assert.timeout(240_000);
+      let { changed } = await startHeldModuleChange(
+        writeModule(studentWithGradeGts),
+      );
+      // Past the budget from when the pass started.
+      await new Promise((resolve) =>
+        setTimeout(resolve, READ_DRAIN_BUDGET_MS + 500),
+      );
+
+      for (let attempt of [1, 2]) {
+        let { result, elapsedMs } = await timed(
+          request
+            .get('/student-1')
+            .set('Accept', 'application/vnd.card+json')
+            .set('Authorization', auth(AUTHOR))
+            .then((response) => response),
+        );
+        assert.strictEqual(result.status, 200, `read ${attempt} succeeded`);
+        assert.ok(
+          elapsedMs < NO_WAIT_CEILING_MS,
+          `read ${attempt} answered without waiting on the held pass (${elapsedMs} ms)`,
+        );
+      }
+
+      hold!.release();
+      assert.strictEqual(
+        (await changed).status,
+        204,
+        'the module write succeeded',
+      );
+    });
+
+    test('a conditional write of a card the fan-out re-renders is not refused while the fan-out runs', async function (assert) {
+      assert.timeout(240_000);
+      let read = await request
+        .get('/student-2')
+        .set('Accept', 'application/vnd.card+json')
+        .set('Authorization', auth(OTHER_WRITER));
+      let etag = read.get('etag') ?? '';
+      assert.ok(etag, 'the read hands out a validator');
+
+      let { lane, changed } = await startHeldModuleChange(
+        writeModule(studentWithGradeGts),
+      );
+
+      let saved = await withinBudget(
+        request
+          .patch('/student-2')
+          .send(studentDoc({ name: 'Van Gogh the third' }, realmURL.href))
+          .set('Accept', 'application/vnd.card+json')
+          .set('Authorization', auth(OTHER_WRITER))
+          .set('If-Match', etag)
+          .then((response) => response),
+      );
+      assert.strictEqual(
+        saved?.status,
+        200,
+        `the conditional write succeeded: ${saved?.text}`,
+      );
+      assert.deepEqual(
+        (await fanOutJobsIn(dbAdapter, lane)).map(({ status }) => status),
+        ['unfulfilled'],
+        "the module's dependents were still waiting to be re-indexed",
+      );
+
+      hold!.release();
+      assert.strictEqual(
+        (await changed).status,
+        204,
+        'the module write succeeded',
+      );
+    });
+
+    test('a transform of a card built on another module does not wait for the fan-out', async function (assert) {
+      assert.timeout(240_000);
+      let { lane, changed } = await startHeldModuleChange(
+        writeModule(studentWithGradeGts),
+      );
+
+      let transformed = await withinBudget(
+        request
+          .post('/_operations')
+          .set('Accept', SupportedMimeType.BoxelOperations)
+          .set('Content-Type', SupportedMimeType.BoxelOperations)
+          .set('Authorization', auth(OTHER_WRITER))
+          .send(
+            JSON.stringify({
+              'boxel:operations': [
+                { op: 'invoke', 'boxel:name': 'archive', href: '/note-1' },
+              ],
+            }),
+          )
+          .then((response) => response),
+      );
+      assert.ok(
+        transformed,
+        `the transform answered while the module's pass was held (budget ${SAVE_BUDGET_MS} ms)`,
+      );
+      assert.strictEqual(
+        transformed?.status,
+        200,
+        `the transform succeeded: ${transformed?.text}`,
+      );
+      let stored = JSON.parse(
+        (
+          await request
+            .get('/note-1.json')
+            .set('Accept', 'application/vnd.card+source')
+        ).text,
+      );
+      assert.strictEqual(
+        stored.data.attributes.status,
+        'archived',
+        'the transform landed',
+      );
+      assert.deepEqual(
+        (await fanOutJobsIn(dbAdapter, lane)).map(({ status }) => status),
+        ['unfulfilled'],
+        "the module's dependents were still waiting to be re-indexed",
+      );
+
+      hold!.release();
+      assert.strictEqual(
+        (await changed).status,
+        204,
+        'the module write succeeded',
+      );
+    });
+
+    test("the index reports answer within the read budget during the author's fan-out and say indexing is pending", async function (assert) {
+      assert.timeout(240_000);
+      let { changed } = await startHeldModuleChange(
+        writeModule(studentWithGradeGts),
+      );
+
+      for (let path of [
+        '/_indexing-errors',
+        '/_publishability',
+        `/_dependencies?url=${encodeURIComponent(`${realmURL.href}student-1`)}`,
+      ]) {
+        let { result, elapsedMs } = await timed(
+          request
+            .get(path)
+            .set('Accept', SupportedMimeType.JSONAPI)
+            .set('Authorization', auth(AUTHOR))
+            .then((response) => response),
+        );
+        assert.strictEqual(
+          result.status,
+          200,
+          `${path} answered: ${result.text}`,
+        );
+        assert.ok(
+          elapsedMs < READ_DRAIN_BUDGET_MS + NO_WAIT_CEILING_MS,
+          `${path} answered within the read budget (${elapsedMs} ms)`,
+        );
+        assert.true(
+          JSON.parse(result.text).meta?.indexPending,
+          `${path} says indexing is still pending`,
+        );
+      }
+
+      hold!.release();
+      assert.strictEqual(
+        (await changed).status,
+        204,
+        'the module write succeeded',
+      );
+      await realm.incrementalIndexing();
+      let settled = await request
+        .get('/_indexing-errors')
+        .set('Accept', SupportedMimeType.JSONAPI)
+        .set('Authorization', auth(AUTHOR));
+      assert.strictEqual(
+        JSON.parse(settled.text).meta?.indexPending,
+        undefined,
+        'once the pass lands, the report no longer says indexing is pending',
+      );
     });
   });
 });

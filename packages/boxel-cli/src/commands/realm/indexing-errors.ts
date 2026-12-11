@@ -6,7 +6,7 @@ import {
 } from '../../lib/profile-manager.ts';
 import { ensureTrailingSlash } from '@cardstack/runtime-common/paths';
 import { SupportedMimeType } from '@cardstack/runtime-common/supported-mime-type';
-import { FG_GREEN, FG_RED, RESET } from '../../lib/colors.ts';
+import { FG_GREEN, FG_RED, FG_YELLOW, RESET } from '../../lib/colors.ts';
 import { cliLog } from '../../lib/cli-log.ts';
 import { resolveRealmIdentifier } from '../../lib/resolve-realm-identifier.ts';
 
@@ -98,6 +98,9 @@ export type IndexingErrorsEntry =
 export interface IndexingErrorsDocument {
   data: IndexingErrorsEntry[];
   meta?: {
+    // Set when the realm answered while indexing was still in flight, so a
+    // finding may yet appear or clear.
+    indexPending?: boolean;
     // How many of `data` are transient-render-retries-exhausted findings.
     transientRenderRetriesExhausted?: number;
   };
@@ -244,6 +247,11 @@ export function registerIndexingErrorsCommand(realm: Command): void {
         process.exit(1);
       }
 
+      if (result.document?.meta?.indexPending) {
+        console.log(
+          `${FG_YELLOW}The realm is still indexing, so this list may change. Run the command again once indexing finishes.${RESET}`,
+        );
+      }
       let entries = result.document?.data ?? [];
       if (entries.length === 0) {
         console.log(`${FG_GREEN}No indexing errors.${RESET}`);

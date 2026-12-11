@@ -30,6 +30,8 @@ import type {
 import type { Realm } from './realm.ts';
 import { RealmPaths, isPartialWritePath, realmConfigHrefFor } from './paths.ts';
 import { ignore, type Ignore } from './ignore.ts';
+import { settledBy } from './settled-by.ts';
+import { trimExecutableExtension } from './executable-extensions.ts';
 
 // One file's place in an index job's change set: whether the file is there to
 // be visited or gone. A job carries a set of these rather than one operation
@@ -149,6 +151,9 @@ type IncrementalPass = PendingPass & {
   // re-renders the module's dependents, so their index rows describe the old
   // module until it settles. See `incrementalIndexingAffectingIndexedValues`.
   changesModules?: boolean;
+  // The changed modules' URLs without their extensions, the way a card's
+  // index row names the modules it was built from.
+  changedModuleHrefs?: string[];
 };
 
 // What a pass over changed modules runs before anything else, handed the
@@ -414,10 +419,32 @@ export class RealmIndexUpdater {
   // system-originated jobs are pending: those jobs can only make the caller's
   // read fresher-than-requested, never wrong, because the production index
   // rows stay live (and consistent) until the pass's swap lands.
-  incrementalIndexingInitiatedBy(user: string): Promise<void> | undefined {
+  //
+  // `modulePassHoldsForMs` bounds how long a pass over changed modules counts,
+  // measured from when the pass was registered rather than from this call. A
+  // module pass re-indexes every card built on the module, which in a large
+  // realm runs for many minutes, and a reader sees none of it until the pass
+  // commits. Counted for its whole length, every read the writer makes would
+  // wait out its own budget and then serve the old row anyway; bounded from
+  // the pass's start, the reads in a short pass still see its rows, and once
+  // a pass has outlived the bound no read waits on it again.
+  incrementalIndexingInitiatedBy(
+    user: string,
+    opts?: { modulePassHoldsForMs?: number },
+  ): Promise<void> | undefined {
+    let holdsFor = opts?.modulePassHoldsForMs;
+    let now = Date.now();
     let pending = [...this.#incrementalIndexingDeferreds.entries()]
       .filter(([, { initiatedBy }]) => initiatedBy === user)
-      .map(([deferred]) => deferred.promise);
+      .flatMap(([deferred, { changesModules, registeredAt }]) => {
+        if (!changesModules || holdsFor === undefined) {
+          return [deferred.promise];
+        }
+        let until = registeredAt + holdsFor;
+        return until > now
+          ? [settledBy(deferred.promise, until).then(() => undefined)]
+          : [];
+      });
     if (pending.length === 0) {
       return undefined;
     }
@@ -507,10 +534,24 @@ export class RealmIndexUpdater {
   // is eventually consistent by contract (see the card-operations core's
   // `indexedCardValues`), and a module change is the one case where the row
   // would otherwise be stale with nothing written to the card at all.
-  incrementalIndexingAffectingIndexedValues(): Promise<void> | undefined {
+  //
+  // `dependsOnModules` narrows that to the module passes the cards being read
+  // were built from: the modules their index rows name, extension-less. A
+  // pass over a module none of them depends on re-renders other cards, so
+  // their rows are as current before it lands as after, and the batch waits
+  // for it only until its definition phase has run, as any write does.
+  // Absent, every module pass is waited for to its end.
+  incrementalIndexingAffectingIndexedValues(opts?: {
+    dependsOnModules?: Set<string>;
+  }): Promise<void> | undefined {
+    let dependsOn = opts?.dependsOnModules;
     let pending = [...this.#incrementalIndexingDeferreds.entries()]
-      .map(([deferred, { changesModules, stagingHold }]) =>
-        changesModules ? deferred.promise : stagingHold?.promise,
+      .map(([deferred, { changesModules, changedModuleHrefs, stagingHold }]) =>
+        changesModules &&
+        (!dependsOn ||
+          (changedModuleHrefs ?? []).some((href) => dependsOn.has(href)))
+          ? deferred.promise
+          : stagingHold?.promise,
       )
       .filter((promise): promise is Promise<void> => promise !== undefined);
     if (pending.length === 0) {
@@ -730,7 +771,14 @@ export class RealmIndexUpdater {
       ...(changedModules.length > 0 || changesRealmConfig
         ? { stagingHold: new Deferred<void>() }
         : {}),
-      ...(changedModules.length > 0 ? { changesModules: true } : {}),
+      ...(changedModules.length > 0
+        ? {
+            changesModules: true,
+            changedModuleHrefs: changedModules.map(({ url }) =>
+              trimExecutableExtension(url.href),
+            ),
+          }
+        : {}),
     };
     // Registered before the definition phase starts, so a write that comes to
     // stage while it runs waits for it.
