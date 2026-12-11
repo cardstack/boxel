@@ -141,11 +141,9 @@ export function clearedDepsFor(
   };
 }
 
-// What `/mcp`'s in-process access is handed on a server at `issuer`: the
-// realm server's deps, with `/mcp` as their OAuth resource, and `realmFor`.
-// Only what the realm server's Clear and the procedures the access serves
-// read is filled; the rest of the routes' args are no part of it, which is
-// why it is cast.
+// What `/mcp`'s in-process access is handed on a server at `issuer`: what
+// the realm server's Clear and the procedures the access serves read, with
+// `/mcp` as the OAuth resource, and `realmFor`.
 export function inProcessHostFor(
   dbAdapter: DBAdapter,
   issuer: string,
@@ -157,7 +155,7 @@ export function inProcessHostFor(
   if (!mcp) {
     throw new Error(`no /mcp resource on ${issuer}`);
   }
-  let filled: Partial<InProcessRealmAccessHost> = {
+  return {
     ...listWorkspacesHost(dbAdapter),
     ...clearedDepsFor(dbAdapter, issuer),
     oauthResource: {
@@ -166,7 +164,6 @@ export function inProcessHostFor(
     },
     realmFor,
   };
-  return filled as InProcessRealmAccessHost;
 }
 
 // A Boxel API access token for `user`, stored as the provider stores one: its

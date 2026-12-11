@@ -42,14 +42,16 @@ nothing else; and the transport. The scopes of the OAuth resource a token was
 issued for, which set its ceiling, are the requester's
 (`UserRequester.oauth.resourceScopes`), set by every Identify that builds an
 OAuth requester. Clear MUST NOT read a credential or a `Request`. What only an
-HTTP call has travels on the call as values (`HttpCallFacts`: how its log
-lines name it, whether it carries a run token, its in-process search), and
-`/mcp` attaches none. The OAuth caller's token is removed from the request by
-the HTTP side, once Clear has judged the call. Three steps still read the
-request through functions the HTTP side binds to it and hands over in
-`HttpCallFacts`: the run token's admission, the route's dispatch, and
-anonymous admission by address; narrowing them to values is a known gap
-(remediation).
+HTTP call has, the HTTP side reads into values before Clear (`HttpCallFacts`
+in `realm.ts`: how its log lines name it, whether it carries a run token, its
+in-process search) and hands to Clear through its host, never through the
+call; `/mcp` has none. What Clear leaves for the side that cleared the call
+(the context it opened, the dispatch it bound) is that side's to hold, not
+the call's. The OAuth caller's token is removed from the request by the HTTP
+side, once Clear has judged the call. Three steps still read the request
+through functions the HTTP side binds to it in `HttpCallFacts`: the run
+token's admission, the route's dispatch, and anonymous admission by address;
+narrowing them to values is a known gap (remediation).
 
 Each transport identifies its caller before Clear and does nothing else: HTTP
 with the builders in `realm-procedures/requester.ts` (`requesterFromRequest`,

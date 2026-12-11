@@ -104,6 +104,12 @@ export interface Procedure<
   readonly [procedureTypes]?: ProcedureRun<I, O, C, H>;
 }
 
+// The host a procedure reads: what its server hands it, as a `Pick` of the
+// server's one host (ADR 055 §1.3). A caller that serves several procedures
+// is handed the intersection of theirs.
+export type ProcedureHost<P> =
+  P extends Procedure<any, any, any, any, infer H> ? H : never;
+
 // Each procedure's work, by the procedure. Only `executeProcedure` reads it,
 // so a procedure's work never runs except under the clearance its server's
 // Clear granted the call.

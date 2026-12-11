@@ -27,7 +27,10 @@ import {
   type RealmRefusalCode,
   type Workspace,
 } from '@cardstack/mcp-server/src/realm-access';
-import { ClearFailed } from '@cardstack/runtime-common/realm-procedures/contract';
+import {
+  ClearFailed,
+  type ProcedureHost,
+} from '@cardstack/runtime-common/realm-procedures/contract';
 import {
   isRefusal,
   type Refusal,
@@ -40,18 +43,22 @@ import type {
 import { listDirectory } from '@cardstack/runtime-common/realm-procedures/procedures/list-directory';
 import { MCP_CHANNEL, type RealmServerMcpCaller } from './mcp-telemetry.ts';
 import { pseudonym } from './oauth-provider/events.ts';
+import type { ClearHost } from '../realm-procedures/clear.ts';
 import { listWorkspaces } from '../realm-procedures/procedures/list-workspaces.ts';
 import { execute, type RealmServerDeps } from '../realm-procedures/server.ts';
 
 const log = logger(MCP_CHANNEL);
 
-// What the access serves its calls with: the realm server's deps, with the
-// `/mcp` resource as its OAuth resource, which its Clear and its procedures
-// read, and the realm this server serves that holds a URL, mounted, for a
-// call that names one.
-export type InProcessRealmAccessHost = RealmServerDeps & {
-  realmFor(url: URL): Promise<Realm | undefined>;
-};
+// What the access serves its calls with: what the realm server's Clear reads,
+// with the `/mcp` resource as its OAuth resource, what each procedure it
+// serves reads, and the realm this server serves that holds a URL, mounted,
+// for a call that names one. The routes hand it the whole `RealmServerDeps`;
+// a test hands it only this.
+export type InProcessRealmAccessHost = ClearHost &
+  Pick<RealmServerDeps, 'oauthResource'> &
+  ProcedureHost<typeof listWorkspaces> & {
+    realmFor(url: URL): Promise<Realm | undefined>;
+  };
 
 export function inProcessRealmAccess(
   host: InProcessRealmAccessHost,
