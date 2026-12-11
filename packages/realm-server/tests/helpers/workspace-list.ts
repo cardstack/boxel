@@ -14,9 +14,12 @@ import { APP_BOXEL_REALMS_EVENT_TYPE } from '@cardstack/runtime-common/matrix-co
 import { fetchAccountData, registerUser } from '../../synapse.ts';
 import { sha256Hex } from '../../lib/oauth-provider/objects.ts';
 import {
+  MCP_RESOURCE_PATH,
   boxelApiResource,
   buildRegistry,
 } from '../../lib/oauth-provider/registry.ts';
+import { resourcePath } from '../../lib/oauth-provider/resource.ts';
+import type { InProcessRealmAccessHost } from '../../lib/mcp-realm-access.ts';
 import type { ClearHost } from '../../realm-procedures/clear.ts';
 import type { RealmServerDeps } from '../../realm-procedures/server.ts';
 import {
@@ -136,6 +139,34 @@ export function clearedDepsFor(
       challenge: (options) => bearerChallenge(issuer, resource, options),
     },
   };
+}
+
+// What `/mcp`'s in-process access is handed on a server at `issuer`: the
+// realm server's deps, with `/mcp` as their OAuth resource, and `realmFor`.
+// Only what the realm server's Clear and the procedures the access serves
+// read is filled; the rest of the routes' args are no part of it, which is
+// why it is cast.
+export function inProcessHostFor(
+  dbAdapter: DBAdapter,
+  issuer: string,
+  realmFor: InProcessRealmAccessHost['realmFor'],
+): InProcessRealmAccessHost {
+  let mcp = buildRegistry(issuer).find(
+    (resource) => resourcePath(resource) === MCP_RESOURCE_PATH,
+  );
+  if (!mcp) {
+    throw new Error(`no /mcp resource on ${issuer}`);
+  }
+  let filled: Partial<InProcessRealmAccessHost> = {
+    ...listWorkspacesHost(dbAdapter),
+    ...clearedDepsFor(dbAdapter, issuer),
+    oauthResource: {
+      scopes: mcp.scopes,
+      challenge: (options) => bearerChallenge(issuer, mcp, options),
+    },
+    realmFor,
+  };
+  return filled as InProcessRealmAccessHost;
 }
 
 // A Boxel API access token for `user`, stored as the provider stores one: its

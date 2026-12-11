@@ -51,10 +51,7 @@ import {
 import { resourcePath } from '../../lib/oauth-provider/resource.ts';
 import { requesterFromOAuthCaller } from '../../realm-procedures/requester.ts';
 import { insertBoxelApiAccessToken } from '../server-endpoints/helpers.ts';
-import {
-  clearedDepsFor,
-  listWorkspacesHost,
-} from '../helpers/workspace-list.ts';
+import { inProcessHostFor } from '../helpers/workspace-list.ts';
 import {
   credentials,
   mintTokens,
@@ -1943,18 +1940,9 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function (hooks) {
       }
       for (let kind of REALM_KINDS) {
         let target = started.realms[kind];
-        let { dbAdapter, matrixServerName, serverURL } = clearedDepsFor(
-          started.dbAdapter,
-          origin,
+        let access = inProcessRealmAccess(
+          inProcessHostFor(started.dbAdapter, origin, async () => target),
         );
-        let access = inProcessRealmAccess({
-          ...listWorkspacesHost(started.dbAdapter),
-          dbAdapter,
-          matrixServerName,
-          serverURL,
-          oauthResource: { scopes: mcp.scopes },
-          realmFor: async () => target,
-        });
         for (let [label, token] of callers) {
           let lookup = await resolveOAuthAccessToken(
             started.dbAdapter,
