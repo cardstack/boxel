@@ -204,6 +204,7 @@ import {
   captureURLTokenSecret,
   type CaptureURLTokenClaims,
 } from './capture-url-token.ts';
+import { maskLoggedURL } from './logged-url.ts';
 import {
   DIAGNOSTIC_SESSION_LOG_CHANNEL,
   diagnosticSessionSecret,
@@ -224,8 +225,6 @@ import {
 } from './command-session.ts';
 import {
   carriesRunToken,
-  runTokenOf,
-  runTokenContext,
   runTokenSecret,
   type RunTokenClaim,
   type RunTokenContext,
@@ -677,13 +676,12 @@ import {
   type RealmClearHost,
 } from './realm-procedures/clear.ts';
 import {
+  requesterFromRequest,
   withoutCredential,
-  type CredentialFailure,
-  type PresentedFamily,
+  type CaptureRequester,
+  type IdentifyDeps,
   type Requester,
-  type UnidentifiedRequester,
   type UserRequester,
-  type VerifiedSession,
 } from './realm-procedures/requester.ts';
 import type {
   RealmCall,
@@ -881,11 +879,9 @@ import {
 import {
   admitsRoute,
   exceedsCeiling,
-  isOAuthAccessTokenShaped,
   realmPermissionCeiling,
   realmPermissionScopes,
   stepUpScopes,
-  type OAuthLookupResult,
   type OAuthCaller,
   type OAuthCallerRefusal,
   type OAuthScope,
@@ -894,7 +890,6 @@ import {
 import {
   oauthTabPermissionCeiling,
   oauthTabTokenContext,
-  oauthTabTokenOf,
   oauthTabTokenSecret,
   type OAuthTabPurpose,
 } from './oauth-tab-token.ts';
@@ -1288,14 +1283,6 @@ function isDuringPrerenderRequest(request: Request): boolean {
   return (request.headers.get(DURING_PRERENDER_HEADER) ?? '').length > 0;
 }
 
-// A request URL safe to write to a log line: the bearer credentials a URL can
-// carry are redacted, since these lines ship to Loki. Those are the
-// capture-URL token (`?token=`) and an OAuth access token presented as
-// `?access_token=`, which the realm refuses but still logs the refusal of.
-// Mirrors the request-log middleware's `loggableRequestURL`, needed again here
-// because the realm's own logger (auth-failure and capture-token warnings)
-// bypasses that middleware. A no-op when no such param is present.
-const LOGGED_URL_TOKEN_PARAMS = [CAPTURE_URL_TOKEN_PARAM, 'access_token'];
 // Whom a run-token refusal refused: the run the token names, acting as its
 // person, and the automation card once the run's row is read.
 function runRefusedIdentity(
@@ -1332,75 +1319,12 @@ function decisionError(
 }
 
 // Why verifying a credential failed, from the error the verifier threw.
-function credentialFailureOf(e: any): CredentialFailure {
-  return e?.constructor?.name === 'TokenExpiredError'
-    ? { kind: 'expired', message: e.message, expiredAt: e.expiredAt }
-    : e?.constructor?.name === 'JsonWebTokenError'
-      ? { kind: 'invalid', message: e.message }
-      : { kind: 'error', error: e };
-}
-
 function decisionEntryOf(request: Request): DecisionEntry {
   return {
     method: request.method,
     call: `${request.method} ${maskLoggedURL(request.url)}`,
     accept: request.headers.get('accept'),
   };
-}
-
-function maskLoggedURL(urlString: string): string {
-  try {
-    let url = new URL(urlString);
-    let present = LOGGED_URL_TOKEN_PARAMS.filter((name) =>
-      url.searchParams.has(name),
-    );
-    if (present.length === 0) {
-      return urlString;
-    }
-    for (let name of present) {
-      url.searchParams.set(name, 'REDACTED');
-    }
-    return url.href;
-  } catch {
-    return urlString;
-  }
-}
-
-// The most of a form-encoded body the realm reads to look for a token in it,
-// as the realm server's OAuth controllers do.
-const OAUTH_FORM_BODY_LIMIT_BYTES = 64 * 1024;
-
-// A form-encoded request body as text, read from a clone so the handler can
-// still read it, or undefined when it is larger than the limit.
-async function readFormBody(request: Request): Promise<string | undefined> {
-  let reader = request.clone().body?.getReader();
-  if (!reader) {
-    return '';
-  }
-  let chunks: Uint8Array[] = [];
-  let size = 0;
-  for (;;) {
-    let { done, value } = await reader.read();
-    if (done) {
-      break;
-    }
-    if (!value) {
-      continue;
-    }
-    size += value.byteLength;
-    if (size > OAUTH_FORM_BODY_LIMIT_BYTES) {
-      await reader.cancel();
-      return undefined;
-    }
-    chunks.push(value);
-  }
-  let bytes = new Uint8Array(size);
-  let offset = 0;
-  for (let chunk of chunks) {
-    bytes.set(chunk, offset);
-    offset += chunk.byteLength;
-  }
-  return new TextDecoder().decode(bytes);
 }
 
 // Opt-in signal a card-writing caller sets to say "don't block my write on the
@@ -11792,7 +11716,11 @@ export class Realm {
       request.headers.delete('X-HTTP-Method-Override');
     }
 
-    let requester = await this.#identify(request, { isLocal, automation });
+    let requester = await requesterFromRequest(
+      request,
+      { isLocal, automation },
+      this.#identifyDeps,
+    );
     let http = this.#httpCall(request, { automation, search });
     let served =
       http.choice.kind === 'route'
@@ -11848,7 +11776,11 @@ export class Realm {
       search,
     }: { isLocal: boolean; automation?: boolean } & InProcessRequestOptions,
   ): Promise<Cleared> {
-    let requester = await this.#identify(request, { isLocal, automation });
+    let requester = await requesterFromRequest(
+      request,
+      { isLocal, automation },
+      this.#identifyDeps,
+    );
     return await this.#clearHttpCall(
       requester,
       this.#httpCall(request, { automation, search }),
@@ -11891,12 +11823,8 @@ export class Realm {
           this.#admitRunCall(requester, request, label, level),
         bind: (context) => this.#bindRoute(choice, request, localPath, context),
         oauth: { request },
-        capturedAs: async (requester, context) =>
-          requester.kind !== 'run' &&
-          request.method === 'GET' &&
-          isCaptureServingPath(localPath)
-            ? await this.verifyCaptureURLToken(request, localPath, context)
-            : undefined,
+        capturedAs: (capture, context) =>
+          this.#captureTokenUser(capture, context),
         request,
       }),
     };
@@ -13937,45 +13865,37 @@ export class Realm {
     });
   }
 
-  // Verifies a capture-URL token (`?token=` on a `_capture/` GET) and
-  // returns the user it authenticates, or undefined so the caller falls back
-  // to the normal permission check. Every rejection is a fall-through, never
-  // a thrown 401: an invalid token must not fail a request that public
-  // permissions would authorize. The checks mirror the invariants the other
-  // token families enforce: the family's own signing key (and, behind it, the
-  // scope claim) keeps session JWTs out of query strings, the realm claim
-  // keeps a token minted for realm A from replaying against realm B (that key
-  // is derived from the server-wide seed, so it is shared across realms), the
-  // URL binding keeps it from replaying against any other capture, the
-  // revocation check keeps an operator revocation authoritative over every
-  // family, and the realm-read check keeps the grant no more durable than the
-  // permission it was minted from — the handler-verifies-itself precedent
-  // from handle-download-realm.
-  private async verifyCaptureURLToken(
-    request: Request,
-    localPath: LocalPath,
+  // Whether a capture-URL token (`?token=` on a `_capture/` GET) authorizes
+  // this call: the user it names, or undefined so Clear falls back to the
+  // normal permission check. Identify verified its signature and expiry.
+  // Every rejection is a fall-through, never a thrown 401: an invalid token
+  // must not fail a request that public permissions would authorize. The
+  // checks mirror the invariants the other token families enforce: the
+  // family's own signing key (and, behind it, the scope claim) keeps session
+  // JWTs out of query strings, the realm claim keeps a token minted for realm
+  // A from replaying against realm B (that key is derived from the server-wide
+  // seed, so it is shared across realms), the URL binding keeps it from
+  // replaying against any other capture, the revocation check keeps an
+  // operator revocation authoritative over every family, and the realm-read
+  // check keeps the grant no more durable than the permission it was minted
+  // from — the handler-verifies-itself precedent from handle-download-realm.
+  async #captureTokenUser(
+    capture: CaptureRequester,
     requestContext: RequestContext,
   ): Promise<string | undefined> {
-    let searchParams = new URL(request.url).searchParams;
-    let tokenString = searchParams.get(CAPTURE_URL_TOKEN_PARAM);
-    if (!tokenString) {
-      return undefined;
-    }
-    let claims: CaptureURLTokenClaims & { iat: number; exp: number };
-    try {
-      claims = this.#adapter.verifyJWT(
-        tokenString,
-        captureURLTokenSecret(this.#realmSecretSeed),
-      ) as unknown as CaptureURLTokenClaims & { iat: number; exp: number };
-    } catch (e) {
+    let url = new URL(capture.url);
+    let localPath = this.paths.local(url);
+    let { searchParams } = url;
+    if (!capture.token.verified) {
       this.#log.warn(
-        `capture-url token failed verification for GET ${maskLoggedURL(request.url)}: ${e}`,
+        `capture-url token failed verification for GET ${maskLoggedURL(capture.url)}: ${capture.token.failure}`,
       );
       return undefined;
     }
+    let { claims } = capture.token;
     if (claims.scope !== CAPTURE_URL_TOKEN_SCOPE) {
       this.#log.warn(
-        `capture-url token for GET ${maskLoggedURL(request.url)} carries scope ${JSON.stringify(
+        `capture-url token for GET ${maskLoggedURL(capture.url)} carries scope ${JSON.stringify(
           (claims as { scope?: unknown }).scope,
         )}, not ${CAPTURE_URL_TOKEN_SCOPE}`,
       );
@@ -13983,20 +13903,20 @@ export class Realm {
     }
     if (ensureTrailingSlash(claims.realm) !== ensureTrailingSlash(this.url)) {
       this.#log.warn(
-        `capture-url token for GET ${maskLoggedURL(request.url)} is scoped to realm ${claims.realm}, not ${this.url}`,
+        `capture-url token for GET ${maskLoggedURL(capture.url)} is scoped to realm ${claims.realm}, not ${this.url}`,
       );
       return undefined;
     }
     let binding = captureURLTokenBinding(localPath, searchParams);
     if (claims.url !== binding) {
       this.#log.warn(
-        `capture-url token for GET ${maskLoggedURL(request.url)} is bound to "${claims.url}", not "${binding}"`,
+        `capture-url token for GET ${maskLoggedURL(capture.url)} is bound to "${claims.url}", not "${binding}"`,
       );
       return undefined;
     }
     if (await isSessionRevoked(this.#dbAdapter, claims.user, claims.iat)) {
       this.#log.warn(
-        `capture-url token for GET ${maskLoggedURL(request.url)} was issued at ${claims.iat}, which predates user ${claims.user}'s session revocation`,
+        `capture-url token for GET ${maskLoggedURL(capture.url)} was issued at ${claims.iat}, which predates user ${claims.user}'s session revocation`,
       );
       return undefined;
     }
@@ -14020,7 +13940,7 @@ export class Realm {
       !(await permissionChecker.can(claims.user, 'read'))
     ) {
       this.#log.warn(
-        `capture-url token for GET ${maskLoggedURL(request.url)} names user ${claims.user}, who does not have read permission on ${this.url}`,
+        `capture-url token for GET ${maskLoggedURL(capture.url)} names user ${claims.user}, who does not have read permission on ${this.url}`,
       );
       return undefined;
     }
@@ -15254,231 +15174,34 @@ export class Realm {
     return response;
   }
 
-  // Identify, for a call that comes in over HTTP: the one place the realm
-  // reads the credential a request carries, and turns it into the requester
-  // Clear judges (ADR 056 §1.1). It never refuses. A credential that verifies
-  // is the requester it names; one that does not is `unidentified`, with why,
-  // and Clear decides what that means for the call. It checks only what the
-  // credential is: a session's signature and expiry, a run token's, and an
-  // OAuth token's provider lookup. Revocation, the permission-claim match,
-  // assume-user, a run's row and an OAuth token's route, scopes and ceiling
-  // are decisions, made by Clear.
-  //
-  // A realm-internal dispatch is no caller the ACL judges, but carries the
-  // credential the realm server gave it, which a route's re-ask judges.
-  async #identify(
-    request: Request,
-    { isLocal, automation }: { isLocal: boolean; automation: boolean },
-  ): Promise<Requester> {
-    if (isLocal) {
-      let credential = this.#identifySession(request);
-      return {
-        kind: 'realm-internal',
-        ...(credential.kind === 'anonymous' ? {} : { credential }),
-      };
-    }
-    if (automation) {
-      return this.#identifyRun(request);
-    }
-    return (
-      (await this.#identifyOAuth(request)) ?? this.#identifySession(request)
-    );
-  }
-
-  // A realm session, of any family, as the requester it names.
-  #identifySession(
-    request: Request,
-  ): Exclude<Requester, { kind: 'run' | 'realm-internal' }> {
-    let header = request.headers.get('Authorization');
-    if (!header) {
-      return { kind: 'anonymous' };
-    }
-    let assumes = request.headers.get('X-Boxel-Assume-User') || undefined;
-    let token = header.replace('Bearer ', '');
-    let presentsAs: PresentedFamily | undefined = presentsAsDiagnosticSession(
-      token,
-    )
-      ? 'diagnostic'
-      : presentsAsRenderSession(token)
-        ? 'render'
-        : undefined;
-    let presented = {
-      ...(assumes ? { assumes } : {}),
-      ...(presentsAs ? { presentsAs } : {}),
-    };
-    let session: VerifiedSession;
-    let rejected: string | undefined;
-    try {
-      this.#clearanceObserver?.verified?.();
-      session = this.#verifySession(token, (reason) => (rejected = reason));
-    } catch (e: any) {
-      return {
-        kind: 'unidentified',
-        failure:
-          rejected !== undefined
-            ? { kind: 'rejected', reason: rejected }
-            : credentialFailureOf(e),
-        ...presented,
-      };
-    }
-    return {
-      kind: 'user',
-      bearer: session.user,
-      via: session.diagnostic
-        ? 'diagnostic'
-        : session.delegated
-          ? 'delegated'
-          : 'session',
-      issuedAt: session.iat,
-      session,
-      limits: {
-        ...(session.realmAuthority ? { realmAuthority: true as const } : {}),
-        ...(session.delegated
-          ? { boundRealm: ensureTrailingSlash(session.realm) }
-          : {}),
-      },
-      ...presented,
-    };
-  }
-
-  // A run token, as the run it names: verified under the run-token key and
-  // within its expiry, which is the run's time limit. Whether this realm
-  // admits the run is its admission's to decide (`#admitRunCall`).
-  #identifyRun(request: Request): Requester {
-    let runToken = runTokenOf(request.headers.get('Authorization'));
-    if (!runToken) {
-      return { kind: 'anonymous' };
-    }
-    let claims: VerifiedSession;
-    try {
-      claims = this.#adapter.verifyJWT(
-        runToken,
-        runTokenSecret(this.#realmSecretSeed),
-      );
-    } catch (e: any) {
-      return { kind: 'unidentified', failure: credentialFailureOf(e) };
-    }
-    let token = runTokenContext(claims);
-    if (!token) {
-      return { kind: 'unidentified', failure: { kind: 'malformed' } };
-    }
-    return {
-      kind: 'run',
-      bearer: token.actsAs,
-      run: { id: token.runId, attempt: token.attempt },
-      token,
-    };
-  }
-
-  // An OAuth token, in a realm that is one of the Boxel API's resources (ADR
-  // 021 §1.3), as the caller the provider's lookup finds for it: an access
-  // token, or a tab token, which is judged as the OAuth caller whose grant it
-  // names, against the resource it names, whose route map and ceiling it then
-  // meets. Undefined when the request carries no OAuth token, or a tab token
-  // this realm can't take (minted by another realm server or for another
-  // realm, expired, naming a resource the realm doesn't know, or whose grant
-  // is gone, unknown here or doesn't hold that resource), which is judged as
-  // any session that doesn't verify: a realm anyone may read answers it as it answers nobody, and any
-  // other refuses it. A tab reads realms on other servers, such as the base
-  // realm, with the same tokens, and no client stands behind it to restart an
-  // OAuth flow on a refusal.
-  //
-  // A token in the query string or a form-encoded body, one in a form body
-  // too large to look through, and one the lookup refuses are `unidentified`
-  // with the reason Clear refuses them with, as RFC 6750 §3.1 says, whatever
-  // the realm's permissions: none is judged as a session.
-  async #identifyOAuth(request: Request): Promise<Requester | undefined> {
+  // What Identify verifies a request's credential with
+  // (`requesterFromRequest`): each family's verifier, under the realm's keys,
+  // and the OAuth resource the realm answers as, where it is one.
+  get #identifyDeps(): IdentifyDeps {
     let oauth = this.#oauth;
-    if (!oauth) {
-      return undefined;
-    }
-    let refusedToken = (
-      reason: RefusalReason,
-      message: string,
-    ): UnidentifiedRequester => ({
-      kind: 'unidentified',
-      failure: { kind: 'oauth', reason, message },
-    });
-    if (new URL(request.url).searchParams.has('access_token')) {
-      return refusedToken({ code: 'token-not-in-header' }, 'not in the header');
-    }
-    let header = request.headers.get('Authorization') ?? '';
-    let tabToken = oauthTabTokenOf(header);
-    let tabPurpose: OAuthTabPurpose | undefined;
-    // The resource a tab token names, whose route map and ceiling the caller
-    // meets, where it isn't this realm's own.
-    let tabResource: { id: string; scopes: readonly OAuthScope[] } | undefined;
-    let result: OAuthLookupResult;
-    if (tabToken) {
-      let verified = this.#verifyOAuthTabToken(request, tabToken, oauth);
-      if (!verified) {
-        return undefined;
-      }
-      tabPurpose = verified.purpose;
-      tabResource = { id: verified.resource, scopes: verified.resourceScopes };
-      result = await oauth.resolveGrant({
-        grantId: verified.grantId,
-        user: verified.user,
-        scopes: verified.scopes,
-        resource: verified.resource,
-      });
-      if (!result.ok) {
-        this.#log.info(
-          `OAuth tab token not accepted for ${request.method} ${maskLoggedURL(request.url)}, judged as a session: its grant was refused`,
-        );
-        return undefined;
-      }
-    } else {
-      let bearer = /^Bearer[ ]+(\S+)[ ]*$/i.exec(header)?.[1];
-      if (header && !(bearer && isOAuthAccessTokenShaped(bearer))) {
-        return undefined;
-      }
-      // A token in a form-encoded body is refused as one in the query string
-      // is, whatever the header carries, as the realm server's controllers
-      // do.
-      if (
-        (request.headers.get('content-type') ?? '')
-          .split(';')[0]
-          .trim()
-          .toLowerCase() === 'application/x-www-form-urlencoded'
-      ) {
-        let body = await readFormBody(request);
-        if (body === undefined) {
-          return refusedToken(
-            { code: 'form-body-too-large' },
-            'form body too large to read',
-          );
-        }
-        if (new URLSearchParams(body).has('access_token')) {
-          return refusedToken(
-            { code: 'token-not-in-header' },
-            'not in the header',
-          );
-        }
-      }
-      if (!bearer) {
-        return undefined;
-      }
-      result = await oauth.resolve(bearer);
-    }
-    if (!result.ok) {
-      return refusedToken({ code: 'token-refused' }, result.reason);
-    }
-    let { caller } = result;
-    let assumes = request.headers.get('X-Boxel-Assume-User') || undefined;
     return {
-      kind: 'user',
-      bearer: caller.user,
-      via: tabPurpose ? 'tab' : 'oauth',
-      issuedAt: caller.grantCreatedAt,
-      oauth: {
-        clientId: caller.clientId,
-        scopes: caller.scopes,
-        grant: { id: caller.grantId, userId: caller.userId },
-        ...(tabResource ? { resource: tabResource } : {}),
+      paths: this.paths,
+      verifySession: (token, reject) => {
+        this.#clearanceObserver?.verified?.();
+        return this.#verifySession(token, reject);
       },
-      limits: tabPurpose ? { tabPurpose } : {},
-      ...(assumes ? { assumes } : {}),
+      verifyRunToken: (token) =>
+        this.#adapter.verifyJWT(token, runTokenSecret(this.#realmSecretSeed)),
+      verifyCaptureToken: (token) =>
+        this.#adapter.verifyJWT(
+          token,
+          captureURLTokenSecret(this.#realmSecretSeed),
+        ) as unknown as CaptureURLTokenClaims & { iat: number; exp: number },
+      ...(oauth
+        ? {
+            oauth: {
+              resource: oauth,
+              verifyTabToken: (request, token) =>
+                this.#verifyOAuthTabToken(request, token, oauth),
+              info: (message) => this.#log.info(message),
+            },
+          }
+        : {}),
     };
   }
 

@@ -40,6 +40,13 @@ const READER: Requester = {
 };
 const ANONYMOUS: Requester = { kind: 'anonymous' };
 const INTERNAL: Requester = { kind: 'realm-internal' };
+// A capture-URL token beside a call that presented nothing else.
+const CAPTURE: Requester = {
+  kind: 'capture',
+  url: `${REALM}_capture/a.png?token=t`,
+  token: { verified: false, failure: 'Error: invalid signature' },
+  presented: { kind: 'anonymous' },
+};
 
 const READ: RouteDescriptor = {
   name: 'card.read',
@@ -92,6 +99,8 @@ function refusal(reason: Refusal['reason']['code'], kind = 'final'): Refusal {
 interface Fake {
   host: RealmClearHost;
   steps: string[];
+  // The requester Clear opened the call with.
+  opened: Requester[];
   context: () => RequestContext;
 }
 
@@ -114,6 +123,7 @@ function fakeRealm(
   } = {},
 ): Fake {
   let steps: string[] = [];
+  let opened: Requester[] = [];
   let context: RequestContext | undefined;
   let draft: ClearanceDraft = {};
   let host: RealmClearHost = {
@@ -127,6 +137,7 @@ function fakeRealm(
     inRealm: (url) => url.startsWith(REALM),
     open: async (requester) => {
       steps.push('open');
+      opened.push(requester);
       context = {
         permissions: {},
         ...(requester.kind === 'realm-internal' ? { realmInternal: true } : {}),
@@ -203,6 +214,7 @@ function fakeRealm(
   return {
     host,
     steps,
+    opened,
     context: () => {
       if (!context) {
         throw new Error('Clear opened no context');
@@ -233,7 +245,6 @@ module(`realm-procedures/${basename(import.meta.filename)}`, function () {
         'open',
         'bind',
         'admitOAuthCaller',
-        'capturedAs',
         'recordCoarsePermission',
         'isSealed',
         'grant',
@@ -262,7 +273,6 @@ module(`realm-procedures/${basename(import.meta.filename)}`, function () {
         'open',
         'bind',
         'admitOAuthCaller',
-        'capturedAs',
         'recordCoarsePermission',
         'refusalUnderPolicy',
         'close',
@@ -320,7 +330,7 @@ module(`realm-procedures/${basename(import.meta.filename)}`, function () {
         'open',
         'admitRun',
         'bind',
-        'capturedAs',
+        'recordCoarsePermission',
       ]);
     });
 
@@ -370,7 +380,7 @@ module(`realm-procedures/${basename(import.meta.filename)}`, function () {
     test('a capture-URL token’s user is admitted without the ACL, and named on the clearance', async function (assert) {
       let realm = fakeRealm({ capturedAs: '@captured:localhost' });
       let outcome = await clearRealmCall(
-        ANONYMOUS,
+        CAPTURE,
         READ,
         call(READ),
         'http',
@@ -381,6 +391,33 @@ module(`realm-procedures/${basename(import.meta.filename)}`, function () {
         assert.strictEqual(outcome.effectiveUser, '@captured:localhost');
       }
       assert.false(realm.steps.includes('recordCoarsePermission'));
+      assert.deepEqual(
+        realm.opened,
+        [ANONYMOUS],
+        'every other step judges the call as its other credential',
+      );
+    });
+
+    test('a capture-URL token that authorizes nothing falls through to the ACL', async function (assert) {
+      let realm = fakeRealm();
+      let outcome = await clearRealmCall(
+        CAPTURE,
+        READ,
+        call(READ),
+        'http',
+        realm.host,
+      );
+      assert.false(isRefusal(outcome), 'cleared');
+      assert.deepEqual(realm.steps, [
+        'open',
+        'bind',
+        'admitOAuthCaller',
+        'capturedAs',
+        'recordCoarsePermission',
+        'isSealed',
+        'grant',
+        'close',
+      ]);
     });
 
     test('an /mcp call naming a URL outside the realm is an error, before anything is judged', async function (assert) {

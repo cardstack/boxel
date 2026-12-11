@@ -1,9 +1,30 @@
-import type { OAuthTabPurpose } from '../oauth-tab-token.ts';
+import {
+  CAPTURE_URL_TOKEN_PARAM,
+  type CaptureURLTokenClaims,
+} from '../capture-url-token.ts';
+import { presentsAsDiagnosticSession } from '../diagnostic-session.ts';
+import { maskLoggedURL } from '../logged-url.ts';
+import { oauthTabTokenOf, type OAuthTabPurpose } from '../oauth-tab-token.ts';
+import {
+  isOAuthAccessTokenShaped,
+  type OAuthLookupResult,
+  type OAuthScope,
+  type RealmOAuthResource,
+} from '../oauth-route-admission.ts';
+import {
+  ensureTrailingSlash,
+  isCaptureServingPath,
+  type RealmPaths,
+} from '../paths.ts';
 import type { RealmResourceIdentifier } from '../realm-identifiers.ts';
 import type { TokenClaims } from '../realm.ts';
-import type { RunTokenContext } from '../run-token.ts';
+import { presentsAsRenderSession } from '../render-session.ts';
+import {
+  runTokenContext,
+  runTokenOf,
+  type RunTokenContext,
+} from '../run-token.ts';
 import type { RefusalReason } from './refusal.ts';
-import type { OAuthScope } from '../oauth-route-admission.ts';
 
 // Who is calling a realm or the realm server: one value for every way in,
 // built once from whatever credential the call presented. It is total, so
@@ -24,7 +45,8 @@ export type Requester =
   | RunRequester
   | UnidentifiedRequester
   | AnonymousRequester
-  | RealmInternalRequester;
+  | RealmInternalRequester
+  | CaptureRequester;
 
 // How a user's credential came in. A realm session, including the realm's
 // own Matrix user's and a render's, is `session`; a read-only session minted
@@ -189,6 +211,28 @@ export interface RealmInternalRequester {
   credential?: UserRequester | UnidentifiedRequester;
 }
 
+// A capture-URL token (`?token=` on a `_capture/` GET), which authorizes
+// exactly that one GET without an Authorization header, beside whoever the
+// rest of the call's credential identifies. Identify checks only what the
+// token is (its signature and expiry, under its family's key). Whether it
+// authorizes this call (its scope, its realm, the URL it is bound to, the
+// user's revocation and read permission) is Clear's to decide, and a token
+// that doesn't is a fall-through: Clear then judges the call as `presented`,
+// as if no token had come, so a public realm still serves and a private realm
+// still refuses the usual way.
+export interface CaptureRequester {
+  kind: 'capture';
+  // The URL the token came on, which is the one capture it may authorize.
+  url: string;
+  token:
+    | { verified: true; claims: CaptureURLTokenClaims & VerifiedTimes }
+    | { verified: false; failure: string };
+  // Who the call's other credential identifies.
+  presented: UserRequester | UnidentifiedRequester | AnonymousRequester;
+}
+
+type VerifiedTimes = { iat: number; exp: number };
+
 // A requester as a refusal or a clearance names it: who the caller is, without
 // what Identify read from their credential for Clear to judge.
 export function withoutCredential(requester: Requester): Requester {
@@ -209,7 +253,368 @@ export function withoutCredential(requester: Requester): Requester {
       return { kind: 'unidentified' };
     case 'realm-internal':
       return { kind: 'realm-internal' };
+    case 'capture':
+      return withoutCredential(requester.presented);
     default:
       return requester;
   }
+}
+
+// Identify, for a call that comes in over HTTP: the one place a realm reads
+// the credential a request carries, and turns it into the requester Clear
+// judges (ADR 056 §1.1). It never refuses. A credential that verifies is the
+// requester it names; one that does not is `unidentified`, with why, and
+// Clear decides what that means for the call. It checks only what the
+// credential is: a session's signature and expiry, a run token's, a
+// capture-URL token's, and an OAuth token's provider lookup. Revocation, the
+// permission-claim match, assume-user, a run's row, a capture token's binding
+// and an OAuth token's route, scopes and ceiling are decisions, made by
+// Clear.
+//
+// A realm-internal dispatch is no caller the ACL judges, but carries the
+// credential the realm server gave it, which a route's re-ask judges. A call
+// carrying a run token (`automation`) is the run it names and nothing else:
+// a run is judged as the run's identity alone (ADR 026 §1.5).
+export async function requesterFromRequest(
+  request: Request,
+  { isLocal, automation }: { isLocal: boolean; automation: boolean },
+  deps: IdentifyDeps,
+): Promise<Requester> {
+  if (isLocal) {
+    let credential = requesterFromSession(request, deps);
+    return {
+      kind: 'realm-internal',
+      ...(credential.kind === 'anonymous' ? {} : { credential }),
+    };
+  }
+  if (automation) {
+    return requesterFromRunToken(request, deps);
+  }
+  let presented =
+    (await requesterFromOAuth(request, deps)) ??
+    requesterFromSession(request, deps);
+  return requesterFromCaptureToken(request, presented, deps) ?? presented;
+}
+
+// What Identify verifies credentials with: each family's verifier, which
+// holds the realm's keys, and the OAuth resource a realm that is one of the
+// Boxel API's resources answers as.
+export interface IdentifyDeps {
+  // The realm, to tell a capture path from any other.
+  paths: RealmPaths;
+  // A realm session, of any family, under that family's key. `reject` hears
+  // why a token that verified is still no session (it throws after).
+  verifySession(
+    token: string,
+    reject: (reason: string) => void,
+  ): VerifiedSession;
+  // A run token, under the run-token key and within its expiry.
+  verifyRunToken(token: string): VerifiedSession;
+  // A capture-URL token, under the capture-URL key and within its expiry.
+  verifyCaptureToken(token: string): CaptureURLTokenClaims & VerifiedTimes;
+  oauth?: IdentifyOAuthDeps;
+}
+
+export interface IdentifyOAuthDeps {
+  resource: Pick<RealmOAuthResource, 'resolve' | 'resolveGrant'>;
+  // A tab token this realm can take, as what it names; undefined for one it
+  // can't (minted elsewhere, expired, naming a resource or grant it doesn't
+  // know), which is judged as a session that doesn't verify.
+  verifyTabToken(
+    request: Request,
+    token: string,
+  ):
+    | {
+        user: string;
+        grantId: string;
+        resource: string;
+        resourceScopes: readonly OAuthScope[];
+        scopes: string[];
+        purpose: OAuthTabPurpose;
+      }
+    | undefined;
+  info(message: string): void;
+}
+
+// A realm session, of any family, as the requester it names.
+export function requesterFromSession(
+  request: Request,
+  deps: Pick<IdentifyDeps, 'verifySession'>,
+): UserRequester | UnidentifiedRequester | AnonymousRequester {
+  let header = request.headers.get('Authorization');
+  if (!header) {
+    return { kind: 'anonymous' };
+  }
+  let assumes = request.headers.get('X-Boxel-Assume-User') || undefined;
+  let token = header.replace('Bearer ', '');
+  let presentsAs: PresentedFamily | undefined = presentsAsDiagnosticSession(
+    token,
+  )
+    ? 'diagnostic'
+    : presentsAsRenderSession(token)
+      ? 'render'
+      : undefined;
+  let presented = {
+    ...(assumes ? { assumes } : {}),
+    ...(presentsAs ? { presentsAs } : {}),
+  };
+  let session: VerifiedSession;
+  let rejected: string | undefined;
+  try {
+    session = deps.verifySession(token, (reason) => (rejected = reason));
+  } catch (e: any) {
+    return {
+      kind: 'unidentified',
+      failure:
+        rejected !== undefined
+          ? { kind: 'rejected', reason: rejected }
+          : credentialFailureOf(e),
+      ...presented,
+    };
+  }
+  return {
+    kind: 'user',
+    bearer: session.user,
+    via: session.diagnostic
+      ? 'diagnostic'
+      : session.delegated
+        ? 'delegated'
+        : 'session',
+    issuedAt: session.iat,
+    session,
+    limits: {
+      ...(session.realmAuthority ? { realmAuthority: true as const } : {}),
+      ...(session.delegated
+        ? { boundRealm: ensureTrailingSlash(session.realm) }
+        : {}),
+    },
+    ...presented,
+  };
+}
+
+// A run token, as the run it names: verified under the run-token key and
+// within its expiry, which is the run's time limit. Whether a realm admits
+// the run is its admission's to decide.
+export function requesterFromRunToken(
+  request: Request,
+  deps: Pick<IdentifyDeps, 'verifyRunToken'>,
+): RunRequester | UnidentifiedRequester | AnonymousRequester {
+  let runToken = runTokenOf(request.headers.get('Authorization'));
+  if (!runToken) {
+    return { kind: 'anonymous' };
+  }
+  let claims: VerifiedSession;
+  try {
+    claims = deps.verifyRunToken(runToken);
+  } catch (e: any) {
+    return { kind: 'unidentified', failure: credentialFailureOf(e) };
+  }
+  let token = runTokenContext(claims);
+  if (!token) {
+    return { kind: 'unidentified', failure: { kind: 'malformed' } };
+  }
+  return {
+    kind: 'run',
+    bearer: token.actsAs,
+    run: { id: token.runId, attempt: token.attempt },
+    token,
+  };
+}
+
+// An OAuth token, in a realm that is one of the Boxel API's resources (ADR
+// 021 §1.3), as the caller the provider's lookup finds for it: an access
+// token, or a tab token, which is judged as the OAuth caller whose grant it
+// names, against the resource it names, whose route map and ceiling it then
+// meets. Undefined when the request carries no OAuth token, or a tab token
+// the realm can't take, which is judged as any session that doesn't verify:
+// a realm anyone may read answers it as it answers nobody, and any other
+// refuses it. A tab reads realms on other servers, such as the base realm,
+// with the same tokens, and no client stands behind it to restart an OAuth
+// flow on a refusal.
+//
+// A token in the query string or a form-encoded body, one in a form body
+// too large to look through, and one the lookup refuses are `unidentified`
+// with the reason Clear refuses them with, as RFC 6750 §3.1 says, whatever
+// the realm's permissions: none is judged as a session.
+export async function requesterFromOAuth(
+  request: Request,
+  deps: Pick<IdentifyDeps, 'oauth'>,
+): Promise<UserRequester | UnidentifiedRequester | undefined> {
+  let oauth = deps.oauth;
+  if (!oauth) {
+    return undefined;
+  }
+  let refusedToken = (
+    reason: RefusalReason,
+    message: string,
+  ): UnidentifiedRequester => ({
+    kind: 'unidentified',
+    failure: { kind: 'oauth', reason, message },
+  });
+  if (new URL(request.url).searchParams.has('access_token')) {
+    return refusedToken({ code: 'token-not-in-header' }, 'not in the header');
+  }
+  let header = request.headers.get('Authorization') ?? '';
+  let tabToken = oauthTabTokenOf(header);
+  let tabPurpose: OAuthTabPurpose | undefined;
+  // The resource a tab token names, whose route map and ceiling the caller
+  // meets, where it isn't the realm's own.
+  let tabResource: { id: string; scopes: readonly OAuthScope[] } | undefined;
+  let result: OAuthLookupResult;
+  if (tabToken) {
+    let verified = oauth.verifyTabToken(request, tabToken);
+    if (!verified) {
+      return undefined;
+    }
+    tabPurpose = verified.purpose;
+    tabResource = { id: verified.resource, scopes: verified.resourceScopes };
+    result = await oauth.resource.resolveGrant({
+      grantId: verified.grantId,
+      user: verified.user,
+      scopes: verified.scopes,
+      resource: verified.resource,
+    });
+    if (!result.ok) {
+      oauth.info(
+        `OAuth tab token not accepted for ${request.method} ${maskLoggedURL(request.url)}, judged as a session: its grant was refused`,
+      );
+      return undefined;
+    }
+  } else {
+    let bearer = /^Bearer[ ]+(\S+)[ ]*$/i.exec(header)?.[1];
+    if (header && !(bearer && isOAuthAccessTokenShaped(bearer))) {
+      return undefined;
+    }
+    // A token in a form-encoded body is refused as one in the query string
+    // is, whatever the header carries, as the realm server's controllers do.
+    if (
+      (request.headers.get('content-type') ?? '')
+        .split(';')[0]
+        .trim()
+        .toLowerCase() === 'application/x-www-form-urlencoded'
+    ) {
+      let body = await readFormBody(request);
+      if (body === undefined) {
+        return refusedToken(
+          { code: 'form-body-too-large' },
+          'form body too large to read',
+        );
+      }
+      if (new URLSearchParams(body).has('access_token')) {
+        return refusedToken(
+          { code: 'token-not-in-header' },
+          'not in the header',
+        );
+      }
+    }
+    if (!bearer) {
+      return undefined;
+    }
+    result = await oauth.resource.resolve(bearer);
+  }
+  if (!result.ok) {
+    return refusedToken({ code: 'token-refused' }, result.reason);
+  }
+  let { caller } = result;
+  let assumes = request.headers.get('X-Boxel-Assume-User') || undefined;
+  return {
+    kind: 'user',
+    bearer: caller.user,
+    via: tabPurpose ? 'tab' : 'oauth',
+    issuedAt: caller.grantCreatedAt,
+    oauth: {
+      clientId: caller.clientId,
+      scopes: caller.scopes,
+      grant: { id: caller.grantId, userId: caller.userId },
+      ...(tabResource ? { resource: tabResource } : {}),
+    },
+    limits: tabPurpose ? { tabPurpose } : {},
+    ...(assumes ? { assumes } : {}),
+  };
+}
+
+// A capture-URL token, beside whoever the call's other credential
+// identified (`presented`). Only a `GET` of a capture path carries one;
+// anything else, or such a `GET` without a token, is undefined, and the
+// call is judged as `presented` alone.
+export function requesterFromCaptureToken(
+  request: Request,
+  presented: UserRequester | UnidentifiedRequester | AnonymousRequester,
+  deps: Pick<IdentifyDeps, 'paths' | 'verifyCaptureToken'>,
+): CaptureRequester | undefined {
+  if (request.method !== 'GET') {
+    return undefined;
+  }
+  let url = new URL(request.url);
+  if (
+    !deps.paths.inRealm(url) ||
+    !isCaptureServingPath(deps.paths.local(url))
+  ) {
+    return undefined;
+  }
+  let token = url.searchParams.get(CAPTURE_URL_TOKEN_PARAM);
+  if (!token) {
+    return undefined;
+  }
+  try {
+    return {
+      kind: 'capture',
+      url: request.url,
+      token: { verified: true, claims: deps.verifyCaptureToken(token) },
+      presented,
+    };
+  } catch (e) {
+    return {
+      kind: 'capture',
+      url: request.url,
+      token: { verified: false, failure: `${e}` },
+      presented,
+    };
+  }
+}
+
+// Why a token did not verify, from the error its verifier threw.
+export function credentialFailureOf(e: any): CredentialFailure {
+  return e?.constructor?.name === 'TokenExpiredError'
+    ? { kind: 'expired', message: e.message, expiredAt: e.expiredAt }
+    : e?.constructor?.name === 'JsonWebTokenError'
+      ? { kind: 'invalid', message: e.message }
+      : { kind: 'error', error: e };
+}
+
+// The most of a form-encoded body Identify reads to look for a token in it,
+// as the realm server's OAuth controllers do.
+const OAUTH_FORM_BODY_LIMIT_BYTES = 64 * 1024;
+
+// A form-encoded request body as text, read from a clone so the handler can
+// still read it, or undefined when it is larger than the limit.
+async function readFormBody(request: Request): Promise<string | undefined> {
+  let reader = request.clone().body?.getReader();
+  if (!reader) {
+    return '';
+  }
+  let chunks: Uint8Array[] = [];
+  let size = 0;
+  for (;;) {
+    let { done, value } = await reader.read();
+    if (done) {
+      break;
+    }
+    if (!value) {
+      continue;
+    }
+    size += value.byteLength;
+    if (size > OAUTH_FORM_BODY_LIMIT_BYTES) {
+      await reader.cancel();
+      return undefined;
+    }
+    chunks.push(value);
+  }
+  let bytes = new Uint8Array(size);
+  let offset = 0;
+  for (let chunk of chunks) {
+    bytes.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return new TextDecoder().decode(bytes);
 }

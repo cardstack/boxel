@@ -34,7 +34,7 @@ import {
 import type { Level, Transport } from './contract.ts';
 import type { RealmCall, RealmDescriptor } from './procedure.ts';
 import type { Refusal } from './refusal.ts';
-import type { Requester } from './requester.ts';
+import type { CaptureRequester, Requester } from './requester.ts';
 
 // What a realm's Clear reads of the realm, for one call. Each step that
 // reads the call's request is bound to it by the HTTP side that builds the
@@ -70,9 +70,9 @@ export interface RealmClearHost {
     dispatch: RequestDispatch,
     level: Level,
   ): Refusal | undefined;
-  // The user a capture-URL token on the call names, where it verifies.
+  // The user a capture-URL token names, where it authorizes this call.
   capturedAs(
-    requester: Requester,
+    capture: CaptureRequester,
     context: RequestContext,
   ): Promise<string | undefined>;
   recordCoarsePermission(
@@ -106,7 +106,7 @@ export interface RealmClearHost {
 }
 
 export async function clearRealmCall(
-  requester: Requester,
+  identified: Requester,
   descriptor: RealmDescriptor,
   call: RealmCall,
   transport: Transport,
@@ -117,6 +117,10 @@ export async function clearRealmCall(
   if (transport === 'mcp' && !host.inRealm(call.url)) {
     throw new Error(`${call.url} is not in the realm ${host.realmURL}`);
   }
+  // A capture-URL token is judged at its own step, below. Every other step
+  // judges the call as whoever its other credential identifies.
+  let capture = identified.kind === 'capture' ? identified : undefined;
+  let requester = capture ? capture.presented : identified;
   let isLocal = requester.kind === 'realm-internal';
   let { automation, label } = host;
   let { level } = descriptor;
@@ -164,10 +168,12 @@ export async function clearRealmCall(
       // fetches the host's auth service worker cannot reach (`<object>`/
       // `<embed>` loads, top-level navigations). A missing or failing token
       // falls through to the normal permission check, so a public realm still
-      // serves and a private realm still 401s the usual way. A run's call is
-      // judged as the run's identity alone (ADR 026 §1.5), so a capture token
-      // it carries authorizes nothing.
-      let captureTokenUser = await host.capturedAs(requester, context);
+      // serves and a private realm still 401s the usual way. Identify reads
+      // one only off a call that carries no run token: a run's call is judged
+      // as the run's identity alone (ADR 026 §1.5).
+      let captureTokenUser = capture
+        ? await host.capturedAs(capture, context)
+        : undefined;
       if (captureTokenUser !== undefined) {
         capturedAs = captureTokenUser;
         host.record(context, {
