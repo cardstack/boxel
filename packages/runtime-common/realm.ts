@@ -205,7 +205,6 @@ import {
   type CaptureURLTokenClaims,
 } from './capture-url-token.ts';
 import {
-  acceptedDiagnosticClaim,
   DIAGNOSTIC_SESSION_LOG_CHANNEL,
   diagnosticSessionSecret,
   presentsAsDiagnosticSession,
@@ -213,14 +212,12 @@ import {
   type DiagnosticSessionScope,
 } from './diagnostic-session.ts';
 import {
-  acceptedRenderSessionClaim,
   carriesRealmAuthorityOutOfPlace,
   presentsAsRenderSession,
   renderSessionSecret,
   type RenderSessionClaim,
 } from './render-session.ts';
 import {
-  acceptedCommandSessionClaim,
   commandSessionSecret,
   presentsAsCommandSession,
   type CommandSessionClaim,
@@ -690,6 +687,12 @@ import {
   type DirectoryListing,
   type ListDirectoryInput,
 } from './realm-procedures/procedures/list-directory.ts';
+import {
+  decideAccess,
+  type AccessDecisionHost,
+  type DecisionEntry,
+  type DecisionError,
+} from './realm-procedures/access-decision.ts';
 import { parseQuery } from './query.ts';
 import type { Readable } from 'stream';
 import {
@@ -1300,13 +1303,22 @@ function runRefusedIdentity(
   };
 }
 
-// How a call came in, as far as the permission decision needs to know: its
-// method, for the realm-wide `HEAD` exemption, and how its log lines name the
-// call (`METHOD url`, the URL with any token masked) and its media type.
-interface DecisionEntry {
-  method: string;
-  call: string;
-  accept: string | null;
+// The error the realm raises for a refusal the access decision made, as its
+// callers catch it.
+function decisionError(
+  error: DecisionError,
+  message: string,
+): AuthenticationError | AuthorizationError {
+  switch (error) {
+    case 'authentication':
+      return new AuthenticationError(message);
+    case 'authorization':
+      return new AuthorizationError(message);
+    case 'coarse-authentication-required':
+      return new CoarseAuthenticationRequired(message);
+    case 'coarse-permission-insufficient':
+      return new CoarsePermissionInsufficient(message);
+  }
 }
 
 // Why verifying a credential failed, from the error the verifier threw.
@@ -15585,25 +15597,21 @@ export class Realm {
   }
 
   // The decision: whether the requester Identify found may act at
-  // `requiredPermission` in this realm, by the realm's permission rows. It
-  // reads the database (revocation, the permission rows, the policy pointer)
-  // but never a request or a credential, so a re-ask judges the caller again
-  // without verifying anything again. It records who the caller is on the
-  // request context, as the routes read it.
+  // `requiredPermission` in this realm, by the realm's permission rows. An
+  // OAuth caller and an automation run are judged by the realm's own steps
+  // for them; every other requester by `decideAccess`, whose answer this
+  // applies: it logs the decision's lines, records who the caller is on the
+  // request context, as the routes read it, and throws the refusal's error.
+  // Nothing here reads a request or a credential, so a re-ask judges the
+  // caller again without verifying anything again.
   //
   // `answersWithoutCredentials` says the request is dispatched to an
   // operational endpoint's own route (see
   // `RequestDispatch.answersWithoutCredentials`), which admits any caller. It
   // is the dispatch's to say, not the request's: `_session` sent as a
   // card-source write reaches that write, and needs the credentials every
-  // write does, whatever media type it carries.
-  //
-  // `probe` asks whether a caller is permitted rather than enforcing it, which
-  // changes two things. The realm-wide `HEAD` exemption does not apply — it
-  // exists so a discovery probe reaches an answer without credentials, and a
-  // caller taking it has not shown it may read anything. And a refusal is an
-  // ordinary answer the caller has a fallback for, so it is not logged as a
-  // failed request.
+  // write does, whatever media type it carries. `probe` asks whether a caller
+  // is permitted rather than enforcing it (see `DecisionCall`).
   async #decide(
     requester: Requester,
     requiredPermission: RequiredPermission,
@@ -15618,8 +15626,6 @@ export class Realm {
       answersWithoutCredentials?: boolean;
     },
   ) {
-    let realmPermissions = requestContext.permissions;
-    let { call } = entry;
     // A refusal the caller asked for rather than ran into is not a failed
     // request, and logging every unauthenticated discovery probe as one buries
     // the refusals that are.
@@ -15650,388 +15656,59 @@ export class Realm {
       );
       return;
     }
-    let presented =
-      requester.kind === 'user' || requester.kind === 'unidentified'
-        ? requester
-        : undefined;
+    let decision = await decideAccess(
+      requester,
+      requiredPermission,
+      requestContext.permissions,
+      { entry, probe, answersWithoutCredentials },
+      this.#accessDecisionHost,
+    );
+    for (let line of decision.log) {
+      if (line.kind === 'refusal') {
+        warnRefusal(line.message);
+      } else if (line.kind === 'warning') {
+        this.#log.warn(line.message, line.error);
+      } else {
+        this.#diagnosticLog.info(line.message);
+      }
+    }
+    Object.assign(requestContext, decision.record);
+    if (decision.outcome === 'allowed') {
+      return;
+    }
+    if (decision.outcome === 'failed') {
+      throw decision.error;
+    }
+    let e = decisionError(decision.error, decision.message);
     // A refusal made before the context records whom it refused names the
     // session Identify verified, as the requester it refused (ADR 056 §1.2).
-    try {
-      if (
-        requiredPermission !== 'administer' &&
-        (answersWithoutCredentials ||
-          (entry.method === 'HEAD' && !probe) ||
-          // If the realm is public readable or writable, do not require a JWT
-          (requiredPermission === 'read' &&
-            realmPermissions['*']?.includes('read')) ||
-          (requiredPermission === 'write' &&
-            realmPermissions['*']?.includes('write')))
-      ) {
-        // Authorized without needing a token. Record what we can about who the
-        // caller is for the read endpoints' indexing gate (identity, not
-        // authority — see RequestContext): a verifiable token identifies them,
-        // and no Authorization header at all marks them anonymous. Two cases
-        // deliberately leave both fields unset, landing the caller in the
-        // gate's conservative bucket: a token that fails verification (must
-        // not fail a request that public permissions already authorized), and
-        // a request carrying `X-Boxel-Assume-User` — honoring the indirection
-        // requires the assume-user permission check the main path runs (and
-        // identity capture must stay free of matrix round-trips), while
-        // recording the bearer instead would desynchronize this identity from
-        // the assumed-user tag the same client's writes carry, since writes
-        // always take the main path.
-        //
-        // A diagnostic session and a render session are read-only even where
-        // the realm lets anyone write, so a write presented with one is refused
-        // rather than answered as an anonymous one. The token's own claim
-        // decides it, before verification and before any assume-user
-        // indirection, so the refusal holds for a session that has expired too.
-        if (
-          presented &&
-          requiredPermission !== 'read' &&
-          !answersWithoutCredentials
-        ) {
-          if (presented.presentsAs === 'diagnostic') {
-            warnRefusal(
-              `auth failed for ${call} (accept: ${entry.accept}), a diagnostic session attempted ${requiredPermission}; diagnostic sessions are read-only`,
-            );
-            throw new AuthorizationError('Diagnostic sessions are read-only');
-          }
-          if (presented.presentsAs === 'render') {
-            warnRefusal(
-              `auth failed for ${call} (accept: ${entry.accept}), a render session attempted ${requiredPermission}; render sessions are read-only`,
-            );
-            throw new AuthorizationError('Render sessions are read-only');
-          }
-        }
-        if (!presented) {
-          requestContext.anonymous = true;
-        } else if (!presented.assumes) {
-          let publicToken =
-            presented.kind === 'user' ? presented.session : undefined;
-          // A command session for another realm is not good here, so it
-          // identifies no one.
-          if (
-            publicToken?.commandSession &&
-            !this.#commandSessionIsForThisRealm(publicToken)
-          ) {
-            publicToken = undefined;
-          }
-          if (publicToken?.diagnostic) {
-            await this.#admitDiagnosticSession(
-              entry,
-              requestContext,
-              publicToken,
-              { warnRefusal, recordOnly: true },
-            );
-            return;
-          }
-          if (publicToken) {
-            requestContext.authenticatedUser = publicToken.user;
-            if (publicToken.realmAuthority) {
-              requestContext.realmAuthority = true;
-            }
-            // A render session is never a principal, here as on the main path.
-            if (publicToken.renderSession) {
-              return;
-            }
-            requestContext.unvouchedSession = {
-              user: publicToken.user,
-              iat: publicToken.iat,
-              delegated: Boolean(publicToken.delegated),
-              realm: publicToken.realm,
-            };
-          }
-        }
-        return;
-      }
-
-      if (!presented) {
-        warnRefusal(
-          `auth failed for ${call} (accept: ${entry.accept}) missing auth header`,
-        );
-        throw new CoarseAuthenticationRequired(
-          AuthenticationErrorMessages.MissingAuthHeader,
-        );
-      }
-      if (presented.kind === 'unidentified' || !presented.session) {
-        let failure =
-          presented.kind === 'unidentified' ? presented.failure : undefined;
-        if (failure?.kind === 'expired') {
-          warnRefusal(
-            `JWT verification failed for ${call} (accept: ${entry.accept}): ${failure.message}, expired at ${failure.expiredAt}`,
-          );
-          throw new AuthenticationError(
-            AuthenticationErrorMessages.TokenExpired,
-          );
-        }
-        if (failure?.kind === 'invalid') {
-          warnRefusal(
-            `JWT verification failed for ${call} (accept: ${entry.accept}): ${failure.message}`,
-          );
-          throw new AuthenticationError(
-            AuthenticationErrorMessages.TokenInvalid,
-          );
-        }
-        if (failure?.kind === 'rejected') {
-          warnRefusal(
-            `auth failed for ${call} (accept: ${entry.accept}), ${failure.reason}`,
-          );
-          throw new AuthenticationError(
-            AuthenticationErrorMessages.TokenInvalid,
-          );
-        }
-        if (failure?.kind === 'error') {
-          throw failure.error;
-        }
-        throw new Error(
-          `a ${presented.kind} requester carrying no realm session reached the session decision`,
-        );
-      }
-      let token = presented.session;
-      if (token.realmAuthority) {
-        requestContext.realmAuthority = true;
-      }
-
-      // Checked against the token's bearer before any assume-user indirection,
-      // and ahead of the delegated branch below, so revoking a user also kills
-      // sessions delegated on their behalf.
-      if (await isSessionRevoked(this.#dbAdapter, token.user, token.iat)) {
-        warnRefusal(
-          `auth failed for ${call} (accept: ${entry.accept}), session for user ${token.user} was issued at ${token.iat} which predates that user's session revocation`,
-        );
-        throw new AuthenticationError(
-          AuthenticationErrorMessages.SessionRevoked,
-        );
-      }
-
-      // A command session is good only in the realm it names, so a command's
-      // tab can't replay one realm's session at another realm its user may
-      // reach. In its own realm it is judged as an ordinary session below.
-      if (token.commandSession && !this.#commandSessionIsForThisRealm(token)) {
-        warnRefusal(
-          `auth failed for ${call} (accept: ${entry.accept}), command session for user ${token.user} is for realm ${token.realm}, not ${this.url}`,
-        );
-        throw new AuthenticationError(AuthenticationErrorMessages.TokenInvalid);
-      }
-
-      let realmPermissionChecker = new RealmPermissionChecker(
-        realmPermissions,
-        this.#dbAdapter,
-        this.#matrixClient.serverName,
-      );
-
-      let user = token.user;
-
-      if (token.diagnostic) {
-        if (requiredPermission !== 'read') {
-          warnRefusal(
-            `auth failed for ${call} (accept: ${entry.accept}), diagnostic session ${token.diagnostic.id} attempted ${requiredPermission}; diagnostic sessions are read-only`,
-          );
-          throw new AuthorizationError('Diagnostic sessions are read-only');
-        }
-        if (!(await realmPermissionChecker.can(user, 'read'))) {
-          warnRefusal(
-            `auth failed for ${call} (accept: ${entry.accept}), diagnostic session ${token.diagnostic.id} reads as ${user}, who lacks read permission`,
-          );
-          throw new AuthenticationError(
-            AuthenticationErrorMessages.PermissionMismatch,
-          );
-        }
-        await this.#admitDiagnosticSession(entry, requestContext, token, {
-          warnRefusal,
-        });
-        return;
-      }
-
-      // A render session reads, and does nothing else, as the user it names,
-      // whatever that user may do here; it never assumes another user, and
-      // its `permissions` claim is never matched. It reads only while its user
-      // still may. The realm's own Matrix account, which a realm with no human
-      // owner renders as, reads this realm on a session minted for it, and is
-      // judged by its permissions anywhere else, since every realm on the
-      // server shares it. A read its user may not make is refused as any of
-      // that user's would be, so a search the ACL declines answers with no
-      // rows.
-      if (token.renderSession) {
-        if (!acceptedRenderSessionClaim(token)) {
-          warnRefusal(
-            `auth failed for ${call} (accept: ${entry.accept}), render session for user ${user} is malformed`,
-          );
-          throw new AuthenticationError(
-            AuthenticationErrorMessages.TokenInvalid,
-          );
-        }
-        if (requiredPermission !== 'read') {
-          warnRefusal(
-            `auth failed for ${call} (accept: ${entry.accept}), render session for user ${user} attempted ${requiredPermission}; render sessions are read-only`,
-          );
-          throw new AuthorizationError('Render sessions are read-only');
-        }
-        let ownAccountHere =
-          user === this.#matrixClientUserId &&
-          this.#sameRealmSpelling(token.realm) ===
-            this.#sameRealmSpelling(this.url);
-        if (
-          !ownAccountHere &&
-          !(await realmPermissionChecker.can(user, 'read'))
-        ) {
-          warnRefusal(
-            `auth failed for ${call} (accept: ${entry.accept}), render session reads as ${user}, who lacks read permission`,
-          );
-          requestContext.authenticatedUser = user;
-          throw new CoarsePermissionInsufficient(
-            'Insufficient permissions to perform this action',
-          );
-        }
-        requestContext.authenticatedUser = user;
-        return;
-      }
-
-      // Delegated read-only session (minted by the realm-server's
-      // /_delegate-session endpoint for ai-bot — CS-11552). It is bound to a
-      // single user and deliberately scoped to ['read'] even when that user
-      // has broader permissions, so neither the exact-permissions-match
-      // invariant used for normal sessions below nor the assume-user
-      // indirection applies. Enforce instead the two guarantees the delegation
-      // design promises: the session is read-only, and it grants no more than
-      // the bound user can already read.
-      if (token.delegated) {
-        // Single-realm scope. Delegated tokens are signed with the realm-server
-        // seed shared across every realm on this server and this branch skips
-        // the normal exact-permissions match, so without this check a token
-        // minted for realm A could be replayed against realm B whenever the
-        // bound user also has read on B. Bind the token to the realm it names.
-        if (
-          ensureTrailingSlash(token.realm) !== ensureTrailingSlash(this.url)
-        ) {
-          warnRefusal(
-            `auth failed for ${call} (accept: ${entry.accept}), delegated session for user ${user} is scoped to realm ${token.realm}, not ${this.url}`,
-          );
-          throw new AuthenticationError(
-            AuthenticationErrorMessages.TokenInvalid,
-          );
-        }
-        if (requiredPermission !== 'read') {
-          warnRefusal(
-            `auth failed for ${call} (accept: ${entry.accept}), delegated session for user ${user} attempted ${requiredPermission}; delegated sessions are read-only`,
-          );
-          throw new AuthorizationError('Delegated sessions are read-only');
-        }
-        if (!(await realmPermissionChecker.can(user, 'read'))) {
-          warnRefusal(
-            `auth failed for ${call} (accept: ${entry.accept}), delegated session for user ${user} but user lacks read permission`,
-          );
-          throw new AuthenticationError(
-            AuthenticationErrorMessages.PermissionMismatch,
-          );
-        }
-        requestContext.authenticatedUser = user;
-        return;
-      }
-
-      let assumedUser = presented.assumes;
-      let didAssumeUser = false;
-      if (
-        assumedUser &&
-        (await realmPermissionChecker.can(user, 'assume-user'))
-      ) {
-        user = assumedUser;
-        didAssumeUser = true;
-      }
-
-      // if the client is the realm matrix user then we permit all actions
-      if (user === this.#matrixClientUserId) {
-        requestContext.authenticatedUser = user;
-        return;
-      }
-
-      let userPermissions = await realmPermissionChecker.for(user);
-      if (
-        !didAssumeUser &&
-        JSON.stringify(token.permissions?.sort()) !==
-          JSON.stringify(userPermissions.sort())
-      ) {
-        warnRefusal(
-          `auth failed for ${call} (accept: ${entry.accept}), for user ${user} token permissions do not match realm permissions for user. token permissions: ${JSON.stringify(token.permissions?.sort())}, user's realm permissions: ${JSON.stringify(userPermissions.sort())}`,
-        );
-        throw new AuthenticationError(
-          AuthenticationErrorMessages.PermissionMismatch,
-        );
-      }
-
-      // The `policy` claim tells the host that a policy judges a user the
-      // session gives neither read nor write. A session minted before the
-      // realm dropped its policy would keep saying so for its whole life, so
-      // the realm refuses it like a stale permission, and the host signs in
-      // again. A session without the claim stands: the host signs in again
-      // before it refuses anything on that session's word. A realm that
-      // can't read its pointer judges no session by it.
-      if (
-        token.policy === true &&
-        !didAssumeUser &&
-        !userPermissions.includes('read') &&
-        !userPermissions.includes('write')
-      ) {
-        let namesPolicy = true;
-        try {
-          namesPolicy = (await this.getRealmPolicy()) !== undefined;
-        } catch (e) {
-          this.#log.warn(
-            `could not read the policy pointer of ${this.url} while checking the session of ${user}; not checking its policy claim`,
-            e,
-          );
-        }
-        if (!namesPolicy) {
-          warnRefusal(
-            `auth failed for ${call} (accept: ${entry.accept}), the session for user ${user} says a policy judges them, but the realm names no policy`,
-          );
-          throw new AuthenticationError(
-            AuthenticationErrorMessages.PermissionMismatch,
-          );
-        }
-      }
-
-      if (
-        !(requiredPermission === 'administer'
-          ? isRealmAdministrator(
-              realmPermissions,
-              user,
-              this.#matrixClient.serverName,
-              new URL(this.url),
-              new URL(this.#realmServerURL),
-            )
-          : await realmPermissionChecker.can(user, requiredPermission))
-      ) {
-        warnRefusal(
-          `auth failed for ${call} (accept: ${entry.accept}), for user ${user} permissions insufficient. requires ${requiredPermission}, but user permissions: ${JSON.stringify(userPermissions.sort())}`,
-        );
-        // The token verified and the user is known; only their permission
-        // fell short. The realm's policy judges such a caller by who they
-        // are, so the identity is kept with the refusal.
-        requestContext.authenticatedUser = user;
-        throw new CoarsePermissionInsufficient(
-          'Insufficient permissions to perform this action',
-        );
-      }
-      requestContext.authenticatedUser = user;
-      if (!didAssumeUser) {
-        requestContext.principal = user;
-      }
-    } catch (e) {
-      if (
-        (e instanceof AuthenticationError || e instanceof AuthorizationError) &&
-        !e.refused &&
-        !requestContext.authenticatedUser &&
-        presented?.kind === 'user'
-      ) {
-        e.refused = {
-          requester: withoutCredential(presented),
-          effectiveUser: presented.bearer,
-        };
-      }
-      throw e;
+    if (!requestContext.authenticatedUser && requester.kind === 'user') {
+      e.refused = {
+        requester: withoutCredential(requester),
+        effectiveUser: requester.bearer,
+      };
     }
+    throw e;
+  }
+
+  // What the access decision looks up of this realm (`decideAccess`).
+  get #accessDecisionHost(): AccessDecisionHost {
+    return {
+      url: this.url,
+      realmServerURL: this.#realmServerURL,
+      matrixServerName: this.#matrixClient.serverName,
+      matrixUserId: this.#matrixClientUserId,
+      sameRealmSpelling: (realm) => this.#sameRealmSpelling(realm),
+      isSessionRevoked: (user, iat) =>
+        isSessionRevoked(this.#dbAdapter, user, iat),
+      permissions: (rows) =>
+        new RealmPermissionChecker(
+          rows,
+          this.#dbAdapter,
+          this.#matrixClient.serverName,
+        ),
+      namesPolicy: async () => (await this.getRealmPolicy()) !== undefined,
+    };
   }
 
   // A realm in one spelling, whichever spelling it arrived in: a prefix
@@ -16804,60 +16481,6 @@ export class Realm {
       throw new AuthenticationError(AuthenticationErrorMessages.TokenInvalid);
     }
     return claims;
-  }
-
-  // Whether a verified command session is well formed and names this realm.
-  #commandSessionIsForThisRealm(token: TokenClaims): boolean {
-    return (
-      acceptedCommandSessionClaim(token) !== undefined &&
-      this.#sameRealmSpelling(token.realm) === this.#sameRealmSpelling(this.url)
-    );
-  }
-
-  // Admits a verified diagnostic session to a read: the caller is the realm
-  // owner the session names, reading with realm authority as the indexer's
-  // render does, and the use is logged on the diagnostic channel with the
-  // mint it came from. A session whose scope doesn't cover this realm, or
-  // outside its lifetime, is refused. `recordOnly` is for a request the realm answers
-  // without credentials, which the session identifies but does not authorize;
-  // there a session that is not valid here, or whose owner's sessions have
-  // been revoked since it was minted, leaves the caller unidentified rather
-  // than failing a request the realm would answer anyway. The main path has
-  // checked revocation before it gets here.
-  async #admitDiagnosticSession(
-    entry: DecisionEntry,
-    requestContext: RequestContext,
-    token: VerifiedSession,
-    {
-      warnRefusal,
-      recordOnly = false,
-    }: { warnRefusal: (message: string) => void; recordOnly?: boolean },
-  ): Promise<void> {
-    let claim = acceptedDiagnosticClaim(token, [this.url]);
-    if (
-      recordOnly &&
-      (!claim ||
-        (await isSessionRevoked(this.#dbAdapter, token.user, token.iat)))
-    ) {
-      return;
-    }
-    if (!claim) {
-      warnRefusal(
-        `auth failed for ${entry.call} (accept: ${entry.accept}), diagnostic session ${token.diagnostic?.id} is not valid for realm ${this.url}`,
-      );
-      throw new AuthenticationError(AuthenticationErrorMessages.TokenInvalid);
-    }
-    requestContext.authenticatedUser = token.user;
-    requestContext.diagnosticSession = {
-      scope: claim.scope,
-      realm: claim.realm,
-    };
-    if (token.realmAuthority) {
-      requestContext.realmAuthority = true;
-    }
-    this.#diagnosticLog.info(
-      `diagnostic session ${claim.id} ${recordOnly ? 'presented on' : 'read'} ${entry.call} as ${token.user}; minted for card ${claim.card}, operator note: ${JSON.stringify(claim.note)}`,
-    );
   }
 
   // The overlay a run-token call reads through and stages into (ADR 027):
