@@ -1392,6 +1392,96 @@ export default class Sample extends Component {
       );
     });
 
+    test('flags a value rendered inside a `<style>`, except `themeScopedCss` output (no-dynamic-style-content)', async function (assert) {
+      async function lint(filename: string, source: string) {
+        let response = await request
+          .post('/_lint')
+          .set(
+            'Authorization',
+            `Bearer ${createJWT(testRealm, 'john', ['read', 'write'])}`,
+          )
+          .set('X-HTTP-Method-Override', 'QUERY')
+          .set('Accept', 'application/json')
+          .set('X-Filename', filename)
+          .send(source);
+        assert.strictEqual(response.status, 200);
+        let body = JSON.parse(response.text);
+        return body.messages as {
+          source: string;
+          ruleId: string | null;
+          severity: number;
+        }[];
+      }
+
+      // The disable keeps the fix pass from adding `scoped`, so the style
+      // stays page-wide, as in a card that copies its theme's CSS into one.
+      let dynamicMessages = await lint(
+        'dynamic-style.gts',
+        `import { CardDef, Component } from '@cardstack/base/card-api';
+
+export class ThemedPost extends CardDef {
+  static isolated = class Isolated extends Component<typeof this> {
+    get themeStyle() {
+      return ':root { --background: red; }';
+    }
+
+    <template>
+      {{! template-lint-disable require-scoped-style }}
+      <style>
+        {{this.themeStyle}}
+      </style>
+    </template>
+  };
+}
+`,
+      );
+      let hit = dynamicMessages.find(
+        (m) =>
+          m.source === 'template-lint' &&
+          m.ruleId === 'no-dynamic-style-content',
+      );
+      assert.ok(
+        hit,
+        `a value inside a plain <style> should be flagged by template-lint: ${JSON.stringify(
+          dynamicMessages,
+        )}`,
+      );
+      assert.strictEqual(
+        hit?.severity,
+        2,
+        'no-dynamic-style-content is error severity',
+      );
+
+      let scopedMessages = await lint(
+        'theme-scoped-style.gts',
+        `import { CardDef, Component } from '@cardstack/base/card-api';
+import { themeScope, themeScopedCss } from '@cardstack/pretui/theme-scoped-css';
+
+export class ScopedThemePost extends CardDef {
+  static isolated = class Isolated extends Component<typeof this> {
+    themeCss = ':root { --background: red; }';
+    themeScopeId = themeScope('post-theme', this.themeCss);
+
+    <template>
+      {{! template-lint-disable require-scoped-style }}
+      <style data-boxel-theme-style>
+        {{themeScopedCss this.themeScopeId this.themeCss}}
+      </style>
+      {{! template-lint-enable require-scoped-style }}
+      <article data-boxel-theme-scope={{this.themeScopeId}}>Hello</article>
+    </template>
+  };
+}
+`,
+      );
+      assert.notOk(
+        scopedMessages.some((m) => m.ruleId === 'no-dynamic-style-content'),
+        `themeScopedCss output inside a <style> should not be flagged: ${JSON.stringify(
+          scopedMessages,
+        )}`,
+      );
+    });
+
     test('lints .gjs files with the gts parser (host config has no .gjs override)', async function (assert) {
       let response = await request
         .post('/_lint')

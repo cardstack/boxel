@@ -171,6 +171,10 @@ jobs:
         if: ${{ !cancelled() }}
         run: pnpm run lint
         working-directory: packages/eslint-plugin-boxel
+      - name: Test Template Lint Rules
+        if: ${{ !cancelled() }}
+        run: pnpm test
+        working-directory: packages/template-lint
       - name: Lint AI Bot
         if: ${{ !cancelled() }}
         run: pnpm run lint
