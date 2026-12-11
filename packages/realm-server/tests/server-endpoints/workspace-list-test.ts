@@ -504,11 +504,7 @@ module(`server-endpoints/${basename(import.meta.filename)}`, function () {
       app.use(
         serve(
           listWorkspaces,
-          {
-            ...deps,
-            ...listWorkspacesHost(context.dbAdapter),
-            challenge: deps.oauthResource?.challenge,
-          },
+          { ...deps, ...listWorkspacesHost(context.dbAdapter) },
           workspaceListCodec,
         ),
       );

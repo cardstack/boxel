@@ -27,14 +27,16 @@ import type {
 import type {
   ServerDescriptor,
   ServerPosture,
+  ServerProcedure,
 } from '../../realm-procedures/procedure.ts';
-import { answerRefusal } from '../../realm-procedures/http.ts';
 import {
+  answerRefusal,
   callerTarget,
-  cleared,
-  clearanceOfRequest,
   realmTarget,
-} from '../../middleware/cleared.ts';
+  serve,
+  type ServeCodec,
+  type ServerClearDeps,
+} from '../../realm-procedures/http.ts';
 import { setRequester } from '../../middleware/index.ts';
 import { setupDB } from '../helpers/index.ts';
 import { clearedDepsFor } from '../helpers/workspace-list.ts';
@@ -360,7 +362,6 @@ module(`realm-procedures/${basename(import.meta.filename)}`, function (hooks) {
           ...(oauth(user, ['boxel:read'], 'read') as UserRequester),
           via: 'tab',
         } as Requester,
-        session(user, { via: 'capture' }),
         session(user, { via: 'diagnostic' }),
         session(user, { limits: { realmAuthority: true } }),
       ]) {
@@ -663,32 +664,58 @@ module(`realm-procedures/${basename(import.meta.filename)}`, function (hooks) {
     });
   });
 
-  module('the cleared middleware and its target readers', function () {
+  module('serve and its target readers', function () {
+    // A route served from a stub procedure, which answers what Clear gave
+    // it: the subject it was cleared about.
     function app(
       d: ServerDescriptor,
       requester: Requester,
-      readTarget: Parameters<typeof cleared>[2],
+      readTarget: ServeCodec<Target, Target, Answer, Requester>['target'],
+      deps: ServerClearDeps = clearedDepsFor(db, SERVER),
+      run: ServerProcedure<
+        Target,
+        Target,
+        Answer,
+        {},
+        Requester
+      >['run'] = async (_input, clearance) => ({
+        subject: clearance.subject.kind,
+        realm:
+          clearance.subject.kind === 'realm'
+            ? clearance.subject.realm
+            : undefined,
+      }),
     ) {
+      // The target the codec read is what Clear judges: `callOf` is the
+      // identity, as it is for every realm-server procedure.
+      let procedure: ServerProcedure<Target, Target, Answer, {}, Requester> = {
+        descriptor: d,
+        callOf: (target) => target,
+        run,
+      };
       let koa = new Koa();
       koa.use(async (ctxt, next) => {
         setRequester(ctxt, requester);
         await next();
       });
-      koa.use(cleared(d, clearedDepsFor(db, SERVER), readTarget));
-      koa.use(async (ctxt) => {
-        let clearance = clearanceOfRequest<Requester>(ctxt, d);
-        ctxt.body = {
-          subject: clearance.subject.kind,
-          realm:
-            clearance.subject.kind === 'realm'
-              ? clearance.subject.realm
-              : undefined,
-        };
-      });
+      koa.use(
+        serve(procedure, deps, {
+          target: readTarget,
+          input: async () => callerTarget(),
+          encode: async (ctxt, answer) => {
+            ctxt.body = answer;
+          },
+          failure: {
+            answer: 'The answer could not be read. Try again.',
+            log: 'read the answer',
+          },
+        }),
+      );
       return supertest(koa.callback());
     }
+    type Answer = { subject?: string; realm?: string };
 
-    test('a cleared call goes on with its clearance; a refused one is answered through the mapper', async function (assert) {
+    test('a cleared call runs the procedure under its clearance; a refused one is answered through the mapper', async function (assert) {
       let user = person('a');
       let d = descriptor('read', 'caller');
       let ok = await app(d, session(user), callerTarget).get('/');
@@ -700,7 +727,7 @@ module(`realm-procedures/${basename(import.meta.filename)}`, function (hooks) {
       assert.deepEqual(no.body, { errors: ['a token is required'] });
     });
 
-    test('the realm reader normalises the URL, answers 400 and 404 itself, and hands Clear the registered realm', async function (assert) {
+    test('the realm reader normalises the URL, refuses a bad or unknown realm as the route’s 400 and 404, and hands Clear the registered realm', async function (assert) {
       let user = person('a');
       let target = await realm({ [user]: ['read'] });
       await query(db, [
@@ -714,21 +741,32 @@ module(`realm-procedures/${basename(import.meta.filename)}`, function (hooks) {
       ]);
       let d = descriptor('read', 'realm');
       let reader = realmTarget((ctxt) => ctxt.query.realm);
+      let realmApp = (requester: Requester) =>
+        app(
+          d,
+          requester,
+          reader,
+          clearedDepsFor(db, SERVER),
+          async (_i, c) => ({
+            subject: c.subject.kind,
+            realm: c.subject.kind === 'realm' ? c.subject.realm : undefined,
+          }),
+        );
 
-      let ok = await app(d, session(user), reader).get(
+      let ok = await realmApp(session(user)).get(
         `/?realm=${encodeURIComponent(target.realm.replace(/\/$/, '') + '?x=1')}`,
       );
       assert.strictEqual(ok.status, 200, ok.text);
       assert.deepEqual(ok.body, { subject: 'realm', realm: target.realm });
 
-      let bad = await app(d, session(user), reader).get('/?realm=nope');
+      let bad = await realmApp(session(user)).get('/?realm=nope');
       assert.strictEqual(bad.status, 400);
       assert.deepEqual(bad.body, {
         errors: ['Invalid realm URL supplied: nope'],
       });
 
       let missing = `${SERVER}missing/${uuidv4()}/`;
-      let notFound = await app(d, session(user), reader).get(
+      let notFound = await realmApp(session(user)).get(
         `/?realm=${encodeURIComponent(missing)}`,
       );
       assert.strictEqual(notFound.status, 404);
@@ -736,13 +774,13 @@ module(`realm-procedures/${basename(import.meta.filename)}`, function (hooks) {
         errors: [`Realm not found: ${missing}`],
       });
 
-      let stranger = await app(d, session(person('b')), reader).get(
+      let stranger = await realmApp(session(person('b'))).get(
         `/?realm=${encodeURIComponent(target.realm)}`,
       );
       assert.strictEqual(stranger.status, 403, 'then Clear judges it');
     });
 
-    test('a throw while clearing is answered 503, never as a refusal, and logs the caller only by pseudonym', async function (assert) {
+    test('a throw while clearing is answered 503 as a check that didn’t run, and logs the caller only by pseudonym', async function (assert) {
       // A database that can't be read, behind the realm's permission step.
       let unreadable = new Proxy(
         {},
@@ -755,29 +793,19 @@ module(`realm-procedures/${basename(import.meta.filename)}`, function (hooks) {
         },
       ) as unknown as PgAdapter;
       let d = descriptor('read', 'realm');
-      let koa = new Koa();
       let user = person('a');
-      koa.use(async (ctxt, next) => {
-        setRequester(ctxt, session(user));
-        await next();
-      });
-      koa.use(
-        cleared(
+      let response: supertest.Response;
+      let lines = await logLinesDuring(['realm-server'], async () => {
+        response = await app(
           d,
-          { ...clearedDepsFor(db, SERVER), dbAdapter: unreadable },
+          session(user),
           async () => ({
             kind: 'realm',
             realm: `${SERVER}unreadable/`,
             registry: { id: uuidv4(), diskId: uuidv4(), kind: 'source' },
           }),
-        ),
-      );
-      koa.use(async (ctxt) => {
-        ctxt.body = 'went on';
-      });
-      let response: supertest.Response;
-      let lines = await logLinesDuring(['realm-server'], async () => {
-        response = await supertest(koa.callback()).get('/');
+          { ...clearedDepsFor(db, SERVER), dbAdapter: unreadable },
+        ).get('/');
       });
       assert.strictEqual(response!.status, 503, response!.text);
       assert.deepEqual(response!.body, {
@@ -793,26 +821,32 @@ module(`realm-procedures/${basename(import.meta.filename)}`, function (hooks) {
       );
     });
 
-    test('a clearance is read only for the operation it was granted for', async function (assert) {
-      let koa = new Koa();
+    test('a throw in the work is answered 503 in the route’s own words, apart from Clear’s', async function (assert) {
       let d = descriptor('read', 'caller');
-      koa.use(async (ctxt, next) => {
-        setRequester(ctxt, session(person('a')));
-        await next();
+      let user = person('a');
+      let response: supertest.Response;
+      let lines = await logLinesDuring(['realm-server'], async () => {
+        response = await app(
+          d,
+          session(user),
+          callerTarget,
+          clearedDepsFor(db, SERVER),
+          async () => {
+            throw new Error('the homeserver did not answer');
+          },
+        ).get('/');
       });
-      koa.use(cleared(d, clearedDepsFor(db, SERVER), callerTarget));
-      koa.use(async (ctxt) => {
-        try {
-          clearanceOfRequest(ctxt, descriptor('write', 'caller'));
-          ctxt.body = 'read';
-        } catch (e: any) {
-          ctxt.body = e.message;
-        }
+      assert.strictEqual(response!.status, 503, response!.text);
+      assert.deepEqual(response!.body, {
+        errors: ['The answer could not be read. Try again.'],
       });
-      let response = await supertest(koa.callback()).get('/');
-      assert.strictEqual(
-        response.text,
-        'the request was cleared for test-read-caller, not test-write-caller',
+      assert.deepEqual(
+        lines
+          .filter((line) => line.level === 'error')
+          .map((line) => line.message),
+        [
+          `could not read the answer of user ${pseudonym(user)}; the error is in Sentry`,
+        ],
       );
     });
   });
