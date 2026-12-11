@@ -346,6 +346,8 @@ module(basename(import.meta.filename), function (hooks) {
       'assume-user': 'forbidden',
       archived: 'archived',
       'ceiling-exceeded': 'ceiling-exceeded',
+      'invalid-input': 'invalid-input',
+      'not-found': 'not-found',
       http: 'unavailable',
     };
     for (let code of REFUSAL_REASON_CODES) {

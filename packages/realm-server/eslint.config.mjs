@@ -24,4 +24,25 @@ export default defineConfig([
       '@cardstack/boxel/realm-server-test-template-database': 'error',
     },
   },
+  {
+    // Only Clear makes a clearance (ADR 055 §1.3): `mint` is importable
+    // where the realm server's Clear is written, and in tests.
+    files: ['**/*.ts'],
+    ignores: ['realm-procedures/clear.ts', 'tests/**'],
+    rules: {
+      'no-restricted-imports': [
+        'error',
+        {
+          patterns: [
+            {
+              group: ['@cardstack/runtime-common/realm-procedures/contract'],
+              importNames: ['mint'],
+              message:
+                'Only a server’s Clear mints a clearance (ADR 055 §1.3).',
+            },
+          ],
+        },
+      ],
+    },
+  },
 ]);

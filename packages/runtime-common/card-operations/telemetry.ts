@@ -1,4 +1,5 @@
 import type { ActingUserFailure } from './types.ts';
+import type { Transport } from '../realm-procedures/contract.ts';
 import { logger } from '../log.ts';
 import type { BaseOperation, OperationErrorCode } from './types.ts';
 
@@ -327,11 +328,11 @@ export const INTERNAL_ROUTE: PolicyRoute = Object.freeze({
 // its adapter names, or, for a call that came in through `/mcp`, the `mcp`
 // transport and the operation's name.
 export function policyRouteFor(
-  clearance: { via?: 'mcp' },
+  clearance: { transport: Transport },
   operation: string,
   httpRoute: PolicyRoute,
 ): PolicyRoute {
-  return clearance.via === 'mcp'
+  return clearance.transport === 'mcp'
     ? { transport: 'mcp', route: operation }
     : httpRoute;
 }

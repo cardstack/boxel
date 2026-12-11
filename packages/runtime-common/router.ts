@@ -384,9 +384,9 @@ export interface AnonymousRouteOptions {
 // clearance's answer treated, as the options its route is registered with.
 // The router reads the level and the options from here, so a route's level
 // comes from what the route declares and never from its HTTP method
-// (ADR 055 §1.2). A procedure's `OperationDescriptor` is the same shape with
-// a posture that may depend on the call's input; a route registered from one
-// passes the posture its input resolves to.
+// (ADR 055 §1.2). A realm procedure's `RealmDescriptor`
+// (`realm-procedures/procedure.ts`) is this shape: a procedure registered as
+// a route declares one value for both.
 export interface RouteDescriptor extends BaseDescriptor<RouteOptions> {}
 
 // A route as its router registered it, which an OAuth controller matches a

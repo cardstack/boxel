@@ -1,29 +1,72 @@
-import type { RouteOptions } from '../router.ts';
+import type { OAuthScope } from '../oauth-route-admission.ts';
+import type {
+  RegisteredRoute,
+  RouteDescriptor,
+  RouteOptions,
+} from '../router.ts';
 import type { Clearance } from './clearance.ts';
-import type { BaseDescriptor, Procedure } from './contract.ts';
+import type { Procedure, ProcedureRun, ProcedureServer } from './contract.ts';
 
-// What a procedure declares about itself, beside its code: its name, the
-// level it needs, and its posture, which is how it wants clearance's answer
-// treated, as the route options a route registers with. A route's registration reads the level
-// and the posture from here, so the two cannot drift apart. Where the
-// posture depends on what the call names (a path that is a file or a
-// directory), it is a function of the input.
-export interface OperationDescriptor<I = unknown> extends BaseDescriptor<
-  RouteOptions | ((input: I) => RouteOptions)
-> {}
+// What a realm procedure declares about itself, beside its code: its name,
+// the level it needs, and its posture, which is how it wants clearance's
+// answer treated, as the route options a route registers with. A route's
+// registration reads the level and the posture from here, so the two cannot
+// drift apart (ADR 055 §1.2). It is the route's own descriptor shape: a
+// procedure registered as a route declares the one value for both.
+export type RealmDescriptor = RouteDescriptor;
 
-export function postureOf<I>(
-  descriptor: OperationDescriptor<I>,
-  input: I,
-): RouteOptions {
-  return typeof descriptor.posture === 'function'
-    ? descriptor.posture(input)
-    : descriptor.posture;
+// What a realm's Clear judges a call by, beyond the requester and the
+// descriptor: everything it reads of the call that is not a credential. The
+// procedure's `callOf` gives the part that holds whichever way the call came
+// in; the HTTP adapter adds what only a request carries, and `/mcp` what
+// only the connector knows.
+export interface RealmCall {
+  // The URL the call names, in the realm that clears it.
+  url: string;
+  // The posture Clear treats its answer by, resolved for this call where
+  // the descriptor's depends on what the call names.
+  posture: RouteOptions;
+  // The route the realm's router chose, which an OAuth token's route map
+  // must admit (ADR 021 §1.3); for a call through `/mcp`, the procedure it
+  // runs, as `mcp` names it.
+  route: RegisteredRoute | { mcp: string };
+  // A `HEAD`, which asks nothing of the caller on a discovery probe and is
+  // answered with the realm's identity for a caller who may not read.
+  method?: 'HEAD';
+  // The caller's address, for anonymous admission and its budget.
+  address?: string;
+  // The scopes of the OAuth resource the caller's token was issued for,
+  // which set the ceiling and name the scopes a refusal at it asks for: the
+  // realm's own for an HTTP call, `/mcp`'s for a call through it.
+  resourceScopes?: readonly OAuthScope[];
+  // The route stages an automation run's writes rather than writing the
+  // realm (the run-write gate).
+  takesRunWrites?: boolean;
 }
 
-// A realm route's work with HTTP taken out: the shared `Procedure`
+// A realm route's work with HTTP taken out: the shared `ProcedureRun`
 // (`contract.ts`) run under a realm's `Clearance`, with a host holding what
 // it reads of the realm (`Realm.procedureHost`). A target that isn't there is
 // part of the result (`O` includes `undefined`), which each adapter words as
 // it words a missing target.
-export type RealmProcedure<I, O, H> = Procedure<I, O, Clearance, H>;
+export type RealmProcedureRun<I, O, H> = ProcedureRun<I, O, Clearance, H>;
+
+// A realm procedure, as `executeProcedure` runs it: its descriptor, what
+// Clear judges from its input, and its work.
+export type RealmProcedure<I extends T, T, O, H> = Procedure<
+  I,
+  T,
+  O,
+  Clearance,
+  RealmDescriptor,
+  RealmCall,
+  H
+>;
+
+// A realm, as its procedures see it (`Realm.procedures`).
+export type RealmProcedureServer<H> = ProcedureServer<
+  Clearance,
+  RealmDescriptor,
+  RealmCall,
+  H
+>;

@@ -65,6 +65,14 @@ export type RefusalReason =
   | { code: 'ceiling-exceeded'; scope: string[] }
   // An OAuth caller asked to act as another user, which none may.
   | { code: 'assume-user' }
+  // What the call named is not well formed: a URL that is none, a body that
+  // isn't JSON. A codec's target reader and a procedure refuse it; answered
+  // 400 by each server's own wording.
+  | { code: 'invalid-input' }
+  // What the call named is not there: a realm this server doesn't serve, a
+  // directory the realm doesn't hold. Answered 404 by each server's own
+  // wording; `id` names what wasn't found, where the answer carries it.
+  | { code: 'not-found'; id?: string }
   // A refusal the realm words as a response rather than as a value (the
   // policy-worded not-found and sign-in answers, a non-reader's `HEAD`, the
   // index being unavailable, and the anonymous budget), carried as that
@@ -85,6 +93,8 @@ export const REFUSAL_REASON_CODES = [
   'insufficient-scope',
   'ceiling-exceeded',
   'assume-user',
+  'invalid-input',
+  'not-found',
   'http',
 ] as const satisfies readonly RefusalReasonCode[];
 

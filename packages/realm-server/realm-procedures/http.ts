@@ -15,7 +15,9 @@ import type Koa from 'koa';
 import type { ChallengeWording } from '@cardstack/runtime-common/realm-procedures/http';
 import type { Refusal } from '@cardstack/runtime-common/realm-procedures/refusal';
 import {
+  sendResponseForBadRequest,
   sendResponseForForbiddenRequest,
+  sendResponseForNotFound,
   sendResponseForUnauthorizedRequest,
   setContextResponse,
 } from '../middleware/index.ts';
@@ -70,6 +72,12 @@ export async function answerRefusal(
       ctxt.body = { error: 'insufficient_scope', scope: scope.join(' ') };
       return;
     }
+    case 'invalid-input':
+      await sendResponseForBadRequest(ctxt, message);
+      return;
+    case 'not-found':
+      await sendResponseForNotFound(ctxt, message);
+      return;
     case 'http':
       await setContextResponse(ctxt, reason.response);
       return;

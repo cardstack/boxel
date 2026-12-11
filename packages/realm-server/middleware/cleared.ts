@@ -32,7 +32,7 @@ import type {
   Target,
 } from '../realm-procedures/clearance.ts';
 import { answerRefusal } from '../realm-procedures/http.ts';
-import type { ServerOperationDescriptor } from '../realm-procedures/procedure.ts';
+import type { ServerDescriptor } from '../realm-procedures/procedure.ts';
 import { normalizeRealmURL } from '../utils/realm-url.ts';
 import { pseudonym } from '../lib/oauth-provider/events.ts';
 import { tagGuard } from '../lib/route-guards.ts';
@@ -63,7 +63,7 @@ export type TargetReader = (
 const CLEARANCE_STATE = 'serverClearance';
 
 export function cleared(
-  descriptor: ServerOperationDescriptor,
+  descriptor: ServerDescriptor,
   deps: ClearedDeps,
   readTarget: TargetReader,
 ): (ctxt: Koa.Context, next: Koa.Next) => Promise<void> {
@@ -77,7 +77,13 @@ export function cleared(
       if (!target) {
         return;
       }
-      outcome = await clear<Requester>(requester, descriptor, target, deps);
+      outcome = await clear<Requester>(
+        requester,
+        descriptor,
+        target,
+        deps,
+        'http',
+      );
     } catch (e: unknown) {
       // The caller only by pseudonym, and the error only in Sentry (ADR 011,
       // ADR 054).
@@ -128,7 +134,7 @@ export function cleared(
 // either is a wiring fault.
 export function clearanceOfRequest<R extends Requester = UserRequester>(
   ctxt: Koa.Context,
-  descriptor: ServerOperationDescriptor,
+  descriptor: ServerDescriptor,
 ): ServerClearance<R> {
   let state = (ctxt.state as Record<string, unknown>)[CLEARANCE_STATE] as
     | { descriptor: string; clearance: ServerClearance }

@@ -145,9 +145,5 @@ module(basename(import.meta.filename), function () {
     test('a declined context without its refusal is an error, not a verdict', async function (assert) {
       await runSharedTest(realmProcedureTypesTests, assert, {});
     });
-
-    test('a posture is read as declared or computed from the input', async function (assert) {
-      await runSharedTest(realmProcedureTypesTests, assert, {});
-    });
   });
 });
