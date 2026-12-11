@@ -1,5 +1,5 @@
 ---
-status: proposed
+status: accepted
 date: 2026-11-10
 scope:
   - packages/host/app/lib/realm-runner/**
@@ -147,7 +147,3 @@ ordinary file in the realm, which people can read, diff and edit.
   already run as system crons.
 - **One tab per run.** Start-up would cost more than most runs, and a
   server holds only about five tabs.
-
-## 4. Remediation
-
-Known gaps are listed in [remediation/025.md](remediation/025.md).
