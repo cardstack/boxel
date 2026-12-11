@@ -1068,7 +1068,24 @@ And the run's reads:
   the index's, so **a search won't find a card created in this run, and
   won't match on a value this run changed**; a card it returns staged may no
   longer match the query. This is the decided shape (ADR 027 §1.3), not a
-  gap: indexing staged cards would cost a render each.
+  gap: indexing staged cards would cost a render each. A search that asks
+  for html is refused (406) once the run has staged anything; ask for
+  `fields[entry]=item`.
+- **Linked cards**: a card+json read of a card the run didn't stage, and a
+  batch `read` of one, carry each linked card the run staged as it staged it
+  in `included`, and leave out one it removed. That holds across realms: a
+  linked card the run staged in another realm it writes (ADR 026 §1.6) is
+  answered as staged too (`Realm.#runStaged` reads every realm's rows).
+- **What indexing makes** (html, markdown, captures, `_dependencies`,
+  `_card-dependencies`): refused (406) for a path the run staged, and for a
+  card whose index rows depend on a path it staged in any realm it writes
+  (`Realm.#stagedRenderingRefusal`), since indexing never sees the overlay.
+- **Realm-wide reports** (`_types`, `_publishability`, `_indexing-errors`,
+  `_host-routes`): refused (406) once the run has staged anything in the
+  realm (`Realm.#unlessRunStaged`).
+- **`_mtimes`** lists the run's staged files and leaves out its removals, and
+  a card+source read with no extension resolves among the files the run
+  sees.
 
 A script works around the search limit by keeping what it writes in memory:
 it builds each card's path from a stable key in the upstream data, so it

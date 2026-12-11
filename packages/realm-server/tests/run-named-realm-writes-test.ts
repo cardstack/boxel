@@ -84,6 +84,35 @@ const directoryModule = `
   }
 `;
 
+// A person in the automation's realm, and a card in the roster realm that
+// links to one, so a run's read in one realm meets a card it staged in the
+// other.
+const personModule = `
+  import { CardDef, field, contains } from "@cardstack/base/card-api";
+  import StringField from "@cardstack/base/string";
+
+  export class Person extends CardDef {
+    @field name = contains(StringField);
+  }
+`;
+const palModule = `
+  import { CardDef, field, linksTo } from "@cardstack/base/card-api";
+  import { Person } from "${ownURL.href}person";
+
+  export class Pal extends CardDef {
+    @field pal = linksTo(Person);
+  }
+`;
+function personDocument(name: string) {
+  return JSON.stringify({
+    data: {
+      type: 'card',
+      attributes: { name },
+      meta: { adoptsFrom: { module: '../person', name: 'Person' } },
+    },
+  });
+}
+
 module(basename(import.meta.filename), function (hooks) {
   let own: Realm;
   let roster: Realm;
@@ -102,6 +131,8 @@ module(basename(import.meta.filename), function (hooks) {
         },
         fileSystem: {
           'notes.txt': 'own notes',
+          'person.gts': personModule,
+          'people/ada.json': personDocument('Ada'),
           ...automationFixture({
             path: DIRECTORY_AUTOMATION,
             operations: [
@@ -125,6 +156,17 @@ module(basename(import.meta.filename), function (hooks) {
         fileSystem: {
           'people.txt': 'Ada\n',
           'directory.gts': directoryModule,
+          'pal.gts': palModule,
+          'pals/cy.json': JSON.stringify({
+            data: {
+              type: 'card',
+              attributes: {},
+              relationships: {
+                pal: { links: { self: `${ownURL.href}people/ada` } },
+              },
+              meta: { adoptsFrom: { module: '../pal', name: 'Pal' } },
+            },
+          }),
         },
       },
       {
@@ -246,6 +288,20 @@ module(basename(import.meta.filename), function (hooks) {
     return createJWT(realm, OWNER, ['read', 'write']);
   }
 
+  async function readAs(
+    realm: Realm,
+    token: string,
+    path: string,
+    accept: string,
+  ) {
+    let response = (await realm.handle(
+      new Request(`${realm.url}${path}`, {
+        headers: { Accept: accept, Authorization: `Bearer ${token}` },
+      }),
+    ))!;
+    return { status: response.status, text: await body(response) };
+  }
+
   test('a run stages a write in a realm the card gives write, reads it back, and nobody else sees it', async function (assert) {
     let { token, run } = await startRun();
     let staged = await stage(roster, token, 'people.txt', 'Ada\nGrace\n');
@@ -262,6 +318,88 @@ module(basename(import.meta.filename), function (hooks) {
     assert.deepEqual(await overlayRows(run.id), [
       { granted_realm: roster.url, path: 'people.txt' },
     ]);
+  });
+
+  test('a run’s read in a realm the card gives write of a card linking to one it staged in its own realm answers the staged card, or is refused', async function (assert) {
+    let linkedName = (text: string) =>
+      (
+        (JSON.parse(text).included ?? []) as {
+          id: string;
+          attributes?: { name?: string };
+        }[]
+      ).find((r) => r.id.endsWith('people/ada'))?.attributes?.name;
+    let { token } = await startRun();
+    let html = await readAs(
+      roster,
+      token,
+      'pals/cy',
+      SupportedMimeType.CardHtml,
+    );
+    assert.strictEqual(
+      html.status,
+      200,
+      `before the run stages, its html read is answered: ${html.text}`,
+    );
+
+    let staged = await stage(
+      own,
+      token,
+      'people/ada.json',
+      personDocument('Ada Lovelace'),
+    );
+    assert.strictEqual(staged.status, 204);
+
+    let runRead = await readAs(
+      roster,
+      token,
+      'pals/cy',
+      SupportedMimeType.CardJson,
+    );
+    assert.strictEqual(runRead.status, 200, runRead.text);
+    assert.strictEqual(
+      linkedName(runRead.text),
+      'Ada Lovelace',
+      'the run’s read includes the linked card as the run staged it in its own realm',
+    );
+    let ordinary = await readAs(
+      roster,
+      session(roster),
+      'pals/cy',
+      SupportedMimeType.CardJson,
+    );
+    assert.strictEqual(
+      linkedName(ordinary.text),
+      'Ada',
+      'everyone else’s read includes the own realm’s version',
+    );
+
+    let refused = await readAs(
+      roster,
+      token,
+      'pals/cy',
+      SupportedMimeType.CardHtml,
+    );
+    assert.strictEqual(
+      refused.status,
+      406,
+      `the html indexing made from the committed linked card is refused: ${refused.text}`,
+    );
+    assert.ok(
+      refused.text.includes('people/ada'),
+      `the refusal names the card the run staged: ${refused.text}`,
+    );
+    assert.strictEqual(
+      (
+        await readAs(
+          roster,
+          session(roster),
+          'pals/cy',
+          SupportedMimeType.CardHtml,
+        )
+      ).status,
+      200,
+      'an ordinary reader still gets the html',
+    );
   });
 
   test('a realm the card gives only read refuses the run’s write', async function (assert) {
