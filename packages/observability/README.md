@@ -637,6 +637,20 @@ tabs, and the manager keeps sending it the realms that have affinity with it.
 The alert names the server, and its summary gives the commands that find and
 stop its ECS task.
 
+The Synapse alerts (`synapse-group.json`, one copy for each environment) post
+to the same channel:
+
+- "Synapse main process CPU saturated" fires when the main process has used
+  more than 0.9 CPU cores for 5 minutes. The main process runs on one Python
+  thread, so one core is its ceiling whatever the task size; ECS
+  `CPUUtilization` shows that as 25% of a 4 vCPU task and never alarms.
+- "Synapse event send time p90 over 2s" fires when, for 5 minutes, one in
+  ten successful message sends took longer than 2 seconds.
+- "Synapse ALB 504 surge" fires when the `synapse-<env>` ALB returns more
+  than 10 ELB 504s in 5 minutes. It finds the ALB by name with a CloudWatch
+  search expression, so it needs no ALB hash, but a renamed ALB leaves it
+  watching nothing.
+
 ## Staging / production workflow
 
 Tokens come from SSM at `/<env>/grafana/grafanactl_token` (provisioned by `cardstack/infra:configs/grafana/`). AWS creds with `ssm:GetParameter` on that path are required.
