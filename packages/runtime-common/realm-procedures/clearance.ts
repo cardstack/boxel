@@ -16,7 +16,13 @@ import {
   type ArchivedRealmError,
   type CoarseRefusal,
 } from '../router.ts';
-import type { BaseClearance, ClearOutcome, Level } from './contract.ts';
+import {
+  mint,
+  type BaseClearance,
+  type ClearOutcome,
+  type Level,
+  type Transport,
+} from './contract.ts';
 import {
   coarseRefusalKindOf,
   reasonOfThrown,
@@ -91,10 +97,6 @@ export interface Clearance extends BaseClearance {
   // nobody.
   anonymousCaller?: AnonymousCaller;
   gateInputs: GateInputs;
-  // Set on a call that came in through the connector's `/mcp` resource
-  // rather than over HTTP, which the policy's decisions are recorded under
-  // (`policyRouteFor`).
-  via?: 'mcp';
   // Asks whether the caller may act at `level`, after Clear admitted the call
   // at its own: a `HEAD` asking whether it may read, `_capabilities` asking
   // whether it may write. It asks, never enforces: a refusal is an answer
@@ -300,17 +302,19 @@ export function oauthRequester(
 export function clearanceOf(
   context: RequestContext,
   level: Level,
+  transport: Transport = 'http',
 ): ClearanceView {
   let coarse = coarseVerdictOf(context, level);
   let coarseDeclined: CoarseDeclined =
     typeof coarse === 'string' ? 'none' : coarse.declined;
-  return {
+  return mint<ClearanceView>({
     requester: requesterOf(context),
     ...(context.authenticatedUser
       ? { effectiveUser: context.authenticatedUser }
       : {}),
     ...(context.principal ? { principal: context.principal } : {}),
     level,
+    transport,
     coarse,
     rows: context.permissions,
     ...(context.archivedSeal ? { seal: context.archivedSeal } : {}),
@@ -325,7 +329,7 @@ export function clearanceOf(
         ? { anonymousRequest: context.anonymousCaller.request }
         : {}),
     },
-  };
+  });
 }
 
 function coarseVerdictOf(context: RequestContext, level: Level): CoarseVerdict {

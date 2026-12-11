@@ -1,18 +1,21 @@
 import type {
   BaseDescriptor,
   Procedure,
+  ProcedureRun,
+  ProcedureServer,
 } from '@cardstack/runtime-common/realm-procedures/contract';
 import type {
   Requester,
   UserRequester,
 } from '@cardstack/runtime-common/realm-procedures/requester';
-import type { ServerClearance, TargetKind } from './clearance.ts';
+import type { ServerClearance, Target, TargetKind } from './clearance.ts';
 
-// A realm-server route's work with HTTP taken out: the one `Procedure` shape
-// (`runtime-common/realm-procedures/contract.ts`) a realm route's procedure
-// has too, run under the clearance the realm server's Clear granted
-// (`clear.ts`). The collaborators it works with are its last argument, a
-// host, so it is a free function a test calls with no server mounted.
+// A realm-server route's work with HTTP taken out: the one `ProcedureRun`
+// shape (`runtime-common/realm-procedures/contract.ts`) a realm route's
+// procedure has too, run under the clearance the realm server's Clear
+// granted (`clear.ts`). The collaborators it works with are its last
+// argument, a host, so it is a free function a test calls with no server
+// mounted.
 //
 // It reads no credential, seeks no clearance, builds no response and throws
 // no refusal: a refusal is returned as a value (ADR 055 §1.3). What fails
@@ -21,12 +24,30 @@ import type { ServerClearance, TargetKind } from './clearance.ts';
 //
 // `R` is the requester the procedure's posture admits: a user, unless the
 // posture opens the route to callers with no credential.
-export type ServerProcedure<
+export type ServerProcedureRun<
   I,
   O,
   H,
   R extends Requester = UserRequester,
-> = Procedure<I, O, ServerClearance<R>, H>;
+> = ProcedureRun<I, O, ServerClearance<R>, H>;
+
+// A realm-server procedure, as `executeProcedure` runs it: its descriptor,
+// the target its input names, and its work.
+export type ServerProcedure<
+  I extends T,
+  T,
+  O,
+  H,
+  R extends Requester = UserRequester,
+> = Procedure<I, T, O, ServerClearance<R>, ServerDescriptor, Target, H>;
+
+// The realm server, as its procedures see it (`realmServerProcedures`).
+export type RealmServerProcedureServer<H> = ProcedureServer<
+  ServerClearance,
+  ServerDescriptor,
+  Target,
+  H
+>;
 
 // How a realm-server route wants Clear to judge its caller, beside the level
 // it asks at. A route sets only the options it needs.
@@ -63,6 +84,6 @@ export interface ServerPosture {
 // What a realm-server procedure declares beside its code: the name, level
 // and posture every descriptor has (`BaseDescriptor`), and what kind of
 // target it names. Its registration reads all four from here (ADR 055 §1.2).
-export interface ServerOperationDescriptor extends BaseDescriptor<ServerPosture> {
+export interface ServerDescriptor extends BaseDescriptor<ServerPosture> {
   target: TargetKind;
 }

@@ -12,6 +12,7 @@ import {
   query,
   type RealmPermissions,
 } from '@cardstack/runtime-common';
+import { mint } from '@cardstack/runtime-common/realm-procedures/contract';
 import { isRefusal } from '@cardstack/runtime-common/realm-procedures/refusal';
 import type {
   Requester,
@@ -24,7 +25,7 @@ import type {
   Target,
 } from '../../realm-procedures/clearance.ts';
 import type {
-  ServerOperationDescriptor,
+  ServerDescriptor,
   ServerPosture,
 } from '../../realm-procedures/procedure.ts';
 import { answerRefusal } from '../../realm-procedures/http.ts';
@@ -52,10 +53,10 @@ const ISSUED_AT = 1_700_000_000;
 const OTHER_REALM = `${SERVER}someone/other/`;
 
 function descriptor(
-  level: ServerOperationDescriptor['level'],
-  target: ServerOperationDescriptor['target'],
+  level: ServerDescriptor['level'],
+  target: ServerDescriptor['target'],
   posture: ServerPosture = {},
-): ServerOperationDescriptor {
+): ServerDescriptor {
   return { name: `test-${level}-${target}`, level, target, posture };
 }
 
@@ -108,7 +109,7 @@ module(`realm-procedures/${basename(import.meta.filename)}`, function (hooks) {
 
   function clearFor(
     requester: Requester,
-    d: ServerOperationDescriptor,
+    d: ServerDescriptor,
     target: Target = { kind: 'caller' },
   ) {
     return clear<Requester>(requester, d, target, clearedDepsFor(db, SERVER));
@@ -116,7 +117,7 @@ module(`realm-procedures/${basename(import.meta.filename)}`, function (hooks) {
 
   async function cleared_(
     requester: Requester,
-    d: ServerOperationDescriptor,
+    d: ServerDescriptor,
     target?: Target,
   ): Promise<ServerClearance<Requester>> {
     let outcome = await clearFor(requester, d, target);
@@ -128,7 +129,7 @@ module(`realm-procedures/${basename(import.meta.filename)}`, function (hooks) {
 
   async function refused(
     requester: Requester,
-    d: ServerOperationDescriptor,
+    d: ServerDescriptor,
     target?: Target,
   ) {
     let outcome = await clearFor(requester, d, target);
@@ -223,12 +224,16 @@ module(`realm-procedures/${basename(import.meta.filename)}`, function (hooks) {
       let user = person('a');
       let requester = session(user);
       let clearance = await cleared_(requester, descriptor('read', 'caller'));
-      assert.deepEqual(clearance, {
-        requester,
-        effectiveUser: user,
-        level: 'read',
-        subject: { kind: 'caller' },
-      });
+      assert.deepEqual(
+        clearance,
+        mint<ServerClearance<Requester>>({
+          requester,
+          effectiveUser: user,
+          level: 'read',
+          transport: 'http',
+          subject: { kind: 'caller' },
+        }),
+      );
     });
 
     test('a route open to callers with no credential admits them, judged by the realm’s `*` row', async function (assert) {
@@ -660,7 +665,7 @@ module(`realm-procedures/${basename(import.meta.filename)}`, function (hooks) {
 
   module('the cleared middleware and its target readers', function () {
     function app(
-      d: ServerOperationDescriptor,
+      d: ServerDescriptor,
       requester: Requester,
       readTarget: Parameters<typeof cleared>[2],
     ) {

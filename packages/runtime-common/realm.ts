@@ -676,10 +676,7 @@ import {
   type UserRequester,
   type VerifiedSession,
 } from './realm-procedures/requester.ts';
-import {
-  postureOf,
-  type OperationDescriptor,
-} from './realm-procedures/procedure.ts';
+import type { RealmDescriptor } from './realm-procedures/procedure.ts';
 import {
   LIST_DIRECTORY,
   listDirectory,
@@ -3850,7 +3847,7 @@ export interface HttpEntry {
 // set the caller's ceiling and name the scopes a refusal at it asks for.
 export interface McpEntry {
   kind: 'mcp';
-  descriptor: OperationDescriptor<any>;
+  descriptor: RealmDescriptor;
   input: unknown;
   url: string;
   resource: { scopes: readonly OAuthScope[] };
@@ -3882,7 +3879,7 @@ function mcpDecisionEntry(entry: McpEntry): DecisionEntry {
 function mcpDispatch(entry: McpEntry): RequestDispatch {
   return {
     name: entry.descriptor.name,
-    ...routeFlagsOf(postureOf(entry.descriptor, entry.input)),
+    ...routeFlagsOf(entry.descriptor.posture),
     handle: async () => {
       throw new Error(
         `an /mcp call runs ${entry.descriptor.name}'s procedure, not a route`,
@@ -12089,8 +12086,7 @@ export class Realm {
         );
       }
       let clearance: Clearance = {
-        ...clearanceOf(requestContext, level),
-        ...(entry.kind === 'mcp' ? { via: 'mcp' as const } : {}),
+        ...clearanceOf(requestContext, level, entry.kind),
         ask: (asked) => this.#ask(requestContext, asked),
       };
       this.#clearances.set(requestContext, clearance);

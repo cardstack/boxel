@@ -9,7 +9,7 @@ import {
   requesterOf,
   type ClearanceView,
 } from '../realm-procedures/clearance.ts';
-import { postureOf } from '../realm-procedures/procedure.ts';
+import { mint } from '../realm-procedures/contract.ts';
 import {
   isRefusal,
   refusalKindOf,
@@ -654,18 +654,19 @@ const tests = Object.freeze({
         }),
         'write',
       );
-      let expected: ClearanceView = {
+      let expected = mint<ClearanceView>({
         requester: { kind: 'user', bearer: WRITER, via: 'session', limits: {} },
         effectiveUser: WRITER,
         principal: WRITER,
         level: 'write',
+        transport: 'http',
         coarse: 'allowed',
         rows: ROWS,
         gateInputs: {
           caller: { kind: 'user', actor: WRITER },
           coarseDeclined: 'none',
         },
-      };
+      });
       assert.deepEqual(clearance, expected);
     },
 
@@ -831,34 +832,6 @@ const tests = Object.freeze({
           'read',
         ),
       /one of the ACL's own decisions, not AuthenticationError/,
-    );
-  },
-
-  // descriptors
-
-  'a posture is read as declared or computed from the input': async (
-    assert,
-  ) => {
-    assert.deepEqual(
-      postureOf(
-        { name: 'realm.info', level: 'read', posture: { aclOnly: true } },
-        undefined,
-      ),
-      { aclOnly: true },
-    );
-    assert.deepEqual(
-      postureOf(
-        {
-          name: 'source.read',
-          level: 'read',
-          posture: (path: string) =>
-            path.endsWith('/')
-              ? { coarseReadOnly: true }
-              : { consumesCoarseOutcome: true, grantableBytes: true },
-        },
-        'cards/',
-      ),
-      { coarseReadOnly: true },
     );
   },
 } as SharedTests<{}>);

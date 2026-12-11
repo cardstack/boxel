@@ -50,6 +50,10 @@ import {
   type OAuthScope,
 } from '@cardstack/runtime-common/oauth-route-admission';
 import type { Level } from '@cardstack/runtime-common/realm-procedures/clearance';
+import {
+  mint,
+  type Transport,
+} from '@cardstack/runtime-common/realm-procedures/contract';
 import type {
   Refusal,
   RefusalKind,
@@ -67,7 +71,7 @@ import type {
   Subject,
   Target,
 } from './clearance.ts';
-import type { ServerOperationDescriptor, ServerPosture } from './procedure.ts';
+import type { ServerDescriptor, ServerPosture } from './procedure.ts';
 
 // The facts Clear may ask for.
 export interface ClearHost {
@@ -89,9 +93,10 @@ export interface ClearHost {
 // credential, a user or an anonymous caller.
 export async function clear<R extends Requester = UserRequester>(
   requester: Requester,
-  descriptor: ServerOperationDescriptor,
+  descriptor: ServerDescriptor,
   target: Target,
   host: ClearHost,
+  transport: Transport = 'http',
 ): Promise<ServerOutcome<R>> {
   let { level, posture } = descriptor;
   if (target.kind !== descriptor.target) {
@@ -195,13 +200,14 @@ export async function clear<R extends Requester = UserRequester>(
     subject = judged;
   }
 
-  return {
+  return mint<ServerClearance<R>>({
     requester: requester as R,
     ...(user ? { effectiveUser: user } : {}),
     level,
+    transport,
     subject,
     ...(secureSession ? { secureSession } : {}),
-  };
+  });
 }
 
 // The caller a route admits: a user, or on a route open to them, a caller

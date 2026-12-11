@@ -36,10 +36,7 @@ import {
   type WorkspaceListDeps,
 } from '../../lib/workspace-list.ts';
 import { ceilingReaches } from '../clear.ts';
-import type {
-  ServerOperationDescriptor,
-  ServerProcedure,
-} from '../procedure.ts';
+import type { ServerDescriptor, ServerProcedureRun } from '../procedure.ts';
 
 // The call names nothing but its caller.
 export type ListWorkspacesInput = Record<string, never>;
@@ -58,7 +55,7 @@ export interface WorkspaceList {
 // The call names nothing but its caller, who must be a user: Clear refuses
 // a credential that is not the user's own with this server, and an OAuth
 // token whose ceiling reads nothing.
-export const listWorkspacesDescriptor: ServerOperationDescriptor = {
+export const listWorkspacesDescriptor: ServerDescriptor = {
   name: 'listWorkspaces',
   level: 'read',
   target: 'caller',
@@ -68,7 +65,7 @@ export const listWorkspacesDescriptor: ServerOperationDescriptor = {
 // Undefined when this server keeps no list for the user: a user of another
 // homeserver, or the Matrix admin account (`readWorkspaceList`). That is not
 // a refusal, and the route answers it 404.
-export const listWorkspaces: ServerProcedure<
+export const listWorkspaces: ServerProcedureRun<
   ListWorkspacesInput,
   WorkspaceList | undefined,
   ListWorkspacesHost

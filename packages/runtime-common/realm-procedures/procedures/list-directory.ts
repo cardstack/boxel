@@ -26,8 +26,7 @@ import type {
 } from '../../index.ts';
 import { join, type LocalPath, type RealmPaths } from '../../paths.ts';
 import type { AutomationRunCall, Kind } from '../../realm.ts';
-import type { RouteDescriptor } from '../../router.ts';
-import type { OperationDescriptor, RealmProcedure } from '../procedure.ts';
+import type { RealmDescriptor, RealmProcedureRun } from '../procedure.ts';
 
 export interface ListDirectoryInput {
   // The directory's URL, in the realm the clearance is for.
@@ -63,14 +62,13 @@ export interface ListDirectoryHost {
 // The file tree is no policy grant's to open, so the listing is coarse read
 // only (`RouteOptions.coarseReadOnly`): a caller the realm ACL does not let
 // read the realm is refused, worded as a not-found in a realm with a policy.
-export const LIST_DIRECTORY: OperationDescriptor<ListDirectoryInput> &
-  RouteDescriptor = {
+export const LIST_DIRECTORY: RealmDescriptor = {
   name: 'directory.list',
   level: 'read',
   posture: { coarseReadOnly: true },
 };
 
-export const listDirectory: RealmProcedure<
+export const listDirectory: RealmProcedureRun<
   ListDirectoryInput,
   DirectoryListing | undefined,
   ListDirectoryHost

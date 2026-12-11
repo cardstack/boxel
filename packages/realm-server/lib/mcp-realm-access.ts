@@ -223,6 +223,10 @@ function codeOf({ reason }: Refusal): RealmRefusalCode {
       return 'archived';
     case 'ceiling-exceeded':
       return 'ceiling-exceeded';
+    case 'invalid-input':
+      return 'invalid-input';
+    case 'not-found':
+      return 'not-found';
     case 'http':
       return codeOfStatus(reason.response.status);
   }
