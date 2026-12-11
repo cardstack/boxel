@@ -92,6 +92,9 @@ documents and files (ADR 002). Prerendered HTML is the one exception, as
 where a request enters the realm server, where a response leaves it, or where
 §1.8 renders HTML. A response on a host URL MUST name that host URL wherever
 it would name the realm's URL or its canonical host URL, except as §1.4 says.
+A `/_federated-search` that names a realm by one of its host URLs MUST be
+answered for that realm as the realm's own search on that host URL is: its
+request translated to the realm's URL, and its response to the host URL.
 A response that serves a file's stored bytes, as a card-source read does,
 MUST NOT be translated, so that a client that writes the file back writes
 what the realm holds. A validator on a host URL MUST change when the

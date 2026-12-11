@@ -52,6 +52,7 @@ import {
   waitAutomationRun,
 } from '@cardstack/runtime-common/automation-runs';
 import { saveRunJournal } from '@cardstack/runtime-common/automation-run-journal';
+import { pendingDecidedRunCommits } from '@cardstack/runtime-common/run-overlay';
 import { readRunDeclaration } from '@cardstack/runtime-common/automation-run-limits';
 import { MAX_WEBHOOK_PAYLOAD_CHARS } from '@cardstack/runtime-common/automation-run-command';
 import {
@@ -1009,6 +1010,52 @@ module(basename(import.meta.filename), function (hooks) {
       assert.strictEqual(ranAs.errorReason, 'webhook-payload-too-large');
     });
 
+    test("a delivery whose body is too large ends saying so while an earlier run's commit is still landing", async function (assert) {
+      await switchOnHooked();
+      let first = await deliver('delivery-earlier', { attempt: 1 });
+      assert.strictEqual(first.body.automationRunsStarted, 1, first.text);
+      let [earlier] = await runsOfHooked();
+      let earlierEnded = await ended(earlier.id);
+      // The earlier run decided a commit to a realm that can't be reached,
+      // so the commit is still landing when the next run starts.
+      await dbAdapter.execute(
+        `UPDATE automation_runs SET state = 'error', committed_at = NULL WHERE id = $1`,
+        { bind: [earlier.id] },
+      );
+      await dbAdapter.execute(
+        `INSERT INTO automation_run_realm_commits (run_id, realm_url, attempt, decided_at) VALUES ($1, $2, $3, now())`,
+        {
+          bind: [
+            earlier.id,
+            'http://127.0.0.1:1/unreachable/',
+            earlierEnded.attempt,
+          ],
+        },
+      );
+      assert.strictEqual(
+        (
+          await pendingDecidedRunCommits(dbAdapter, {
+            automationId: automationId(HOOKED),
+            limit: 5,
+          })
+        ).length,
+        1,
+        "the earlier run's commit is still landing",
+      );
+
+      let payload = { blob: 'x'.repeat(MAX_WEBHOOK_PAYLOAD_CHARS) };
+      let response = await deliver('delivery-too-large-behind', payload);
+      assert.strictEqual(response.body.automationRunsStarted, 1, response.text);
+      let run = (await runsOfHooked()).find(({ id }) => id !== earlier.id)!;
+      let ranAs = await ended(run.id);
+      assert.strictEqual(ranAs.state, 'error');
+      assert.strictEqual(
+        ranAs.errorReason,
+        'webhook-payload-too-large',
+        'the run says the body was too large, not that it waited on the earlier commit',
+      );
+    });
+
     test('a redelivery joins the run the first delivery started', async function (assert) {
       await switchOnHooked();
       let first = await deliver('delivery-2', { attempt: 1 });
@@ -1382,10 +1429,10 @@ module(basename(import.meta.filename), function (hooks) {
     }
 
     // A run of the automation at `path` acting as `actsAs`, whose attempt
-    // read the automation at `version` (a version key, or a confirmation as
-    // switch-on answers it, `versionOfConfirmation`), and the operations its
-    // card declares now, and recorded them. `manual` makes it a Preview's or
-    // a Run now's.
+    // read the automation at `version` (the current version, or a
+    // confirmation as switch-on answers it, `versionOfConfirmation`), and the
+    // operations its card declares now, and recorded them. `manual` makes it
+    // a Preview's or a Run now's.
     async function runReading(
       path: string,
       actsAs: string,
@@ -1424,9 +1471,7 @@ module(basename(import.meta.filename), function (hooks) {
     }
 
     // The version a confirmation names (`confirmationOf`): its capability
-    // key and each cap, in `AUTOMATION_CAP_NAMES` order. A confirmation
-    // doesn't carry the `versionKey` form, which nothing compares, so the
-    // version holds a placeholder in its place.
+    // key and each cap, in `AUTOMATION_CAP_NAMES` order.
     function versionOfConfirmation(
       confirmation: string,
     ): CurrentAutomationVersionKey {
@@ -1437,11 +1482,7 @@ module(basename(import.meta.filename), function (hooks) {
           caps[i] === 'none' ? null : Number(caps[i]),
         ]),
       ) as unknown as AutomationCaps;
-      return {
-        capability: { key, caps: ceilings },
-        versionKey: 'not-read',
-        callApiCalls: Number(ceilings.callApiCalls),
-      };
+      return { capability: { key, caps: ceilings } };
     }
 
     // The automation at `path` as the realm reads it now, with `payer` as
@@ -2618,14 +2659,6 @@ module(basename(import.meta.filename), function (hooks) {
           (await fillFor(lower, 'list')).length,
           1,
           'a run that read lower caps is served',
-        );
-        let rescheduled = await reading((version) => {
-          version.versionKey = '0'.repeat(version.versionKey.length);
-        });
-        assert.strictEqual(
-          (await fillFor(rescheduled, 'list')).length,
-          1,
-          'a run that read another schedule is served',
         );
         let noCapability = await reading(() => {});
         await dbAdapter.execute(

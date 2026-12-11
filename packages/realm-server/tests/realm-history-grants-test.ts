@@ -8,19 +8,27 @@ import type { Test, SuperTest } from 'supertest';
 import type { PgAdapter } from '@cardstack/postgres';
 import { PostgresChangeJournal } from '@cardstack/postgres';
 import {
+  internalKeyFor,
   param,
   query,
+  ri,
   rri,
   SupportedMimeType,
   type Realm,
   type RealmPermissions,
 } from '@cardstack/runtime-common';
+import {
+  automationRef,
+  readAutomationDeclaration,
+} from '@cardstack/runtime-common/automation-declaration';
+import { switchOnAutomation } from '@cardstack/runtime-common/automations';
 import { Historian } from '@cardstack/realm-historian/src/historian';
 import { Heartbeat } from '@cardstack/realm-historian/src/health';
 import { DEFAULT_GROUPING_LIMITS } from '@cardstack/realm-historian/src/grouper';
 import { GitRealmHistoryReader } from '@cardstack/realm-historian/src/reader';
 import {
   createJWT,
+  createVirtualNetwork,
   realmConfigCardJSON,
   setupPermissionedRealmCached,
   testRealmURLFor,
@@ -693,6 +701,279 @@ export class RealmPath extends BaseDef {}
       );
     assert.strictEqual(docs.text, 'two\n', 'no file in the plan changed');
     assert.strictEqual(await revertEvents(), 0, 'nothing was journaled');
+  });
+
+  // A run acts as its automation's payer, who is a direct writer, so a grant's
+  // revert changes neither an automation's card nor the script a switched-on
+  // automation names (ADR 028 §1.2), as a grant's update can't.
+  module('an automation', function () {
+    const AUTOMATION = `${realmURL.href}automations/nightly`;
+    const SCRIPT_ONE = "await realm.fs.writeText('a.txt', 'one');\n";
+    const SCRIPT_TWO = "await realm.fs.writeText('a.txt', 'two');\n";
+
+    function automationCard(writes: number) {
+      return JSON.stringify({
+        data: {
+          type: 'card',
+          attributes: {
+            cardInfo: { name: 'Nightly import' },
+            triggers: [
+              {
+                kind: 'cron',
+                label: 'nightly',
+                expression: '30 2 * * *',
+                timeZone: 'America/Chicago',
+                untilDate: null,
+                untilTime: null,
+                count: null,
+                date: null,
+                time: null,
+                webhookPath: null,
+              },
+            ],
+            operations: [],
+            caps: {
+              callApiCalls: 0,
+              responseBytes: 0,
+              resolveCalls: 0,
+              aiCredits: 0,
+              writes,
+              seconds: 300,
+              dailyCredits: 50,
+              monthlyCredits: 500,
+            },
+            params: [],
+            batchedAI: false,
+            batchDeadlineMinutes: null,
+          },
+          relationships: {
+            script: { links: { self: '../scripts/nightly.js' } },
+          },
+          meta: { adoptsFrom: automationRef },
+        },
+      });
+    }
+
+    function asWriter(name: string, href: string, data = {}) {
+      return request
+        .post('/_operations')
+        .set('Accept', OPERATIONS)
+        .set('Content-Type', OPERATIONS)
+        .set(
+          'Authorization',
+          `Bearer ${createJWT(testRealm, writer, ['read', 'write', 'realm-owner'])}`,
+        )
+        .send(
+          JSON.stringify({
+            'boxel:operations': [
+              { op: 'invoke', 'boxel:name': name, href, data },
+            ],
+          }),
+        );
+    }
+
+    // The writer's view of a path's history, which no grant narrows.
+    async function revisionsOf(path: string): Promise<{ id: string }[]> {
+      let response = await asWriter('readHistory', path);
+      if (response.status !== 200) {
+        throw new Error(
+          `readHistory answered ${response.status}: ${response.text}`,
+        );
+      }
+      return response.body['atomic:results'][0].revisions;
+    }
+
+    async function stored(path: string): Promise<string> {
+      let response = await request
+        .get(`/${path}`)
+        .set('Accept', SupportedMimeType.CardSource)
+        .set(
+          'Authorization',
+          `Bearer ${createJWT(testRealm, writer, ['read', 'write', 'realm-owner'])}`,
+        );
+      return response.text;
+    }
+
+    async function indexedAutomation() {
+      await waitUntil(
+        async () =>
+          (await testRealm.realmIndexQueryEngine.instance(new URL(AUTOMATION)))
+            ?.type === 'instance',
+        WAIT,
+      );
+      let entry = await testRealm.realmIndexQueryEngine.instance(
+        new URL(AUTOMATION),
+      );
+      if (entry?.type !== 'instance') {
+        throw new Error(`the automation card is not indexed: ${entry?.type}`);
+      }
+      return entry;
+    }
+
+    async function switchOn() {
+      let virtualNetwork = createVirtualNetwork();
+      let entry = await indexedAutomation();
+      let read = readAutomationDeclaration(
+        {
+          url: AUTOMATION,
+          realmURL: entry.realmURL,
+          types: entry.types,
+          instance: entry.instance,
+        },
+        {
+          automationTypeKey: internalKeyFor(
+            automationRef,
+            undefined,
+            virtualNetwork,
+          ),
+          virtualNetwork,
+        },
+      );
+      if (!read.ok) {
+        throw new Error(
+          `the automation card doesn't read: ${JSON.stringify(read.problems)}`,
+        );
+      }
+      let result = await switchOnAutomation(
+        dbAdapter,
+        {
+          automationId: rri(AUTOMATION),
+          realm: ri(realmURL.href),
+          user: writer,
+          declaration: read.declaration,
+        },
+        { matrixServerName: 'localhost', virtualNetwork },
+      );
+      if (!result.ok) {
+        throw new Error(`expected switch-on, got ${result.reason}`);
+      }
+    }
+
+    test("a grant's revert of a switched-on automation's script is refused; a direct writer's lands", async function (assert) {
+      await write('scripts/nightly.js', SCRIPT_ONE);
+      let [target] = await revisionsOf('/scripts/');
+      await write('scripts/nightly.js', SCRIPT_TWO);
+      await write('automations/nightly.json', automationCard(5));
+
+      let before = await invoke(reverter, 'dryRunRevert', '/scripts/', {
+        revision: target.id,
+      });
+      assert.strictEqual(
+        before.status,
+        200,
+        `the grant reverts a script no automation has switched on: ${before.text}`,
+      );
+
+      await switchOn();
+      // The reverter may not read the realm, so each refusal is answered as
+      // not found.
+      let preview = await invoke(reverter, 'dryRunRevert', '/scripts/', {
+        revision: target.id,
+      });
+      assert.strictEqual(preview.status, 404, 'the dry run is refused');
+      let refused = await invoke(reverter, 'revertHistory', '/scripts/', {
+        revision: target.id,
+        force: true,
+      });
+      assert.strictEqual(refused.status, 404, 'so is the revert');
+      assert.strictEqual(
+        await stored('scripts/nightly.js'),
+        SCRIPT_TWO,
+        'the script is unchanged',
+      );
+      assert.strictEqual(await revertEvents(), 0, 'nothing was journaled');
+
+      let byWriter = await asWriter('revertHistory', '/scripts/', {
+        revision: target.id,
+        force: true,
+      });
+      assert.strictEqual(byWriter.status, 200, byWriter.text);
+      assert.strictEqual(
+        await stored('scripts/nightly.js'),
+        SCRIPT_ONE,
+        "a direct writer's revert lands",
+      );
+    });
+
+    test("a grant's revert of an automation's card is refused, since every write of it is non-grantable", async function (assert) {
+      await write('automations/nightly.json', automationCard(5));
+      await indexedAutomation();
+      let [target] = await revisionsOf('/automations/');
+      await write('automations/nightly.json', automationCard(3));
+
+      let preview = await invoke(reverter, 'dryRunRevert', '/automations/', {
+        revision: target.id,
+      });
+      assert.strictEqual(preview.status, 404, 'the dry run is refused');
+      let refused = await invoke(reverter, 'revertHistory', '/automations/', {
+        revision: target.id,
+        force: true,
+      });
+      assert.strictEqual(refused.status, 404, 'so is the revert');
+      assert.strictEqual(
+        JSON.parse(await stored('automations/nightly.json')).data.attributes
+          .caps.writes,
+        3,
+        'the card is unchanged',
+      );
+      assert.strictEqual(await revertEvents(), 0, 'nothing was journaled');
+
+      let byWriter = await asWriter('revertHistory', '/automations/', {
+        revision: target.id,
+        force: true,
+      });
+      assert.strictEqual(byWriter.status, 200, byWriter.text);
+      assert.strictEqual(
+        JSON.parse(await stored('automations/nightly.json')).data.attributes
+          .caps.writes,
+        5,
+        "a direct writer's revert lands",
+      );
+    });
+
+    // A revert to a revision from before a file existed removes it, which is
+    // the most a grantee could take: the card's `delete`, and the script out
+    // from under its automation.
+    test("a grant's revert to before an automation's card and script existed is refused", async function (assert) {
+      await write('automations/notes.txt', 'notes');
+      await write('scripts/notes.txt', 'notes');
+      let [beforeCard] = await revisionsOf('/automations/');
+      let [beforeScript] = await revisionsOf('/scripts/');
+      await write('scripts/nightly.js', SCRIPT_ONE);
+      await write('automations/nightly.json', automationCard(5));
+      await switchOn();
+
+      for (let [path, revision] of [
+        ['/automations/', beforeCard.id],
+        ['/scripts/', beforeScript.id],
+      ]) {
+        let preview = await invoke(reverter, 'dryRunRevert', path, {
+          revision,
+        });
+        assert.strictEqual(
+          preview.status,
+          404,
+          `the dry run of ${path} is refused`,
+        );
+        let refused = await invoke(reverter, 'revertHistory', path, {
+          revision,
+          force: true,
+        });
+        assert.strictEqual(refused.status, 404, `so is the revert of ${path}`);
+      }
+      assert.strictEqual(
+        JSON.parse(await stored('automations/nightly.json')).data.attributes
+          .caps.writes,
+        5,
+        'the card is still there',
+      );
+      assert.strictEqual(
+        await stored('scripts/nightly.js'),
+        SCRIPT_ONE,
+        'so is the script',
+      );
+      assert.strictEqual(await revertEvents(), 0, 'nothing was journaled');
+    });
   });
 
   test('the compile leaves out grants that cannot apply, with an issue', async function (assert) {

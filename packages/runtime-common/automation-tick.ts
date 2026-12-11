@@ -82,12 +82,13 @@ import { createAutomationRun } from './automation-runs.ts';
 import { logRunPlatformLine } from './automation-run-log.ts';
 import { computeAutomationSchedule } from './automation-schedule.ts';
 import {
+  agreementExceededBy,
   automationFromRow,
-  capsRaisedAbove,
+  pauseForExceededAgreement,
   pauseForInvalidDeclaration,
   recordTriggers,
   withEditCursors,
-  type AutomationPauseReason,
+  type AgreementExceededReason,
   type AutomationState,
   type AutomationTriggerRuns,
 } from './automations.ts';
@@ -162,8 +163,10 @@ export type AutomationTickTrigger =
 // - `unreadable`: the card doesn't read as a declaration (`message` says
 //   why). When the card indexed, the automation is `paused` with
 //   `invalid-declaration`; otherwise the row stays due and unchanged.
-// - `caps-raised`: the card asks for more than the caps snapshot. Nothing is
-//   enqueued; the index hook pauses the automation.
+// - `agreement-exceeded`: the card asks for more than the caps snapshot
+//   (`reason`). Nothing is enqueued, and the automation is `paused` with that
+//   reason, as the index hook pauses it (ADR 028 §1.3), so the pause holds
+//   even where the hook's sync of the edit failed.
 // - `failed`: handling the automation threw. A run or job the tick wrote
 //   before the error is found again by the next tick.
 export type AutomationTickOutcome =
@@ -187,12 +190,10 @@ export type AutomationTickOutcome =
       paused: boolean;
     }
   | {
-      kind: 'caps-raised';
+      kind: 'agreement-exceeded';
       automationId: RealmResourceIdentifier;
-      reason: Extract<
-        AutomationPauseReason,
-        'caps-raised' | 'batched-ai-enabled'
-      >;
+      reason: AgreementExceededReason;
+      paused: boolean;
     }
   | {
       kind: 'failed';
@@ -276,6 +277,29 @@ async function tickAutomation(
   if (changed.automation) {
     await options.reportAutomationChange?.(changed.automation);
   }
+  if (outcome?.kind === 'agreement-exceeded') {
+    // The claim is over, so the pause locks the row afresh and reads the card
+    // again under the lock: an edit back within the snapshot meanwhile is no
+    // reason to pause.
+    let automation = await pauseForExceededAgreement(
+      dbAdapter,
+      automationId,
+      async () => {
+        let read = await options.readDeclaration(automationId);
+        return read.ok ? read.declaration : undefined;
+      },
+      {
+        reportAutomationChange: options.reportAutomationChange,
+        reportRunChange: options.reportRunChange,
+      },
+    );
+    return {
+      ...outcome,
+      paused:
+        automation?.state === 'paused' &&
+        automation.pauseReason === outcome.reason,
+    };
+  }
   if (outcome?.kind === 'unreadable') {
     // The claim is over, so the pause locks the row afresh and reads the card
     // again under the lock: an edit that fixed the card meanwhile is no
@@ -342,9 +366,14 @@ async function claimAndEnqueue(
       };
     }
     let { declaration } = read;
-    let raised = capsRaisedAbove(automation.capsSnapshot, declaration);
-    if (raised) {
-      return { kind: 'caps-raised', automationId, reason: raised };
+    let exceeded = agreementExceededBy(automation.capsSnapshot, declaration);
+    if (exceeded) {
+      return {
+        kind: 'agreement-exceeded',
+        automationId,
+        reason: exceeded,
+        paused: false,
+      };
     }
 
     let realmURL = ensureTrailingSlash(

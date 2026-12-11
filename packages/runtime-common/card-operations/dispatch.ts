@@ -1103,8 +1103,10 @@ export interface GatedOperation {
 // as whatever its extension names. A verbatim write sets it for a path that
 // holds no card document: the extension table does not name every file a
 // realm stores (a `.css`, a `.yml`), and a path it doesn't name would
-// otherwise be judged as a card. Explain sets it for such a file too, so it
-// answers as the verbatim write that would carry the operation out.
+// otherwise be judged as a card. The operations envelope and the capability
+// check set it for an `update` of such a file through
+// `storedFileUpdateOptions`, and explain sets it for one too, so each answers
+// as the verbatim write that would carry the operation out.
 //
 // A route that writes a card sets `cardRoute`. The route answers with the card
 // its write left, or carries out the bytes it was sent at the path it names,
@@ -1198,7 +1200,7 @@ async function resolveAndGate(
     scope.coarseDeclined === 'all' && isOperationFailure(e)
       ? notPermitted(target, name)
       : e;
-  let loaded: LoadedPolicy | undefined;
+  let loaded: LoadedPolicy | undefined = opts.loaded;
   if (scope.coarseDeclined === 'all') {
     // A target outside this realm is refused before the policy is consulted
     // at all. That refusal is arithmetic on the URL the caller sent, so it
@@ -1208,7 +1210,7 @@ async function resolveAndGate(
     } catch (e: unknown) {
       throw refusal(e);
     }
-    loaded = opts.loaded ?? (await loadPolicyToGate(core, scope, name));
+    loaded ??= await loadPolicyToGate(core, scope, name);
     // Resolving the operation reads the target's index row, so an operation
     // no grant can admit at the target's path is refused first (ADR 038
     // §1.3). A grant is matched on the name the caller invokes, so a name no
@@ -2214,6 +2216,120 @@ export function localPathFor(core: OperationCore, url: URL): LocalPath {
       detail: `realm ${core.realmURL} does not contain ${url.href}`,
     });
   }
+}
+
+export type StoredAs = 'card' | 'file';
+
+// What an instance target is, as a verbatim write judges it, or `undefined`
+// where nothing is stored for it. A path whose extension names a file def is a
+// file where its bytes are stored. Any other path is a card where the index
+// holds a row for it, a row recording that it failed to index included, and
+// otherwise the file stored there: the extension table does not name every
+// file a realm stores (module source in `.js`, a `.css`), and a card id
+// carrying a dot is the card it names. A target outside the realm is nothing.
+//
+// The row is read first, so a card costs the row read alone, which a `scope`
+// memoizes for the gate's own read of it. The stored bytes are opened only
+// for a path no row holds, and the open counts as a target read.
+export async function storedAs(
+  core: OperationCore,
+  target: OperationTarget & { kind: 'instance' },
+  scope?: OperationScope,
+): Promise<StoredAs | undefined> {
+  let url = parseTargetURL(target.url);
+  if (!url || !pathsFor(core).inRealm(url)) {
+    return undefined;
+  }
+  if (!urlNamesFile(url)) {
+    let row = await (scope
+      ? scope.peekInstance(url)
+      : core.indexQueryEngine.instance(url, { includeErrors: true }));
+    if (row) {
+      return 'card';
+    }
+  }
+  noteTargetRead(core);
+  let file: OperationStoredFile | undefined;
+  try {
+    file = await core.openStoredFile(pathsFor(core).local(url));
+  } catch {
+    return undefined;
+  }
+  return file ? 'file' : undefined;
+}
+
+// Whether the gate's answer about an `update` of `target` turns on what is
+// stored there: a target in the realm whose extension names no file def. The
+// gate judges a path whose extension does name one as a file already (see
+// `gateSubject`), and every other operation answers alike for a file and for
+// a card with no row, so only such an `update` is judged `asFile` where the
+// path holds a file (see `updatesStoredFile`).
+export function updateTurnsOnStoredFile(
+  core: OperationCore,
+  target: OperationTarget,
+): target is OperationTarget & { kind: 'instance' } {
+  if (target.kind !== 'instance') {
+    return false;
+  }
+  let url = parseTargetURL(target.url);
+  return url !== undefined && pathsFor(core).inRealm(url) && !urlNamesFile(url);
+}
+
+// Whether an `update` of `target` is judged `asFile`, as the verbatim write
+// routes that carry it out judge it (see `resolveGatedOperation`). For a caller
+// whose writes the policy judges, `loaded` is the policy the gate decides on:
+// a realm with no policy, or an update no grant covers at the target's path,
+// as the file or as the card's `.json`, is refused by the gate before anything
+// is read (ADR 038 §1.3), so nothing is read here either.
+export async function updatesStoredFile(
+  core: OperationCore,
+  target: OperationTarget & { kind: 'instance' },
+  scope: OperationScope,
+  loaded?: LoadedPolicy,
+): Promise<boolean> {
+  if (loaded) {
+    if (!loaded.policy) {
+      return false;
+    }
+    let named = grantsNaming(loaded.policy, 'update');
+    let paths = [
+      targetPathOf(core, fileSubject(target.url), 'update'),
+      targetPathOf(core, gateSubject(target, [], undefined), 'update'),
+    ];
+    if (
+      !named.some((entry) => paths.some((path) => grantCoversPath(entry, path)))
+    ) {
+      return false;
+    }
+  }
+  return (await storedAs(core, target, scope)) === 'file';
+}
+
+// The options under which `name` on `target` is resolved where an `update` of
+// a file is judged as the file stored at its URL, as the verbatim write routes
+// that carry it out judge it, whatever its extension names (see
+// `updatesStoredFile`). For a caller whose writes the policy judges, the
+// policy the gate decides on is loaded first and returned for the gate to
+// decide on, so an update no grant covers at the path reads nothing stored
+// there. Anything else resolves with neither option.
+export async function storedFileUpdateOptions(
+  core: OperationCore,
+  target: OperationTarget,
+  name: string,
+  scope: OperationScope,
+): Promise<Pick<GatedResolveOptions, 'asFile' | 'loaded'>> {
+  if (name !== 'update' || !updateTurnsOnStoredFile(core, target)) {
+    return {};
+  }
+  let loaded =
+    scope.coarseDeclined === 'none'
+      ? undefined
+      : await loadPolicyToGate(core, scope, name);
+  let asFile = await updatesStoredFile(core, target, scope, loaded);
+  return {
+    ...(asFile ? { asFile: true as const } : {}),
+    ...(loaded ? { loaded } : {}),
+  };
 }
 
 // Where a history operation's target is in the realm: `''` for the realm's

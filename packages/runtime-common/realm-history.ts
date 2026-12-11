@@ -170,6 +170,10 @@ function contextValue(raw: string | null | undefined): string | undefined {
   return trimmed;
 }
 
+// The same rule, for a client checking a value before it sends the header:
+// `Headers.set` throws on some values the realm would only drop.
+export { contextValue as writeContextValue };
+
 // A write's context as its request states it. The headers are advisory, and
 // none of them can change who the author is.
 //

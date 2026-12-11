@@ -10,6 +10,7 @@ import {
   type BotCommandFilter,
   uuidv4,
 } from '@cardstack/runtime-common';
+import { parseNamedRealms } from '@cardstack/runtime-common/run-command-request';
 import { getUserByMatrixUserId } from '@cardstack/billing/billing-queries';
 import {
   fetchRequestFromContext,
@@ -29,6 +30,10 @@ interface BotCommandJSON {
       botId: string;
       command: string;
       filter: BotCommandFilter;
+      // Realms the command's runs hold a session for besides the realm each
+      // trigger names, each held to the bot registration owner's permissions
+      // there.
+      realms?: string[] | null;
     };
   };
 }
@@ -105,6 +110,13 @@ export function handleBotCommandsRequest({
       return;
     }
 
+    let parsedRealms = parseNamedRealms(json.data.attributes.realms);
+    if (!parsedRealms.ok) {
+      await sendResponseForBadRequest(ctxt, parsedRealms.error);
+      return;
+    }
+    let { realms } = parsedRealms;
+
     let registrationRows;
     try {
       registrationRows = await query(dbAdapter, [
@@ -137,7 +149,7 @@ export function handleBotCommandsRequest({
     try {
       rows = await query(dbAdapter, [
         `INSERT INTO bot_commands`,
-        `(id, bot_id, command, command_filter, created_at) VALUES (`,
+        `(id, bot_id, command, command_filter, realms, created_at) VALUES (`,
         param(uuidv4()),
         `,`,
         param(botId),
@@ -146,9 +158,11 @@ export function handleBotCommandsRequest({
         `,`,
         param(filter as unknown as PgPrimitive),
         `,`,
+        realms !== null ? param(realms as unknown as PgPrimitive) : `NULL`,
+        `,`,
         dbExpression({ pg: 'NOW()', sqlite: 'CURRENT_TIMESTAMP' }),
         `) `,
-        `RETURNING id, bot_id, command, command_filter, created_at`,
+        `RETURNING id, bot_id, command, command_filter, realms, created_at`,
       ]);
     } catch (_error) {
       await sendResponseForSystemError(ctxt, 'failed to add bot command');
@@ -173,6 +187,7 @@ export function handleBotCommandsRequest({
                 botId: row.bot_id,
                 command: row.command,
                 filter: row.command_filter,
+                realms: row.realms ?? null,
                 createdAt: row.created_at,
               },
             },
@@ -222,7 +237,7 @@ export function handleBotCommandsListRequest({
     let rows;
     try {
       rows = await query(dbAdapter, [
-        `SELECT bc.id, bc.bot_id, bc.command, bc.command_filter, bc.created_at`,
+        `SELECT bc.id, bc.bot_id, bc.command, bc.command_filter, bc.realms, bc.created_at`,
         `FROM bot_commands bc`,
         `JOIN bot_registrations br ON br.id = bc.bot_id`,
         `WHERE br.username = `,
@@ -248,6 +263,7 @@ export function handleBotCommandsListRequest({
                 botId: row.bot_id,
                 command: row.command,
                 filter: row.command_filter,
+                realms: row.realms ?? null,
                 createdAt: row.created_at,
               },
             })),

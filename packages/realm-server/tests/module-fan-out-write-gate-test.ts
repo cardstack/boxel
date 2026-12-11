@@ -9,6 +9,7 @@ import {
   IndexWriter,
   Worker,
   rri,
+  SupportedMimeType,
   type LooseSingleCardDocument,
   type QueuePublisher,
   type Realm,
@@ -555,6 +556,245 @@ module(basename(import.meta.filename), function () {
         204,
         'the module removal succeeded',
       );
+    });
+
+    // One `/_atomic` that changes the module and adds a card built on the
+    // module's new field, as a deploy pushes them.
+    function mixedAtomic(): Promise<{
+      status: number;
+      text: string;
+      body: { errors?: { status: number }[] };
+    }> {
+      return request
+        .post('/_atomic')
+        .set('Accept', SupportedMimeType.JSONAPI)
+        .set('Authorization', auth(AUTHOR))
+        .send(
+          JSON.stringify({
+            'atomic:operations': [
+              {
+                op: 'update',
+                href: './student.gts',
+                data: {
+                  type: 'source',
+                  attributes: { content: studentWithGradeGts },
+                  meta: {},
+                },
+              },
+              {
+                op: 'add',
+                href: './student-4.json',
+                data: studentDoc({ name: 'Paloma', grade: 'B' }, realmURL.href)
+                  .data,
+              },
+            ],
+          }),
+        )
+        .then((response) => response);
+    }
+
+    test("a batch writing a module and a card of its new definition lands whole and answers before the module's fan-out", async function (assert) {
+      assert.timeout(240_000);
+      let { lane, changed } = await startHeldModuleChange(mixedAtomic);
+
+      let answered = await withinBudget(changed);
+      assert.ok(
+        answered,
+        `the batch answered while its module's pass was held (budget ${SAVE_BUDGET_MS} ms)`,
+      );
+      assert.strictEqual(
+        answered?.status,
+        201,
+        `the batch succeeded: ${answered?.text}`,
+      );
+      assert.deepEqual(
+        await storedFields('/student-4.json'),
+        { name: 'Paloma', grade: 'B' },
+        "the batch's card was written with the module, serialized against its new definition",
+      );
+      assert.deepEqual(
+        (await fanOutJobsIn(dbAdapter, lane)).map(({ status }) => status),
+        ['unfulfilled'],
+        "the batch's one index pass was still held",
+      );
+
+      let retried = await withinBudget(mixedAtomic());
+      assert.strictEqual(
+        retried?.status,
+        201,
+        `a retry of the same batch succeeds rather than refusing its add of a card that now exists: ${retried?.text}`,
+      );
+
+      let conflicting = await request
+        .post('/_atomic')
+        .set('Accept', SupportedMimeType.JSONAPI)
+        .set('Authorization', auth(OTHER_WRITER))
+        .send(
+          JSON.stringify({
+            'atomic:operations': [
+              {
+                op: 'add',
+                href: './student-4.json',
+                data: studentDoc(
+                  { name: 'Somebody else', grade: 'C' },
+                  realmURL.href,
+                ).data,
+              },
+            ],
+          }),
+        );
+      assert.strictEqual(
+        conflicting.status,
+        409,
+        'an add of different content to a card that exists is still refused',
+      );
+      assert.deepEqual(
+        await storedFields('/student-4.json'),
+        { name: 'Paloma', grade: 'B' },
+        'and leaves the card as it was',
+      );
+    });
+
+    test('an add of a stored card is refused when the batch changes the module the card would serialize against', async function (assert) {
+      assert.timeout(240_000);
+      let response = await request
+        .post('/_atomic')
+        .set('Accept', SupportedMimeType.JSONAPI)
+        .set('Authorization', auth(AUTHOR))
+        .send(
+          JSON.stringify({
+            'atomic:operations': [
+              {
+                op: 'update',
+                href: './student.gts',
+                data: {
+                  type: 'source',
+                  attributes: { content: studentWithGradeGts },
+                  meta: {},
+                },
+              },
+              {
+                op: 'add',
+                href: './student-1.json',
+                data: studentDoc({ name: 'Mango', grade: 'A' }, realmURL.href)
+                  .data,
+              },
+            ],
+          }),
+        );
+      assert.strictEqual(
+        response.status,
+        409,
+        `the add of a card whose new definition keeps a field the stored card lacks is refused: ${response.text}`,
+      );
+      assert.deepEqual(
+        await storedFields('/student-1.json'),
+        { name: 'Mango', grade: undefined },
+        'the stored card is untouched',
+      );
+    });
+
+    test('a batch refused for a card it cannot serialize still indexes the module it wrote', async function (assert) {
+      assert.timeout(240_000);
+      let [{ max: baseline }] = (await dbAdapter.execute(
+        `SELECT COALESCE(MAX(id), 0) AS max FROM jobs`,
+      )) as { max: number }[];
+      let response = await request
+        .post('/_atomic')
+        .set('Accept', SupportedMimeType.JSONAPI)
+        .set('Authorization', auth(AUTHOR))
+        .send(
+          JSON.stringify({
+            'atomic:operations': [
+              {
+                op: 'update',
+                href: './student.gts',
+                data: {
+                  type: 'source',
+                  attributes: { content: studentWithGradeGts },
+                  meta: {},
+                },
+              },
+              {
+                op: 'add',
+                href: './nobody.json',
+                data: {
+                  type: 'card',
+                  attributes: {},
+                  meta: {
+                    adoptsFrom: {
+                      module: `${realmURL.href}missing`,
+                      name: 'Missing',
+                    },
+                  },
+                },
+              },
+            ],
+          }),
+        );
+      assert.strictEqual(
+        Math.floor(response.status / 100),
+        4,
+        `the batch is refused for the card whose type can't load: ${response.status} ${response.text}`,
+      );
+      await realm.incrementalIndexing();
+      let passes = (await dbAdapter.execute(
+        `SELECT status FROM jobs
+          WHERE job_type = 'incremental-index' AND id > $1
+            AND args::text LIKE '%student.gts%'`,
+        { bind: [baseline] },
+      )) as { status: string }[];
+      assert.deepEqual(
+        passes.map(({ status }) => status),
+        ['resolved'],
+        'the module the batch wrote before the refusal was indexed',
+      );
+    });
+
+    test("a batch whose write path failed to drop its module's definitions still stores the card's new field", async function (assert) {
+      assert.timeout(240_000);
+      let moduleHref = new URL('student.gts', realmURL).href;
+      let originalInvalidate = CachingDefinitionLookup.prototype.invalidate;
+      let failedOnce = false;
+      CachingDefinitionLookup.prototype.invalidate = async function (
+        this: CachingDefinitionLookup,
+        moduleURL: string,
+      ) {
+        if (!failedOnce && moduleURL === moduleHref) {
+          failedOnce = true;
+          throw new Error('the definition cache could not be reached');
+        }
+        return await originalInvalidate.call(this, moduleURL);
+      };
+      try {
+        // Caches Student's definition, so a batch that serialized against
+        // the cached one would store the card without the new field.
+        let warmed = await saveAs(
+          AUTHOR,
+          'patch',
+          '/student-2',
+          studentDoc({ name: 'Van Gogh' }, realmURL.href),
+        );
+        assert.strictEqual(warmed.status, 200, `warmed: ${warmed.text}`);
+
+        let response = await mixedAtomic();
+        assert.true(
+          failedOnce,
+          "the write path's drop of the module's definitions failed",
+        );
+        assert.strictEqual(
+          response.status,
+          201,
+          `the batch succeeded: ${response.text}`,
+        );
+        assert.deepEqual(
+          await storedFields('/student-4.json'),
+          { name: 'Paloma', grade: 'B' },
+          'the card was serialized against the new definition',
+        );
+      } finally {
+        CachingDefinitionLookup.prototype.invalidate = originalInvalidate;
+      }
     });
   });
 });

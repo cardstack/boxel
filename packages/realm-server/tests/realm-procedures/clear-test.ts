@@ -288,6 +288,35 @@ module(`realm-procedures/${basename(import.meta.filename)}`, function (hooks) {
       assert.strictEqual(refusal.message, 'Token invalid');
     });
 
+    test('a command session speaks for nobody about its caller, and reaches only the realms its command was given', async function (assert) {
+      let user = person('a');
+      let given = await realm({ [user]: ['read', 'write'] });
+      let other = await realm({ [user]: ['read', 'write'] });
+      let requester = session(user, {
+        limits: { commandRealms: [given.realm] },
+      });
+      await cleared_(requester, descriptor('write', 'realm'), given);
+      assert.ok(true, 'it writes a realm its command was given');
+      for (let refusal of [
+        await refused(requester, descriptor('read', 'caller')),
+        await refused(requester, descriptor('read', 'realm'), other),
+      ]) {
+        assert.strictEqual(refusal.kind, 'final');
+        assert.deepEqual(refusal.reason, { code: 'authentication-required' });
+        assert.strictEqual(refusal.message, 'Token invalid');
+      }
+      let ownSession = await refused(
+        requester,
+        descriptor('read', 'realm', { ownSessionOnly: true }),
+        given,
+      );
+      assert.deepEqual(
+        ownSession.reason,
+        { code: 'forbidden' },
+        'it is not the user’s own session',
+      );
+    });
+
     test('a delegated or diagnostic session only reads', async function (assert) {
       let user = person('a');
       let target = await realm({ [user]: ['read', 'write'] });

@@ -7,6 +7,11 @@ import type {
   QueuePublisher,
   RunCommandResponse,
 } from '@cardstack/runtime-common';
+import type { TaskArgs } from '@cardstack/runtime-common/tasks';
+import {
+  runCommand as runCommandTask,
+  type RunCommandArgs,
+} from '@cardstack/runtime-common/tasks/run-command';
 import type { GitHubClient } from '../lib/github.ts';
 import { CommandRunner, makeEnqueueRunCommand } from '../lib/command-runner.ts';
 import {
@@ -162,6 +167,7 @@ module('command runner', () => {
           realmUsername: '@alice:localhost',
           runAs: '@alice:localhost',
           dedupeKey: null,
+          realms: null,
           command: '@cardstack/boxel-host/commands/show-card/default',
           commandInput: { cardId: 'http://localhost:4201/test/Person/1' },
         },
@@ -169,6 +175,211 @@ module('command runner', () => {
       'publishes expected run-command payload',
     );
     assert.deepEqual(result, queueJobDoneResult, 'returns queue job result');
+  });
+
+  test('runs a bot command with the realms its registration names, holding a session for a named private realm', async (assert) => {
+    let publishedJobs: { args: RunCommandArgs }[] = [];
+    let queuePublisher: QueuePublisher = {
+      publish: async (job: unknown) => {
+        publishedJobs.push(job as { args: RunCommandArgs });
+        return {
+          id: 1,
+          done: Promise.resolve({ status: 'ready', cardResultString: '{}' }),
+        } as any;
+      },
+      destroy: async () => {},
+    };
+    // Alice can write the realm the trigger names and read her private
+    // notes realm, which the registration names.
+    let permissionRows = [
+      {
+        username: '@alice:localhost',
+        realm_url: 'http://localhost:4201/test/',
+        read: true,
+        write: true,
+        realm_owner: true,
+      },
+      {
+        username: '@alice:localhost',
+        realm_url: 'http://localhost:4201/alice-notes/',
+        read: true,
+        write: false,
+        realm_owner: false,
+      },
+    ];
+    let dbAdapter = {
+      kind: 'pg',
+      notify: async () => {},
+      isClosed: false,
+      execute: async (sql: string, opts?: ExecuteOptions) => {
+        if (sql.includes('FROM bot_commands WHERE bot_id =')) {
+          return [
+            {
+              command_filter: {
+                type: 'matrix-event',
+                event_type: 'app.boxel.bot-trigger',
+                content_type: 'summarize-notes',
+              },
+              command: '@cardstack/catalog/commands/summarize-notes/default',
+              realms: ['http://localhost:4201/alice-notes/'],
+            },
+          ];
+        }
+        if (sql.includes('FROM bot_registrations WHERE id =')) {
+          return [{ username: '@alice:localhost' }];
+        }
+        if (/SELECT EXISTS \(SELECT 1 FROM users/i.test(sql)) {
+          return [{ user_exists: false }];
+        }
+        let realmURL = opts?.bind?.[0];
+        if (/WHERE realm_url =/i.test(sql) && typeof realmURL === 'string') {
+          return permissionRows.filter((row) => row.realm_url === realmURL);
+        }
+        return [];
+      },
+      close: async () => {},
+      getColumnNames: async () => [],
+      withWriteLock: async (_url, fn) => fn(undefined),
+      withFileWriteLocks: async (_url, _paths, fn) => fn(() => {}),
+      withUserCostLock: async (_userId, fn) => fn(),
+      withTransaction: async (fn) => fn(async () => []),
+    } as DBAdapter;
+
+    let commandRunner = new CommandRunner(dbAdapter, queuePublisher);
+    await commandRunner.maybeEnqueueCommand(
+      '@alice:localhost',
+      {
+        type: 'summarize-notes',
+        realm: 'http://localhost:4201/test/',
+        userId: '@alice:localhost',
+        input: { noteId: 'http://localhost:4201/alice-notes/Note/1' },
+      },
+      'bot-registration-1',
+    );
+
+    assert.strictEqual(publishedJobs.length, 1, 'published one job');
+    assert.deepEqual(
+      publishedJobs[0].args.realms,
+      ['http://localhost:4201/alice-notes/'],
+      'the job names the realms the registration names',
+    );
+
+    // The worker runs the job: its tab holds a session for the private realm
+    // the registration names.
+    let mintedPermissions: Record<string, unknown> | undefined;
+    let ranCommand: { commandInput?: Record<string, any> | null } | undefined;
+    let task = runCommandTask({
+      dbAdapter,
+      queuePublisher,
+      indexWriter: {} as any,
+      prerenderer: {
+        prerenderModule: async () => {
+          throw new Error('not used');
+        },
+        prerenderVisit: async () => {
+          throw new Error('not used');
+        },
+        runCommand: async (args) => {
+          ranCommand = args;
+          return { status: 'ready', cardResultString: '{}' };
+        },
+      },
+      definitionLookup: {} as any,
+      virtualNetwork: {} as any,
+      log: {
+        debug: () => {},
+        info: () => {},
+        warn: () => {},
+        error: () => {},
+        trace: () => {},
+      } as any,
+      matrixURL: 'http://localhost:8008',
+      matrixServerName: 'localhost',
+      getReader: () => ({}) as any,
+      getAuthedFetch: async () => fetch,
+      createPrerenderAuth: (_userId, permissions) => {
+        mintedPermissions = permissions;
+        return 'signed-auth-token';
+      },
+      reportStatus: () => {},
+    } as TaskArgs);
+    let result = await task({
+      ...publishedJobs[0].args,
+      jobInfo: { id: 1 } as any,
+    });
+
+    assert.strictEqual(result.status, 'ready', 'the command ran');
+    assert.deepEqual(mintedPermissions, {
+      'http://localhost:4201/test/': ['read', 'write', 'realm-owner'],
+      'http://localhost:4201/alice-notes/': ['read'],
+    });
+    assert.deepEqual(ranCommand?.commandInput?.accessibleRealms, [
+      'http://localhost:4201/test/',
+      'http://localhost:4201/alice-notes/',
+    ]);
+  });
+
+  test("a trigger another user sends runs without the realms the registration's owner names", async (assert) => {
+    let publishedJobs: { args: RunCommandArgs }[] = [];
+    let queuePublisher: QueuePublisher = {
+      publish: async (job: unknown) => {
+        publishedJobs.push(job as { args: RunCommandArgs });
+        return {
+          id: 1,
+          done: Promise.resolve({ status: 'ready', cardResultString: '{}' }),
+        } as any;
+      },
+      destroy: async () => {},
+    };
+    let dbAdapter = {
+      kind: 'pg',
+      notify: async () => {},
+      isClosed: false,
+      execute: async (sql: string) => {
+        if (sql.includes('FROM bot_commands WHERE bot_id =')) {
+          return [
+            {
+              command_filter: {
+                type: 'matrix-event',
+                event_type: 'app.boxel.bot-trigger',
+                content_type: 'summarize-notes',
+              },
+              command: '@cardstack/catalog/commands/summarize-notes/default',
+              realms: ['http://localhost:4201/alice-notes/'],
+            },
+          ];
+        }
+        if (sql.includes('FROM bot_registrations WHERE id =')) {
+          return [{ username: '@alice:localhost' }];
+        }
+        return [];
+      },
+      close: async () => {},
+      getColumnNames: async () => [],
+      withWriteLock: async (_url, fn) => fn(undefined),
+      withFileWriteLocks: async (_url, _paths, fn) => fn(() => {}),
+      withUserCostLock: async (_userId, fn) => fn(),
+      withTransaction: async (fn) => fn(async () => []),
+    } as DBAdapter;
+
+    let commandRunner = new CommandRunner(dbAdapter, queuePublisher);
+    await commandRunner.maybeEnqueueCommand(
+      '@bob:localhost',
+      {
+        type: 'summarize-notes',
+        realm: 'http://localhost:4201/bob-work/',
+        userId: '@bob:localhost',
+        input: { noteId: 'http://localhost:4201/bob-work/Note/1' },
+      },
+      'bot-registration-1',
+    );
+
+    assert.strictEqual(publishedJobs.length, 1, 'published one job');
+    assert.strictEqual(
+      publishedJobs[0].args.realms,
+      null,
+      "the job names none of the owner's realms",
+    );
   });
 
   test('handles pr-listing-create with branch, commit, and PR', async (assert) => {
@@ -381,6 +592,7 @@ module('command runner', () => {
         realmUsername: '@alice:localhost',
         runAs: '@alice:localhost',
         dedupeKey: null,
+        realms: null,
         command: '@cardstack/boxel-host/commands/patch-card-instance/default',
         commandInput: {
           cardId: submissionCardUrl,
@@ -398,6 +610,7 @@ module('command runner', () => {
         realmUsername: '@alice:localhost',
         runAs: '@alice:localhost',
         dedupeKey: null,
+        realms: null,
         command: '@cardstack/boxel-host/commands/patch-card-instance/default',
         commandInput: {
           cardId: submissionCardUrl,
@@ -419,6 +632,7 @@ module('command runner', () => {
         realmUsername: SUBMISSION_BOT_USER_ID,
         runAs: SUBMISSION_BOT_USER_ID,
         dedupeKey: null,
+        realms: null,
         command: '@cardstack/catalog/commands/create-pr-card/default',
         commandInput: {
           realm: SUBMISSION_REALM_URL,
@@ -443,6 +657,7 @@ module('command runner', () => {
         realmUsername: SUBMISSION_BOT_USER_ID,
         runAs: SUBMISSION_BOT_USER_ID,
         dedupeKey: null,
+        realms: null,
         command: '@cardstack/boxel-host/commands/fetch-card-json/default',
         commandInput: { cardIdentifier: prCardUrl },
       },
@@ -455,6 +670,7 @@ module('command runner', () => {
         realmUsername: '@alice:localhost',
         runAs: '@alice:localhost',
         dedupeKey: null,
+        realms: null,
         command: '@cardstack/boxel-host/commands/fetch-card-json/default',
         commandInput: { cardIdentifier: submissionCardUrl },
       },
@@ -467,6 +683,7 @@ module('command runner', () => {
         realmUsername: '@alice:localhost',
         runAs: '@alice:localhost',
         dedupeKey: null,
+        realms: null,
         command: '@cardstack/boxel-host/commands/patch-card-instance/default',
         commandInput: {
           cardId: submissionCardUrl,
@@ -490,6 +707,7 @@ module('command runner', () => {
         realmUsername: '@alice:localhost',
         runAs: '@alice:localhost',
         dedupeKey: null,
+        realms: null,
         command: '@cardstack/boxel-host/commands/patch-card-instance/default',
         commandInput: {
           cardId: submissionCardUrl,

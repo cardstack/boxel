@@ -24,6 +24,7 @@ export {
   findAndHoldAvailablePort,
   holdSpecificPort,
   isFactorySupportContext,
+  listenPortHolder,
   type PortReservation,
 } from './shared.ts';
 

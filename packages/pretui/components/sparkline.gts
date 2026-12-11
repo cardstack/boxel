@@ -4,7 +4,7 @@ import { cached } from '@glimmer/tracking';
 import { htmlSafe } from '@ember/template';
 import { PRETUI_TONES, resolveTone } from '../pretui-primitives';
 import type { PretuiToneArg } from '../pretui-primitives';
-import { TONE_HUES } from '../internal/corner-mark';
+import { TONE_INKS } from '../internal/corner-mark';
 
 export type SparklineKind = 'line' | 'area' | 'bar';
 
@@ -158,7 +158,7 @@ export class Sparkline extends Component<SparklineSignature> {
   }
   get style() {
     let tone = resolveTone(this.args.tone, PRETUI_TONES, 'primary');
-    return htmlSafe(`--pretui-sparkline-hue: ${TONE_HUES[tone]}`);
+    return htmlSafe(`--pretui-sparkline-hue: ${TONE_INKS[tone]}`);
   }
   isKind = (kind: SparklineKind): boolean => this.kind === kind;
 
@@ -202,7 +202,7 @@ export class Sparkline extends Component<SparklineSignature> {
           display: inline-block;
           vertical-align: middle;
           overflow: visible;
-          color: var(--pretui-sparkline-hue, var(--primary));
+          color: var(--pretui-sparkline-hue, var(--primary-ink));
         }
         .pretui-sparkline-line {
           fill: none;

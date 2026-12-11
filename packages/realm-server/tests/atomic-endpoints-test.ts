@@ -748,9 +748,8 @@ module(basename(import.meta.filename), function () {
           // Regression test: the atomic batch loop iterates files in
           // map order. If the instance comes before the module its
           // adoptsFrom points at, fileSerialization would (without the
-          // module-first sort and the pre-serialization index flush)
-          // try to resolve the module from the modules cache before
-          // it's been indexed, throwing FilterRefersToNonexistentTypeError
+          // module-first sort) try to resolve the module before its
+          // bytes are on disk, throwing FilterRefersToNonexistentTypeError
           // and rolling back the whole batch.
           //
           // Reorder is safe because the operations are atomic — the
@@ -1254,9 +1253,9 @@ module(basename(import.meta.filename), function () {
               'no initiation or file update event goes out for a no-op write',
             );
 
-            // A module that changes ahead of a byte-identical instance runs
-            // an index pass of its own, and that pass is every subscriber's
-            // news even though the instance changed nothing.
+            // A module that changes beside a byte-identical instance runs
+            // an index pass, and that pass is every subscriber's news even
+            // though the instance changed nothing.
             let instance = JSON.stringify({
               data: {
                 type: 'card',
@@ -1324,7 +1323,7 @@ module(basename(import.meta.filename), function () {
             assert.strictEqual(
               flushEvents.length,
               1,
-              "the module flush's pass is announced",
+              "the module's pass is announced",
             );
             assert.strictEqual(
               flushEvents[0]?.recipients,
@@ -1337,7 +1336,7 @@ module(basename(import.meta.filename), function () {
               ).invalidations?.some((url) =>
                 url.includes('place-modules/place-silent'),
               ),
-              'naming the module the flush invalidated',
+              'naming the module the pass invalidated',
             );
           } finally {
             testRealmAdapter.broadcastRealmEvent = originalBroadcast;

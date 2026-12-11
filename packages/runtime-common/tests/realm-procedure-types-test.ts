@@ -7,7 +7,7 @@ import type { RealmResourceIdentifier } from '../realm-identifiers.ts';
 import {
   clearanceOf,
   requesterOf,
-  type Clearance,
+  type ClearanceView,
 } from '../realm-procedures/clearance.ts';
 import { postureOf } from '../realm-procedures/procedure.ts';
 import {
@@ -100,6 +100,7 @@ const tests = Object.freeze({
           actsAs: WRITER,
           readOnly: true,
           ownRealm: false,
+          realm: REALM,
           writesCap: 10,
         },
       }),
@@ -346,6 +347,7 @@ const tests = Object.freeze({
       actsAs: WRITER,
       readOnly: false,
       ownRealm: true,
+      realm: REALM,
       writesCap: 10,
     };
     let oauth = {
@@ -654,7 +656,7 @@ const tests = Object.freeze({
         }),
         'write',
       );
-      let expected: Clearance = {
+      let expected: ClearanceView = {
         requester: { kind: 'user', bearer: WRITER, via: 'session', limits: {} },
         effectiveUser: WRITER,
         principal: WRITER,
@@ -781,6 +783,7 @@ const tests = Object.freeze({
       actsAs: WRITER,
       readOnly: false,
       ownRealm: true,
+      realm: REALM,
       writesCap: 10,
     };
     let sealed = clearanceOf(

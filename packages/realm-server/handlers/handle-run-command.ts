@@ -8,7 +8,10 @@ import type {
   RunCommandResponse,
 } from '@cardstack/runtime-common';
 import type { MatrixClient } from '@cardstack/runtime-common/matrix-client';
-import { prepareRunCommand } from '@cardstack/runtime-common/run-command-request';
+import {
+  parseNamedRealms,
+  prepareRunCommand,
+} from '@cardstack/runtime-common/run-command-request';
 import { userInitiatedPriority } from '@cardstack/runtime-common/queue';
 import type { CreateOAuthTabAuth } from '@cardstack/runtime-common/oauth-tab-token';
 import { realmPermissionCeiling } from '@cardstack/runtime-common/oauth-route-admission';
@@ -46,11 +49,16 @@ import {
  *     "attributes": {
  *       "realmURL": "https://realm.example/user/workspace/",
  *       "command": "@cardstack/boxel-host/commands/get-card-type-schema/default",
- *       "commandInput": { ... }
+ *       "commandInput": { ... },
+ *       "realms": ["https://realm.example/user/other-workspace/"]
  *     }
  *   }
  * }
  * ```
+ *
+ * The command's tab holds a session for `realmURL` and for each realm in the
+ * optional `realms`, and for no other realm the user can reach
+ * (`prepareRunCommand`).
  *
  * The `runAs` user is derived from the authenticated JWT, or from the grant
  * of the Boxel API OAuth token the request was admitted with. The command's
@@ -109,6 +117,11 @@ export default function handleRunCommand({
     if (!command || typeof command !== 'string') {
       return sendResponseForBadRequest(ctxt, 'command is required');
     }
+    let parsedRealms = parseNamedRealms(attrs.realms);
+    if (!parsedRealms.ok) {
+      return sendResponseForBadRequest(ctxt, parsedRealms.error);
+    }
+    let realms = parsedRealms.realms;
 
     // The authenticated user from JWT middleware
     let user = requestUser(ctxt);
@@ -160,6 +173,7 @@ export default function handleRunCommand({
         runAs: userId,
         command,
         commandInput: commandInput ?? null,
+        realms,
       });
       if (outcome.ok) {
         result = await prerenderer.runCommand({

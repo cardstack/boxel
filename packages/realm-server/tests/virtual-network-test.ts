@@ -72,6 +72,65 @@ module(basename(import.meta.filename), function () {
       assert.deepEqual(new Uint8Array(await response.arrayBuffer()), bytes);
     });
 
+    test('client URL remapping preserves binary bytes', async function (assert) {
+      let sent: {
+        url: string;
+        contentType: string | null;
+        bytes: Uint8Array;
+      }[] = [];
+      let network = new VirtualNetwork(
+        async (input: RequestInfo | URL, init?: RequestInit) => {
+          let request = new Request(input, init);
+          sent.push({
+            url: request.url,
+            contentType: request.headers.get('Content-Type'),
+            bytes: new Uint8Array(await request.arrayBuffer()),
+          });
+          return new Response(null, { status: 204 });
+        },
+      );
+      network.addURLMapping(
+        new URL('http://virtual.example/'),
+        new URL('http://real.example/'),
+      );
+      // Every byte value, so any lossy decode along the way shows up.
+      let bytes = Uint8Array.from({ length: 256 }, (_, i) => i);
+      let response = await network.fetch('http://virtual.example/asset.bin', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/octet-stream' },
+        body: bytes,
+      });
+      assert.strictEqual(response.status, 204);
+      assert.deepEqual(sent, [
+        {
+          url: 'http://real.example/asset.bin',
+          contentType: 'application/octet-stream',
+          bytes,
+        },
+      ]);
+    });
+
+    test('client URL remapping preserves a UTF-8 text body', async function (assert) {
+      let sent: string[] = [];
+      let network = new VirtualNetwork(
+        async (input: RequestInfo | URL, init?: RequestInit) => {
+          sent.push(await new Request(input, init).text());
+          return new Response(null, { status: 204 });
+        },
+      );
+      network.addURLMapping(
+        new URL('http://virtual.example/'),
+        new URL('http://real.example/'),
+      );
+      let source = 'export const greeting = "héllo ✓ 🙂";\n';
+      await network.fetch('http://virtual.example/greeting.gts', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/vnd.card+source' },
+        body: source,
+      });
+      assert.deepEqual(sent, [source]);
+    });
+
     test('will respond with real (not virtual) url when handler makes a redirect', async function (assert) {
       let virtualNetwork = new VirtualNetwork();
       virtualNetwork.addURLMapping(

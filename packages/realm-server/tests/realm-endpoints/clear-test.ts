@@ -12,9 +12,16 @@ import {
 } from '@cardstack/runtime-common';
 import { CLIENT_IP_HEADER } from '@cardstack/runtime-common/anonymous-access';
 import { carriesRunToken } from '@cardstack/runtime-common/run-token';
+import {
+  CoarseAuthenticationRequired,
+  type CoarseRefusal,
+} from '@cardstack/runtime-common/router';
 import type { Cleared } from '@cardstack/runtime-common/realm';
 import { isRefused } from '@cardstack/runtime-common/realm';
-import type { Clearance } from '@cardstack/runtime-common/realm-procedures/clearance';
+import type {
+  Clearance,
+  Level,
+} from '@cardstack/runtime-common/realm-procedures/clearance';
 import type {
   Refusal,
   RefusalKind,
@@ -107,6 +114,22 @@ const DISCOVERY_HEAD: Probe = {
   method: 'HEAD',
   path: '/person-1',
   accept: SupportedMimeType.JSON,
+};
+// The two routes that ask again after Clear: a card `HEAD` asks whether its
+// caller may read, and the capability check whether it may write.
+const CARD_HEAD: Probe = {
+  label: 'HEAD card+json',
+  method: 'HEAD',
+  path: '/person-1',
+  accept: SupportedMimeType.CardJson,
+};
+const CAPABILITIES: Probe = {
+  label: 'POST /_capabilities',
+  method: 'POST',
+  path: '/_capabilities',
+  accept: SupportedMimeType.JSON,
+  contentType: SupportedMimeType.JSON,
+  body: JSON.stringify({ checks: [] }),
 };
 const SEARCH: Probe = {
   label: 'QUERY /_search',
@@ -1400,6 +1423,191 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function (hooks) {
           requester: 'anonymous',
         },
         'a public realm never administers anonymously',
+      );
+    });
+  });
+
+  module('asking again', function () {
+    // A route that needs a second answer after Clear (a `HEAD` asking whether
+    // its caller may read, `_capabilities` asking whether it may write) asks
+    // the clearance Clear granted (`Clearance.ask`).
+
+    // Which of the ACL's two refusals an answer carries for the policy and
+    // anonymous admission to judge, if any.
+    function coarseLabel(coarse: CoarseRefusal | undefined) {
+      if (!coarse) {
+        return undefined;
+      }
+      return coarse instanceof CoarseAuthenticationRequired
+        ? 'unauthenticated'
+        : 'insufficient';
+    }
+
+    async function ask(cleared: Promise<Cleared>, level: Level) {
+      let outcome = await cleared;
+      if (isRefused(outcome)) {
+        throw new Error(`expected a clearance, got ${outcome.outcome.kind}`);
+      }
+      let answer = await outcome.outcome.ask(level);
+      if (answer === 'allowed') {
+        return { answer };
+      }
+      let { refusal } = answer;
+      return {
+        refused: answer.refused,
+        kind: refusal.kind,
+        code: refusal.reason.code,
+        ...('scope' in refusal.reason ? { scope: refusal.reason.scope } : {}),
+        requester: requesterLabel(refusal),
+        ...(refusal.effectiveUser
+          ? { effectiveUser: refusal.effectiveUser }
+          : {}),
+        coarse: coarseLabel(answer.coarse),
+      };
+    }
+
+    test('an OAuth caller is refused past its ceiling before the ACL is asked', async function (assert) {
+      for (let kind of ['private', 'policy'] as const) {
+        assert.deepEqual(
+          await ask(
+            clear(kind, credential('OAuth token: boxel:read'), CARD_READ),
+            'write',
+          ),
+          {
+            refused: 'final',
+            kind: 'final',
+            code: 'ceiling-exceeded',
+            scope: ['boxel:read', 'boxel:write'],
+            requester: `user:oauth:${OWNER}`,
+            effectiveUser: OWNER,
+            coarse: undefined,
+          },
+          `${kind}: a read-only token is refused a write for good, with no ACL refusal for the policy to judge, though its user owns the realm`,
+        );
+      }
+      assert.deepEqual(
+        await ask(
+          clear('private', credential('OAuth token: boxel:write'), CARD_READ),
+          'write',
+        ),
+        { answer: 'allowed' },
+        'a token whose scopes reach writing is asked of the ACL, which lets its user write',
+      );
+    });
+
+    test('a session on a public read is put through the permission check again', async function (assert) {
+      assert.deepEqual(
+        await ask(
+          clear('public', credential('realm session: writer'), CARD_READ),
+          'write',
+        ),
+        { answer: 'allowed' },
+        'a writer whom the public read admitted without a check may write',
+      );
+      assert.deepEqual(
+        await ask(
+          clear('public', credential('realm session: reader'), CARD_READ),
+          'write',
+        ),
+        {
+          refused: 'insufficient',
+          kind: 'insufficient',
+          code: 'forbidden',
+          requester: `user:session:${READER}`,
+          effectiveUser: READER,
+          coarse: 'insufficient',
+        },
+        "a reader may not, with the ACL's refusal for the policy to judge",
+      );
+      assert.deepEqual(
+        await ask(
+          clear(
+            'private',
+            credential('realm session: revoked'),
+            DISCOVERY_HEAD,
+          ),
+          'read',
+        ),
+        {
+          refused: 'final',
+          kind: 'final',
+          code: 'authentication-required',
+          requester: `user:session:${REVOKED}`,
+          effectiveUser: REVOKED,
+          coarse: undefined,
+        },
+        'a revoked session, which a HEAD let through, is found out when asked to read, and refused for good',
+      );
+    });
+
+    test('a caller who is not signed in is refused for want of a session', async function (assert) {
+      for (let kind of ['public', 'policy'] as const) {
+        assert.deepEqual(
+          await ask(clear(kind, credential('none'), CARD_READ), 'write'),
+          {
+            refused: 'unauthenticated',
+            kind: 'unauthenticated',
+            code: 'authentication-required',
+            requester: 'anonymous',
+            coarse: 'unauthenticated',
+          },
+          `${kind}: with the ACL's refusal, which the policy and anonymous admission judge`,
+        );
+      }
+    });
+
+    test('a route that asks again finds the clearance Clear granted, from every entry point', async function (assert) {
+      // A handler that asks again reads the clearance Clear held for its call,
+      // and fails if there is none, so each of these would answer a 500.
+      let callers = [
+        ['private', 'realm-internal'],
+        ['private', 'realm session: reader'],
+        ['private', 'OAuth token: boxel:read'],
+        ['private', 'automation run token: this realm'],
+        ['public', 'none'],
+        ['policy', 'none'],
+      ] as const;
+      for (let [kind, label] of callers) {
+        for (let probe of [CARD_HEAD, CAPABILITIES]) {
+          let cleared = await clear(kind, credential(label), probe);
+          if (isRefused(cleared)) {
+            throw new Error(
+              `${kind} | ${probe.label} | ${label}: expected a clearance, got ${cleared.outcome.kind}`,
+            );
+          }
+          let response = await cleared.dispatch.handle();
+          assert.strictEqual(
+            response.status,
+            200,
+            `${kind} | ${probe.label} | ${label}`,
+          );
+        }
+      }
+    });
+
+    test('a run is asked of the ACL as the person it acts as', async function (assert) {
+      let run = () =>
+        clear(
+          'private',
+          credential('automation run token: this realm'),
+          CARD_READ,
+        );
+      assert.deepEqual(
+        await ask(run(), 'write'),
+        { answer: 'allowed' },
+        'a run whose person may write may write',
+      );
+      assert.deepEqual(
+        await ask(run(), 'administer'),
+        {
+          refused: 'final',
+          kind: 'final',
+          code: 'forbidden',
+          requester: `run:${WRITER}:with-card`,
+          effectiveUser: WRITER,
+          coarse: undefined,
+        },
+        'but never administer, a refusal for good that leaves the policy nothing to judge',
       );
     });
   });

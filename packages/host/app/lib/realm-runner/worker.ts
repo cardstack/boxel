@@ -552,6 +552,9 @@ let nextCallId = 1;
 let notified = 0;
 let notifiedChars = 0;
 let dropped = 0;
+// The `callResult` messages handed to the script so far, which each call
+// and one-way call reports (`settled`).
+let settled = 0;
 
 function reportDropped() {
   if (dropped > 0) {
@@ -600,6 +603,7 @@ function reportIdle() {
 worker.onmessage = async (event: MessageEvent<RealmRunnerRequest>) => {
   let request = event.data;
   if (request.type === 'callResult') {
+    settled += 1;
     try {
       settleCall(request);
     } catch (error) {
@@ -645,7 +649,7 @@ worker.onmessage = async (event: MessageEvent<RealmRunnerRequest>) => {
         let deferred = context.newPromise();
         let id = nextCallId++;
         pending.set(id, deferred);
-        worker.postMessage({ type: 'call', id, method, args });
+        worker.postMessage({ type: 'call', id, method, args, settled });
         return deferred.handle;
       },
     );
@@ -672,7 +676,7 @@ worker.onmessage = async (event: MessageEvent<RealmRunnerRequest>) => {
         notified += 1;
         notifiedChars += argsJSON.length;
         let args = JSON.parse(argsJSON) as unknown[];
-        worker.postMessage({ type: 'notify', method, args });
+        worker.postMessage({ type: 'notify', method, args, settled });
       },
     );
     context.setProp(context.global, '__hostNotify', hostNotify);

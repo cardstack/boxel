@@ -164,7 +164,7 @@ export default class Dashboard extends Component<Signature> {
   // What Show more and Show fewer control.
   private rowListId = `${guidFor(this)}-workspace-rows`;
 
-  // All, or only workspaces published to the web, in Favorites, Your
+  // All, or only workspaces on the web (`isHostedRealm`), in Favorites, Your
   // Workspaces and Catalogs.
   @tracked private scope: Scope = 'all';
 

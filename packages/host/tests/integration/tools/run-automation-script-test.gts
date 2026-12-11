@@ -1661,6 +1661,98 @@ return 'done';`);
     await assert.rejects(done, /took another path/);
   });
 
+  test('a later pass drops a line its script made before the answer to its last journaled call reached it', async function (assert) {
+    let script = `
+      const pending = Promise.all(
+        ['one', 'two'].map((ticket) =>
+          realm.resolve({ ...${JSON.stringify(CLASSIFY)}, input: { ticket } }),
+        ),
+      );
+      console.log('asked');
+      const answers = await pending;
+      console.log('got ' + answers.map((answer) => answer.output.label).join(','));
+      return 'done';
+    `;
+    let first = batchingPass(script);
+    await first.done;
+    let [batch] = first.submitted;
+    assert.deepEqual(
+      first.events.flatMap((event) =>
+        event.kind === 'console' ? [event.message] : [],
+      ),
+      ['asked'],
+      'the first pass logs its line before its batch',
+    );
+
+    let { events, done } = batchingPass(script, {
+      replayFrom: '2026-11-13T11:30:00.000Z',
+      read: async () => ({
+        entries: batch.journal,
+        batch: {
+          id: 'batch_1',
+          late: false,
+          state: 'completed',
+          requests: [
+            {
+              customId: '0',
+              body: bodyFor('one'),
+              answer: chatAnswer('{"label":"bug"}'),
+            },
+            {
+              customId: '1',
+              body: bodyFor('two'),
+              answer: chatAnswer('{"label":"idea"}'),
+            },
+          ],
+        },
+      }),
+    });
+    await done;
+
+    assert.deepEqual(
+      events.flatMap((event) =>
+        event.kind === 'console' ? [event.message] : [],
+      ),
+      ['got bug,idea'],
+      'the line the first pass logged is not logged again',
+    );
+  });
+
+  test('a later pass whose script takes another path and then throws fails the run as having taken another path', async function (assert) {
+    let first = batchingPass(LABELS_SCRIPT);
+    await first.done;
+    let [batch] = first.submitted;
+
+    let { done } = batchingPass(
+      `await realm.fs.readText('cursor.txt'); throw new Error('boom');`,
+      {
+        replayFrom: '2026-11-13T11:30:00.000Z',
+        read: async () => ({
+          entries: batch.journal,
+          batch: {
+            id: 'batch_1',
+            late: false,
+            state: 'completed',
+            requests: [
+              {
+                customId: '0',
+                body: bodyFor('one'),
+                answer: chatAnswer('{"label":"bug"}'),
+              },
+              {
+                customId: '1',
+                body: bodyFor('two'),
+                answer: chatAnswer('{"label":"idea"}'),
+              },
+            ],
+          },
+        }),
+      },
+    );
+
+    await assert.rejects(done, /took another path/);
+  });
+
   test("a later pass's script reads the time the run's first pass started", async function (assert) {
     let { done } = batchingPass(
       `return { day: new Date().toISOString().slice(0, 10), now: Date.now(), called: Date().length > 0, given: new Date('2020-02-02T00:00:00Z').toISOString() };`,
