@@ -31,21 +31,16 @@ import {
   type RealmAction,
   type ReachableRealm,
 } from '@cardstack/runtime-common';
-import {
-  readWorkspaceList,
-  type WorkspaceListDeps,
-} from '../../lib/workspace-list.ts';
+import { readWorkspaceList } from '../../lib/workspace-list.ts';
 import { defineProcedure } from '@cardstack/runtime-common/realm-procedures/contract';
 import type { UserRequester } from '@cardstack/runtime-common/realm-procedures/requester';
 import { ceilingReaches } from '../clear.ts';
 import type { ServerClearance } from '../clearance.ts';
 import type { ServerDescriptor, ServerProcedure } from '../procedure.ts';
+import type { RealmServerDeps } from '../server.ts';
 
 // The call names nothing but its caller.
 export type ListWorkspacesInput = Record<string, never>;
-
-// What the procedure reads the list and the permissions with.
-export type ListWorkspacesHost = WorkspaceListDeps;
 
 export interface WorkspaceList {
   realms: string[];
@@ -65,21 +60,30 @@ export const listWorkspacesDescriptor: ServerDescriptor = {
   posture: { callers: 'user' },
 };
 
-// The procedure, as `executeProcedure` runs it for the route and for the
-// connector alike. Undefined when this server keeps no list for the user: a
+// The procedure, as `execute` runs it for the route and for the connector
+// alike. Undefined when this server keeps no list for the user: a
 // user of another homeserver, or the Matrix admin account
 // (`readWorkspaceList`). That is not a refusal, and the route answers it
 // 404.
+// What the procedure reads the list and the permissions with: the
+// database, and the Matrix client with the admin credentials the list is
+// read under.
+type Reads = Pick<
+  RealmServerDeps,
+  'dbAdapter' | 'matrixClient' | 'matrixAdminUsername' | 'matrixAdminPassword'
+>;
+
 export const listWorkspaces: ServerProcedure<
   ListWorkspacesInput,
   WorkspaceList | undefined,
-  ListWorkspacesHost
+  UserRequester,
+  Reads
 > = defineProcedure(listWorkspacesDescriptor, listWorkspacesRun);
 
 async function listWorkspacesRun(
   _input: ListWorkspacesInput,
   clearance: ServerClearance<UserRequester>,
-  host: ListWorkspacesHost,
+  host: Reads,
 ): Promise<WorkspaceList | undefined> {
   let { bearer: user, limits } = clearance.requester;
   let realms = await readWorkspaceList(host, user);

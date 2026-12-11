@@ -141,9 +141,10 @@ seal MUST apply only where the route's posture asks for it, and never at
 archived realm differently. Its steps do not include a run's admission, which
 the routes a run's token reaches still make themselves (Remediation). It MUST
 NOT ask a realm's policy: a realm-server call that a policy could admit
-reaches the realm, which judges it. A route reaches it through
-`executeProcedure` against `realmServerProcedures`
-(`packages/realm-server/realm-procedures/server.ts`), served by `serve`
+reaches the realm, which judges it. A route reaches it through `execute`
+(`packages/realm-server/realm-procedures/server.ts`), which runs
+`executeProcedure` with it over the realm server's deps (`RealmServerDeps`),
+served by `serve`
 (`packages/realm-server/realm-procedures/http.ts`); a route not yet served
 admits its caller itself and is a gap (remediation). Before Clear, only two
 steps MAY answer a call: the middleware that verifies the credential, for a

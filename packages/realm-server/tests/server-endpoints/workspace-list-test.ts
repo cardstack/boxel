@@ -51,16 +51,11 @@ import {
 } from '../../lib/oauth-provider/registry.ts';
 import { requesterFromOAuthCaller } from '../../realm-procedures/requester.ts';
 import { setRequester } from '../../middleware/index.ts';
-import { executeProcedure } from '@cardstack/runtime-common/realm-procedures/contract';
 import { workspaceListCodec } from '../../handlers/handle-workspace-list.ts';
 import { bearerChallenge } from '../../lib/oauth-provider/resource.ts';
-import {
-  listWorkspaces,
-  type ListWorkspacesHost,
-} from '../../realm-procedures/procedures/list-workspaces.ts';
-import type { UserRequester } from '@cardstack/runtime-common/realm-procedures/requester';
+import { listWorkspaces } from '../../realm-procedures/procedures/list-workspaces.ts';
 import { serve } from '../../realm-procedures/http.ts';
-import { realmServerProcedures } from '../../realm-procedures/server.ts';
+import { execute } from '../../realm-procedures/server.ts';
 import type { RealmHttpServer as Server } from '../../server.ts';
 import { testRealmURL } from './helpers.ts';
 import { logLinesDuring } from '../helpers/log-capture.ts';
@@ -450,14 +445,11 @@ module(`server-endpoints/${basename(import.meta.filename)}`, function () {
         },
         resource,
       );
-      let server = realmServerProcedures<
-        ReturnType<typeof clearedDepsFor> & ListWorkspacesHost,
-        UserRequester
-      >({
-        ...clearedDepsFor(context.dbAdapter, testRealmURL.origin),
-        ...listWorkspacesHost(context.dbAdapter),
-      });
-      let executed = await executeProcedure(
+      let executed = await execute(
+        {
+          ...clearedDepsFor(context.dbAdapter, testRealmURL.origin),
+          ...listWorkspacesHost(context.dbAdapter),
+        },
         listWorkspaces,
         {
           requester,
@@ -465,8 +457,6 @@ module(`server-endpoints/${basename(import.meta.filename)}`, function () {
           input: async () => ({}),
           transport: 'mcp',
         },
-        server.clear,
-        server.host,
       );
       if (isRefusal(executed)) {
         throw new Error(`refused in process: ${executed.message}`);

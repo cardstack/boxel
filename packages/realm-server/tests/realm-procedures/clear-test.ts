@@ -39,7 +39,6 @@ import {
   realmTarget,
   serve,
   type ServeCodec,
-  type ServerClearDeps,
 } from '../../realm-procedures/http.ts';
 import { setRequester } from '../../middleware/index.ts';
 import { setupDB } from '../helpers/index.ts';
@@ -684,7 +683,7 @@ module(`realm-procedures/${basename(import.meta.filename)}`, function (hooks) {
       d: ServerDescriptor,
       requester: Requester,
       readTarget: ServeCodec<Target, Answer, Requester>['target'],
-      deps: ServerClearDeps = clearedDepsFor(db, SERVER),
+      deps: ReturnType<typeof clearedDepsFor> = clearedDepsFor(db, SERVER),
       run: ProcedureRun<
         Target,
         Answer,
@@ -699,7 +698,7 @@ module(`realm-procedures/${basename(import.meta.filename)}`, function (hooks) {
       }),
     ) {
       // The target the codec read is what Clear judges.
-      let procedure: ServerProcedure<Target, Answer, unknown, Requester> =
+      let procedure: ServerProcedure<Target, Answer, Requester, {}> =
         defineProcedure(d, run);
       let koa = new Koa();
       koa.use(async (ctxt, next) => {

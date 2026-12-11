@@ -1,17 +1,20 @@
 import type {
   BaseDescriptor,
   Procedure,
+  ProcedureCall,
 } from '@cardstack/runtime-common/realm-procedures/contract';
 import type {
   Requester,
   UserRequester,
 } from '@cardstack/runtime-common/realm-procedures/requester';
-import type { ServerClearance, TargetKind } from './clearance.ts';
+import type { ServerClearance, Target, TargetKind } from './clearance.ts';
+import type { RealmServerDeps } from './server.ts';
 
-// A realm-server procedure, as `executeProcedure` runs it: its descriptor
-// and its work, run under the clearance the realm server's Clear granted
-// (`clear.ts`). The collaborators the work reads are its last argument, a
-// host, so it is a free function a test calls with no server mounted.
+// A realm-server procedure, as `execute` (`server.ts`) runs it: its
+// descriptor and its work, run under the clearance the realm server's Clear
+// granted (`clear.ts`). The collaborators the work reads are its last
+// argument, a host it declares as a `Pick` of `RealmServerDeps`, so it is a
+// free function a test calls with no server mounted.
 //
 // Its work reads no credential, seeks no clearance, builds no response and
 // throws no refusal: a refusal is returned as a value (ADR 055 §1.3). What
@@ -23,9 +26,13 @@ import type { ServerClearance, TargetKind } from './clearance.ts';
 export type ServerProcedure<
   I,
   O,
-  H,
   R extends Requester = UserRequester,
+  H extends Partial<RealmServerDeps> = RealmServerDeps,
 > = Procedure<I, O, ServerClearance<R>, ServerDescriptor, H>;
+
+// A call to a realm-server procedure: the shared `ProcedureCall` whose target
+// is what the realm server's Clear judges.
+export type ServerCall<I> = ProcedureCall<I, Target>;
 
 // How a realm-server route wants Clear to judge its caller, beside the level
 // it asks at. A route sets only the options it needs.
