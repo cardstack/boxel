@@ -42,6 +42,16 @@ module('Pretui | components/sparkline', function (hooks) {
     assert.ok(svg('.t-b').querySelector('.pretui-sparkline-dot'), 'last point marked');
   });
 
+  test('the stroke reads the tone\'s ink, primary by default', async function (assert) {
+    await render(<template>
+      <div data-test-default><Sparkline @values={{WEEKS}} @label='Default' /></div>
+      <div data-test-attention><Sparkline @values={{WEEKS}} @label='Attention' @tone='attention' /></div>
+    </template>);
+    let hue = (sel: string) => svg(sel).style.getPropertyValue('--pretui-sparkline-hue');
+    assert.strictEqual(hue('[data-test-default]'), 'var(--primary-ink)');
+    assert.strictEqual(hue('[data-test-attention]'), 'var(--attention-ink)');
+  });
+
   test('bar draws one bar per value, the tallest for the largest', async function (assert) {
     await render(<template><Sparkline @values={{WEEKS}} @label='B' @kind='bar' /></template>);
     let bars = [...svg().querySelectorAll('.pretui-sparkline-bar')] as SVGRectElement[];
