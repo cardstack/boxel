@@ -35,6 +35,7 @@ import {
   readWorkspaceList,
   type WorkspaceListDeps,
 } from '../../lib/workspace-list.ts';
+import { defineProcedure } from '@cardstack/runtime-common/realm-procedures/contract';
 import type { UserRequester } from '@cardstack/runtime-common/realm-procedures/requester';
 import { ceilingReaches } from '../clear.ts';
 import type { ServerClearance } from '../clearance.ts';
@@ -71,14 +72,9 @@ export const listWorkspacesDescriptor: ServerDescriptor = {
 // 404.
 export const listWorkspaces: ServerProcedure<
   ListWorkspacesInput,
-  ListWorkspacesInput,
   WorkspaceList | undefined,
   ListWorkspacesHost
-> = {
-  descriptor: listWorkspacesDescriptor,
-  callOf: () => ({ kind: 'caller' }),
-  run: listWorkspacesRun,
-};
+> = defineProcedure(listWorkspacesDescriptor, listWorkspacesRun);
 
 async function listWorkspacesRun(
   _input: ListWorkspacesInput,

@@ -8,7 +8,8 @@
 // meaning. Nothing here reads `realm.ts`.
 //
 // One function, `executeProcedure`, runs a procedure for every transport:
-// it clears the call, decodes the rest of the input, runs the work. The HTTP
+// it clears the call with the server's Clear, decodes the rest of the
+// input, runs the work over the server's host. The HTTP
 // route's `serve` and the connector's `RealmAccess` both call it, so a
 // transport's whole job is a codec: decode the request into a
 // `ProcedureCall`, encode the result or the refusal into its own answer.
@@ -80,39 +81,55 @@ export type ProcedureRun<I, O, C extends BaseClearance, H> = (
   host: H,
 ) => Promise<O | Refusal>;
 
-// A procedure, for one entry mode: what it declares, how what its server's
-// Clear judges is read from its input, and its work.
-//   I  the input; T the slice of I that names the target, read before Clear
-//   O  the result; C the server's clearance; D the server's descriptor type
-//   K  what the server's Clear judges by; H what the procedure reads
+// The types a procedure was defined with, carried by the type alone: nothing
+// is written to the value.
+declare const procedureTypes: unique symbol;
+
+// A procedure, for one entry mode: what it declares, and its work, which
+// only `executeProcedure` reaches (`defineProcedure`).
+//   I  the input; O the result; C the server's clearance
+//   D  the server's descriptor type; H what the procedure reads of its server
 // A route reached two ways (`/_operations` as a read and as a write) is two
-// procedures, one per descriptor, sharing one `run`. A posture that depends
-// on the input (a path that is a file or a directory) is resolved by
-// `callOf` into what Clear judges; the descriptor's posture is a value.
+// procedures, one per descriptor, sharing one `run`; so is a route whose
+// posture depends on what the call names. The descriptor's posture is a
+// value.
 export interface Procedure<
-  I extends T,
-  T,
+  I,
   O,
   C extends BaseClearance,
   D extends BaseDescriptor,
-  K,
   H,
 > {
-  descriptor: D;
-  callOf(target: T): K;
-  run: ProcedureRun<I, O, C, H>;
+  readonly descriptor: D;
+  readonly [procedureTypes]?: ProcedureRun<I, O, C, H>;
+}
+
+// Each procedure's work, by the procedure. Only `executeProcedure` reads it,
+// so a procedure's work never runs except under the clearance its server's
+// Clear granted the call.
+const runs = new WeakMap<object, ProcedureRun<any, any, any, any>>();
+
+// A procedure: its descriptor beside its work. The value has no `run` to
+// call; `executeProcedure` runs it.
+export function defineProcedure<
+  I,
+  O,
+  C extends BaseClearance,
+  D extends BaseDescriptor,
+  H,
+>(descriptor: D, run: ProcedureRun<I, O, C, H>): Procedure<I, O, C, D, H> {
+  let procedure: Procedure<I, O, C, D, H> = Object.freeze({ descriptor });
+  runs.set(procedure, run);
+  return procedure;
 }
 
 // A call as a transport hands it over: who is calling, what the call is
-// about (read before Clear), the rest of the input (decoded only after Clear
-// admits the call, so a malformed body from a caller the realm refuses is
-// refused, not answered 400: CS-15971 rule A), and how it came in. `R` is
-// the requester the transport admits: `/mcp` hands over an OAuth caller.
-export interface ProcedureCall<
-  I extends T,
-  T,
-  R extends Requester = Requester,
-> {
+// about (the server's target, which its Clear judges, read before Clear),
+// the rest of the input (decoded only after Clear admits the call, so a
+// malformed body from a caller the server refuses is refused, not answered
+// 400), and how it came in. `R` is the requester the
+// transport admits: `/mcp` hands over an OAuth caller.
+export interface ProcedureCall<I, T, R extends Requester = Requester> {
   requester: R;
   target: T;
   // The rest of the input, decoded only once Clear admits the call. An input
@@ -122,25 +139,15 @@ export interface ProcedureCall<
   transport: Transport;
 }
 
-// A server, as procedures see it: how it clears a call, the limits it holds
-// a cleared call to, and what its procedures read of it.
-export interface ProcedureServer<
-  C extends BaseClearance,
-  D extends BaseDescriptor,
-  K,
-  H,
-> {
-  clear(
-    requester: Requester,
-    descriptor: D,
-    call: K,
-    transport: Transport,
-  ): Promise<C | Refusal>;
-  // The size, time and rate a cleared call is held to, between Clear and the
-  // input decode. Unset where a server holds none yet.
-  limits?(clearance: C, descriptor: D): Promise<Refusal | undefined>;
-  host: H;
-}
+// A server's Clear, as `executeProcedure` asks it: the requester, the
+// descriptor of what the call runs, the target the call names and how it
+// came in, answered with the clearance the call runs under or a refusal.
+export type ClearCall<C extends BaseClearance, D extends BaseDescriptor, T> = (
+  requester: Requester,
+  descriptor: D,
+  target: T,
+  transport: Transport,
+) => Promise<C | Refusal>;
 
 // What `executeProcedure` answers: the result beside the clearance it ran
 // under (an HTTP adapter's encoder reads the clearance; a tool ignores it),
@@ -162,32 +169,35 @@ export class ClearFailed extends Error {
   }
 }
 
-// Runs a procedure for a call: clears it once, holds it to the server's
-// limits, decodes the rest of its input, runs the work (ADR 055 §1.5). The
-// one place a clearance meets a procedure, whichever way the call came in.
+// Runs a procedure for a call: clears it once with its server's Clear,
+// decodes the rest of its input, runs the work over the server's host (ADR
+// 055 §1.5). The one place a clearance meets a procedure, whichever way the
+// call came in.
 export async function executeProcedure<
-  I extends T,
-  T,
+  I,
   O,
   C extends BaseClearance,
   D extends BaseDescriptor,
-  K,
+  T,
   H,
-  R extends Requester,
 >(
-  procedure: Procedure<I, T, O, C, D, K, H>,
-  call: ProcedureCall<I, T, R>,
-  server: ProcedureServer<C, D, K, H>,
+  procedure: Procedure<I, O, C, D, H>,
+  call: ProcedureCall<I, T>,
+  clear: ClearCall<C, D, T>,
+  host: H,
 ): Promise<Executed<O, C>> {
-  // What Clear judges, read before Clear runs, so a fault reading it is the
-  // adapter's own and not a failure to clear.
-  let judged = procedure.callOf(call.target);
+  let run = runs.get(procedure) as ProcedureRun<I, O, C, H> | undefined;
+  if (!run) {
+    throw new Error(
+      `${procedure.descriptor.name} was not made by defineProcedure`,
+    );
+  }
   let cleared: C | Refusal;
   try {
-    cleared = await server.clear(
+    cleared = await clear(
       call.requester,
       procedure.descriptor,
-      judged,
+      call.target,
       call.transport,
     );
   } catch (e) {
@@ -196,14 +206,10 @@ export async function executeProcedure<
   if (isRefusal(cleared)) {
     return cleared;
   }
-  let limited = await server.limits?.(cleared, procedure.descriptor);
-  if (limited) {
-    return limited;
-  }
   let input = await call.input();
   if (isRefusal(input)) {
     return input;
   }
-  let result = await procedure.run(input, cleared, server.host);
+  let result = await run(input, cleared, host);
   return isRefusal(result) ? result : { result, clearance: cleared };
 }

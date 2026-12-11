@@ -20,7 +20,11 @@ import {
   type WorkspaceListDeps,
 } from '../lib/workspace-list.ts';
 import type { UserRequester } from '@cardstack/runtime-common/realm-procedures/requester';
-import { answerRefusal, type ServeCodec } from '../realm-procedures/http.ts';
+import {
+  answerRefusal,
+  callerTarget,
+  type ServeCodec,
+} from '../realm-procedures/http.ts';
 import type {
   ListWorkspacesInput,
   WorkspaceList,
@@ -38,11 +42,10 @@ const log = logger('realm-server');
 // in-process callers.
 export const workspaceListCodec: ServeCodec<
   ListWorkspacesInput,
-  ListWorkspacesInput,
   WorkspaceList | undefined,
   UserRequester
 > = {
-  target: () => ({}),
+  target: callerTarget,
   input: async () => ({}),
   async encode(ctxt, list, clearance) {
     let user = clearance.requester.bearer;

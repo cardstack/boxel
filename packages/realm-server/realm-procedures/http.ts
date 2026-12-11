@@ -131,7 +131,7 @@ function requireChallenge(
 // What a route reads of its request and writes as its answer, around the
 // procedure `serve` runs: the codec that is the whole of a route's own code
 // (ADR 055 §1.1).
-export interface ServeCodec<I extends T, T, O, R extends Requester> {
+export interface ServeCodec<I, O, R extends Requester> {
   // What the call is about, read before Clear (`callerTarget`,
   // `realmTarget`). A target that is malformed or that this server doesn't
   // hold is a refusal (`invalid-input`, `not-found`), answered as the
@@ -139,7 +139,7 @@ export interface ServeCodec<I extends T, T, O, R extends Requester> {
   target(
     ctxt: Koa.Context,
     deps: ClearHost,
-  ): T | Refusal | Promise<T | Refusal>;
+  ): Target | Refusal | Promise<Target | Refusal>;
   // The rest of the input, decoded only once Clear admits the call.
   input(ctxt: Koa.Context): Promise<I | Refusal>;
   // The answer for a result.
@@ -230,16 +230,10 @@ function targetRefusal(
 // a check that didn't run; a throw from the work as the route's own
 // failure. The handler is tagged as `cleared` is, with what Clear admits by,
 // so the refusal matrix lists the route by its posture.
-export function serve<
-  I extends T,
-  T,
-  O,
-  H,
-  R extends Requester = UserRequester,
->(
-  procedure: ServerProcedure<I, T, O, H, R>,
+export function serve<I, O, H, R extends Requester = UserRequester>(
+  procedure: ServerProcedure<I, O, H, R>,
   deps: ServeDeps<H>,
-  codec: ServeCodec<I, T, O, R>,
+  codec: ServeCodec<I, O, R>,
 ): (ctxt: Koa.Context, next: Koa.Next) => Promise<void> {
   let challenge = deps.oauthResource?.challenge;
   let server = realmServerProcedures<ServeDeps<H>, R>(deps);
@@ -262,7 +256,8 @@ export function serve<
           input: () => codec.input(ctxt),
           transport: 'http',
         },
-        server,
+        server.clear,
+        server.host,
       );
     } catch (e: unknown) {
       let caller =

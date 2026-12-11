@@ -54,7 +54,11 @@ import { setRequester } from '../../middleware/index.ts';
 import { executeProcedure } from '@cardstack/runtime-common/realm-procedures/contract';
 import { workspaceListCodec } from '../../handlers/handle-workspace-list.ts';
 import { bearerChallenge } from '../../lib/oauth-provider/resource.ts';
-import { listWorkspaces } from '../../realm-procedures/procedures/list-workspaces.ts';
+import {
+  listWorkspaces,
+  type ListWorkspacesHost,
+} from '../../realm-procedures/procedures/list-workspaces.ts';
+import type { UserRequester } from '@cardstack/runtime-common/realm-procedures/requester';
 import { serve } from '../../realm-procedures/http.ts';
 import { realmServerProcedures } from '../../realm-procedures/server.ts';
 import type { RealmHttpServer as Server } from '../../server.ts';
@@ -446,13 +450,23 @@ module(`server-endpoints/${basename(import.meta.filename)}`, function () {
         },
         resource,
       );
+      let server = realmServerProcedures<
+        ReturnType<typeof clearedDepsFor> & ListWorkspacesHost,
+        UserRequester
+      >({
+        ...clearedDepsFor(context.dbAdapter, testRealmURL.origin),
+        ...listWorkspacesHost(context.dbAdapter),
+      });
       let executed = await executeProcedure(
         listWorkspaces,
-        { requester, target: {}, input: async () => ({}), transport: 'mcp' },
-        realmServerProcedures({
-          ...clearedDepsFor(context.dbAdapter, testRealmURL.origin),
-          ...listWorkspacesHost(context.dbAdapter),
-        }),
+        {
+          requester,
+          target: { kind: 'caller' },
+          input: async () => ({}),
+          transport: 'mcp',
+        },
+        server.clear,
+        server.host,
       );
       if (isRefusal(executed)) {
         throw new Error(`refused in process: ${executed.message}`);

@@ -4,17 +4,19 @@ import { basename } from 'path';
 import type { Clearance } from '@cardstack/runtime-common/realm-procedures/clearance';
 import {
   ClearFailed,
+  defineProcedure,
   executeProcedure,
   mint,
   type BaseClearance,
   type BaseDescriptor,
+  type ClearCall,
   type ClearOutcome,
   type Procedure,
-  type ProcedureServer,
+  type ProcedureRun,
 } from '@cardstack/runtime-common/realm-procedures/contract';
-import type { RealmProcedureRun } from '@cardstack/runtime-common/realm-procedures/procedure';
 import {
   LIST_DIRECTORY,
+  listDirectory,
   type DirectoryListing,
   type ListDirectoryHost,
   type ListDirectoryInput,
@@ -28,8 +30,10 @@ import type {
   ServerClearance,
   ServerOutcome,
 } from '../../realm-procedures/clearance.ts';
-import type { ServerProcedureRun } from '../../realm-procedures/procedure.ts';
-import { listWorkspacesDescriptor } from '../../realm-procedures/procedures/list-workspaces.ts';
+import {
+  listWorkspaces,
+  listWorkspacesDescriptor,
+} from '../../realm-procedures/procedures/list-workspaces.ts';
 
 // The contract a realm and the realm server share (`contract.ts`, ADR 055
 // §1.1, ADR 056 §1.2), and `executeProcedure`, the one runner (ADR 055
@@ -74,10 +78,16 @@ function describeServerOutcome(outcome: ServerOutcome): string {
   return describeOutcome(outcome);
 }
 
-type Workspaces = ServerProcedureRun<unknown, unknown, unknown>;
-type DirectoryRun = RealmProcedureRun<
+type Workspaces = ProcedureRun<
+  unknown,
+  unknown,
+  ServerClearance<UserRequester>,
+  unknown
+>;
+type DirectoryRun = ProcedureRun<
   ListDirectoryInput,
   DirectoryListing | undefined,
+  Clearance,
   ListDirectoryHost
 >;
 
@@ -109,6 +119,17 @@ export function realmProcedureUnderRealmClearance(
   );
 }
 
+// A procedure's work is reached only through `executeProcedure`: the value a
+// procedure module exports has no `run` to call.
+export function aProcedureHasNoRunToCall() {
+  return [
+    // @ts-expect-error a realm procedure's work runs only under its Clear
+    listDirectory.run,
+    // @ts-expect-error a realm-server procedure's work runs only under its Clear
+    listWorkspaces.run,
+  ];
+}
+
 // A clearance is Clear's to make: a literal with every field is not one.
 export function aLiteralIsNoClearance(): ServerClearance<UserRequester> {
   // @ts-expect-error only Clear mints a clearance
@@ -123,43 +144,38 @@ export function aLiteralIsNoClearance(): ServerClearance<UserRequester> {
 
 // ---------------------------------------------------------------------------
 // A toy server for `executeProcedure`: a clearance type, a descriptor type,
-// a call type and a host, with a Clear that records what it was asked.
+// a target type and a host, with a Clear that records what it was asked.
 // ---------------------------------------------------------------------------
 
 interface ToyClearance extends BaseClearance<UserRequester> {
   realm: string;
 }
 interface ToyDescriptor extends BaseDescriptor<{ open?: true }> {}
-interface ToyCall {
+interface ToyTarget {
   realm: string;
 }
 interface ToyHost {
   greeting: string;
 }
-type ToyProcedure<I extends T, T, O> = Procedure<
-  I,
-  T,
-  O,
-  ToyClearance,
-  ToyDescriptor,
-  ToyCall,
-  ToyHost
->;
+type ToyProcedure<I, O> = Procedure<I, O, ToyClearance, ToyDescriptor, ToyHost>;
 
 interface Greet {
   realm: string;
   name: string;
 }
-type GreetTarget = Pick<Greet, 'realm'>;
 
 const GREET: ToyDescriptor = { name: 'greet', level: 'read', posture: {} };
 
-const greet: ToyProcedure<Greet, GreetTarget, string> = {
-  descriptor: GREET,
-  callOf: ({ realm }) => ({ realm }),
-  run: async ({ name }, clearance, host) =>
-    `${host.greeting}, ${name}, from ${clearance.realm} for ${clearance.requester.bearer}`,
-};
+const greeting: ProcedureRun<Greet, string, ToyClearance, ToyHost> = async (
+  { name },
+  clearance,
+  host,
+) =>
+  `${host.greeting}, ${name}, from ${clearance.realm} for ${clearance.requester.bearer}`;
+
+const greet: ToyProcedure<Greet, string> = defineProcedure(GREET, greeting);
+
+const TOY_HOST: ToyHost = { greeting: 'hello' };
 
 function refusal(message: string): Refusal {
   return {
@@ -173,50 +189,36 @@ function refusal(message: string): Refusal {
 }
 
 interface ToyServerLog {
-  cleared: { descriptor: string; call: ToyCall; transport: string }[];
-  limited: string[];
-  ran: number;
+  cleared: { descriptor: string; target: ToyTarget; transport: string }[];
 }
 
-function toyServer(
+function toyClear(
   log: ToyServerLog,
   options: {
     refuse?: Refusal;
     fail?: Error;
-    limit?: Refusal;
   } = {},
-): ProcedureServer<ToyClearance, ToyDescriptor, ToyCall, ToyHost> {
-  return {
-    async clear(caller, descriptor, call, transport) {
-      log.cleared.push({ descriptor: descriptor.name, call, transport });
-      if (options.fail) {
-        throw options.fail;
-      }
-      if (options.refuse) {
-        return options.refuse;
-      }
-      return mint<ToyClearance>({
-        requester: caller as UserRequester,
-        effectiveUser: caller.kind === 'user' ? caller.bearer : undefined,
-        level: descriptor.level,
-        transport,
-        realm: call.realm,
-      });
-    },
-    ...(options.limit
-      ? {
-          async limits(_clearance, descriptor) {
-            log.limited.push(descriptor.name);
-            return options.limit;
-          },
-        }
-      : {}),
-    host: { greeting: 'hello' },
+): ClearCall<ToyClearance, ToyDescriptor, ToyTarget> {
+  return async (caller, descriptor, target, transport) => {
+    log.cleared.push({ descriptor: descriptor.name, target, transport });
+    if (options.fail) {
+      throw options.fail;
+    }
+    if (options.refuse) {
+      return options.refuse;
+    }
+    return mint<ToyClearance>({
+      requester: caller as UserRequester,
+      effectiveUser: caller.kind === 'user' ? caller.bearer : undefined,
+      level: descriptor.level,
+      transport,
+      realm: target.realm,
+    });
   };
 }
 
 function emptyLog(): ToyServerLog {
-  return { cleared: [], limited: [], ran: 0 };
+  return { cleared: [] };
 }
 
 module(`realm-procedures/${basename(import.meta.filename)}`, function () {
@@ -277,12 +279,13 @@ module(`realm-procedures/${basename(import.meta.filename)}`, function () {
           },
           transport: 'mcp',
         },
-        toyServer(log),
+        toyClear(log),
+        TOY_HOST,
       );
       assert.deepEqual(log.cleared, [
         {
           descriptor: 'greet',
-          call: { realm: 'http://realm.test/' },
+          target: { realm: 'http://realm.test/' },
           transport: 'mcp',
         },
       ]);
@@ -314,7 +317,8 @@ module(`realm-procedures/${basename(import.meta.filename)}`, function () {
           },
           transport: 'http',
         },
-        toyServer(log, { refuse: refusal('no') }),
+        toyClear(log, { refuse: refusal('no') }),
+        TOY_HOST,
       );
       assert.true(isRefusal(executed));
       assert.strictEqual((executed as Refusal).message, 'no');
@@ -324,13 +328,10 @@ module(`realm-procedures/${basename(import.meta.filename)}`, function () {
     test("a refusal from the input decode is the answer, and the work doesn't run", async function (assert) {
       let log = emptyLog();
       let ran = 0;
-      let counting: typeof greet = {
-        ...greet,
-        run: async (...args) => {
-          ran++;
-          return greet.run(...args);
-        },
-      };
+      let counting: typeof greet = defineProcedure(GREET, async (...args) => {
+        ran++;
+        return greeting(...args);
+      });
       let executed = await executeProcedure(
         counting,
         {
@@ -345,39 +346,12 @@ module(`realm-procedures/${basename(import.meta.filename)}`, function () {
           }),
           transport: 'http',
         },
-        toyServer(log),
+        toyClear(log),
+        TOY_HOST,
       );
       assert.true(isRefusal(executed));
       assert.strictEqual((executed as Refusal).reason.code, 'invalid-input');
       assert.strictEqual(ran, 0);
-    });
-
-    test("the server's limits are applied after Clear and before the input decode", async function (assert) {
-      let log = emptyLog();
-      let decoded = 0;
-      let limit: Refusal = {
-        refusal: true,
-        kind: 'final',
-        reason: { code: 'forbidden' },
-        requester,
-        message: 'too many calls',
-      };
-      let executed = await executeProcedure(
-        greet,
-        {
-          requester,
-          target: { realm: 'http://realm.test/' },
-          input: async () => {
-            decoded++;
-            return { realm: 'http://realm.test/', name: 'Ada' };
-          },
-          transport: 'http',
-        },
-        toyServer(log, { limit }),
-      );
-      assert.deepEqual(log.limited, ['greet']);
-      assert.strictEqual(decoded, 0);
-      assert.strictEqual(executed, limit);
     });
 
     test('a throw from Clear is told apart from a throw in the work', async function (assert) {
@@ -390,21 +364,18 @@ module(`realm-procedures/${basename(import.meta.filename)}`, function () {
       };
       let fail = new Error('the database is away');
       try {
-        await executeProcedure(greet, call, toyServer(log, { fail }));
+        await executeProcedure(greet, call, toyClear(log, { fail }), TOY_HOST);
         assert.ok(false, 'should have thrown');
       } catch (e) {
         assert.true(e instanceof ClearFailed);
         assert.strictEqual((e as ClearFailed).cause, fail);
         assert.strictEqual((e as ClearFailed).descriptor, 'greet');
       }
-      let failing: typeof greet = {
-        ...greet,
-        run: async () => {
-          throw new Error('the work failed');
-        },
-      };
+      let failing: typeof greet = defineProcedure(GREET, async () => {
+        throw new Error('the work failed');
+      });
       try {
-        await executeProcedure(failing, call, toyServer(log));
+        await executeProcedure(failing, call, toyClear(log), TOY_HOST);
         assert.ok(false, 'should have thrown');
       } catch (e) {
         assert.false(e instanceof ClearFailed);
@@ -414,10 +385,10 @@ module(`realm-procedures/${basename(import.meta.filename)}`, function () {
 
     test('a procedure returns its own refusal as the answer', async function (assert) {
       let log = emptyLog();
-      let refusing: typeof greet = {
-        ...greet,
-        run: async () => refusal('the procedure says no'),
-      };
+      let refusing: typeof greet = defineProcedure(
+        GREET,
+        async (): Promise<string | Refusal> => refusal('the procedure says no'),
+      );
       let executed = await executeProcedure(
         refusing,
         {
@@ -426,13 +397,40 @@ module(`realm-procedures/${basename(import.meta.filename)}`, function () {
           input: async () => ({ realm: 'http://realm.test/', name: 'Ada' }),
           transport: 'http',
         },
-        toyServer(log),
+        toyClear(log),
+        TOY_HOST,
       );
       assert.true(isRefusal(executed));
       assert.strictEqual(
         (executed as Refusal).message,
         'the procedure says no',
       );
+    });
+
+    test('a value that only looks like a procedure is not run', async function (assert) {
+      let log = emptyLog();
+      let lookalike: typeof greet = { descriptor: GREET };
+      try {
+        await executeProcedure(
+          lookalike,
+          {
+            requester,
+            target: { realm: 'http://realm.test/' },
+            input: async () => ({ realm: 'http://realm.test/', name: 'Ada' }),
+            transport: 'http',
+          },
+          toyClear(log),
+          TOY_HOST,
+        );
+        assert.ok(false, 'should have thrown');
+      } catch (e) {
+        assert.false(e instanceof ClearFailed);
+        assert.strictEqual(
+          (e as Error).message,
+          'greet was not made by defineProcedure',
+        );
+      }
+      assert.deepEqual(log.cleared, [], 'nothing is cleared for it');
     });
   });
 });

@@ -27,6 +27,7 @@ import type {
 import { join, type LocalPath, type RealmPaths } from '../../paths.ts';
 import type { AutomationRunCall, Kind } from '../../realm.ts';
 import type { Clearance } from '../clearance.ts';
+import { defineProcedure } from '../contract.ts';
 import type { RealmDescriptor, RealmProcedure } from '../procedure.ts';
 
 export interface ListDirectoryInput {
@@ -71,18 +72,9 @@ export const LIST_DIRECTORY: RealmDescriptor = {
 
 export const listDirectory: RealmProcedure<
   ListDirectoryInput,
-  ListDirectoryInput,
   DirectoryListing | undefined,
   ListDirectoryHost
-> = {
-  descriptor: LIST_DIRECTORY,
-  // Clear judges the directory the call names, under the descriptor's own
-  // posture, and an OAuth token's route map is matched against the
-  // procedure's name. The HTTP adapter puts the route its router chose in
-  // that name's place.
-  callOf: ({ url }) => ({ url, posture: LIST_DIRECTORY.posture }),
-  run: list,
-};
+> = defineProcedure(LIST_DIRECTORY, list);
 
 async function list(
   { url: directory }: ListDirectoryInput,
