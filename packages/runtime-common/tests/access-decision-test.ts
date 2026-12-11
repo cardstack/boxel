@@ -716,6 +716,102 @@ const tests = Object.freeze({
         'a realm that names a policy leaves the policy to judge the refusal',
       );
     },
+
+  'a session on an open write identifies its user without vouching for it, and one assuming a user is left unidentified':
+    async (assert) => {
+      let open: RealmPermissions = { ...ROWS, '*': ['read', 'write'] };
+      let requester = sessionUser(READER);
+      assert.deepEqual(
+        verdict(await decideAccess(requester, 'write', open, call(), host())),
+        allowed({
+          authenticatedUser: READER,
+          unvouchedSession: {
+            user: READER,
+            iat: requester.session!.iat,
+            delegated: false,
+            realm: REALM,
+          },
+        }),
+      );
+      assert.deepEqual(
+        verdict(
+          await decideAccess(
+            sessionUser(READER, {}, { assumes: WRITER }),
+            'write',
+            open,
+            call(),
+            host(),
+          ),
+        ),
+        allowed(),
+      );
+    },
+
+  'an operational endpoint takes a diagnostic or render session’s write, which an open write refuses':
+    async (assert) => {
+      for (let presentsAs of ['diagnostic', 'render'] as const) {
+        let decision = await decideAccess(
+          sessionUser(READER, {}, { presentsAs }),
+          'write',
+          ROWS,
+          call({ answersWithoutCredentials: true }),
+          host(),
+        );
+        assert.strictEqual(decision.outcome, 'allowed', presentsAs);
+      }
+    },
+
+  'a delegated, diagnostic or render session never administers': async (
+    assert,
+  ) => {
+    assert.deepEqual(
+      verdict(
+        await decideAccess(
+          sessionUser(WRITER, {
+            delegated: true,
+            permissions: ['read'],
+          }),
+          'administer',
+          ROWS,
+          call(),
+          host(),
+        ),
+      ),
+      refused('authorization', 'Delegated sessions are read-only'),
+      'delegated',
+    );
+    for (let presentsAs of ['diagnostic', 'render'] as const) {
+      let decision = await decideAccess(
+        sessionUser(WRITER, {}, { presentsAs }),
+        'administer',
+        ROWS,
+        call(),
+        host(),
+      );
+      assert.strictEqual(decision.outcome, 'refused', presentsAs);
+    }
+  },
+
+  'a malformed run token and a refused OAuth token are no refusal of the decision’s own':
+    async (assert) => {
+      for (let failure of [
+        { kind: 'malformed' as const },
+        {
+          kind: 'oauth' as const,
+          reason: { code: 'token-refused' as const },
+          message: 'unknown token',
+        },
+      ]) {
+        let decision = await decideAccess(
+          { kind: 'unidentified', failure },
+          'read',
+          ROWS,
+          call(),
+          host(),
+        );
+        assert.strictEqual(decision.outcome, 'failed', failure.kind);
+      }
+    },
 } as SharedTests<{}>);
 
 export default tests;
