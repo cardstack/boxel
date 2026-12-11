@@ -1,17 +1,17 @@
 // `listDirectory`: a directory of a realm, as a procedure (ADR 055 §1.1,
 // §1.3). The work of the directory listing route (`GET <dir>/` with
-// `application/vnd.api+json` for a directory), which the route's adapter
-// (`Realm.getDirectoryListing`) and `/mcp`'s in-process access call alike,
-// each with the clearance Clear granted the call, so both give one answer for
-// one requester (ADR 057 §1.1).
+// `application/vnd.api+json` for a directory). The route serves it through
+// `Realm.serve`, and `/mcp`'s in-process access runs it through
+// `executeProcedure`, each under the clearance the realm's Clear granted the
+// call, so both give one answer for one requester (ADR 057 §1.1).
 //
 // The pattern each realm procedure follows: the module exports the
-// operation's descriptor, which the route's registration imports, so the
-// route and every other caller ask Clear for the same level under the same
-// posture; and the procedure, which takes typed input, the clearance and a
-// host holding what it reads of the realm. It reads no credential and builds
-// no response. What isn't there is `undefined`, which each adapter words as
-// it words a missing target; a refusal would be a value too.
+// procedure as one value, its descriptor beside its work, so the route's
+// registration and every other caller ask Clear for the same level under the
+// same posture. Its work takes typed input, the clearance and a host holding
+// what it reads of the realm. It reads no credential and builds no response.
+// What isn't there is `undefined`, which each adapter words as it words a
+// missing target; a refusal would be a value too.
 //
 // A run lists its own staged writes beside the realm's entries: each file it
 // staged under the directory, and each directory a staged file makes. A
@@ -26,7 +26,8 @@ import type {
 } from '../../index.ts';
 import { join, type LocalPath, type RealmPaths } from '../../paths.ts';
 import type { AutomationRunCall, Kind } from '../../realm.ts';
-import type { RealmDescriptor, RealmProcedureRun } from '../procedure.ts';
+import type { Clearance } from '../clearance.ts';
+import type { RealmDescriptor, RealmProcedure } from '../procedure.ts';
 
 export interface ListDirectoryInput {
   // The directory's URL, in the realm the clearance is for.
@@ -68,11 +69,30 @@ export const LIST_DIRECTORY: RealmDescriptor = {
   posture: { coarseReadOnly: true },
 };
 
-export const listDirectory: RealmProcedureRun<
+export const listDirectory: RealmProcedure<
+  ListDirectoryInput,
   ListDirectoryInput,
   DirectoryListing | undefined,
   ListDirectoryHost
-> = async ({ url: directory }, clearance, host) => {
+> = {
+  descriptor: LIST_DIRECTORY,
+  // Clear judges the directory the call names, under the descriptor's own
+  // posture, and an OAuth token's route map is matched against the
+  // procedure's name. The HTTP adapter puts the route its router chose in
+  // that name's place.
+  callOf: ({ url }) => ({
+    url,
+    posture: LIST_DIRECTORY.posture,
+    route: { mcp: LIST_DIRECTORY.name },
+  }),
+  run: list,
+};
+
+async function list(
+  { url: directory }: ListDirectoryInput,
+  clearance: Clearance,
+  host: ListDirectoryHost,
+): Promise<DirectoryListing | undefined> {
   // a LocalPath has no leading nor trailing slash
   let localPath: LocalPath = host.paths.local(new URL(directory));
   let url = host.paths.directoryURL(localPath);
@@ -147,4 +167,4 @@ export const listDirectory: RealmProcedureRun<
       relationship;
   }
   return { data };
-};
+}

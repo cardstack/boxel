@@ -634,6 +634,7 @@ import type {
   Route,
   RouteDescription,
   RouteDescriptor,
+  ServedRoute,
 } from './router.ts';
 import {
   ArchivedRealmError,
@@ -676,11 +677,18 @@ import {
   type UserRequester,
   type VerifiedSession,
 } from './realm-procedures/requester.ts';
-import type { RealmDescriptor } from './realm-procedures/procedure.ts';
+import type {
+  RealmCall,
+  RealmCodec,
+  RealmDescriptor,
+  RealmProcedure,
+  RealmProcedureHost,
+  RealmProcedureServer,
+} from './realm-procedures/procedure.ts';
 import {
-  LIST_DIRECTORY,
   listDirectory,
-  type ListDirectoryHost,
+  type DirectoryListing,
+  type ListDirectoryInput,
 } from './realm-procedures/procedures/list-directory.ts';
 import { parseQuery } from './query.ts';
 import type { Readable } from 'stream';
@@ -3842,13 +3850,13 @@ export interface HttpEntry {
 }
 
 // A call that came in through `/mcp`, the connector's resource (ADR 057):
-// the operation it runs and that operation's input, the URL in this realm the
-// input names, and the scopes of the resource its token was issued for, which
-// set the caller's ceiling and name the scopes a refusal at it asks for.
-export interface McpEntry {
+// the operation it runs, under the posture resolved for its input, the URL in
+// this realm the input names, and the scopes of the resource its token was
+// issued for, which set the caller's ceiling and name the scopes a refusal at
+// it asks for. Only `Realm.proceduresWith` builds one.
+interface McpEntry {
   kind: 'mcp';
   descriptor: RealmDescriptor;
-  input: unknown;
   url: string;
   resource: { scopes: readonly OAuthScope[] };
 }
@@ -3893,6 +3901,28 @@ export function isRefused(
 ): cleared is Extract<Cleared, { outcome: Refusal }> {
   return isRefusal(cleared.outcome);
 }
+
+// The directory listing route's codec around `listDirectory`: the directory
+// is the request's URL, and a directory the realm doesn't hold is the realm's
+// own 404.
+const directoryListingCodec: RealmCodec<
+  ListDirectoryInput,
+  ListDirectoryInput,
+  DirectoryListing | undefined
+> = {
+  target: (request) => ({ url: request.url }),
+  input: async (request) => ({ url: request.url }),
+  encode: (listing, { request, requestContext }) =>
+    listing
+      ? createResponse({
+          body: JSON.stringify(listing, null, 2),
+          init: {
+            headers: { 'content-type': SupportedMimeType.DirectoryListing },
+          },
+          requestContext,
+        })
+      : notFound(request, requestContext),
+};
 
 // A route as `Realm.routeDescriptions` lists it: a router route, the hashed
 // stylesheet serve under its path prefix, or the fallback file and module
@@ -5294,8 +5324,7 @@ export class Realm {
       .get(
         '.*/',
         SupportedMimeType.DirectoryListing,
-        this.getDirectoryListing.bind(this),
-        LIST_DIRECTORY,
+        this.serve(listDirectory, directoryListingCodec),
       );
 
     // Realm discovery: a `HEAD` on any path, in any `Accept` bucket without a
@@ -24647,40 +24676,81 @@ export class Realm {
     return entries;
   }
 
-  // The directory listing route's adapter: the `listDirectory` procedure,
-  // run under the clearance Clear granted the call (ADR 055 §1.4), as `/mcp`
-  // runs it.
-  private async getDirectoryListing(
-    request: Request,
-    requestContext: RequestContext,
-  ): Promise<Response> {
-    let clearance = this.#clearances.get(requestContext);
-    if (!clearance) {
-      throw new Error('a directory was listed for a call Clear did not clear');
-    }
-    let listing = await listDirectory(
-      { url: request.url },
-      clearance,
-      this.procedureHost,
-    );
-    if (isRefusal(listing)) {
-      return httpResponseFor(listing, { requestContext });
-    }
-    if (!listing) {
-      return notFound(request, requestContext);
-    }
-    return createResponse({
-      body: JSON.stringify(listing, null, 2),
-      init: {
-        headers: { 'content-type': SupportedMimeType.DirectoryListing },
+  // A route served from a procedure (ADR 055 §1.3): it registers under the
+  // procedure's descriptor, and its adapter decodes the request, runs the
+  // procedure under the clearance the realm's Clear granted the call, and
+  // encodes the result; a refusal, from the decode or the work, goes through
+  // the realm's one mapper. The realm's Clear chooses and binds the route
+  // itself, so by the time the adapter runs the call was cleared once, by
+  // `internalHandle`, and the adapter never clears it again.
+  serve<I extends T, T, O>(
+    procedure: RealmProcedure<I, T, O, RealmProcedureHost>,
+    codec: RealmCodec<I, T, O>,
+  ): ServedRoute {
+    return {
+      descriptor: procedure.descriptor,
+      handle: async (request, requestContext) => {
+        let clearance = this.#clearances.get(requestContext);
+        if (!clearance) {
+          throw new Error(
+            `${procedure.descriptor.name} was served for a call Clear did not clear`,
+          );
+        }
+        let input = await codec.input(request);
+        if (isRefusal(input)) {
+          return httpResponseFor(input, { requestContext });
+        }
+        let result = await procedure.run(input, clearance, this.procedureHost);
+        if (isRefusal(result)) {
+          return httpResponseFor(result, { requestContext });
+        }
+        return await codec.encode(result, {
+          request,
+          requestContext,
+          clearance,
+        });
       },
-      requestContext,
-    });
+    };
+  }
+
+  // The realm, as a caller outside its HTTP pipeline runs its procedures
+  // (`executeProcedure`): its Clear, and what its procedures read of it.
+  // `facts` are what the caller's transport knows of every call it makes,
+  // such as the scopes of `/mcp`'s resource. An HTTP call is cleared by the
+  // pipeline, from its request, so only an `/mcp` call is cleared here.
+  proceduresWith(facts: Partial<RealmCall> = {}): RealmProcedureServer {
+    return {
+      clear: async (requester, descriptor, judged, transport) => {
+        let call: RealmCall = { ...judged, ...facts };
+        if (transport !== 'mcp') {
+          throw new Error(
+            `${descriptor.name} was cleared for an HTTP call outside the realm's pipeline`,
+          );
+        }
+        if (requester.kind !== 'user' || !requester.oauth) {
+          throw new Error('/mcp called a realm without an OAuth caller');
+        }
+        if (!call.resourceScopes) {
+          throw new Error('/mcp called a realm without its resource scopes');
+        }
+        let cleared = await this.clear({
+          requester: { ...requester, oauth: requester.oauth },
+          entry: {
+            kind: 'mcp',
+            descriptor: { ...descriptor, posture: call.posture },
+            url: call.url,
+            resource: { scopes: call.resourceScopes },
+          },
+        });
+        return cleared.outcome;
+      },
+      host: this.procedureHost,
+    };
   }
 
   // What the realm's procedures read of it (ADR 055 §1.3), for each adapter
   // that runs one: a route's, or `/mcp`'s in-process access.
-  get procedureHost(): ListDirectoryHost {
+  get procedureHost(): RealmProcedureHost {
     let overlay = (run: AutomationRunCall): RunOverlayKey | undefined =>
       run.readOnly
         ? undefined
