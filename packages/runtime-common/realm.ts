@@ -631,10 +631,11 @@ import type {
   Route,
   RouteDescription,
   RouteDescriptor,
+  RouteHandler,
   ServedRoute,
+  ArchivedRealmError,
 } from './router.ts';
 import {
-  ArchivedRealmError,
   AuthenticationError,
   AuthenticationErrorMessages,
   AuthorizationError,
@@ -648,7 +649,6 @@ import {
   routedPath,
 } from './router.ts';
 import {
-  clearanceFrom,
   contextOf,
   type ClearanceDraft,
   oauthRequester,
@@ -668,6 +668,15 @@ import {
 } from './realm-procedures/refusal.ts';
 import { httpResponseFor } from './realm-procedures/http.ts';
 import {
+  ClearFailed,
+  executeProcedure,
+  type Executed,
+} from './realm-procedures/contract.ts';
+import {
+  clearRealmCall,
+  type RealmClearHost,
+} from './realm-procedures/clear.ts';
+import {
   withoutCredential,
   type CredentialFailure,
   type PresentedFamily,
@@ -679,7 +688,6 @@ import {
 import type {
   RealmCall,
   RealmCodec,
-  RealmDescriptor,
   RealmProcedure,
   RealmProcedureHost,
   RealmProcedureServer,
@@ -3828,11 +3836,11 @@ export interface RequestDispatch {
   handle: () => Promise<ResponseWithNodeStream>;
 }
 
-// What Clear answers for a call (`Realm.clear`). Both carry the level the
-// call was judged at and the context the pipeline filled while judging it,
-// which the route reads. A cleared call carries the
-// dispatch that answers it. A refused call carries its refusal as a value,
-// and the dispatch only if the call was routed before it was refused.
+// What the realm's HTTP side answers for a call it cleared
+// (`Realm.clearRequest`): the outcome, the level the call was judged at, and
+// the context the pipeline filled while judging it, which the route reads. A
+// cleared call carries the dispatch that answers it; a refused call carries
+// its refusal as a value.
 export type Cleared =
   | {
       outcome: Clearance;
@@ -3842,38 +3850,9 @@ export type Cleared =
     }
   | {
       outcome: Refusal;
-      dispatch?: RequestDispatch;
       level: RequiredPermission;
       requestContext: RequestContext;
     };
-
-// How a call reached Clear (`Realm.clear`): over HTTP, or through `/mcp`.
-export type ClearEntry = HttpEntry | McpEntry;
-
-// A call that came in over HTTP. Clear chooses and binds its route from the
-// request, and its HTTP-only steps read it: the run admission, the route an
-// OAuth token's scopes must map, the capture-URL token, a `HEAD`'s discovery
-// answer and anonymous admission by address. It never reads its credential,
-// which Identify read (`Realm.clearRequest`).
-export interface HttpEntry {
-  kind: 'http';
-  request: Request;
-  // The request carries a run token (`Realm.handleAutomation`).
-  automation: boolean;
-  search?: InProcessRequestOptions['search'];
-}
-
-// A call that came in through `/mcp`, the connector's resource (ADR 057):
-// the operation it runs, under the posture resolved for its input, the URL in
-// this realm the input names, and the scopes of the resource its token was
-// issued for, which set the caller's ceiling and name the scopes a refusal at
-// it asks for. Only `Realm.proceduresWith` builds one.
-interface McpEntry {
-  kind: 'mcp';
-  descriptor: RealmDescriptor;
-  url: string;
-  resource: { scopes: readonly OAuthScope[] };
-}
 
 // What `Realm.observeClearance` is told as the realm judges calls.
 export interface ClearanceObserver {
@@ -3883,40 +3862,29 @@ export interface ClearanceObserver {
   asked?(): void;
 }
 
-// What Clear is asked: who is calling, as their transport identified them,
-// and how the call came in. `/mcp` takes only an OAuth caller.
-export type ClearCall =
-  | { requester: Requester; entry: HttpEntry }
-  | { requester: OAuthUserRequester; entry: McpEntry };
+// What the realm's HTTP side holds for one call: the route it chose, the
+// call its Clear judges, the host that Clear reads the realm through, and
+// what the call came to (its context, and the dispatch Clear bound).
+interface HttpCall {
+  choice: RouteChoice;
+  call: RealmCall;
+  host: RealmClearHost;
+  state: ClearState;
+}
+interface ClearState {
+  context?: RequestContext;
+  dispatch?: RequestDispatch;
+}
+// How the pipeline answers a route served from a procedure (`Realm.serve`).
+type ServedAnswer = (
+  requester: Requester,
+  request: Request,
+  http: HttpCall,
+) => Promise<Response>;
 
 export type OAuthUserRequester = UserRequester & {
   oauth: NonNullable<UserRequester['oauth']>;
 };
-
-// How the decision's log lines name an `/mcp` call: the operation and the URL
-// it names. It has no `HEAD` and no media type.
-function mcpDecisionEntry(entry: McpEntry): DecisionEntry {
-  return {
-    method: 'MCP',
-    call: `MCP ${entry.descriptor.name} ${maskLoggedURL(entry.url)}`,
-    accept: null,
-  };
-}
-
-// What answers an `/mcp` call once Clear admits it: nothing Clear runs, since
-// the connector runs the operation's procedure itself, with the flags the
-// operation's posture generates for Clear's steps to read.
-function mcpDispatch(entry: McpEntry): RequestDispatch {
-  return {
-    name: entry.descriptor.name,
-    ...routeFlagsOf(entry.descriptor.posture),
-    handle: async () => {
-      throw new Error(
-        `an /mcp call runs ${entry.descriptor.name}'s procedure, not a route`,
-      );
-    },
-  };
-}
 
 export function isRefused(
   cleared: Cleared,
@@ -4441,6 +4409,10 @@ export class Realm {
   #clearances = new WeakMap<RequestContext, Clearance>();
   // The draft of each call Clear is judging, until it has judged it.
   #drafts = new WeakMap<RequestContext, ClearanceDraft>();
+  // The route each procedure-served handler stands for (`Realm.serve`),
+  // keyed by the handler the router holds, which the pipeline answers
+  // through `executeProcedure` instead of running.
+  #served = new WeakMap<RouteHandler, ServedAnswer>();
   #clearanceObserver: ClearanceObserver | undefined;
   // The scopes of the resource an OAuth caller's token is for, which a tab
   // token can name apart from the Boxel API, held for its re-asks to word a
@@ -11820,21 +11792,19 @@ export class Realm {
       request.headers.delete('X-HTTP-Method-Override');
     }
 
-    let cleared = await this.clearRequest(request, {
-      isLocal,
-      automation,
-      search,
-    });
+    let requester = await this.#identify(request, { isLocal, automation });
+    let http = this.#httpCall(request, { automation, search });
+    let served =
+      http.choice.kind === 'route'
+        ? this.#served.get(http.choice.matched.handler)
+        : undefined;
+    if (served) {
+      return await served(requester, request, http);
+    }
+    let cleared = await this.#clearHttpCall(requester, http);
     let { requestContext, level } = cleared;
     if (isRefused(cleared)) {
-      // Answered through the one mapper, so a refusal's bytes are the same
-      // whether Clear decided it or a procedure returned it (ADR 055 §1.4).
-      // An OAuth refusal is worded with this resource's own challenge.
-      let oauth = this.#oauth;
-      return httpResponseFor(cleared.outcome, {
-        requestContext,
-        ...(oauth ? { challenge: (options) => oauth.challenge(options) } : {}),
-      });
+      return this.#httpRefusal(cleared.outcome, requestContext);
     }
     try {
       return await this.#anonymous.charge(
@@ -11854,9 +11824,22 @@ export class Realm {
     }
   }
 
+  // A refusal Clear decided, answered through the one mapper, so a
+  // refusal's bytes are the same whether Clear decided it or a procedure
+  // returned it (ADR 055 §1.4). An OAuth refusal is worded with this
+  // resource's own challenge.
+  #httpRefusal(refusal: Refusal, requestContext: RequestContext): Response {
+    let oauth = this.#oauth;
+    return httpResponseFor(refusal, {
+      requestContext,
+      ...(oauth ? { challenge: (options) => oauth.challenge(options) } : {}),
+    });
+  }
+
   // The HTTP transport's way into Clear: Identify the caller from the
-  // request's credential, then Clear the call. `isLocal` is a realm-internal
-  // dispatch; `automation` a call carrying a run token.
+  // request's credential, choose the route the request names, then Clear the
+  // call. `isLocal` is a realm-internal dispatch; `automation` a call
+  // carrying a run token.
   async clearRequest(
     request: Request,
     {
@@ -11866,319 +11849,200 @@ export class Realm {
     }: { isLocal: boolean; automation?: boolean } & InProcessRequestOptions,
   ): Promise<Cleared> {
     let requester = await this.#identify(request, { isLocal, automation });
-    return await this.clear({
+    return await this.#clearHttpCall(
       requester,
-      entry: {
-        kind: 'http',
-        request,
-        automation,
-        ...(search ? { search } : {}),
-      },
-    });
+      this.#httpCall(request, { automation, search }),
+    );
   }
 
-  // Clear: the one place the realm admits or refuses a call (ADR 056 §1.1).
-  // It chooses the route the call names, takes the level the call asks for
-  // from that route's descriptor, binds the route to the call once its run
-  // is admitted, and runs every check in one fixed order, which the refusal
-  // matrix records:
-  // run admission as one unit; OAuth admission (lookup, route map, scope,
-  // ceiling, assume-user); the run-write gate; the capture-URL token or the
-  // ACL, whose decision is recorded; the archived seal; policy and anonymous
-  // admission for a caller the ACL declined; a non-reader's `HEAD`; the
-  // index being available; and the anonymous budget. It answers with the
-  // clearance the call runs under and the dispatch that answers it, or with
-  // a refusal as a value, never a response (ADR 056 §1.2). The context it
-  // fills is what the route reads.
-  //
-  // Clear takes the caller as its transport identified them (a Requester),
-  // never a credential (ADR 056 §1.1), and how the call came in: over HTTP,
-  // whose route Clear chooses and binds, or through `/mcp`, which names the
-  // operation it runs. A realm-internal dispatch, which the ACL does not
-  // judge, is a `realm-internal` requester. An HTTP call carrying a run token
-  // (`handleAutomation`) is admitted as the run or refused.
-  async clear(call: ClearCall): Promise<Cleared> {
-    this.#clearanceObserver?.cleared?.();
-    let { requester, entry } = call;
-    let http = entry.kind === 'http' ? entry : undefined;
-    let mcp = entry.kind === 'mcp' ? entry : undefined;
-    // An `/mcp` call names its URL apart from any request, so it is held to
-    // this realm here, as a request's URL is by the router that handed it in.
-    if (mcp && !this.paths.inRealm(new URL(mcp.url))) {
-      throw new Error(`${mcp.url} is not in the realm ${this.url}`);
-    }
-    let isLocal = requester.kind === 'realm-internal';
-    let automation = http?.automation ?? false;
-    // Choose: which route answers, from the method, path and media type
-    // alone, so the level is the route's own (ADR 055 §1.2) and is known
-    // before the run is admitted, which needs it. An `/mcp` call names its
-    // operation, whose descriptor is the route's.
-    let localPath = http
-      ? this.paths.local(new URL(http.request.url))
-      : undefined;
-    let choice =
-      http && localPath !== undefined
-        ? this.#chooseRoute(http.request, localPath)
-        : undefined;
-    let level = choice ? choice.descriptor.level : mcp!.descriptor.level;
-    let decisionEntry = http
-      ? decisionEntryOf(http.request)
-      : mcpDecisionEntry(mcp!);
+  // What the HTTP side reads of a request before Clear: the route the
+  // request names, chosen from its method, path and media type alone, so the
+  // level is the route's own (ADR 055 §1.2) and is known before the run is
+  // admitted, which needs it; the call Clear judges; and the host Clear reads
+  // the realm through, whose steps that read the request are bound to it.
+  #httpCall(
+    request: Request,
+    {
+      automation = false,
+      search,
+    }: { automation?: boolean } & InProcessRequestOptions,
+  ): HttpCall {
+    let localPath = this.paths.local(new URL(request.url));
+    let choice = this.#chooseRoute(request, localPath);
+    let state: ClearState = {};
+    let label = decisionEntryOf(request);
+    return {
+      choice,
+      state,
+      call: {
+        url: request.url,
+        posture: choice.descriptor.posture,
+        route:
+          choice.kind === 'route'
+            ? choice.route
+            : { mcp: choice.descriptor.name },
+        ...(request.method === 'HEAD' ? { method: 'HEAD' as const } : {}),
+      },
+      host: this.#clearHost(state, {
+        label,
+        automation,
+        ...(search ? { search } : {}),
+        admitRun: (requester, _context, level) =>
+          this.#admitRunCall(requester, request, label, level),
+        bind: (context) => this.#bindRoute(choice, request, localPath, context),
+        oauth: { request },
+        capturedAs: async (requester, context) =>
+          requester.kind !== 'run' &&
+          request.method === 'GET' &&
+          isCaptureServingPath(localPath)
+            ? await this.verifyCaptureURLToken(request, localPath, context)
+            : undefined,
+        request,
+      }),
+    };
+  }
 
-    let requestContext = await this.createRequestContext();
-    if (isLocal) {
-      requestContext.realmInternal = true;
+  // Clears an HTTP call with the free Clear, and hands back what the
+  // pipeline reads: the outcome, the level, the context it filled, and for a
+  // cleared call the dispatch that answers it.
+  async #clearHttpCall(
+    requester: Requester,
+    { choice, state, call, host }: HttpCall,
+  ): Promise<Cleared> {
+    let level = choice.descriptor.level;
+    let outcome = await clearRealmCall(
+      requester,
+      choice.descriptor,
+      call,
+      'http',
+      host,
+    );
+    let requestContext = state.context!;
+    if (isRefusal(outcome)) {
+      return { outcome, level, requestContext };
     }
-    if (http?.search) {
-      requestContext.inProcessSearch = http.search;
-    }
-    this.#identified.set(requestContext, {
-      requester:
-        requester.kind === 'realm-internal'
-          ? (requester.credential ?? { kind: 'anonymous' })
-          : requester,
-      entry: decisionEntry,
-    });
-    // What Clear's steps learn about the caller, which the clearance is
-    // minted from. Each step records on it through `#record`, which fills the
-    // request context from it as it goes, for the steps and routes that read
-    // the context.
-    let draft: ClearanceDraft = {};
-    this.#drafts.set(requestContext, draft);
-    let capturedAs: string | undefined;
-    let dispatch: RequestDispatch | undefined;
-    let refused = (outcome: Refusal): Cleared => ({
-      outcome,
-      level,
-      requestContext,
-      ...(dispatch ? { dispatch } : {}),
-    });
+    return { outcome, dispatch: state.dispatch!, level, requestContext };
+  }
 
-    try {
-      if (http && automation) {
-        this.#record(requestContext, {
-          automationRun: await this.#admitRunCall(
-            requester,
-            http.request,
-            decisionEntry,
-            level,
-          ),
+  // What the free Clear (`clearRealmCall`) reads of this realm for one call.
+  // `via` is what differs by transport: how the call is named in log lines,
+  // whether it carries a run token, and the steps that read an HTTP call's
+  // request, bound to it. `state` holds the context and dispatch the call
+  // gets, for the side that cleared it.
+  #clearHost(
+    state: ClearState,
+    via: {
+      label: DecisionEntry;
+      automation: boolean;
+      search?: InProcessRequestOptions['search'];
+      admitRun?: RealmClearHost['admitRun'];
+      bind: RealmClearHost['bind'];
+      // An HTTP call's request, whose token the OAuth admission removes once
+      // it admits the caller; or an `/mcp` call's resource scopes.
+      oauth: { request: Request } | { resourceScopes: readonly OAuthScope[] };
+      capturedAs?: RealmClearHost['capturedAs'];
+      request?: Request;
+    },
+  ): RealmClearHost {
+    return {
+      label: via.label,
+      automation: via.automation,
+      realmURL: this.url,
+      inRealm: (url) => this.paths.inRealm(new URL(url)),
+      open: async (requester) => {
+        this.#clearanceObserver?.cleared?.();
+        let requestContext = await this.createRequestContext();
+        if (requester.kind === 'realm-internal') {
+          requestContext.realmInternal = true;
+        }
+        if (via.search) {
+          requestContext.inProcessSearch = via.search;
+        }
+        this.#identified.set(requestContext, {
+          requester:
+            requester.kind === 'realm-internal'
+              ? (requester.credential ?? { kind: 'anonymous' })
+              : requester,
+          entry: via.label,
         });
-      }
-      // Bind: the dispatch that answers, which reads the context the run
-      // admission filled. An `/mcp` call runs its procedure itself, so its
-      // dispatch carries only what its descriptor's posture says.
-      dispatch =
-        http && choice && localPath !== undefined
-          ? this.#bindRoute(choice, http.request, localPath, requestContext)
-          : mcpDispatch(mcp!);
-      if (!isLocal && !automation) {
-        let oauthRefusal = this.#admitOAuthCaller(
-          call,
+        // What Clear's steps learn about the caller, which the clearance is
+        // minted from. Each step records on it through `#record`, which fills
+        // the request context from it as it goes, for the steps and routes
+        // that read the context.
+        this.#drafts.set(requestContext, {});
+        state.context = requestContext;
+        return requestContext;
+      },
+      close: (requestContext) => {
+        this.#drafts.delete(requestContext);
+      },
+      record: (requestContext, facts) => this.#record(requestContext, facts),
+      draft: (requestContext) => this.#drafts.get(requestContext) ?? {},
+      admitRun: async (requester, requestContext, level) => {
+        if (!via.admitRun) {
+          throw new Error('a run was admitted for a call with no run token');
+        }
+        return await via.admitRun(requester, requestContext, level);
+      },
+      bind: (requestContext) => {
+        let dispatch = via.bind(requestContext);
+        state.dispatch = dispatch;
+        return dispatch;
+      },
+      admitOAuthCaller: (requester, requestContext, dispatch, level) =>
+        this.#admitOAuthCaller(
+          requester,
+          via.oauth,
           requestContext,
           dispatch,
-          decisionEntry,
+          via.label,
           level,
-        );
-        if (oauthRefusal) {
-          return refused(oauthRefusal);
+        ),
+      capturedAs: async (requester, requestContext) =>
+        via.capturedAs
+          ? await via.capturedAs(requester, requestContext)
+          : undefined,
+      recordCoarsePermission: (requestContext, level, dispatch) =>
+        this.#recordCoarsePermission(requestContext, level, dispatch),
+      isSealed: (dispatch) => this.#isSealed(dispatch),
+      headForNonReader: (requestContext) =>
+        this.#headForNonReader(requestContext),
+      admitsDespiteCoarseRefusal: (requestContext, dispatch) =>
+        this.#admitsDespiteCoarseRefusal(via.request, requestContext, dispatch),
+      refusalUnderPolicy: (url, dispatch, level, requestContext) =>
+        this.#refusalUnderPolicy(url, dispatch, level, requestContext),
+      indexUnavailable: (requestContext) => {
+        if (this.#realmIndexQueryEngine) {
+          return undefined;
         }
-      }
-      // A run's writes are staged, never written to the realm while it runs
-      // (ADR 027 §1.2), so a run's write reaches only a route that stages
-      // it, or one that answers why it can't (a card or file removal). Any
-      // other route that would change the realm refuses the run here.
-      let run = requestContext.automationRun;
-      if (run && level === 'write' && !dispatch.takesRunWrites) {
-        this.#log.warn(
-          `run-token call ${decisionEntry.call} refused: run ${run.runId} wrote through a route that doesn't stage its writes`,
-        );
-        // Refused before the permission check records whom the run acts as,
-        // so the refusal carries the run and that person itself.
-        throw new AuthorizationError(
-          "An automation run's writes are staged until the run commits them together, and this route doesn't stage its write",
-          { requester: runRequester(run), effectiveUser: run.actsAs },
-        );
-      }
-      if (!isLocal) {
-        // A capture-URL token (`?token=` on a `_capture/` GET) authorizes
-        // exactly this request without an Authorization header — the door for
-        // fetches the host's auth service worker cannot reach (`<object>`/
-        // `<embed>` loads, top-level navigations). A missing or failing token
-        // falls through to the normal permission check, so a public realm
-        // still serves and a private realm still 401s the usual way. A run's
-        // call is judged as the run's identity alone (ADR 026 §1.5), so a
-        // capture token it carries authorizes nothing.
-        let captureTokenUser =
-          requester.kind !== 'run' &&
-          http &&
-          localPath !== undefined &&
-          http.request.method === 'GET' &&
-          isCaptureServingPath(localPath)
-            ? await this.verifyCaptureURLToken(
-                http.request,
-                localPath,
-                requestContext,
-              )
-            : undefined;
-        if (captureTokenUser !== undefined) {
-          capturedAs = captureTokenUser;
-          this.#record(requestContext, {
-            authenticatedUser: captureTokenUser,
-            coarseAllowed: true,
-          });
-        } else {
-          await this.#recordCoarsePermission(requestContext, level, dispatch);
-        }
-        // An archived realm is sealed for everyone, owner included: once a
-        // caller is authorized, every external content request is
-        // short-circuited with 403 (archived). The seal applies only to a
-        // caller the ACL allowed, so a caller the ACL refuses gets its normal
-        // 401/403 rather than being told the realm is archived — only callers
-        // who could otherwise reach the content see the sealed response. In a
-        // realm with a policy, a caller the policy judges is admitted after
-        // routing (below), and meets the seal only once the realm would run
-        // something a grant admits them to. A public realm's readers are
-        // allowed by the ACL, so they do see the seal (the realm's existence
-        // is already public). The seal is method-agnostic, so reads and writes
-        // are blocked by this one check. The realm's public operational
-        // endpoints stay reachable while archived: the `_readiness-check`
-        // health probe (so health checks don't read an archived realm as
-        // down) and `_session` (so authentication still works). A request
-        // passes by the dispatch that answers it, not by its path (see
-        // `RequestDispatch.operationalEndpoint`), and a bare health probe
-        // that sends no `Accept` header passes too. The archive-management
-        // endpoints live on the realm SERVER router and never reach this
-        // boundary, so they stay reachable.
-        //
-        // A `HEAD` passes the ACL whoever sends it, so its passing shows
-        // nothing about the caller. It meets the seal only from a caller who
-        // may read the realm. Anyone else gets the discovery answer, which is
-        // what their `HEAD` of any path gets from the realm while it is
-        // active, unless a policy grant admits them to a card there, so the
-        // answer does not say whether the realm is archived. It is given here
-        // rather than by the route: a route that would answer this caller with
-        // a read a grant admits would then run that read in a sealed realm.
-        if (requestContext.coarseAllowed && (await this.#isSealed(dispatch))) {
-          if (decisionEntry.method === 'HEAD') {
-            let discovery = await this.#headForNonReader(requestContext);
-            if (discovery) {
-              return refused(discovery);
-            }
-          }
-          throw new ArchivedRealmError(`Realm ${this.url} is archived`);
-        }
-      }
-      // The terminal assertion: nothing reaches a handler with the ACL's
-      // refusal on it unless its route consumes that outcome, so a route that
-      // says nothing is refused exactly as the ACL would have refused it. A
-      // refusal of administration is never consumed, whichever route the
-      // request lands on: administration is the ACL's alone to grant.
-      if (requestContext.coarseAllowed === false) {
-        if (
-          !dispatch.consumesCoarseOutcome ||
-          level === 'administer' ||
-          !(await this.#admitsDespiteCoarseRefusal(
-            http?.request,
-            requestContext,
-            dispatch,
-          ))
-        ) {
-          let answer = await this.#refusalUnderPolicy(
-            http ? http.request.url : mcp!.url,
-            dispatch,
-            level,
-            requestContext,
-          );
-          if (answer) {
-            return refused(answer);
-          }
-          throw (
-            requestContext.coarseRefusal ??
-            new AuthorizationError(
-              'Insufficient permissions to perform this action',
-            )
-          );
-        }
-        // An admitted caller meets the archived seal where the realm would
-        // run something a grant admits them to, and nowhere before, so one no
-        // grant admits gets the answer the realm gives them while it is
-        // active. Only the route knows where that point is, so a route that
-        // applies the seal itself (see `APPLIES_ARCHIVED_SEAL`) is handed it.
-        // Every other route seals the caller here, as does a caller the ACL
-        // lets read the realm, who can learn it is archived from any read.
-        if (await this.#isSealed(dispatch)) {
-          let seal = new ArchivedRealmError(`Realm ${this.url} is archived`);
-          if (
-            !dispatch.appliesArchivedSeal ||
-            requestContext.coarseReadAllowed
-          ) {
-            throw seal;
-          }
-          this.#record(requestContext, { archivedSeal: seal });
-        }
-      }
-      if (
-        !isLocal &&
-        decisionEntry.method === 'HEAD' &&
-        dispatch.coarseReadOnly
-      ) {
-        let answer = await this.#headForNonReader(requestContext);
-        if (answer) {
-          return refused(answer);
-        }
-      }
-      if (!this.#realmIndexQueryEngine) {
         let message = 'search index is not available';
-        return refused(
-          wordedRefusal(
-            requestContext,
-            'final',
-            systemError({ requestContext, message }),
-            message,
-          ),
+        return wordedRefusal(
+          requestContext,
+          'final',
+          systemError({ requestContext, message }),
+          message,
         );
-      }
-      // A caller admitted without a session whose address has no budget left
-      // is answered before the request runs (see `AnonymousAdmission.callerFor`).
-      let turnedAway = this.#anonymous.turnedAway(requestContext);
-      if (turnedAway) {
-        return refused(
-          wordedRefusal(
-            requestContext,
-            'unauthenticated',
-            turnedAway,
-            `the caller was admitted without a session, and its address is turned away: ${requestContext.anonymousCaller?.turnedAway?.kind}`,
-          ),
-        );
-      }
-      let clearance = clearanceFrom(draft, {
-        requester,
-        level,
-        transport: entry.kind,
-        rows: requestContext.permissions,
-        ask: (asked) => this.#ask(requestContext, asked),
-        ...(capturedAs !== undefined ? { capturedAs } : {}),
-      });
-      this.#clearances.set(requestContext, clearance);
-      return {
-        outcome: clearance,
-        dispatch,
-        level,
-        requestContext,
-      };
-    } catch (e) {
-      // A refusal a check threw as one of the refusal classes is the value
-      // it is, naming the caller the decision was about. Anything
-      // else is no refusal and goes on up.
-      let refusal = refusalOf(requestContext, level, e);
-      if (!refusal) {
-        throw e;
-      }
-      return refused(refusal);
-    } finally {
-      this.#drafts.delete(requestContext);
-    }
+      },
+      turnedAway: (requestContext) => {
+        // A caller admitted without a session whose address has no budget
+        // left is answered before the request runs (see
+        // `AnonymousAdmission.callerFor`).
+        let turnedAway = this.#anonymous.turnedAway(requestContext);
+        return turnedAway
+          ? wordedRefusal(
+              requestContext,
+              'unauthenticated',
+              turnedAway,
+              `the caller was admitted without a session, and its address is turned away: ${requestContext.anonymousCaller?.turnedAway?.kind}`,
+            )
+          : undefined;
+      },
+      ask: (requestContext, level) => this.#ask(requestContext, level),
+      grant: (requestContext, clearance) => {
+        this.#clearances.set(requestContext, clearance);
+      },
+      warn: (message) => this.#log.warn(message),
+    };
   }
 
   // Chooses which route answers a request, from its method, path and media
@@ -16205,7 +16069,10 @@ export class Realm {
   // for set: the Boxel API's for an HTTP call, `/mcp`'s for a call through
   // it, so a refusal at it names the scopes that resource would take.
   #admitOAuthCaller(
-    { requester, entry }: ClearCall,
+    requester: Requester,
+    // An HTTP call's request, or the scopes of the `/mcp` resource a call
+    // through it came by.
+    via: { request: Request } | { resourceScopes: readonly OAuthScope[] },
     requestContext: RequestContext,
     dispatch: RequestDispatch,
     decisionEntry: DecisionEntry,
@@ -16253,14 +16120,13 @@ export class Realm {
     // The resource whose route map and ceiling the caller meets: `/mcp`'s for
     // a call through it, the one a tab token names, otherwise this realm's
     // own.
-    let resource =
-      entry.kind === 'mcp'
-        ? undefined
-        : (requester.oauth.resource?.id ?? oauth?.resource);
-    let resourceScopes =
-      entry.kind === 'mcp'
-        ? entry.resource.scopes
-        : (requester.oauth.resource?.scopes ?? oauth?.scopes);
+    let http = 'request' in via ? via : undefined;
+    let resource = http
+      ? (requester.oauth.resource?.id ?? oauth?.resource)
+      : undefined;
+    let resourceScopes = http
+      ? (requester.oauth.resource?.scopes ?? oauth?.scopes)
+      : (via as { resourceScopes: readonly OAuthScope[] }).resourceScopes;
     if (!resourceScopes) {
       throw new Error(
         'an OAuth requester reached a realm that is no OAuth resource',
@@ -16271,7 +16137,7 @@ export class Realm {
     // The caller as the provider's telemetry records a refusal of it, where
     // the realm's own lookup found it. `/mcp` records its own refusals.
     let refused = (reason: OAuthCallerRefusal) => {
-      if (entry.kind === 'http' && oauth && grant && resource) {
+      if (http && oauth && grant && resource) {
         this.#oauthRefused(
           oauth,
           {
@@ -16312,7 +16178,7 @@ export class Realm {
     };
     // The route map is the HTTP routes'. An `/mcp` call reached its tool
     // through `/mcp`'s own scope check.
-    if (entry.kind === 'http') {
+    if (http) {
       let admitted = dispatch.route
         ? admitsRoute(
             resourceScopes,
@@ -16370,8 +16236,8 @@ export class Realm {
     }
     this.#record(requestContext, { oauthCaller });
     this.#oauthResourceScopes.set(requestContext, resourceScopes);
-    if (entry.kind === 'http') {
-      entry.request.headers.delete('Authorization');
+    if (http) {
+      http.request.headers.delete('Authorization');
     }
     return undefined;
   }
@@ -24360,47 +24226,90 @@ export class Realm {
   }
 
   // A route served from a procedure (ADR 055 §1.3): it registers under the
-  // procedure's descriptor, and its adapter decodes the request, runs the
-  // procedure under the clearance the realm's Clear granted the call, and
-  // encodes the result; a refusal, from the decode or the work, goes through
-  // the realm's one mapper. The realm's Clear chooses and binds the route
-  // itself, so by the time the adapter runs the call was cleared once, by
-  // `internalHandle`, and the adapter never clears it again.
+  // procedure's descriptor, and the pipeline answers it through
+  // `executeProcedure`, which clears the call once, with the realm's Clear,
+  // then decodes the input and runs the procedure. A refusal, from Clear,
+  // the decode or the work, goes through the realm's one mapper. The handler
+  // the router holds for it is never run: `internalHandle` answers a served
+  // route before it binds a dispatch's handler.
   serve<I extends T, T, O>(
     procedure: RealmProcedure<I, T, O, RealmProcedureHost>,
     codec: RealmCodec<I, T, O>,
   ): ServedRoute {
-    return {
-      descriptor: procedure.descriptor,
-      handle: async (request, requestContext) => {
-        let clearance = this.#clearances.get(requestContext);
-        if (!clearance) {
-          throw new Error(
-            `${procedure.descriptor.name} was served for a call Clear did not clear`,
-          );
+    let { descriptor } = procedure;
+    let handle = async (): Promise<Response> => {
+      throw new Error(
+        `${descriptor.name} is served through executeProcedure, not a dispatch`,
+      );
+    };
+    this.#served.set(handle, async (requester, request, http) => {
+      let { state, call, host } = http;
+      let server: RealmProcedureServer = {
+        clear: (cleared, judgedBy, judged, transport) =>
+          clearRealmCall(
+            cleared,
+            judgedBy,
+            { ...judged, ...call },
+            transport,
+            host,
+          ),
+        host: this.procedureHost,
+      };
+      let executed: Executed<O, Clearance>;
+      try {
+        executed = await executeProcedure(
+          procedure,
+          {
+            requester,
+            target: codec.target(request),
+            input: () => codec.input(request),
+            transport: 'http',
+          },
+          server,
+        );
+      } catch (e) {
+        // Clear's own failure goes up as it would from the pipeline, so the
+        // error logged is the one Clear met.
+        if (e instanceof ClearFailed) {
+          throw e.cause;
         }
-        let input = await codec.input(request);
-        if (isRefusal(input)) {
-          return httpResponseFor(input, { requestContext });
+        // A refusal the work threw as one of the refusal classes is answered
+        // as the value it is. Anything else is no refusal and goes on up.
+        let refusal = state.context
+          ? refusalOf(state.context, descriptor.level, e)
+          : undefined;
+        if (!refusal) {
+          throw e;
         }
-        let result = await procedure.run(input, clearance, this.procedureHost);
-        if (isRefusal(result)) {
-          return httpResponseFor(result, { requestContext });
-        }
-        return await codec.encode(result, {
+        return httpResponseFor(refusal, { requestContext: state.context! });
+      }
+      let requestContext = state.context!;
+      // A refusal Clear decided is not charged to the caller's budget; one
+      // the decode or the work returned is, as any answer the route gives.
+      if (isRefusal(executed)) {
+        let response = this.#httpRefusal(executed, requestContext);
+        return this.#clearances.has(requestContext)
+          ? await this.#anonymous.charge(request, requestContext, response)
+          : response;
+      }
+      return await this.#anonymous.charge(
+        request,
+        requestContext,
+        await codec.encode(executed.result, {
           request,
           requestContext,
-          clearance,
-        });
-      },
-    };
+          clearance: executed.clearance,
+        }),
+      );
+    });
+    return { descriptor, handle };
   }
 
   // The realm, as a caller outside its HTTP pipeline runs its procedures
   // (`executeProcedure`): its Clear, and what its procedures read of it.
   // `facts` are what the caller's transport knows of every call it makes,
-  // such as the scopes of `/mcp`'s resource. An HTTP call is cleared by the
-  // pipeline, from its request, so only an `/mcp` call is cleared here.
+  // such as the scopes of `/mcp`'s resource. An HTTP call comes in through
+  // the realm's pipeline, so only an `/mcp` call is cleared here.
   proceduresWith(facts: Partial<RealmCall> = {}): RealmProcedureServer {
     return {
       clear: async (requester, descriptor, judged, transport) => {
@@ -24413,19 +24322,46 @@ export class Realm {
         if (requester.kind !== 'user' || !requester.oauth) {
           throw new Error('/mcp called a realm without an OAuth caller');
         }
-        if (!call.resourceScopes) {
+        let resourceScopes = call.resourceScopes;
+        if (!resourceScopes) {
           throw new Error('/mcp called a realm without its resource scopes');
         }
-        let cleared = await this.clear({
-          requester: { ...requester, oauth: requester.oauth },
-          entry: {
-            kind: 'mcp',
-            descriptor: { ...descriptor, posture: call.posture },
-            url: call.url,
-            resource: { scopes: call.resourceScopes },
-          },
-        });
-        return cleared.outcome;
+        // The operation's posture, as resolved for the input the call names.
+        let judgedBy = { ...descriptor, posture: call.posture };
+        return await clearRealmCall(
+          { ...requester, oauth: requester.oauth },
+          judgedBy,
+          call,
+          'mcp',
+          this.#clearHost(
+            {},
+            {
+              // How the decision's log lines name an `/mcp` call: the
+              // operation and the URL it names. It has no `HEAD` and no
+              // media type.
+              label: {
+                method: 'MCP',
+                call: `MCP ${descriptor.name} ${maskLoggedURL(call.url)}`,
+                accept: null,
+              },
+              automation: false,
+              // Nothing Clear binds runs for an `/mcp` call, since the
+              // connector runs the operation's procedure itself: the
+              // dispatch carries only the flags the operation's posture
+              // generates, for Clear's steps to read.
+              bind: () => ({
+                name: descriptor.name,
+                ...routeFlagsOf(call.posture),
+                handle: async () => {
+                  throw new Error(
+                    `an /mcp call runs ${descriptor.name}'s procedure, not a route`,
+                  );
+                },
+              }),
+              oauth: { resourceScopes },
+            },
+          ),
+        );
       },
       host: this.procedureHost,
     };
