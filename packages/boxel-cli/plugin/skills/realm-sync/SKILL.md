@@ -25,7 +25,9 @@ Wraps the `boxel realm` subcommands that move data between a local directory and
 | "stop watching" / "kill the watcher"                     | `boxel realm watch stop <local-dir>`                                                                 |
 | "make a new realm"                                       | `boxel realm create <realm-name> <display-name>`                                                     |
 | "delete this realm" / "remove a realm"                   | `boxel realm remove <realm-url>`                                                                     |
-| "what realms do I have access to"                        | `boxel realm list`                                                                                   |
+| "what realms do I have access to" / "find a realm"       | `boxel realm list --all-accessible`                                                                  |
+
+Plain `boxel realm list` shows only the realms on the user's workspace list in the Boxel app, which often leaves out realms shared with them. Run `boxel realm list --all-accessible` before saying a realm doesn't exist. A profile signed in with OAuth can be refused `--all-accessible`. When the refusal says to sign in again, as it does for a profile signed in before the CLI asked for `boxel:sign-in-as-you`, give the user the command it names and let them run it (see `/boxel-cli:profile`). A realm server older than the CLI refuses it too, and says to use a profile that signs in with a password. Either way, plain `boxel realm list` usually still works: run it, and say that a realm missing from it may still exist.
 
 ## Prerequisites
 
