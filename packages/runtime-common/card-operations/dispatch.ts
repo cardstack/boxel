@@ -2303,6 +2303,33 @@ export async function updatesStoredFile(
   return (await storedAs(core, target, scope)) === 'file';
 }
 
+// The options under which `name` on `target` is resolved where an `update` of
+// a file is judged as the file stored at its URL, as the verbatim write routes
+// that carry it out judge it, whatever its extension names (see
+// `updatesStoredFile`). For a caller whose writes the policy judges, the
+// policy the gate decides on is loaded first and returned for the gate to
+// decide on, so an update no grant covers at the path reads nothing stored
+// there. Anything else resolves with neither option.
+export async function storedFileUpdateOptions(
+  core: OperationCore,
+  target: OperationTarget,
+  name: string,
+  scope: OperationScope,
+): Promise<Pick<GatedResolveOptions, 'asFile' | 'loaded'>> {
+  if (name !== 'update' || !updateTurnsOnStoredFile(core, target)) {
+    return {};
+  }
+  let loaded =
+    scope.coarseDeclined === 'none'
+      ? undefined
+      : await loadPolicyToGate(core, scope, name);
+  let asFile = await updatesStoredFile(core, target, scope, loaded);
+  return {
+    ...(asFile ? { asFile: true as const } : {}),
+    ...(loaded ? { loaded } : {}),
+  };
+}
+
 // Where a history operation's target is in the realm: `''` for the realm's
 // root, a directory with its trailing `/` where its URL ends in one, a file
 // by its path, and a card by its stored `.json`. A card is named by its id,

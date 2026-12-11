@@ -450,8 +450,7 @@ import {
   resolveGatedOperation,
   runOperation,
   scopeCallerFor,
-  updatesStoredFile,
-  updateTurnsOnStoredFile,
+  storedFileUpdateOptions,
 } from './card-operations/dispatch.ts';
 import type {
   CreatePlacement,
@@ -9832,23 +9831,15 @@ export class Realm {
           ? { ...entry, href: target.url }
           : entry;
       // An `update` of a file is judged as the file stored at its URL, as the
-      // verbatim write routes and the capability check judge it, whatever its
-      // extension names (see `updatesStoredFile`): a `.css` or a `.yml` is the
-      // file it is, and the executor replaces its bytes. For a caller whose
-      // writes the policy judges, the policy the gate decides on is loaded
-      // first, so an update no grant covers at the path reads nothing stored
-      // there.
-      let loaded: LoadedPolicy | undefined;
-      let asFile = false;
-      if (
-        canonical.name === 'update' &&
-        updateTurnsOnStoredFile(core, target)
-      ) {
-        if (scope.coarseDeclined !== 'none') {
-          loaded = await loadPolicyToGate(core, scope, canonical.name);
-        }
-        asFile = await updatesStoredFile(core, target, scope, loaded);
-      }
+      // verbatim write routes and the capability check judge it (see
+      // `storedFileUpdateOptions`): a `.css` or a `.yml` is the file it is,
+      // and the executor replaces its bytes.
+      let storedFile = await storedFileUpdateOptions(
+        core,
+        target,
+        canonical.name,
+        scope,
+      );
       let placement: CreatePlacement | undefined;
       let { definition, decision } = await resolveGatedOperation(
         core,
@@ -9856,8 +9847,7 @@ export class Realm {
         canonical.name,
         scope,
         {
-          ...(asFile ? { asFile: true as const } : {}),
-          ...(loaded ? { loaded } : {}),
+          ...storedFile,
           // Where the entry's card lands if it creates one: a named create
           // mints the type its declaration names, and the base create the
           // type its resource adopts. An envelope create names no directory,
