@@ -1050,6 +1050,40 @@ module(basename(import.meta.filename), function (hooks) {
         `a grant on FileDef updates a stylesheet: ${status(response)}`,
       );
       assert.strictEqual(await stored('styles.css'), 'body { color: blue; }');
+      for (let [actor, auth, color] of [
+        ['a caller who may not read the realm', AUTH.teacher(), 'green'],
+        ['a reader', AUTH.reader(), 'red'],
+      ] as const) {
+        let enveloped = await operations(auth, {
+          op: 'invoke',
+          'boxel:name': 'update',
+          href: `${EDUCATION}styles.css`,
+          data: { content: `body { color: ${color}; }` },
+        });
+        assert.strictEqual(
+          enveloped.status,
+          200,
+          `the envelope updates it for ${actor}: ${status(enveloped)}`,
+        );
+        assert.strictEqual(
+          await stored('styles.css'),
+          `body { color: ${color}; }`,
+        );
+      }
+
+      // A script is admitted as the file it is too, and the envelope still
+      // won't replace a module's source.
+      let script = await operations(AUTH.teacher(), {
+        op: 'invoke',
+        'boxel:name': 'update',
+        href: `${EDUCATION}scripts/nightly.js`,
+        data: { content: '// grantee\n' },
+      });
+      assert.strictEqual(
+        script.status,
+        405,
+        `the envelope refuses a script as a module: ${status(script)}`,
+      );
     });
   });
 
