@@ -11,6 +11,7 @@ import {
   blur,
 } from '@ember/test-helpers';
 import GlimmerComponent from '@glimmer/component';
+import { tracked } from '@glimmer/tracking';
 
 import { getService } from '@universal-ember/test-support';
 import { module, test } from 'qunit';
@@ -225,6 +226,34 @@ module('Integration | operator-mode | ui', function (hooks) {
     await waitFor('[data-test-submode-switcher]');
     assert.dom('[data-test-submode-switcher]').hasText('Interact');
     assert.dom('[data-test-submode-arrow-direction="down"]').exists();
+  });
+
+  test('operator mode stamps the chrome theme on <body> only while it is rendered', async function (assert) {
+    ctx.setCardInOperatorModeState(`${testRealmURL}BlogPost/1`);
+    class Mount {
+      @tracked operatorMode = true;
+    }
+    let mount = new Mount();
+    await renderComponent(
+      class TestDriver extends GlimmerComponent {
+        <template>
+          {{#if mount.operatorMode}}
+            <OperatorMode @onClose={{noop}} />
+          {{/if}}
+        </template>
+      },
+    );
+    await waitFor('[data-test-submode-switcher]');
+    assert.dom(document.body).hasAttribute('data-theme', 'light');
+
+    mount.operatorMode = false;
+    await settled();
+    assert
+      .dom(document.body)
+      .doesNotHaveAttribute(
+        'data-theme',
+        'host mode and published pages keep the page root theme',
+      );
   });
 
   test(`hovering the card url bar realm info shows the realm URL`, async function (assert) {
