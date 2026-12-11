@@ -20,8 +20,9 @@ export function waveValueText(current: number, duration: number): string {
 
 export interface WaveformSignature {
   Args: {
-    /** URL of the audio. Passed through untouched — the component never
-     * creates or revokes an object URL, so a blob URL stays the caller's. */
+    /** URL of the audio, fetched through the card loader so a private
+     * realm's file loads. A blob or data URL is used as given and stays the
+     * caller's. */
     src: string;
     /** Accessible name of the scrubber. Required in practice: "slider" with
      * no name is the single most common failure in this category. */

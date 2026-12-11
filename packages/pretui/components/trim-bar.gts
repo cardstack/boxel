@@ -53,7 +53,8 @@ export interface TrimRange {
 
 export interface TrimBarSignature {
   Args: {
-    /** URL of the audio to trim over. */
+    /** URL of the audio to trim over, fetched through the card loader so a
+     * private realm's file loads. A blob or data URL is used as given. */
     src: string;
     /** Accessible name of the trimmer; each handle derives its own from it. */
     label: string;

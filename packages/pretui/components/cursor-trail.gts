@@ -5,7 +5,7 @@ import { htmlSafe } from '@ember/template';
 // Caller-supplied hues are strings and must clear the kit-wide allowlist
 // before they reach an inline style — see pretui-css.gts.
 import { cssDeclaration, cssNumber } from '../pretui-css';
-import { pick, seedFrom } from '../examples';
+import { pick, seedFrom } from '../examples-kit';
 import { pointerField } from '../internal/motion-pointer';
 
 // ── CursorTrail ──────────────────────────────────────────────────────────

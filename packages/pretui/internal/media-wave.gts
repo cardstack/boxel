@@ -41,6 +41,7 @@
 // with no announced value, which is unusable without a mouse.
 import { modifier } from 'ember-modifier';
 import WaveSurfer, { RegionsPlugin } from '../wavesurfer/index.js';
+import { fetchMediaBlob, needsFetch } from './media-fetch';
 
 /** Where a waveform is. `error` is a first-class outcome: an undecodable
  * source is normal (a headless browser, a 404, a codec nobody has). */
@@ -118,6 +119,7 @@ export const waveEngine = modifier(
     let engine: AnyEngine = null;
     let region: WaveRegion | null = null;
     let torn = false;
+    const controller = new AbortController();
 
     const styles = getComputedStyle(el);
     // Law 5: consent before motion. Auto-scrolling the waveform under a
@@ -135,9 +137,13 @@ export const waveEngine = modifier(
         plugins.push(regions);
       }
       host.onPhase('loading', 'Decoding audio');
+      // wavesurfer's own fetch skips the loader, so a file in a private realm
+      // would go without the realm's credentials. A blank `src` or local bytes
+      // need no fetch.
+      const fetched = needsFetch(src);
       engine = WaveSurfer.create({
         container: el,
-        url: src,
+        url: fetched ? undefined : src,
         height: host.height,
         waveColor: tokenColor(styles, '--muted-foreground', '#9aa0a8'),
         progressColor: tokenColor(styles, '--primary', '#5b7cfa'),
@@ -201,6 +207,19 @@ export const waveEngine = modifier(
           );
         }
       });
+      if (fetched) {
+        const created = engine;
+        fetchMediaBlob(src, controller.signal)
+          .then((blob) => (torn ? undefined : created.loadBlob(blob)))
+          .catch((err: unknown) => {
+            if (!torn) {
+              host.onPhase(
+                'error',
+                err instanceof Error ? err.message : 'This audio could not be loaded.',
+              );
+            }
+          });
+      }
     } catch (err) {
       host.onPhase(
         'error',
@@ -210,6 +229,7 @@ export const waveEngine = modifier(
 
     return () => {
       torn = true;
+      controller.abort();
       host.onEngine(null);
       host.onRegionReady(null);
       region = null;

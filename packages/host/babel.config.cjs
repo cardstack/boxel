@@ -13,6 +13,7 @@ const {
 const importMetaLoaderPlugin = require('./lib/import-meta-loader-plugin.cjs');
 
 const baseDir = path.resolve(__dirname, '..', 'base') + path.sep;
+const pretuiDir = path.resolve(__dirname, '..', 'pretui') + path.sep;
 const basePackageJSON = require('../base/package.json');
 const toolsDir = path.resolve(__dirname, 'app', 'tools') + path.sep;
 
@@ -102,7 +103,12 @@ module.exports = {
       importMetaLoaderPlugin,
       {
         globalName: bundledModuleLoaderGlobal,
-        include: (filename) => filename.split('?')[0].startsWith(baseDir),
+        // Base and Pret UI: the packages whose modules host serves to card
+        // code from its bundle.
+        include: (filename) => {
+          let file = filename.split('?')[0];
+          return file.startsWith(baseDir) || file.startsWith(pretuiDir);
+        },
       },
     ],
   ],

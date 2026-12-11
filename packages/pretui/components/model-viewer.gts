@@ -47,6 +47,7 @@ import { Token } from './token';
 // see ./model-viewer/README.md for why removal is the load-bearing half.
 import '../model-viewer/index.js';
 import { safeHref } from '../internal/media-viewer';
+import { fetchMediaBlob, needsFetch } from '../internal/media-fetch';
 
 // ── The lifecycle contract ───────────────────────────────────────────────
 
@@ -114,7 +115,30 @@ export function orbitAttribute(orbit: OrbitState): string {
 interface ModelHost {
   setElement: (el: ModelViewerElementLike | null) => void;
   onPhase: (phase: ModelPhase, message: string) => void;
+  loadModel: (src: string, signal: AbortSignal) => Promise<void>;
 }
+
+/**
+ * Fetch the model once it is requested, and again whenever `@src` changes after
+ * that. The element gets the bytes as a blob URL rather than `@src` itself:
+ * model-viewer's own fetch skips the loader, so a model in a private realm
+ * would go without the realm's credentials. A `.gltf` that names other files
+ * by relative path cannot find them from a blob URL; a `.glb` carries its own.
+ *
+ * A function modifier runs again whenever a tracked value its arguments read
+ * is set, even to the same value. So `requested` is set once, never derived
+ * from `phase`: the load itself sets `phase`, which would fetch again.
+ */
+const modelSource = modifier(
+  (_el: Element, [host, src, requested]: [ModelHost, string, boolean]) => {
+    if (!requested) {
+      return;
+    }
+    const controller = new AbortController();
+    void host.loadModel(src, controller.signal);
+    return () => controller.abort();
+  },
+);
 
 /**
  * Own the `<model-viewer>` element's listeners.
@@ -154,7 +178,8 @@ const modelElement = modifier((el: Element, [host]: [ModelHost]) => {
 
 export interface ModelViewerSignature {
   Args: {
-    /** URL of a `.glb` or `.gltf`. Passed through untouched. */
+    /** URL of a `.glb` or self-contained `.gltf`, fetched through the card
+     * loader so a private realm's file loads. */
     src: string;
     /** Description of the model. Required in practice — this is the only
      * thing a screen reader can be told about a 3D object. */
@@ -205,6 +230,54 @@ export class ModelViewer extends Component<ModelViewerSignature> implements Mode
       this.args.onLoad?.();
     }
   };
+
+  /** What the element loads: a blob URL this component owns, or a `src`
+   * that needs no fetch. Undefined until the model is revealed. */
+  @tracked modelURL: string | undefined;
+  ownedURL: string | undefined;
+  /** Set once, when the poster is dismissed. See `modelSource`. */
+  @tracked requested = false;
+
+  loadModel = async (src: string, signal: AbortSignal): Promise<void> => {
+    // Called from a modifier, inside the render that read `modelURL`, so
+    // nothing is written before the first await.
+    await Promise.resolve();
+    if (signal.aborted) {
+      return;
+    }
+    if (!needsFetch(src)) {
+      this.setModelURL(src, false);
+      return;
+    }
+    try {
+      const blob = await fetchMediaBlob(src, signal);
+      if (!signal.aborted) {
+        this.setModelURL(URL.createObjectURL(blob), true);
+      }
+    } catch (err) {
+      if (!signal.aborted) {
+        // The previous `@src`'s model must not stay on screen under the error.
+        this.setModelURL(undefined, false);
+        this.onPhase(
+          'error',
+          err instanceof Error ? err.message : 'This model could not be loaded.',
+        );
+      }
+    }
+  };
+
+  setModelURL(url: string | undefined, owned: boolean): void {
+    if (this.ownedURL) {
+      URL.revokeObjectURL(this.ownedURL);
+    }
+    this.ownedURL = owned ? url : undefined;
+    this.modelURL = url;
+  }
+
+  willDestroy(): void {
+    super.willDestroy();
+    this.setModelURL(undefined, false);
+  }
 
   // ── derived ────────────────────────────────────────────────────────────
 
@@ -298,6 +371,7 @@ export class ModelViewer extends Component<ModelViewerSignature> implements Mode
     }
     this.phase = 'loading';
     this.message = '';
+    this.requested = true;
     this.element?.dismissPoster();
   };
 
@@ -387,7 +461,7 @@ export class ModelViewer extends Component<ModelViewerSignature> implements Mode
         ></div>
         <model-viewer
           class='pretui-model-el'
-          src={{@src}}
+          src={{this.modelURL}}
           alt={{@alt}}
           poster={{@poster}}
           ios-src={{@iosSrc}}
@@ -400,6 +474,7 @@ export class ModelViewer extends Component<ModelViewerSignature> implements Mode
           disable-zoom
           ar={{this.arFlag}}
           {{modelElement this}}
+          {{modelSource this @src this.requested}}
         ></model-viewer>
 
         {{#if this.isPoster}}
@@ -410,6 +485,7 @@ export class ModelViewer extends Component<ModelViewerSignature> implements Mode
             class='pretui-model-gate'
             {{on 'click' this.reveal}}
             {{on 'keydown' this.handlePosterKey}}
+            data-test-pretui-model-gate
           >
             <span class='pretui-model-gateInk'>
               <span class='pretui-model-gateGlyph' aria-hidden='true'>◈</span>

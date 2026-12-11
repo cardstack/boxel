@@ -7,7 +7,7 @@ It is not routed by **MediaViewer** unless a host opts in: `installModelAdapter(
 ## The contract
 
 ```
-@src (required)  — URL of a .glb or .gltf; passed through untouched
+@src (required)  — URL of a .glb or self-contained .gltf; fetched through the card loader
 @alt (required)  — description of the model
 @poster?         — image shown before the model is asked for, and the reserved space while it loads
 @iosSrc?         — iOS Quick Look source, for AR on Safari

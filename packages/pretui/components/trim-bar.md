@@ -7,7 +7,7 @@ Use it wherever a range of audio is being chosen — a clip, an excerpt, a loop.
 ## The contract
 
 ```
-@src (required)   — URL of the audio to trim over
+@src (required)   — URL of the audio to trim over; fetched through the card loader
 @label (required) — accessible name; each handle derives its own from it
 @start?, @end?    — in and out points in seconds; uncontrolled when omitted
 @minGap?          — smallest gap the handles may leave, in seconds. Default 0.1
