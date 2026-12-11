@@ -19,52 +19,67 @@ import {
   readDisplayName,
   type WorkspaceListDeps,
 } from '../lib/workspace-list.ts';
-import { clearanceOfRequest } from '../middleware/cleared.ts';
-import { answerRefusal } from '../realm-procedures/http.ts';
-import {
-  listWorkspaces,
-  listWorkspacesDescriptor,
-  type ListWorkspacesHost,
+import type { UserRequester } from '@cardstack/runtime-common/realm-procedures/requester';
+import { answerRefusal, type ServeCodec } from '../realm-procedures/http.ts';
+import type {
+  ListWorkspacesInput,
+  WorkspaceList,
 } from '../realm-procedures/procedures/list-workspaces.ts';
 import { pseudonym } from '../lib/oauth-provider/events.ts';
 
 const log = logger('realm-server');
 
 // `GET /_user-realms`: the caller's workspace list, for a caller that holds
-// no Matrix token of its own. The adapter over `listWorkspaces`, which says
-// what the list is: the route's `cleared` middleware has admitted the caller
-// (`middleware/cleared.ts`), so this only takes the clearance it granted and
-// words the answer. Each reachable realm is answered as its URL and whether
-// it is archived, which is what released clients read; what the caller may
-// do there stays with the procedure's in-process callers.
-export function handleFetchWorkspaceList(
-  deps: ListWorkspacesHost,
-): (ctxt: Koa.Context, next: Koa.Next) => Promise<void> {
-  return async function (ctxt: Koa.Context, _next: Koa.Next) {
-    // Read before `answer`, whose 503 is for a Matrix server or database that
-    // can't be read: a route wired without the middleware that clears the
-    // caller is a wiring fault, and throws as one.
-    let clearance = clearanceOfRequest(ctxt, listWorkspacesDescriptor);
+// no Matrix token of its own. The route's codec around `listWorkspaces`
+// (`realm-procedures/procedures/list-workspaces.ts`), which `serve` runs:
+// the call names nothing but its caller, and each reachable realm is
+// answered as its URL and whether it is archived, which is what released
+// clients read; what the caller may do there stays with the procedure's
+// in-process callers.
+export const workspaceListCodec: ServeCodec<
+  ListWorkspacesInput,
+  ListWorkspacesInput,
+  WorkspaceList | undefined,
+  UserRequester
+> = {
+  target: () => ({}),
+  input: async () => ({}),
+  async encode(ctxt, list, clearance) {
     let user = clearance.requester.bearer;
-    await answer(ctxt, user, 'workspace list', async () => {
-      let list = await listWorkspaces({}, clearance, deps);
-      if (list === undefined || isRefusal(list)) {
-        return list;
-      }
-      return {
-        type: 'user-realms',
-        id: user,
-        attributes: {
-          realms: list.realms,
-          reachableRealms: list.reachableRealms.map(({ url, archived }) => ({
-            url,
-            archived,
-          })),
+    if (list === undefined) {
+      await sendResponseForNotFound(
+        ctxt,
+        `This server has no workspace list for ${user}`,
+      );
+      return;
+    }
+    await setContextResponse(
+      ctxt,
+      new Response(
+        JSON.stringify({
+          data: {
+            type: 'user-realms',
+            id: user,
+            attributes: {
+              realms: list.realms,
+              reachableRealms: list.reachableRealms.map(
+                ({ url, archived }) => ({ url, archived }),
+              ),
+            },
+          },
+        }),
+        {
+          status: 200,
+          headers: { 'content-type': SupportedMimeType.JSONAPI },
         },
-      };
-    });
-  };
-}
+      ),
+    );
+  },
+  failure: {
+    answer: 'Your workspace list could not be read. Try again.',
+    log: 'read the workspace list',
+  },
+};
 
 // How many realms one edit may name, added and removed together.
 const MAX_EDIT_REALMS = 100;

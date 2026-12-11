@@ -42,12 +42,11 @@ export type ServerProcedure<
 > = Procedure<I, T, O, ServerClearance<R>, ServerDescriptor, Target, H>;
 
 // The realm server, as its procedures see it (`realmServerProcedures`).
-export type RealmServerProcedureServer<H> = ProcedureServer<
-  ServerClearance,
-  ServerDescriptor,
-  Target,
-  H
->;
+// `R` is the requester the procedure run against it admits.
+export type RealmServerProcedureServer<
+  H,
+  R extends Requester = Requester,
+> = ProcedureServer<ServerClearance<R>, ServerDescriptor, Target, H>;
 
 // How a realm-server route wants Clear to judge its caller, beside the level
 // it asks at. A route sets only the options it needs.
