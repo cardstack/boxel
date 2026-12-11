@@ -10,7 +10,7 @@ import {
   mcpHandler,
 } from '../../handlers/handle-mcp.ts';
 import { inProcessRealmAccess } from '../mcp-realm-access.ts';
-import type { WorkspaceListDeps } from '../workspace-list.ts';
+import type { RealmServerDeps } from '../../realm-procedures/server.ts';
 import {
   OAUTH_AUTHORIZATION_PATH,
   OAUTH_ERROR_PATH,
@@ -25,6 +25,7 @@ import {
 } from './device.ts';
 import {
   OAUTH_PROTECTED_RESOURCE_PATH,
+  bearerChallenge,
   protectedResourceMetadataHandler,
   resourcePath,
 } from './resource.ts';
@@ -43,10 +44,10 @@ import { MCP_RESOURCE_PATH } from './registry.ts';
 // itself: the consent and connections pages' deps, and what the connector's
 // tools reach through its in-process `RealmAccess`.
 export interface OAuthRouteDeps extends ConsentRouteDeps {
-  workspaceList: WorkspaceListDeps;
-  // This realm server's URL, which the realm server's Clear judges a bot's
-  // own namespace by.
-  serverURL: string;
+  // The realm server as its procedures and its Clear read it, which the
+  // connector's in-process access runs them over, with `/mcp` as its OAuth
+  // resource.
+  server: RealmServerDeps;
   // The realm this server serves that holds a URL, mounted.
   realmFor: (url: URL) => Promise<Realm | undefined>;
 }
@@ -92,7 +93,7 @@ export function registerOAuthProviderRoutes(
     resourceController,
     mcpTools,
   }: OAuthProviderService,
-  { workspaceList, serverURL, realmFor, ...consentDeps }: OAuthRouteDeps,
+  { server, realmFor, ...consentDeps }: OAuthRouteDeps,
 ) {
   let { handleConsentDetails, handleConsentDecision } =
     consentHandlers(consentDeps);
@@ -152,10 +153,11 @@ export function registerOAuthProviderRoutes(
       resource,
       tools: mcpTools,
       realmAccess: inProcessRealmAccess({
-        ...workspaceList,
-        matrixServerName: workspaceList.matrixClient.serverName,
-        serverURL,
-        oauthResource: { scopes: resource.scopes },
+        ...server,
+        oauthResource: {
+          scopes: resource.scopes,
+          challenge: (options) => bearerChallenge(issuer, resource, options),
+        },
         realmFor,
       }),
     });

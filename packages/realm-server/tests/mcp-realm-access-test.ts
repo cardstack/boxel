@@ -47,8 +47,7 @@ import {
   setupDB,
 } from './helpers/index.ts';
 import {
-  clearedDepsFor,
-  listWorkspacesHost,
+  inProcessHostFor,
   realmsOf,
   registerListUser,
   setWorkspaceListOf,
@@ -74,15 +73,7 @@ const MCP = buildRegistry(SERVER).find(
 // No realm is mounted here, so no URL names one: a call that names a realm
 // is not found.
 function mcpHost(db: PgAdapter): InProcessRealmAccessHost {
-  let { dbAdapter, matrixServerName, serverURL } = clearedDepsFor(db, SERVER);
-  return {
-    ...listWorkspacesHost(db),
-    dbAdapter,
-    matrixServerName,
-    serverURL,
-    oauthResource: { scopes: MCP.scopes },
-    realmFor: async () => undefined,
-  };
+  return inProcessHostFor(db, SERVER, async () => undefined);
 }
 
 function oauthCaller(user: string, scopes: readonly string[]): OAuthCaller {

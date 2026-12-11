@@ -1,7 +1,9 @@
 // The realm server's `RealmAccess` (`@cardstack/mcp-server/src/realm-access`),
-// in process: each call the connector's tools make runs through
-// `executeProcedure`, cleared by the Clear of the server whose route it
-// shares and served by that route's procedure (ADR 057 §1.1, ADR 056 §1.5),
+// in process: each call the connector's tools make runs through the
+// `execute` of the server whose route it shares (`Realm.execute` for a call a
+// realm serves, through `runInRealm`; the realm server's `execute` for one it
+// serves), cleared by that server's Clear and served by that route's
+// procedure (ADR 057 §1.1, ADR 056 §1.5),
 // with the requester the `/mcp` controller built for the caller, so a tool and
 // the route give one answer for one user. The calls served are the ones named
 // below; every other call is refused `not-implemented` as a value
@@ -31,91 +33,42 @@ import {
   type Refusal,
 } from '@cardstack/runtime-common/realm-procedures/refusal';
 import type { ReachableRealm, Realm } from '@cardstack/runtime-common';
+import type {
+  RealmProcedure,
+  RealmTarget,
+} from '@cardstack/runtime-common/realm-procedures/procedure';
 import { listDirectory } from '@cardstack/runtime-common/realm-procedures/procedures/list-directory';
 import { MCP_CHANNEL, type RealmServerMcpCaller } from './mcp-telemetry.ts';
 import { pseudonym } from './oauth-provider/events.ts';
-import type { ClearHost } from '../realm-procedures/clear.ts';
 import { listWorkspaces } from '../realm-procedures/procedures/list-workspaces.ts';
 import { execute, type RealmServerDeps } from '../realm-procedures/server.ts';
 
 const log = logger(MCP_CHANNEL);
 
-// What the access serves its calls with: each procedure's host, what the
-// realm server's Clear asks, for the `/mcp` resource's scopes, and the realm
-// this server serves that holds a URL, mounted, for a call that names one.
-export type InProcessRealmAccessHost = ClearHost &
-  Pick<
-    RealmServerDeps,
-    'dbAdapter' | 'matrixClient' | 'matrixAdminUsername' | 'matrixAdminPassword'
-  > & {
-    realmFor(url: URL): Promise<Realm | undefined>;
-  };
+// What the access serves its calls with: the realm server's deps, with the
+// `/mcp` resource as its OAuth resource, which its Clear and its procedures
+// read, and the realm this server serves that holds a URL, mounted, for a
+// call that names one.
+export type InProcessRealmAccessHost = RealmServerDeps & {
+  realmFor(url: URL): Promise<Realm | undefined>;
+};
 
 export function inProcessRealmAccess(
   host: InProcessRealmAccessHost,
 ): RealmAccess<RealmServerMcpCaller> {
   return realmAccessWith<RealmServerMcpCaller>({
-    // Through the realm's `execute`, cleared by the realm's own Clear, as the
-    // directory route is cleared, so the tool and the route give one answer
-    // for one user (ADR 057 §1.1). A URL no realm on this server holds is not
-    // found.
-    async listDirectory(input, caller) {
-      let url: URL;
-      try {
-        url = new URL(input.url);
-      } catch {
-        return {
-          refused: 'invalid-input',
-          message: `${input.url} is not a URL`,
-        };
-      }
-      let { requester } = caller;
-      if (requester.kind !== 'user' || !requester.oauth) {
-        throw new Error('/mcp called a realm without an OAuth caller');
-      }
-      try {
-        let realm = await host.realmFor(url);
-        // The lookup matches a realm whatever the URL's scheme, so the URL is
-        // named as the realm names itself before anything reads it.
-        let named = new URL(url.href);
-        if (realm) {
-          named.protocol = new URL(realm.url).protocol;
-        }
-        if (!realm || !realm.paths.inRealm(named)) {
-          return {
-            refused: 'not-found',
-            message: `no workspace on this server holds ${input.url}`,
-          };
-        }
-        let call = { url: named.href };
-        let executed = await realm.execute(listDirectory, {
-          requester,
-          target: call,
-          input: async () => call,
-          transport: 'mcp',
-        });
-        if (isRefusal(executed)) {
-          return connectorRefusal(executed);
-        }
+    // Through the realm's own `execute`, as the directory route is served,
+    // so the tool and the route give one answer for one user (ADR 057
+    // §1.1).
+    listDirectory: (input, caller) =>
+      runInRealm(host, input.url, listDirectory, caller, {
         // The route answers this 404.
-        if (!executed.result) {
-          return {
-            refused: 'not-found',
-            message: `there is no directory at ${call.url}`,
-          };
-        }
-        return executed.result;
-      } catch (e: any) {
-        log.error(
-          `could not list a directory for user ${pseudonym(caller.oauthCaller.userId)}; the error is in Sentry`,
-        );
-        Sentry.captureException(e instanceof ClearFailed ? e.cause : e);
-        return {
-          refused: 'unavailable',
-          message: 'The directory could not be listed. Try again.',
-        };
-      }
-    },
+        notFound: (url) => `there is no directory at ${url}`,
+        failure: {
+          answer: 'The directory could not be listed. Try again.',
+          log: 'list a directory',
+        },
+      }),
     async listWorkspaces(_input, caller) {
       let outcome;
       try {
@@ -155,6 +108,76 @@ export function inProcessRealmAccess(
       };
     },
   });
+}
+
+// Runs a realm procedure for a call that names a URL: the one place a call
+// the realm serves is reshaped for the connector (ADR 057 §1.1). The URL is
+// held to a realm this server serves, and named as that realm names itself;
+// the realm's `execute` clears the call with the realm's own Clear, as the
+// route's is cleared, for the requester the `/mcp` controller built. Its
+// refusal is mapped to the connector's code, a result that isn't there is
+// `not-found` worded by `notFound`, and a call that fails outright is
+// `unavailable` worded by `failure`, as the route words its 503, with the
+// error reported to Sentry and the user named in the log line only by
+// pseudonym.
+async function runInRealm<O>(
+  host: InProcessRealmAccessHost,
+  named: string,
+  procedure: RealmProcedure<RealmTarget, O | undefined>,
+  caller: RealmServerMcpCaller,
+  {
+    notFound,
+    failure,
+  }: {
+    notFound: (url: string) => string;
+    failure: { answer: string; log: string };
+  },
+): Promise<O | RealmRefusal> {
+  let url: URL;
+  try {
+    url = new URL(named);
+  } catch {
+    return { refused: 'invalid-input', message: `${named} is not a URL` };
+  }
+  let { requester } = caller;
+  if (requester.kind !== 'user' || !requester.oauth) {
+    throw new Error('/mcp called a realm without an OAuth caller');
+  }
+  try {
+    let realm = await host.realmFor(url);
+    // The lookup matches a realm whatever the URL's scheme, so the URL is
+    // named as the realm names itself before anything reads it.
+    let inRealm = new URL(url.href);
+    if (realm) {
+      inRealm.protocol = new URL(realm.url).protocol;
+    }
+    if (!realm || !realm.paths.inRealm(inRealm)) {
+      return {
+        refused: 'not-found',
+        message: `no workspace on this server holds ${named}`,
+      };
+    }
+    let target = { url: inRealm.href };
+    let executed = await realm.execute(procedure, {
+      requester,
+      target,
+      input: async () => target,
+      transport: 'mcp',
+    });
+    if (isRefusal(executed)) {
+      return connectorRefusal(executed);
+    }
+    if (executed.result === undefined) {
+      return { refused: 'not-found', message: notFound(target.url) };
+    }
+    return executed.result;
+  } catch (e: any) {
+    log.error(
+      `could not ${failure.log} for user ${pseudonym(caller.oauthCaller.userId)}; the error is in Sentry`,
+    );
+    Sentry.captureException(e instanceof ClearFailed ? e.cause : e);
+    return { refused: 'unavailable', message: failure.answer };
+  }
 }
 
 // A reachable realm as a workspace of the connection: its actions, already
