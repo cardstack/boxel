@@ -100,10 +100,14 @@ Clear MUST be run only by its server: a realm's, `clearRealmCall`, by
 `realm.ts`; the realm server's, `clear`, by its runner
 (`packages/realm-server/realm-procedures/server.ts`) and its adapter
 (`http.ts`). Each package's lint holds these rules (`no-restricted-imports`),
-since the brand alone stops only a literal written by accident. A procedure
-MUST NOT import `Realm`: it reads its server through its host, which the
-lint holds for the realm's procedures
-(`packages/runtime-common/realm-procedures/procedures/`).
+since the brand alone stops only a literal written by accident. A procedure's
+host MUST be a `Pick` of its server's one host interface: a realm's
+`RealmProcedureHost` (`realm-procedures/procedure.ts`), which `Realm.execute`
+hands every procedure, or the realm server's `RealmServerDeps`
+(`packages/realm-server/realm-procedures/server.ts`), which its `execute`
+hands. So the procedure states what it reads, and is tested without its
+server. A procedure MUST NOT import `Realm`, which the lint holds for the
+realm's procedures (`packages/runtime-common/realm-procedures/procedures/`).
 
 ### 1.4. The clearance an adapter hands over
 

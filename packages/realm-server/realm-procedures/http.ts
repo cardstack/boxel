@@ -16,7 +16,6 @@ import * as Sentry from '@sentry/node';
 import { logger, param, query } from '@cardstack/runtime-common';
 import {
   ClearFailed,
-  executeProcedure,
   type Executed,
 } from '@cardstack/runtime-common/realm-procedures/contract';
 import type { ChallengeWording } from '@cardstack/runtime-common/realm-procedures/http';
@@ -44,7 +43,7 @@ import { normalizeRealmURL } from '../utils/realm-url.ts';
 import type { ClearHost } from './clear.ts';
 import type { ServerClearance, Target } from './clearance.ts';
 import type { ServerProcedure } from './procedure.ts';
-import { realmServerProcedures } from './server.ts';
+import { execute, type RealmServerDeps } from './server.ts';
 
 const log = logger('realm-server');
 
@@ -154,15 +153,6 @@ export interface ServeCodec<I, O, R extends Requester> {
   failure: { answer: string; log: string };
 }
 
-// What the realm server's Clear asks for a served route, with the challenge
-// an OAuth refusal is worded with, where the route admits OAuth callers.
-export interface ServerClearDeps extends ClearHost {
-  oauthResource?: ClearHost['oauthResource'] & { challenge: ChallengeWording };
-}
-
-// What `serve` needs: the procedure's host, and what Clear asks.
-export type ServeDeps<H> = H & ServerClearDeps;
-
 // The target of a call that names nothing but its caller.
 export const callerTarget = (): Target => ({ kind: 'caller' });
 
@@ -224,41 +214,44 @@ function targetRefusal(
 
 // The realm server's HTTP adapter over a procedure (ADR 055 §1.1, §1.5):
 // Identify has run (`jwtMiddleware` put the requester on the request), so
-// this reads the target, runs the procedure through `executeProcedure`,
+// this reads the target, runs the procedure through `execute`,
 // which clears the call and decodes the input after, and answers the result
 // or the refusal through the one mapper. A throw from Clear is answered as
 // a check that didn't run; a throw from the work as the route's own
 // failure. The handler is tagged as `cleared` is, with what Clear admits by,
 // so the refusal matrix lists the route by its posture.
-export function serve<I, O, H, R extends Requester = UserRequester>(
-  procedure: ServerProcedure<I, O, H, R>,
-  deps: ServeDeps<H>,
+//
+// `server` is the realm server's deps (`RealmServerDeps`), or in a test at
+// least what Clear reads, the OAuth resource's challenge and what the
+// procedure declares.
+export function serve<
+  I,
+  O,
+  R extends Requester = UserRequester,
+  H extends Partial<RealmServerDeps> = RealmServerDeps,
+>(
+  procedure: ServerProcedure<I, O, R, H>,
+  server: ClearHost & Pick<RealmServerDeps, 'oauthResource'> & NoInfer<H>,
   codec: ServeCodec<I, O, R>,
 ): (ctxt: Koa.Context, next: Koa.Next) => Promise<void> {
-  let challenge = deps.oauthResource?.challenge;
-  let server = realmServerProcedures<ServeDeps<H>, R>(deps);
+  let challenge = server.oauthResource?.challenge;
   let handler = async function (ctxt: Koa.Context, _next: Koa.Next) {
     // Read first: a route wired without the middleware that identifies its
     // caller has a wiring fault, and throws as one.
     let requester = requesterOfRequest(ctxt);
-    let target = await codec.target(ctxt, deps);
+    let target = await codec.target(ctxt, server);
     if (isRefusal(target)) {
       await answerRefusal(ctxt, target, challenge);
       return;
     }
     let executed: Executed<O, ServerClearance<R>>;
     try {
-      executed = await executeProcedure(
-        procedure,
-        {
-          requester,
-          target,
-          input: () => codec.input(ctxt),
-          transport: 'http',
-        },
-        server.clear,
-        server.host,
-      );
+      executed = await execute(server, procedure, {
+        requester,
+        target,
+        input: () => codec.input(ctxt),
+        transport: 'http',
+      });
     } catch (e: unknown) {
       let caller =
         requester.kind === 'user'
@@ -306,7 +299,7 @@ export function serve<I, O, H, R extends Requester = UserRequester>(
       level: descriptor.level,
       target: descriptor.target,
       ...descriptor.posture,
-      admitsOAuthTokens: deps.oauthResource !== undefined,
+      admitsOAuthTokens: server.oauthResource !== undefined,
     },
   });
 }

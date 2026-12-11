@@ -13,7 +13,6 @@ import type { PgAdapter } from '@cardstack/postgres';
 import {
   listWorkspaces,
   listWorkspacesDescriptor,
-  type ListWorkspacesHost,
 } from '../../realm-procedures/procedures/list-workspaces.ts';
 import { requesterFromOAuthCaller } from '../../realm-procedures/requester.ts';
 import {
@@ -21,8 +20,7 @@ import {
   buildRegistry,
 } from '../../lib/oauth-provider/registry.ts';
 import { ensureMatrixAdminUser, setupDB } from '../helpers/index.ts';
-import { executeProcedure } from '@cardstack/runtime-common/realm-procedures/contract';
-import { realmServerProcedures } from '../../realm-procedures/server.ts';
+import { execute } from '../../realm-procedures/server.ts';
 import {
   clearedDepsFor,
   listWorkspacesHost,
@@ -69,21 +67,11 @@ module(`realm-procedures/${basename(import.meta.filename)}`, function (hooks) {
     },
   });
 
-  function host(): ListWorkspacesHost {
-    return listWorkspacesHost(db);
-  }
-
-  // Through `executeProcedure`, as every caller calls it: Clear, then the
+  // Through `execute`, as every caller calls it: Clear, then the
   // procedure, which admits nobody itself.
   async function outcomeFor(requester: Requester) {
-    let server = realmServerProcedures<
-      ReturnType<typeof clearedDepsFor> & ListWorkspacesHost,
-      UserRequester
-    >({
-      ...clearedDepsFor(db, SERVER),
-      ...host(),
-    });
-    let executed = await executeProcedure(
+    let executed = await execute(
+      { ...clearedDepsFor(db, SERVER), ...listWorkspacesHost(db) },
       listWorkspaces,
       {
         requester,
@@ -91,8 +79,6 @@ module(`realm-procedures/${basename(import.meta.filename)}`, function (hooks) {
         input: async () => ({}),
         transport: 'http',
       },
-      server.clear,
-      server.host,
     );
     return isRefusal(executed) ? executed : executed.result;
   }

@@ -5,7 +5,8 @@
 // refusal as a value. It sends no request and reads no response, so the
 // route's adapter (`serve`, `http.ts`) and a caller in the process (the
 // connector's `RealmAccess`) get one decision from one piece of code, through
-// `executeProcedure` against `realmServerProcedures` (`server.ts`).
+// `execute` (`server.ts`). What it reads of the server (`ClearHost`) is a
+// slice of `RealmServerDeps`, which every caller hands it.
 //
 // It runs a realm's Clear's checks in a realm's order (ADR 056 §1.1), with
 // two differences: the realm it judges is the target's, not the URL's, and it
