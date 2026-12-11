@@ -12,7 +12,11 @@ import {
   query,
   type RealmPermissions,
 } from '@cardstack/runtime-common';
-import { mint } from '@cardstack/runtime-common/realm-procedures/contract';
+import {
+  defineProcedure,
+  mint,
+  type ProcedureRun,
+} from '@cardstack/runtime-common/realm-procedures/contract';
 import { isRefusal } from '@cardstack/runtime-common/realm-procedures/refusal';
 import type {
   Requester,
@@ -670,15 +674,14 @@ module(`realm-procedures/${basename(import.meta.filename)}`, function (hooks) {
     function app(
       d: ServerDescriptor,
       requester: Requester,
-      readTarget: ServeCodec<Target, Target, Answer, Requester>['target'],
+      readTarget: ServeCodec<Target, Answer, Requester>['target'],
       deps: ServerClearDeps = clearedDepsFor(db, SERVER),
-      run: ServerProcedure<
-        Target,
+      run: ProcedureRun<
         Target,
         Answer,
-        {},
-        Requester
-      >['run'] = async (_input, clearance) => ({
+        ServerClearance<Requester>,
+        unknown
+      > = async (_input, clearance) => ({
         subject: clearance.subject.kind,
         realm:
           clearance.subject.kind === 'realm'
@@ -686,13 +689,9 @@ module(`realm-procedures/${basename(import.meta.filename)}`, function (hooks) {
             : undefined,
       }),
     ) {
-      // The target the codec read is what Clear judges: `callOf` is the
-      // identity, as it is for every realm-server procedure.
-      let procedure: ServerProcedure<Target, Target, Answer, {}, Requester> = {
-        descriptor: d,
-        callOf: (target) => target,
-        run,
-      };
+      // The target the codec read is what Clear judges.
+      let procedure: ServerProcedure<Target, Answer, unknown, Requester> =
+        defineProcedure(d, run);
       let koa = new Koa();
       koa.use(async (ctxt, next) => {
         setRequester(ctxt, requester);

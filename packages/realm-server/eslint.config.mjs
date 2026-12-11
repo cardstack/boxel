@@ -7,6 +7,51 @@ import {
   rootConfig,
 } from '../../eslint/shared.mjs';
 
+// What mints a clearance: only a server's Clear may (ADR 055 §1.3).
+const MINTERS = [
+  {
+    group: ['@cardstack/runtime-common/realm-procedures/contract'],
+    importNames: ['mint'],
+    message: 'Only a server’s Clear mints a clearance (ADR 055 §1.3).',
+  },
+  {
+    group: ['@cardstack/runtime-common/realm-procedures/clearance'],
+    importNames: ['clearanceFrom'],
+    message: 'Only a server’s Clear mints a clearance (ADR 055 §1.3).',
+  },
+];
+
+// A realm's Clear, which only the realm runs (ADR 056 §1.1).
+const CLEAR_REALM_CALL = {
+  group: ['@cardstack/runtime-common/realm-procedures/clear'],
+  importNames: ['clearRealmCall'],
+  message: 'Only the realm runs its Clear (ADR 056 §1.1).',
+};
+
+// The realm server's Clear, which runs for a call only through
+// `executeProcedure` (ADR 055 §1.5).
+const SERVER_CLEAR = {
+  group: ['**/clear', '**/clear.ts', './clear', './clear.ts'],
+  importNames: ['clear'],
+  message:
+    'The realm server’s Clear runs a call only through `executeProcedure`, from `realm-procedures/server.ts` (ADR 055 §1.5).',
+};
+
+const NO_CLEARANCE_CAST = [
+  {
+    selector:
+      'TSAsExpression > TSTypeReference > Identifier.typeName[name=/Clearance(View)?$/]',
+    message:
+      'Only a server’s Clear makes a clearance (ADR 055 §1.3); a cast is not one.',
+  },
+  {
+    selector:
+      'TSSatisfiesExpression > TSTypeReference > Identifier.typeName[name=/Clearance(View)?$/]',
+    message:
+      'Only a server’s Clear makes a clearance (ADR 055 §1.3); a cast is not one.',
+  },
+];
+
 export default defineConfig([
   globalIgnores(['scripts/bench-realm/fixtures/', 'realms/']),
   ...rootConfig('realm-server'),
@@ -25,39 +70,35 @@ export default defineConfig([
     },
   },
   {
-    // Only Clear makes a clearance (ADR 055 §1.3): `mint` is importable
-    // where the realm server's Clear is written, and in tests.
+    // Only Clear makes a clearance (ADR 055 §1.3): `mint`, and a realm's
+    // `clearanceFrom`, are importable where the realm server's Clear is
+    // written, and in tests, and a cast to a clearance type is refused
+    // everywhere else. A realm's Clear, `clearRealmCall`, is the realm's to
+    // run, and the realm server's, `clear`, is run only by its runner
+    // (`realm-procedures/server.ts`) and the adapter over it (`http.ts`).
     files: ['**/*.ts'],
-    ignores: ['realm-procedures/clear.ts', 'tests/**'],
+    ignores: [
+      'realm-procedures/clear.ts',
+      'realm-procedures/server.ts',
+      'realm-procedures/http.ts',
+      'tests/**',
+    ],
     rules: {
       'no-restricted-imports': [
         'error',
-        {
-          patterns: [
-            {
-              group: ['@cardstack/runtime-common/realm-procedures/contract'],
-              importNames: ['mint'],
-              message:
-                'Only a server’s Clear mints a clearance (ADR 055 §1.3).',
-            },
-          ],
-        },
+        { patterns: [...MINTERS, CLEAR_REALM_CALL, SERVER_CLEAR] },
       ],
-      'no-restricted-syntax': [
+      'no-restricted-syntax': ['error', ...NO_CLEARANCE_CAST],
+    },
+  },
+  {
+    files: ['realm-procedures/server.ts', 'realm-procedures/http.ts'],
+    rules: {
+      'no-restricted-imports': [
         'error',
-        {
-          selector:
-            'TSAsExpression > TSTypeReference > Identifier.typeName[name=/Clearance(View)?$/]',
-          message:
-            'Only a server’s Clear makes a clearance (ADR 055 §1.3); a cast is not one.',
-        },
-        {
-          selector:
-            'TSSatisfiesExpression > TSTypeReference > Identifier.typeName[name=/Clearance(View)?$/]',
-          message:
-            'Only a server’s Clear makes a clearance (ADR 055 §1.3); a cast is not one.',
-        },
+        { patterns: [...MINTERS, CLEAR_REALM_CALL] },
       ],
+      'no-restricted-syntax': ['error', ...NO_CLEARANCE_CAST],
     },
   },
 ]);

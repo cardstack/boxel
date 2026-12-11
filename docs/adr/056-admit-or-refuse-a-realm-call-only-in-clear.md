@@ -77,7 +77,9 @@ spent.
 Clear MUST return a clearance or a `Refusal` (`ClearOutcome`,
 `realm-procedures/contract.ts`; a realm's is `Outcome`). The realm's HTTP side
 wraps that answer with the dispatch and the request context its routes read
-(`Cleared`, from `Realm.clearRequest`); the wrapper is not Clear's answer. A
+(`Cleared`, from `Realm.clearRequest`); the wrapper is not Clear's answer.
+Each package's lint keeps `clearanceFrom` and `clearRealmCall`, beside
+`mint`, to the modules ADR 055 §1.3 names. A
 `Clearance` and the realm server's `ServerClearance` (§1.5) MUST both extend
 `BaseClearance` (`realm-procedures/contract.ts`): the requester, the user the
 call acts as, the level and the transport. Only a Clear makes one (ADR 055

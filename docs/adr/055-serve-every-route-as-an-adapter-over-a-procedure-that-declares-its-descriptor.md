@@ -35,11 +35,10 @@ known gap, moved one at a time. The types are in
 
 Every realm route and every realm-server route MUST be a procedure plus an
 adapter. A procedure MUST be a value of the one shape `Procedure`
-(`realm-procedures/contract.ts`): its descriptor (§1.2); `callOf`, which reads
-from what the call names the call its server's Clear judges; and `run`, its
-work, which takes typed input, the clearance its server's Clear granted and a
-host of the collaborators it reads, and MUST return its result or a `Refusal`
-(`realm-procedures/refusal.ts`). A route reached in two entry modes (a read
+(`realm-procedures/contract.ts`), made by `defineProcedure`: its descriptor
+(§1.2) beside its work, which takes typed input, the clearance its server's
+Clear granted and a host of the collaborators it reads, and MUST return its
+result or a `Refusal` (`realm-procedures/refusal.ts`). A route reached in two entry modes (a read
 and a write of one path) MUST be two procedure values, one per descriptor,
 which MAY share one `run`. The clearance is a realm's `Clearance`
 (`realm-procedures/clearance.ts`) for a realm route, and the realm server's
@@ -47,7 +46,8 @@ which MAY share one `run`. The clearance is a realm's `Clearance`
 056 §1.5) for a realm-server route. Both extend `BaseClearance` (ADR 056
 §1.2).
 
-The adapter is a codec. It MUST read what the call names (its target) from
+The adapter is a codec. It MUST read what the call names (its target, of the
+type its server's Clear judges: a realm's URL, a realm-server `Target`) from
 the transport, MUST hand the call to `executeProcedure` (§1.5) with the rest
 of its input decoded only once Clear admits the call, and MUST encode the
 result or the refusal as the transport's answer. A target that is malformed or
@@ -75,8 +75,9 @@ name, the level and the posture. The two servers' posture vocabularies (the
 realm's `RouteOptions`, the realm server's `ServerPosture`) stay separate:
 what only one server declares stays on that server's descriptor. A
 descriptor's posture MUST be a plain value. A posture that depends on what the
-call names MUST be resolved in the procedure's `callOf`, into the call Clear
-judges; the descriptor then holds the vocabulary's default. The route's
+call names (a path that is a file or a directory) MUST be a second procedure
+value, as a second entry mode is (§1.1), each with its own descriptor. The
+route's
 registration MUST take the level and the posture from the descriptor, and MUST
 NOT derive the level from the HTTP method. The level is the permission the
 call requires (ADR 006 §1.1), not a stored permission level (ADR 006 §1.2):
@@ -91,11 +92,18 @@ response, or throw a refusal. A refusal the policy gate throws while the
 procedure works MUST be caught at the procedure's boundary and returned as a
 `Refusal`. Nothing but a server's Clear MAY make a clearance. A clearance
 carries a brand (`Minted`) that only `mint` (`realm-procedures/contract.ts`)
-sets, and `mint` MUST be imported only where a Clear is written
+sets, and `mint`, like `clearanceFrom`, which mints a realm's clearance from
+what Clear's steps recorded, MUST be imported only where a Clear is written
 (`packages/runtime-common/realm-procedures/clear.ts` and `clearance.ts`,
-`packages/realm-server/realm-procedures/clear.ts`) and in tests. Each
-package's lint holds that rule (`no-restricted-imports`), since the brand alone
-stops only a literal written by accident.
+`packages/realm-server/realm-procedures/clear.ts`) and in tests. A server's
+Clear MUST be run only by its server: a realm's, `clearRealmCall`, by
+`realm.ts`; the realm server's, `clear`, by its runner
+(`packages/realm-server/realm-procedures/server.ts`) and its adapter
+(`http.ts`). Each package's lint holds these rules (`no-restricted-imports`),
+since the brand alone stops only a literal written by accident. A procedure
+MUST NOT import `Realm`: it reads its server through its host, which the
+lint holds for the realm's procedures
+(`packages/runtime-common/realm-procedures/procedures/`).
 
 ### 1.4. The clearance an adapter hands over
 
@@ -109,13 +117,17 @@ before it moved.
 
 ### 1.5. One runner
 
-Every transport MUST run a procedure through `executeProcedure`
-(`realm-procedures/contract.ts`), and MUST NOT call a procedure's `run`
-itself. `executeProcedure` clears the call once, with the requester, the
-descriptor, what `callOf` reads of the target and the transport (`http` or
-`mcp`, which Clear records on the clearance as `transport`); then holds a
-cleared call to its server's limits (`ProcedureServer.limits`, where the
-server holds any); then decodes the input; then runs the procedure. It answers
+Every transport MUST run a procedure through
+`executeProcedure(procedure, call, clear, host)`
+(`realm-procedures/contract.ts`), with its server's Clear and its server's
+host. A procedure's work is reachable only through it: `defineProcedure`
+keeps the work in a table only `executeProcedure` reads, so the value a
+procedure module exports has no `run` to call (a module-private `WeakMap`,
+chosen over a `run` member that only the lint would keep from being called).
+`executeProcedure` clears the call once, with the requester, the
+descriptor, the target the codec read and the transport (`http` or `mcp`,
+which Clear records on the clearance as `transport`); then decodes the input;
+then runs the procedure over the host. It answers
 `Executed`: the result beside the clearance it ran under, which an HTTP
 encoder may read, or a refusal. A failure of Clear itself MUST surface as
 `ClearFailed`, so an adapter words it apart from a failure in the work, with
@@ -134,9 +146,8 @@ declared one (ADR 006 §1.1). A refusal as a value is what an in-process
 caller can act on; an HTTP response is not. Decoding the body after clearance
 keeps a malformed body from an unauthenticated caller a `401`, not a `400`.
 One runner is what makes those three hold for every transport at once: a
-transport that cleared and ran on its own could decode first, skip the
-limits, or run the work under a clearance it built, and only the runner's
-order is tested.
+transport that cleared and ran on its own could decode first or run the
+work under a clearance it built, and only the runner's order is tested.
 
 The rule binds every route, not only new ones, so that the state of the
 migration is visible where the code is: each existing route is listed as a
@@ -167,10 +178,21 @@ and the level in one way.
   only by the order of two statements.
 - **A posture computed from the input inside the descriptor.** Rejected: the
   registration and the route listing read a descriptor without any input, so
-  the posture is resolved where the input is known, in `callOf`.
+  a posture that depends on what the call names is a second procedure value,
+  with a descriptor of its own.
+- **A procedure resolves what Clear judges from its input (`callOf`).**
+  Rejected after it was built: the target is the server's, the same for
+  every procedure it serves, so a second implementation never came; the
+  codec reads it, and a posture that depends on it is a second procedure.
 - **A brand on the clearance without the import rule.** Rejected: a cast
   still makes one; the brand stops a literal, and the lint keeps `mint` in the
   Clear modules.
+- **The procedure takes its server (`Realm`, or the realm server's deps)
+  as its host.** Rejected: nothing would state what a procedure reads of its
+  server, the realm members procedures read would become public, and a
+  procedure could no longer be tested without a realm. A procedure's host is
+  a `Pick` of its server's one host interface instead, which costs one line
+  per procedure.
 - **A method per route on `Realm`.** Rejected: procedures take the realm's
   collaborators as arguments, as `card-operations/` takes `OperationCore`, so
   they can be tested without a realm and moved without growing `Realm`.

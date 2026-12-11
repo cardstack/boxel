@@ -97,6 +97,7 @@ export function inProcessRealmAccess(
           };
         }
         let call = { url: named.href };
+        let inRealm = realm.proceduresWith({ resourceScopes: resource.scopes });
         let executed = await executeProcedure(
           listDirectory,
           {
@@ -105,7 +106,8 @@ export function inProcessRealmAccess(
             input: async () => call,
             transport: 'mcp',
           },
-          realm.proceduresWith({ resourceScopes: resource.scopes }),
+          inRealm.clear,
+          inRealm.host,
         );
         if (isRefusal(executed)) {
           return connectorRefusal(executed);
@@ -138,11 +140,12 @@ export function inProcessRealmAccess(
           listWorkspaces,
           {
             requester: caller.requester,
-            target: {},
+            target: { kind: 'caller' },
             input: async () => ({}),
             transport: 'mcp',
           },
-          realmServer,
+          realmServer.clear,
+          realmServer.host,
         );
       } catch (e: any) {
         log.error(

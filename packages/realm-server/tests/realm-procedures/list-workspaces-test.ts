@@ -76,10 +76,23 @@ module(`realm-procedures/${basename(import.meta.filename)}`, function (hooks) {
   // Through `executeProcedure`, as every caller calls it: Clear, then the
   // procedure, which admits nobody itself.
   async function outcomeFor(requester: Requester) {
+    let server = realmServerProcedures<
+      ReturnType<typeof clearedDepsFor> & ListWorkspacesHost,
+      UserRequester
+    >({
+      ...clearedDepsFor(db, SERVER),
+      ...host(),
+    });
     let executed = await executeProcedure(
       listWorkspaces,
-      { requester, target: {}, input: async () => ({}), transport: 'http' },
-      realmServerProcedures({ ...clearedDepsFor(db, SERVER), ...host() }),
+      {
+        requester,
+        target: { kind: 'caller' },
+        input: async () => ({}),
+        transport: 'http',
+      },
+      server.clear,
+      server.host,
     );
     return isRefusal(executed) ? executed : executed.result;
   }

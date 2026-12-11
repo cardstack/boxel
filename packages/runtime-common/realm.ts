@@ -669,6 +669,7 @@ import { httpResponseFor } from './realm-procedures/http.ts';
 import {
   ClearFailed,
   executeProcedure,
+  type ClearCall,
   type Executed,
 } from './realm-procedures/contract.ts';
 import {
@@ -686,9 +687,10 @@ import {
 import type {
   RealmCall,
   RealmCodec,
+  RealmDescriptor,
   RealmProcedure,
   RealmProcedureHost,
-  RealmProcedureServer,
+  RealmTarget,
 } from './realm-procedures/procedure.ts';
 import {
   listDirectory,
@@ -3820,7 +3822,6 @@ export function isRefused(
 // is the request's URL, and a directory the realm doesn't hold is the realm's
 // own 404.
 const directoryListingCodec: RealmCodec<
-  ListDirectoryInput,
   ListDirectoryInput,
   DirectoryListing | undefined
 > = {
@@ -23947,9 +23948,9 @@ export class Realm {
   // the decode or the work, goes through the realm's one mapper. The handler
   // the router holds for it is never run: `internalHandle` answers a served
   // route before it binds a dispatch's handler.
-  serve<I extends T, T, O>(
-    procedure: RealmProcedure<I, T, O, RealmProcedureHost>,
-    codec: RealmCodec<I, T, O>,
+  serve<I, O>(
+    procedure: RealmProcedure<I, O, RealmProcedureHost>,
+    codec: RealmCodec<I, O>,
   ): ServedRoute {
     let { descriptor } = procedure;
     let handle = async (): Promise<Response> => {
@@ -23959,17 +23960,6 @@ export class Realm {
     };
     this.#served.set(handle, async (requester, request, http) => {
       let { state, call, host } = http;
-      let server: RealmProcedureServer = {
-        clear: (cleared, judgedBy, judged, transport) =>
-          clearRealmCall(
-            cleared,
-            judgedBy,
-            { ...judged, ...call },
-            transport,
-            host,
-          ),
-        host: this.procedureHost,
-      };
       let executed: Executed<O, Clearance>;
       try {
         executed = await executeProcedure(
@@ -23980,7 +23970,15 @@ export class Realm {
             input: () => codec.input(request),
             transport: 'http',
           },
-          server,
+          (cleared, judgedBy, target, transport) =>
+            clearRealmCall(
+              cleared,
+              judgedBy,
+              { ...call, url: target.url },
+              transport,
+              host,
+            ),
+          this.procedureHost,
         );
       } catch (e) {
         // Clear's own failure goes up as it would from the pipeline, so the
@@ -24026,10 +24024,17 @@ export class Realm {
   // `facts` are what the caller's transport knows of every call it makes,
   // such as the scopes of `/mcp`'s resource. An HTTP call comes in through
   // the realm's pipeline, so only an `/mcp` call is cleared here.
-  proceduresWith(facts: Partial<RealmCall> = {}): RealmProcedureServer {
+  proceduresWith(facts: Pick<RealmCall, 'resourceScopes'> = {}): {
+    clear: ClearCall<Clearance, RealmDescriptor, RealmTarget>;
+    host: RealmProcedureHost;
+  } {
     return {
-      clear: async (requester, descriptor, judged, transport) => {
-        let call: RealmCall = { ...judged, ...facts };
+      clear: async (requester, descriptor, target, transport) => {
+        let call: RealmCall = {
+          url: target.url,
+          posture: descriptor.posture,
+          ...facts,
+        };
         if (transport !== 'mcp') {
           throw new Error(
             `${descriptor.name} was cleared for an HTTP call outside the realm's pipeline`,
