@@ -1,17 +1,9 @@
 import type { LocalPath, RealmPaths } from '../paths.ts';
 import type { RouteDescriptor } from '../router.ts';
-import type {
-  AutomationRunCall,
-  InProcessRequestOptions,
-  Kind,
-  RequestContext,
-  RequestDispatch,
-} from '../realm.ts';
-import type { DecisionEntry } from './access-decision.ts';
-import type { Clearance, Level } from './clearance.ts';
+import type { AutomationRunCall, Kind, RequestContext } from '../realm.ts';
+import type { Clearance } from './clearance.ts';
 import type { Procedure, ProcedureCall } from './contract.ts';
 import type { Refusal } from './refusal.ts';
-import type { Requester } from './requester.ts';
 
 // What a realm procedure declares about itself, beside its code: its name,
 // the level it needs, and its posture, which is how it wants clearance's
@@ -29,43 +21,9 @@ export interface RealmTarget {
   url: string;
 }
 
-// What an HTTP call carries to the realm's Clear beyond its target: how its
-// log lines name it, whether it carries a run token, the in-process search
-// it was handed, and the steps that still read its request, bound to it by
-// the realm's pipeline (`Realm.#httpCall`): the run's admission, the route's
-// dispatch, and anonymous admission by address. A call through `/mcp`
-// carries none. Narrowing the bound steps to values is a known gap (ADR 056
-// remediation).
-export interface HttpCallFacts {
-  label: DecisionEntry;
-  // The call carries a run token, which is admitted as the run or refused.
-  automation: boolean;
-  search?: InProcessRequestOptions['search'];
-  // Admits a run-token call as its run, or throws its refusal.
-  admitRun(
-    requester: Requester,
-    context: RequestContext,
-    level: Level,
-  ): Promise<AutomationRunCall>;
-  // The dispatch that answers the call, bound once its run is admitted.
-  bind(context: RequestContext): RequestDispatch;
-  // Whether the realm's policy, or its anonymous admission of the request's
-  // address, admits a caller the ACL declined, to what the dispatch runs.
-  admitsDespiteCoarseRefusal(
-    context: RequestContext,
-    dispatch: RequestDispatch,
-  ): Promise<boolean>;
-  // Where Clear leaves the context it opened for the call and the dispatch
-  // it bound, for the pipeline that answers the call.
-  state: { context?: RequestContext; dispatch?: RequestDispatch };
-}
-
 // A call to a realm procedure, as `Realm.execute` takes it: the shared
-// `ProcedureCall` (`contract.ts`) whose target is the URL the call names,
-// with what an HTTP call carries beside it.
-export type RealmCall<I> = ProcedureCall<I, RealmTarget> & {
-  http?: HttpCallFacts;
-};
+// `ProcedureCall` (`contract.ts`) whose target is the URL the call names.
+export type RealmCall<I> = ProcedureCall<I, RealmTarget>;
 
 // What a realm's procedures read of it, together (`Realm.execute` hands
 // every procedure the one value). A procedure declares the members it reads

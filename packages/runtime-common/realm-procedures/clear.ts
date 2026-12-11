@@ -14,11 +14,11 @@
 // the call runs under, or with a refusal as a value, never a response (ADR
 // 056 §1.2).
 //
-// The realm builds the host for one call (`Realm.#clear`): over HTTP, from
-// the facts the call carries (`HttpCallFacts`), whose steps that still read
-// the request the pipeline bound to it, having chosen the route the request
-// names; through `/mcp`, from the operation's descriptor and the URL its
-// input names. What a step learns about the caller it records on the
+// The realm builds the host for one call (`Realm.#clearHost`): over HTTP,
+// from the facts its pipeline read of the request, having chosen the route
+// the request names, with the steps that still read the request bound to
+// it; through `/mcp`, from the operation's descriptor and the URL its input
+// names. What a step learns about the caller it records on the
 // call's draft, which the clearance is minted from.
 
 import type { RequestContext, RequestDispatch } from '../realm.ts';
