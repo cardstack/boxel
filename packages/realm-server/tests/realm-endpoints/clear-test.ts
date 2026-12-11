@@ -293,6 +293,25 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function (hooks) {
     probe: Probe,
     extraHeaders: Record<string, string> = {},
   ): Promise<Cleared> {
+    let { request, headers } = requestFor(
+      kind,
+      credential,
+      probe,
+      extraHeaders,
+    );
+    return await started.realms[kind].clearRequest(request, {
+      isLocal: credential.realmInternal === true,
+      automation: carriesRunToken(headers.Authorization ?? null),
+    });
+  }
+
+  // `probe` as `credential` presents it to the `kind` realm.
+  function requestFor(
+    kind: RealmKind,
+    credential: Credential,
+    probe: Probe,
+    extraHeaders: Record<string, string> = {},
+  ): { request: Request; headers: Record<string, string> } {
     let target = started.realms[kind];
     let url = new URL(`${target.url}${probe.path.slice(1)}`);
     let body =
@@ -319,10 +338,7 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function (hooks) {
       headers,
       ...(body !== undefined ? { body } : {}),
     });
-    return await target.clearRequest(request, {
-      isLocal: credential.realmInternal === true,
-      automation: carriesRunToken(headers.Authorization ?? null),
-    });
+    return { request, headers };
   }
 
   async function expect(
@@ -511,11 +527,11 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function (hooks) {
         ),
         {
           outcome: 'cleared',
-          requester: `user:session:${READER}`,
+          requester: `user:session:${testRealmServerMatrixUserId}`,
           effectiveUser: READER,
           coarse: 'allowed',
         },
-        'the call acts as the assumed user, who is the effective user',
+        'the requester is the user who presented the session, and the call acts as the assumed user, who is the effective user',
       );
       await expect(
         assert,
@@ -551,11 +567,11 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function (hooks) {
         ),
         {
           outcome: 'cleared',
-          requester: `user:session:${READER}`,
+          requester: `user:delegated:${READER}`,
           effectiveUser: READER,
           coarse: 'allowed',
         },
-        'a delegated session reads the realm it is bound to',
+        'a delegated session reads the realm it is bound to, as a delegated session',
       );
       await expect(
         assert,
@@ -1862,6 +1878,44 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function (hooks) {
   // procedure. For each OAuth caller, realm and directory, the route's answer
   // and the connector's say the same: the same listing, or a refusal the
   // connector names as it would name the route's response (ADR 057 §1.1).
+  // What one request costs the realm: its session verified once, the
+  // permission rows it is judged against read once and the call cleared
+  // once, plus the re-asks its route makes (a card `HEAD` asks whether its
+  // caller may read, the capability check whether it may write), none of
+  // which verifies the session or reads the rows again.
+  module('what one request costs', function () {
+    test('a card GET, a card HEAD and a capability check', async function (assert) {
+      let reader = credential('realm session: reader');
+      for (let [probe, asks] of [
+        [CARD_READ, 0],
+        [CARD_HEAD, 1],
+        [CAPABILITIES, 1],
+      ] as const) {
+        let target = started.realms.private;
+        let counts = { verified: 0, rowsRead: 0, cleared: 0, asked: 0 };
+        let unobserve = target.observeClearance({
+          verified: () => counts.verified++,
+          rowsRead: () => counts.rowsRead++,
+          cleared: () => counts.cleared++,
+          asked: () => counts.asked++,
+        });
+        let status: number | undefined;
+        try {
+          let { request } = requestFor('private', reader, probe);
+          status = (await target.handle(request))?.status;
+        } finally {
+          unobserve();
+        }
+        assert.strictEqual(status, 200, `${probe.label}: answered`);
+        assert.deepEqual(
+          counts,
+          { verified: 1, rowsRead: 1, cleared: 1, asked: asks },
+          `${probe.label}: once each, plus the route's re-asks`,
+        );
+      }
+    });
+  });
+
   module('listing a directory through /mcp', function () {
     test('answers as the directory route does', async function (assert) {
       let origin = new URL(realmURLOf('private')).origin;

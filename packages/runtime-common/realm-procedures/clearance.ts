@@ -30,7 +30,12 @@ import {
   type Refusal,
   type RefusalKind,
 } from './refusal.ts';
-import type { Requester, RunRequester, UserRequester } from './requester.ts';
+import {
+  withoutCredential,
+  type Requester,
+  type RunRequester,
+  type UserRequester,
+} from './requester.ts';
 
 // What a call asks for: the permission the realm's permission check tests.
 // Declared with the contract both servers share.
@@ -107,9 +112,37 @@ export interface Clearance extends BaseClearance {
   ask(level: Level): Promise<Answer>;
 }
 
-// A clearance's facts without the realm that can be asked again: what a
-// request context records, read by `clearanceOf`.
-export type ClearanceView = Omit<Clearance, 'ask'>;
+// What Clear learns about a call's caller as its steps run, as a value: who
+// the caller is to this realm, the ACL's verdict, and what the procedure
+// runs under. Each step records what it decides here, and Clear mints the
+// call's clearance from it (`clearanceFrom`), never from the request context.
+// `contextOf` writes the same facts onto the call's request context, which
+// the realm's routes that take no clearance read.
+export type ClearanceDraft = Partial<
+  Pick<
+    RequestContext,
+    | 'authenticatedUser'
+    | 'anonymous'
+    | 'anonymousCaller'
+    | 'principal'
+    | 'diagnosticSession'
+    | 'automationRun'
+    | 'realmAuthority'
+    | 'unvouchedSession'
+    | 'oauthCaller'
+    | 'coarseAllowed'
+    | 'coarseRefusal'
+    | 'coarseReadAllowed'
+    | 'archivedSeal'
+  >
+>;
+
+// Writes what Clear learned about a call's caller onto its request context,
+// for the routes that read the context rather than a clearance. The context
+// is filled from the draft, never the reverse.
+export function contextOf(facts: ClearanceDraft, context: RequestContext) {
+  Object.assign(context, facts);
+}
 
 // What Clear produces for a call: the clearance it grants, or its refusal.
 // Tell them apart with `isRefusal`.
@@ -292,47 +325,86 @@ export function oauthRequester(
   };
 }
 
-// The clearance a request context describes, for a call at `level`: a typed
-// view over what the realm's request pipeline recorded. It reads the
-// context and changes nothing. The context does not record the level the
-// pipeline judged the call at, so `level` must be that level: the one the
-// route's registration derived (`_capabilities`, for one, is judged at
-// `read` though it answers both lanes). A view asked at another level
-// reports the ACL's verdict against the wrong question.
-export function clearanceOf(
-  context: RequestContext,
-  level: Level,
-  transport: Transport = 'http',
-): ClearanceView {
-  let coarse = coarseVerdictOf(context, level);
+// The clearance Clear grants a call, minted from what its steps recorded
+// (`ClearanceDraft`). The requester is the one Clear was given, with what
+// Clear resolved about it: an automation run's card once its row is read, an
+// OAuth caller's ceiling, a capture-URL token's user, the address of a caller
+// the policy admitted without a session. `level` is the level Clear judged
+// the call at: the one the route's descriptor declares (`_capabilities`, for
+// one, is judged at `read` though it answers both lanes).
+export function clearanceFrom(
+  draft: ClearanceDraft,
+  call: {
+    requester: Requester;
+    level: Level;
+    transport: Transport;
+    rows: RealmPermissions;
+    ask: Clearance['ask'];
+    // The user a capture-URL token Clear verified names.
+    capturedAs?: string;
+  },
+): Clearance {
+  let { level, transport, rows, ask } = call;
+  let coarse = coarseVerdictOf(draft, level);
   let coarseDeclined: CoarseDeclined =
     typeof coarse === 'string' ? 'none' : coarse.declined;
-  return mint<ClearanceView>({
-    requester: requesterOf(context),
-    ...(context.authenticatedUser
-      ? { effectiveUser: context.authenticatedUser }
+  return mint<Clearance>({
+    requester: clearedRequester(call.requester, draft, call.capturedAs),
+    ...(draft.authenticatedUser
+      ? { effectiveUser: draft.authenticatedUser }
       : {}),
-    ...(context.principal ? { principal: context.principal } : {}),
+    ...(draft.principal ? { principal: draft.principal } : {}),
     level,
     transport,
     coarse,
-    rows: context.permissions,
-    ...(context.archivedSeal ? { seal: context.archivedSeal } : {}),
-    ...(context.automationRun ? { run: context.automationRun } : {}),
-    ...(context.anonymousCaller
-      ? { anonymousCaller: context.anonymousCaller }
+    rows,
+    ...(draft.archivedSeal ? { seal: draft.archivedSeal } : {}),
+    ...(draft.automationRun ? { run: draft.automationRun } : {}),
+    ...(draft.anonymousCaller
+      ? { anonymousCaller: draft.anonymousCaller }
       : {}),
     gateInputs: {
-      caller: scopeCallerFor(context.authenticatedUser ?? ''),
+      caller: scopeCallerFor(draft.authenticatedUser ?? ''),
       coarseDeclined,
-      ...(context.anonymousCaller
-        ? { anonymousRequest: context.anonymousCaller.request }
+      ...(draft.anonymousCaller
+        ? { anonymousRequest: draft.anonymousCaller.request }
         : {}),
     },
+    ask,
   });
 }
 
-function coarseVerdictOf(context: RequestContext, level: Level): CoarseVerdict {
+// The requester a clearance names: the one Clear was given, holding what
+// Clear resolved about it and none of what Identify read from its credential
+// for Clear to judge (`withoutCredential`).
+function clearedRequester(
+  given: Requester,
+  draft: ClearanceDraft,
+  capturedAs: string | undefined,
+): Requester {
+  // A capture-URL token is a credential Clear verifies itself, and the call
+  // reads as the token's user whatever else it carried.
+  if (capturedAs !== undefined) {
+    return { kind: 'user', bearer: capturedAs, via: 'session', limits: {} };
+  }
+  if (draft.automationRun) {
+    return runRequester(draft.automationRun);
+  }
+  let requester = withoutCredential(given);
+  if (requester.kind === 'user') {
+    let ceiling = draft.oauthCaller?.permissionCeiling;
+    return ceiling && !requester.limits.ceiling
+      ? { ...requester, limits: { ...requester.limits, ceiling } }
+      : requester;
+  }
+  let address = draft.anonymousCaller?.clientIP;
+  if (address && (requester.kind === 'anonymous' || !draft.authenticatedUser)) {
+    return { kind: 'anonymous', address };
+  }
+  return requester;
+}
+
+function coarseVerdictOf(context: ClearanceDraft, level: Level): CoarseVerdict {
   if (context.coarseAllowed === undefined) {
     return 'unjudged';
   }
