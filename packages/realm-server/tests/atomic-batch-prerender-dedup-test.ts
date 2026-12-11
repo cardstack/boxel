@@ -19,15 +19,11 @@ import { settlePrerenderHtmlJobs } from './helpers/indexing.ts';
 
 const testRealm = new URL('http://127.0.0.1:4445/test/');
 
-// A batch that mixes modules and instances is written in two index passes:
-// `_batchWriteUnlocked` sorts modules first and flushes them to the index
-// before serializing the first instance, because fileSerialization's
-// lookupDefinition needs them there. Each index pass spawns a prerender_html
-// job for its invalidation set, and the flush's set is every dependent of
-// those modules — which includes the instances the same batch is about to
-// write. Left alone, the write renders those instances twice: once from the
-// pre-write content the flush sees, and again from the content it just wrote.
-// These tests pin the write down to a single prerender pass over each URL.
+// A batch that mixes modules and instances writes every file before its one
+// index pass starts, and that pass spawns one prerender_html job for its
+// invalidation set: the modules' dependents, which include the instances the
+// batch wrote. These tests pin the write down to a single prerender pass over
+// each URL, rendered from the content the batch wrote.
 function makeFileSystem() {
   return {
     'person.gts': personModule(0),
@@ -259,8 +255,8 @@ module(basename(import.meta.filename), function (hooks) {
     await drain();
 
     let baseline = await maxJobId();
-    // The shape that doubles the work: the flush's dependents and the
-    // batch's own instances are the same 20 cards. `boxel realm push --force`
+    // The module's dependents and the batch's own instances are the same 20
+    // cards. `boxel realm push --force`
     // produces exactly this, as does any push whose local manifest is gone.
     await push([moduleOp(1), ...instanceOps(0, 20, 'update', 1)]);
     await drain();
@@ -295,9 +291,8 @@ module(basename(import.meta.filename), function (hooks) {
     await drain();
 
     let baseline = await maxJobId();
-    // Every instance matches what is stored, so none of them is written and
-    // no pass after the module flush picks up the dependents it parked. The
-    // commit still owes them, and the module, one render.
+    // Every instance matches what is stored, so none of them is written. The
+    // module's pass still owes its dependents, and the module, one render.
     await push([moduleOp(1), ...instanceOps(0, 20, 'update')]);
     await drain();
 
