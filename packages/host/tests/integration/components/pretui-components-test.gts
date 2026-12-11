@@ -120,6 +120,69 @@ module('Integration | pretui components', function (hooks) {
     );
   });
 
+  test("a Collapsible's caret is centred on a one-line label, and on the first line of a label that wraps", async function (assert) {
+    let wraps = htmlSafe(
+      'width: 10rem; --pretui-collapsible-caret-align: baseline',
+    );
+    await renderComponent(
+      class TestDriver extends GlimmerComponent {
+        <template>
+          <div data-test-one-line>
+            <Collapsible>
+              <:trigger><span
+                  data-test-label
+                  style={{htmlSafe
+                    'display: flex; align-items: center; gap: 0.5em'
+                  }}
+                ><PlusIcon
+                    width='14'
+                    height='14'
+                    aria-hidden='true'
+                  />Archived</span></:trigger>
+            </Collapsible>
+          </div>
+          <div data-test-wraps style={{wraps}}>
+            <Collapsible>
+              <:trigger><span
+                  data-test-label
+                  style={{htmlSafe 'white-space: normal'}}
+                >POST /v1/chat/completions · key in the Authorization header</span></:trigger>
+            </Collapsible>
+          </div>
+        </template>
+      },
+    );
+    let caret = (host: string) =>
+      document.querySelector(
+        `${host} [data-test-pretui-collapsible-trigger] [aria-hidden='true']`,
+      )!;
+    let label = (host: string) =>
+      document.querySelector(`${host} [data-test-label]`)!;
+    let centre = (r: DOMRect) => r.top + r.height / 2;
+
+    let one = caret('[data-test-one-line]').getBoundingClientRect();
+    let oneLabel = label('[data-test-one-line]');
+    let scale =
+      oneLabel.getBoundingClientRect().height /
+        (oneLabel as HTMLElement).offsetHeight || 1;
+    let delta =
+      Math.abs(centre(one) - centre(oneLabel.getBoundingClientRect())) / scale;
+    assert.true(
+      delta <= 0.5,
+      `one line: caret centre is ${delta}px from the label centre`,
+    );
+
+    let lines = label('[data-test-wraps]').getClientRects();
+    assert.true(lines.length > 1, 'the label wraps');
+    let first = lines[0]!;
+    let mid = centre(caret('[data-test-wraps]').getBoundingClientRect());
+    let besideFirstLine = mid > first.top && mid < first.bottom;
+    assert.true(
+      besideFirstLine,
+      'wrapped: the caret sits beside the first line',
+    );
+  });
+
   test('an open Collapsible lifts its clip once the expand ends', async function (assert) {
     await renderComponent(
       class TestDriver extends GlimmerComponent {
