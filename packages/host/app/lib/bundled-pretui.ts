@@ -22,15 +22,20 @@ const ROOT = '../../../pretui/';
 //
 // Vite compiles this module as ES, where `import.meta.glob` is defined; the
 // package type-checks under `nodenext` as CommonJS, which rejects the syntax.
+//
+// The negative patterns carry the `../../../pretui/` prefix: `vite build`, in
+// any mode, tests them against each match as spelled here, where `**` never
+// matches a `..` segment, so `!**/*.usage.gts` would exclude nothing. The dev
+// server accepts either form.
 const GLOBBED: Record<string, () => Promise<Record<string, unknown>>> =
   // @ts-expect-error TS1470
   import.meta.glob<Record<string, unknown>>([
     '../../../pretui/{components,internal}/**/*.{gts,ts}',
     '../../../pretui/{color,cropper,emoji-data,gridstack,media-chrome,model-viewer,photoswipe,plot,qrcode,sigpad,surfaces,wavesurfer,zxcvbn}/**/*.{gts,ts,js}',
     '../../../pretui/{color-engine,data-component,examples-kit,focus,helpers,icon-registry,json-model,password-managers,pretui-css,pretui-primitives,structure-dashboard-css,surfaces-canvas-css,surfaces-canvas-layout,theme-scoped-css}.{gts,ts}',
-    '!**/*.{test,usage,examples}.gts',
-    '!**/*-fixtures.gts',
-    '!**/*.d.ts',
+    '!../../../pretui/**/*.{test,usage,examples}.gts',
+    '!../../../pretui/**/*-fixtures.gts',
+    '!../../../pretui/**/*.d.ts',
   ]);
 
 // Keyed by path under `@cardstack/pretui/`, without the extension, which is

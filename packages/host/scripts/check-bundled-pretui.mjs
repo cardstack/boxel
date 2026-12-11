@@ -148,8 +148,10 @@ function realmOnlyReason(path) {
 }
 
 // The modules the table's `import.meta.glob` patterns match, expanded the way
-// Vite expands them: positive patterns from the table's directory, negative
-// ones against every match.
+// `vite build` expands them: positive patterns from the table's
+// directory, and negative ones against each match as that pattern spells it,
+// `../../../pretui/…`. There `**` never matches a `..` segment, so a negative
+// pattern only excludes when it carries the same prefix.
 function globbedModules() {
   let src = withoutComments(readFileSync(tablePath, 'utf8'));
   let start = src.search(/import\.meta\.glob(?:<[^(]*>)?\(\[/);
@@ -177,7 +179,7 @@ function globbedModules() {
       if (path.startsWith('..')) {
         throw new Error(`${pattern} matches ${hit}, outside packages/pretui`);
       }
-      if (!negative.some((n) => matchesGlob(path, n))) {
+      if (!negative.some((n) => matchesGlob(hit, n))) {
         matched.add(path);
       }
     }
