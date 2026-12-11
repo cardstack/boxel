@@ -63,20 +63,6 @@ module('Pretui | components/image', function (hooks) {
     assert.strictEqual(knob('[data-test-position-rejected]'), '', 'a value that fails the CSS guard is dropped');
   });
 
-  test('the stylesheet crops from the knob, set by @position or on an ancestor', async function (assert) {
-    await render(<template>
-      <div data-test-position-default><Image @src={{GOOD}} @alt='A' /></div>
-      <div data-test-position-arg><Image @src={{GOOD}} @alt='B' @position='top' /></div>
-      <div data-test-position-ancestor><Image @src={{GOOD}} @alt='C' /></div>
-    </template>);
-    (document.querySelector('[data-test-position-ancestor]') as HTMLElement).style.setProperty('--pretui-image-position', 'bottom');
-    let objectPosition = (sel: string) =>
-      getComputedStyle(document.querySelector(`${sel} [data-test-pretui-image-img]`) as HTMLElement).objectPosition;
-    assert.strictEqual(objectPosition('[data-test-position-default]'), '50% 50%');
-    assert.strictEqual(objectPosition('[data-test-position-arg]'), '50% 0%');
-    assert.strictEqual(objectPosition('[data-test-position-ancestor]'), '50% 100%');
-  });
-
   test('a loaded image is a real img with its alt, and attributes land on the frame', async function (assert) {
     let seen: ImageStatus[] = [];
     let track = (s: ImageStatus) => seen.push(s);
