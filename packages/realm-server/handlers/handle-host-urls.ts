@@ -29,7 +29,10 @@ import {
 import type { CreateRoutesArgs } from '../routes.ts';
 import { normalizeRealmURL } from '../utils/realm-url.ts';
 import { domainHostFromKey } from '../lib/domain-host.ts';
-import { announceHostURLChanges } from '../lib/realm-host-urls.ts';
+import {
+  announceHostURLChanges,
+  hostURLOfRow,
+} from '../lib/realm-host-urls.ts';
 import { renderAgainAfterHostURLChange } from '../lib/host-url-rerender.ts';
 import type {
   AcceptedHostURL,
@@ -758,13 +761,12 @@ function homePageRefusal(report: AnonymousHomePageReport): string {
 }
 
 function serialize(row: HostURLRow, realmURL: string, serverURL: string) {
-  let protocol = new URL(serverURL).protocol;
   return {
     type: HOST_URL_TYPE,
     id: row.id,
     attributes: {
       realmURL,
-      url: `${protocol}//${row.host}${row.path_prefix}`,
+      url: hostURLOfRow(row, serverURL),
       kind: row.kind,
       isCanonical: Boolean(row.is_canonical),
     },

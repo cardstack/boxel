@@ -989,6 +989,7 @@ export function createRoutes(args: CreateRoutesArgs) {
     handleRealmInfo({
       dbAdapter: args.dbAdapter,
       reconciler: args.reconciler,
+      serverURL: args.serverURL,
     }),
   );
   router.all(
