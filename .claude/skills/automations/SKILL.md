@@ -1075,10 +1075,12 @@ And the run's reads:
   batch `read` of one, carry each linked card the run staged as it staged it
   in `included`, and leave out one it removed. That holds across realms: a
   linked card the run staged in another realm it writes (ADR 026 §1.6) is
-  answered as staged too (`Realm.#runStaged` reads every realm's rows).
+  answered as staged too (`Realm.#runStaged` reads every realm's rows), and
+  so is one read in a realm the run may only read (`Realm.#runReadKey`).
 - **What indexing makes** (html, markdown, captures, `_dependencies`,
-  `_card-dependencies`): refused (406) for a path the run staged, and for a
-  card whose index rows depend on a path it staged in any realm it writes
+  `_card-dependencies`, and a `_search` that asks for html): refused (406)
+  for a path the run staged, and for a card whose index rows depend on a path
+  it staged in any realm it writes, in any realm its token reaches
   (`Realm.#stagedRenderingRefusal`), since indexing never sees the overlay.
 - **Realm-wide reports** (`_types`, `_publishability`, `_indexing-errors`,
   `_host-routes`): refused (406) once the run has staged anything in the

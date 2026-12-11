@@ -9318,8 +9318,9 @@ export class Realm {
     // `#runOperationCore`), and its writes stage in its overlay (see
     // `#runBatchCore`).
     let run = this.#runOverlay(requestContext);
-    let core = run
-      ? this.#runOperationCore(run, requestContext.automationRun!)
+    let readKey = this.#runReadKey(requestContext);
+    let core = readKey
+      ? this.#runOperationCore(readKey, requestContext.automationRun!)
       : this.operationCore;
     let batchCore = run
       ? this.#runBatchCore(requestContext, run)
@@ -10215,9 +10216,9 @@ export class Realm {
       };
       // A run's check judges each target as the run sees it, as its batch
       // does (see `#runOperationCore`).
-      let run = this.#runOverlay(requestContext);
-      let core = run
-        ? this.#runOperationCore(run, requestContext.automationRun!)
+      let readKey = this.#runReadKey(requestContext);
+      let core = readKey
+        ? this.#runOperationCore(readKey, requestContext.automationRun!)
         : this.operationCore;
       let { answers, admitsAny } = await checkCapabilities(core, checks, who);
       let pathAnswers =
@@ -16435,8 +16436,19 @@ export class Realm {
   // realm or in another realm its card gives `write` (ADR 026 §1.6). A realm
   // the run may only read has no overlay for it.
   #runOverlay(requestContext: RequestContext): RunOverlayKey | undefined {
+    return requestContext.automationRun?.readOnly
+      ? undefined
+      : this.#runReadKey(requestContext);
+  }
+
+  // The overlay a run-token call's reads in this realm go through (ADR 027
+  // §1.3): the run's overlay here, or, in a realm the run may only read, a
+  // key nothing is ever staged under. A read there still answers what the
+  // run staged in the realms it writes, such as a linked card, through the
+  // run's whole overlay (see `#runStaged`).
+  #runReadKey(requestContext: RequestContext): RunOverlayKey | undefined {
     let run = requestContext.automationRun;
-    return run && !run.readOnly
+    return run
       ? {
           runId: run.runId,
           attempt: run.attempt,
@@ -17074,7 +17086,8 @@ export class Realm {
 
   // Every path the run staged, a file or a removal, in every realm it writes
   // (ADR 026 §1.6), keyed by the URL the path is served at. A run's reads in
-  // any realm read through all of them (ADR 027 §1.3): a card in one realm
+  // any realm its token reaches, including one it may only read, read
+  // through all of them (ADR 027 §1.3): a card in one realm
   // can link to, or be rendered from, a card the run staged in another.
   async #runStaged(call: AutomationRunCall): Promise<Map<string, RunStaged>> {
     let rows = await query(this.#dbAdapter, [
@@ -23170,10 +23183,9 @@ export class Realm {
       // linked cards it staged as it staged them, and so with no validator
       // and no cache (see `getCard`). Its `HEAD` states the same, so that no
       // ETag it reads here can turn its next `GET` into a 304.
-      let run = this.#runOverlay(requestContext);
+      let call = requestContext.automationRun;
       let runDocument =
-        run !== undefined &&
-        (await this.#runHasStagedAnywhere(requestContext.automationRun!));
+        call !== undefined && (await this.#runHasStagedAnywhere(call));
       if (runDocument) {
         etag = undefined;
       }
@@ -23482,10 +23494,9 @@ export class Realm {
       // validator describes (see `runBody` below), so the conditional 304
       // is not taken for it either: a validator it read before it staged
       // would otherwise answer with the document it has since changed.
-      let run = this.#runOverlay(requestContext);
+      let call = requestContext.automationRun;
       let runHasStaged =
-        run !== undefined &&
-        (await this.#runHasStagedAnywhere(requestContext.automationRun!));
+        call !== undefined && (await this.#runHasStagedAnywhere(call));
       let ifNoneMatch =
         coarseDeclined.coarseDeclined || runHasStaged
           ? null
@@ -23679,12 +23690,9 @@ export class Realm {
       // document is the run's alone, so it carries no validator and isn't
       // kept.
       let runBody =
-        run && runHasStaged
+        call && runHasStaged
           ? JSON.stringify(
-              await this.#withStagedCards(
-                requestContext.automationRun!,
-                JSON.parse(assembly.body),
-              ),
+              await this.#withStagedCards(call, JSON.parse(assembly.body)),
               null,
               2,
             )
@@ -24006,12 +24014,15 @@ export class Realm {
     // reads, as for a dependency read that names its path in a parameter.
     target?: string,
   ): Promise<Response | undefined> {
-    let run = this.#runOverlay(requestContext);
-    if (!run) {
+    let call = requestContext.automationRun;
+    if (!call) {
       return undefined;
     }
-    for (let path of new Set(paths)) {
-      let staged = await readRunOverlayFile(this.#dbAdapter, run, path);
+    // A realm the run may only read has nothing of the run's staged in it,
+    // but what it indexed can still depend on what the run staged elsewhere.
+    let run = this.#runOverlay(requestContext);
+    for (let path of run ? new Set(paths) : []) {
+      let staged = await readRunOverlayFile(this.#dbAdapter, run!, path);
       if (staged?.kind === 'removed') {
         return notFound(request, requestContext, `${path} not found`);
       }
@@ -24028,10 +24039,7 @@ export class Realm {
     // rendering embeds the cards it links to, and its dependencies name them,
     // so for a card linking to one the run changed or removed the index holds
     // only what the realm made from the committed version.
-    let embedded = await this.#stagedDependencyOf(
-      requestContext.automationRun!,
-      paths,
-    );
+    let embedded = await this.#stagedDependencyOf(call, paths);
     if (embedded) {
       return notAcceptable(
         request,
@@ -24798,11 +24806,11 @@ export class Realm {
       // html may describe a card the run changed or removed, or embed one, so
       // a search that asks for html is refused. A run's search asks for
       // `item` alone, which is answered with what the run staged.
-      let searchRun = this.#runOverlay(requestContext);
+      let searchRun = requestContext.automationRun;
       if (
         searchRun &&
         searchEntryQuery.fieldset.html &&
-        (await this.#runHasStagedAnywhere(requestContext.automationRun!))
+        (await this.#runHasStagedAnywhere(searchRun))
       ) {
         return notAcceptable(
           request,
@@ -24975,9 +24983,9 @@ export class Realm {
       );
       // A run's search runs on the index and answers each card it staged
       // as staged (see `#withStagedCards`).
-      let run = this.#runOverlay(requestContext);
+      let run = requestContext.automationRun;
       if (run) {
-        doc = await this.#withStagedCards(requestContext.automationRun!, doc);
+        doc = await this.#withStagedCards(run, doc);
       }
       return createResponse({
         body: JSON.stringify(doc, null, 2),
@@ -25087,7 +25095,7 @@ export class Realm {
     requestContext: RequestContext,
     href: string,
   ): Promise<Response | undefined> {
-    if (!this.#runOverlay(requestContext)) {
+    if (!requestContext.automationRun) {
       return undefined;
     }
     let url: URL;
