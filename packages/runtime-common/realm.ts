@@ -7431,9 +7431,9 @@ export class Realm {
       initiationSent = true;
       this.sendIndexInitiationEvent(url.href);
     };
-    // Set when this write's pass joined a pass that deferred its render (an
-    // incremental job queued with `deferPrerenderHtml`): no render job was
-    // spawned for the set, so this write enqueues it once its pass lands.
+    // The render set a pass hands back when it ran with `deferPrerenderHtml`.
+    // No write sets that option, so this stays undefined; see
+    // `IncrementalArgs.deferPrerenderHtml`.
     let deferredPrerenderHtml: DeferredPrerenderHtml | undefined;
     // What each pass this write ran reported about sharing it, in order, so
     // the broadcast can tell whether any of them is left for this write to
@@ -7543,14 +7543,19 @@ export class Realm {
         // as a pass's definition phase would drop them, before any card is
         // serialized. A drop that fails again refuses the batch: a card
         // serialized against the module's previous definition would be stored
-        // without every field only the new one declares.
+        // without every field only the new one declares. The phase covers
+        // every module the batch names, not only the ones it rewrote: a retry
+        // of a refused batch finds its modules' bytes already stored, so it
+        // rewrites none of them, while a module whose drop failed is still
+        // recorded. The phase drops only recorded modules, so a batch with
+        // none recorded pays nothing for it.
         if (serializesCards) {
-          let writtenModules = urls.filter((url) =>
-            hasExecutableExtension(url.href),
-          );
-          if (writtenModules.length > 0) {
+          let batchModules = orderedFiles
+            .filter(([filePath]) => hasExecutableExtension(filePath))
+            .map(([filePath]) => this.paths.fileURL(filePath));
+          if (batchModules.length > 0) {
             try {
-              await this.#runDefinitionPhase(asUpdates(writtenModules));
+              await this.#runDefinitionPhase(asUpdates(batchModules));
             } catch (err: unknown) {
               throw new CardError(
                 `the definitions of the modules this batch wrote could not be refreshed, so its cards were not written; retry shortly: ${stringifyErrorForLog(err)}`,
@@ -8189,9 +8194,9 @@ export class Realm {
         );
       }
     }
-    // A pass that joined a deferring pass got its render set back rather
-    // than a render job, so the commit still owes those URLs a render.
-    // A write that answered ahead of its pass does this once the pass lands.
+    // Enqueues the render set a pass handed back, if any, which no write's
+    // pass does now (see `deferredPrerenderHtml` above). A write that
+    // answered ahead of its pass does this once the pass lands.
     if (!landingAfterAnswer) {
       await this.enqueueDeferredPrerenderHtml(
         deferredPrerenderHtml,
@@ -8578,8 +8583,8 @@ export class Realm {
     // A card is compared as the realm would serialize it now, against the
     // definitions the realm holds before the batch. A batch that changes a
     // module serializes its cards against the module's new definition, which
-    // can keep attributes the old one drops, so its card adds are refused as
-    // before. A batch whose modules all match what is stored, as a retry of
+    // can keep attributes the old one drops, so an `add` of a stored card is
+    // refused. A batch whose modules all match what is stored, as a retry of
     // one that landed does, changes no definition.
     let changesModule = false;
     if (opts?.identicalAddSucceeds) {
@@ -8681,7 +8686,8 @@ export class Realm {
   // a module's bytes as sent, or, when `cards` allows it, a card's document as
   // the write serializes it, compared by JSON value as the write's own
   // unchanged-file check compares one. A card that can't be serialized here
-  // doesn't match.
+  // doesn't match, unless its type's definition couldn't be read just now,
+  // which refuses the request as retryable.
   async #atomicAddMatchesStored(
     operation: AtomicOperation,
     localPath: LocalPath,
@@ -8699,13 +8705,17 @@ export class Realm {
       return false;
     }
     let content = JSON.stringify({ data: resource }, null, 2);
+    let fileURL = this.paths.fileURL(localPath);
     try {
-      let serialized = await this.#serializedCardDocument(
-        content,
-        this.paths.fileURL(localPath),
-      );
+      let serialized = await this.#serializedCardDocument(content, fileURL);
       return sameJSON(stored, serialized ?? content);
-    } catch {
+    } catch (err: unknown) {
+      // A type whose definition couldn't be read just now says nothing about
+      // whether the card matches, so the request is refused as retryable, as
+      // the write refuses it, rather than as a conflict.
+      if (isTransientDefinitionLookupError(err)) {
+        throw cardSerializationRefusal(fileURL, err, false);
+      }
       return false;
     }
   }
