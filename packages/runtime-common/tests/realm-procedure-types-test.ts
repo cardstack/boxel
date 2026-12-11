@@ -100,6 +100,7 @@ const tests = Object.freeze({
           actsAs: WRITER,
           readOnly: true,
           ownRealm: false,
+          realm: REALM,
           writesCap: 10,
         },
       }),
@@ -346,6 +347,7 @@ const tests = Object.freeze({
       actsAs: WRITER,
       readOnly: false,
       ownRealm: true,
+      realm: REALM,
       writesCap: 10,
     };
     let oauth = {
@@ -781,6 +783,7 @@ const tests = Object.freeze({
       actsAs: WRITER,
       readOnly: false,
       ownRealm: true,
+      realm: REALM,
       writesCap: 10,
     };
     let sealed = clearanceOf(

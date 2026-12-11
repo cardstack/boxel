@@ -1,8 +1,16 @@
-import { ri, type RealmIdentifier } from '@cardstack/runtime-common';
+import {
+  ri,
+  type RealmHostURL,
+  type RealmIdentifier,
+} from '@cardstack/runtime-common';
 import { smallBackgroundURL } from '@cardstack/runtime-common/realm-display-defaults';
 
 import config from '@cardstack/host/config/environment';
-import { catalogRealmURL, leadWith } from '@cardstack/host/lib/utils';
+import {
+  catalogRealmURL,
+  leadWith,
+  publishedRealmURLsFromInfo,
+} from '@cardstack/host/lib/utils';
 
 // How the dashboard lists workspaces and catalogs and navigates their tiles.
 
@@ -11,12 +19,24 @@ interface RealmDates {
   lastPublishedAt?: string | Record<string, string> | null;
 }
 
-export function isHostedRealm(info: RealmDates): boolean {
-  return !!(
-    info.lastPublishedAt &&
-    typeof info.lastPublishedAt === 'object' &&
-    Object.keys(info.lastPublishedAt).length > 0
-  );
+interface RealmSites {
+  hostURLs?: RealmHostURL[];
+  lastPublishedAt?: string | Record<string, string> | null;
+}
+
+// Where a workspace is on the web (ADR 033 §1.9): its host URLs, the
+// canonical one first, then its published copies, most recently published
+// first. A copy at the same address as a host URL is listed once.
+export function siteURLs(info: RealmSites): string[] {
+  let hostURLs = [...(info.hostURLs ?? [])]
+    .sort((a, b) => Number(b.isCanonical) - Number(a.isCanonical))
+    .map(({ url }) => url);
+  return [...new Set([...hostURLs, ...publishedRealmURLsFromInfo(info)])];
+}
+
+// Hosted: mounted at a host URL, or published.
+export function isHostedRealm(info: RealmSites): boolean {
+  return siteURLs(info).length > 0;
 }
 
 // A workspace's wallpaper as a CSS background image, for the dashboard's tiles

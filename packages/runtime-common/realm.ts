@@ -1158,6 +1158,12 @@ export type RealmInfo = {
   // `RealmIndexCounts` and `Realm#getIndexCounts`.
   createdAt?: string | null;
   updatedAt?: string | null;
+  // The addresses the realm is served at besides its own URL (ADR 033), the
+  // canonical one marked. Served by `/_federated-info` only, read for the
+  // whole batch there (ADR 033 §1.9). Kept out of the info stamped on card
+  // responses, whose ETags fold that info in, so a mount leaves the realm's
+  // cards' validators as they were.
+  hostURLs?: RealmHostURL[];
   // The realm's own settings, which a card operation reads with
   // `realmConfig("key")`. It is on this type because the overlays that read
   // the config document assign it here alongside the realm's name — but
@@ -1197,6 +1203,13 @@ export type RealmInfo = {
   // forcing every RealmInfo fixture to update.
   realmExtensionModules?: ResolvedCodeRef[] | null;
 };
+
+// One of a realm's host URLs as `/_federated-info` serves it: the full URL,
+// ending in `/`, and whether it is the realm's canonical host URL.
+export interface RealmHostURL {
+  url: string;
+  isCanonical: boolean;
+}
 
 // Counts behind a favorite workspace tile's Cards / Files / Definitions row.
 // Kept out of `RealmInfo` because they're the expensive half to compute — an
@@ -3583,8 +3596,20 @@ export interface AutomationRunCall {
   // Set in the automation's own realm. Unset in another realm, whether the
   // run may only read it or its card gives it `write` (ADR 026 §1.6).
   ownRealm: boolean;
+  // The automation's own realm, whose files the run stages under no realm
+  // name in its overlay (see `RunOverlayKey`).
+  realm: string;
   // The most files the run may write.
   writesCap: number;
+}
+
+// One path a run staged, a file or a removal, in a realm it writes: the
+// overlay it is staged under, the realm's paths and its realm-local path.
+interface RunStaged {
+  overlay: RunOverlayKey;
+  paths: RealmPaths;
+  path: LocalPath;
+  removed: boolean;
 }
 
 // What a caller in this process asks of a request it hands to `Realm.handle`,
@@ -4723,7 +4748,10 @@ export class Realm {
       .get(
         '/_types',
         SupportedMimeType.CardTypeSummary,
-        this.fetchCardTypeSummary.bind(this),
+        this.#unlessRunStaged(
+          'card type summary',
+          this.fetchCardTypeSummary.bind(this),
+        ),
         { name: 'types.read', level: 'read', posture: ACL_ONLY },
       )
       .get(
@@ -4735,13 +4763,19 @@ export class Realm {
       .get(
         '/_publishability',
         SupportedMimeType.JSONAPI,
-        this.publishability.bind(this),
+        this.#unlessRunStaged(
+          'publishability report',
+          this.publishability.bind(this),
+        ),
         { name: 'publishability.read', level: 'read', posture: ACL_ONLY },
       )
       .get(
         '/_indexing-errors',
         SupportedMimeType.JSONAPI,
-        this.indexingErrors.bind(this),
+        this.#unlessRunStaged(
+          'indexing errors',
+          this.indexingErrors.bind(this),
+        ),
         { name: 'indexing-errors.read', level: 'read', posture: ACL_ONLY },
       )
       // The realm's validated host routes, which answer for the whole realm
@@ -4749,7 +4783,7 @@ export class Realm {
       .get(
         '/_host-routes',
         SupportedMimeType.JSON,
-        this.hostRoutes.bind(this),
+        this.#unlessRunStaged('host routes', this.hostRoutes.bind(this)),
         { name: 'host-routes.read', level: 'read', posture: ACL_ONLY },
       )
       .get(
@@ -9296,7 +9330,10 @@ export class Realm {
     // `#runOperationCore`), and its writes stage in its overlay (see
     // `#runBatchCore`).
     let run = this.#runOverlay(requestContext);
-    let core = run ? this.#runOperationCore(run) : this.operationCore;
+    let readKey = this.#runReadKey(requestContext);
+    let core = readKey
+      ? this.#runOperationCore(readKey, requestContext.automationRun!)
+      : this.operationCore;
     let batchCore = run
       ? this.#runBatchCore(requestContext, run)
       : this.batchCore;
@@ -10189,14 +10226,16 @@ export class Realm {
         ...this.#callApiAnonymous(requestContext),
         ...lanes,
       };
-      let { answers, admitsAny } = await checkCapabilities(
-        this.operationCore,
-        checks,
-        who,
-      );
+      // A run's check judges each target as the run sees it, as its batch
+      // does (see `#runOperationCore`).
+      let readKey = this.#runReadKey(requestContext);
+      let core = readKey
+        ? this.#runOperationCore(readKey, requestContext.automationRun!)
+        : this.operationCore;
+      let { answers, admitsAny } = await checkCapabilities(core, checks, who);
       let pathAnswers =
         pathQuestions.length > 0
-          ? await listGrantedPaths(this.operationCore, pathQuestions, who)
+          ? await listGrantedPaths(core, pathQuestions, who)
           : undefined;
       // An archived realm answers a caller it reaches only through its policy
       // with its seal where the gate admits them to one of the pairs, and
@@ -15870,6 +15909,7 @@ export class Realm {
       actsAs: context.actsAs,
       readOnly,
       ownRealm,
+      realm: context.realm,
       writesCap: context.writesCap,
     };
   }
@@ -15964,6 +16004,7 @@ export class Realm {
       actsAs: context.actsAs,
       readOnly: false,
       ownRealm,
+      realm: context.realm,
       writesCap: context.writesCap,
     };
   }
@@ -16460,8 +16501,19 @@ export class Realm {
   // realm or in another realm its card gives `write` (ADR 026 §1.6). A realm
   // the run may only read has no overlay for it.
   #runOverlay(requestContext: RequestContext): RunOverlayKey | undefined {
+    return requestContext.automationRun?.readOnly
+      ? undefined
+      : this.#runReadKey(requestContext);
+  }
+
+  // The overlay a run-token call's reads in this realm go through (ADR 027
+  // §1.3): the run's overlay here, or, in a realm the run may only read, a
+  // key nothing is ever staged under. A read there still answers what the
+  // run staged in the realms it writes, such as a linked card, through the
+  // run's whole overlay (see `#runStaged`).
+  #runReadKey(requestContext: RequestContext): RunOverlayKey | undefined {
     let run = requestContext.automationRun;
-    return run && !run.readOnly
+    return run
       ? {
           runId: run.runId,
           attempt: run.attempt,
@@ -16999,11 +17051,13 @@ export class Realm {
   }
 
   // The card resource the staged document `content` at `localPath` (the
-  // card's path, without `.json`) serves as (see `#stagedCardResource`), or
-  // `not-a-card` when `content` isn't a card document.
+  // card's path, without `.json`) in the realm at `paths` serves as (see
+  // `#stagedCardResource`), or `not-a-card` when `content` isn't a card
+  // document.
   #stagedCardFrom(
     localPath: LocalPath,
     content: string,
+    paths: RealmPaths = this.paths,
   ): LooseCardResource | 'not-a-card' {
     let doc: unknown;
     try {
@@ -17015,7 +17069,7 @@ export class Realm {
     if (!isCardResource(resource)) {
       return 'not-a-card';
     }
-    let url = this.paths.fileURL(localPath);
+    let url = paths.fileURL(localPath);
     let id = this.#virtualNetwork.unresolveURL(url.href);
     let adoptsFrom = resource.meta?.adoptsFrom;
     if (
@@ -17039,21 +17093,122 @@ export class Realm {
       meta: {
         ...resource.meta,
         ...(adoptsFrom ? { adoptsFrom } : {}),
-        realmURL: this.url,
+        realmURL: paths.url,
       },
     } as unknown as LooseCardResource;
   }
 
-  // A search's answer with each card the run staged swapped for its staged
-  // version, and each card or file it staged the removal of left out (ADR 027
-  // §1.3). Which cards match, and their order, are the index's, so a card
-  // returned staged may no longer match the query, and a card the run created
-  // isn't found. The card's attributes, relationships and type come from what
-  // the run staged, and the rest of what the search answered for it stays.
-  async #withStagedCards<T>(run: RunOverlayKey, doc: T): Promise<T> {
-    doc = await this.#withoutRunRemovals(run, doc);
-    let staged = new Set(await runOverlayPathsUnder(this.#dbAdapter, run, ''));
-    if (staged.size === 0) {
+  // A route that reports on the whole realm from the index, answered to a run
+  // only while it has staged nothing (ADR 027 §1.3). The index holds what
+  // indexing made from the realm's files, never from a run's overlay, so once
+  // a run has staged a file or a removal the report describes files the run
+  // no longer sees, and is refused rather than answered from the index.
+  #unlessRunStaged(
+    representation: string,
+    handler: (
+      request: Request,
+      requestContext: RequestContext,
+    ) => Promise<Response>,
+  ) {
+    return async (request: Request, requestContext: RequestContext) => {
+      let run = this.#runOverlay(requestContext);
+      if (run && (await this.#runHasStaged(run))) {
+        return notAcceptable(
+          request,
+          requestContext,
+          `${representation} unavailable: this run has staged files, and the index holds only what the realm made from the committed ones`,
+        );
+      }
+      return await handler(request, requestContext);
+    };
+  }
+
+  // Whether the run has staged a file or a removal anywhere in this realm.
+  async #runHasStaged(run: RunOverlayKey): Promise<boolean> {
+    let rows = await query(this.#dbAdapter, [
+      'SELECT 1 FROM run_overlay_files WHERE run_id =',
+      param(run.runId),
+      'AND attempt =',
+      param(run.attempt),
+      'AND granted_realm =',
+      param(run.grantedRealm),
+      'LIMIT 1',
+    ]);
+    return rows.length > 0;
+  }
+
+  // Whether the run has staged a file or a removal in any realm it writes.
+  async #runHasStagedAnywhere(call: AutomationRunCall): Promise<boolean> {
+    let rows = await query(this.#dbAdapter, [
+      'SELECT 1 FROM run_overlay_files WHERE run_id =',
+      param(call.runId),
+      'AND attempt =',
+      param(call.attempt),
+      'LIMIT 1',
+    ]);
+    return rows.length > 0;
+  }
+
+  // Every path the run staged, a file or a removal, in every realm it writes
+  // (ADR 026 §1.6), keyed by the URL the path is served at. A run's reads in
+  // any realm its token reaches, including one it may only read, read
+  // through all of them (ADR 027 §1.3): a card in one realm
+  // can link to, or be rendered from, a card the run staged in another.
+  async #runStaged(call: AutomationRunCall): Promise<Map<string, RunStaged>> {
+    let rows = await query(this.#dbAdapter, [
+      'SELECT granted_realm, path, removed FROM run_overlay_files WHERE run_id =',
+      param(call.runId),
+      'AND attempt =',
+      param(call.attempt),
+    ]);
+    let realms = new Map<string, RealmPaths>();
+    let staged = new Map<string, RunStaged>();
+    for (let row of rows) {
+      let grantedRealm = String(row.granted_realm);
+      let paths = realms.get(grantedRealm);
+      if (!paths) {
+        paths = new RealmPaths(
+          this.#virtualNetwork.toURL(grantedRealm || call.realm),
+        );
+        realms.set(grantedRealm, paths);
+      }
+      let path = String(row.path) as LocalPath;
+      staged.set(paths.fileURL(path).href, {
+        overlay: { runId: call.runId, attempt: call.attempt, grantedRealm },
+        paths,
+        path,
+        removed: row.removed === true,
+      });
+    }
+    return staged;
+  }
+
+  // The URL `id` (a card's or a file's, in any realm) is served at, or
+  // undefined when it names none.
+  #servedHref(id: unknown): string | undefined {
+    if (typeof id !== 'string') {
+      return undefined;
+    }
+    try {
+      return this.#virtualNetwork.toURL(id).href;
+    } catch {
+      return undefined;
+    }
+  }
+
+  // A search's or a card read's answer with each card the run staged swapped
+  // for its staged version, and each card or file it staged the removal of
+  // left out (ADR 027 §1.3). That holds for a card in any realm the run
+  // writes, so a linked card the run staged in another realm is answered as
+  // staged too. Which cards match, and their order, are the index's, so a
+  // card returned staged may no longer match the query, and a card the run
+  // created isn't found. The card's attributes, relationships and type come
+  // from what the run staged, and the rest of what the index answered for it
+  // stays.
+  async #withStagedCards<T>(call: AutomationRunCall, doc: T): Promise<T> {
+    let staged = await this.#runStaged(call);
+    doc = this.#withoutRunRemovals(staged, doc);
+    if (![...staged.values()].some((file) => !file.removed)) {
       return doc;
     }
     let { data, included } = doc as {
@@ -17065,27 +17220,31 @@ export class Realm {
       ...(Array.isArray(included) ? included : []),
     ] as { type?: unknown; id?: unknown }[];
     for (let resource of resources) {
-      if (resource?.type !== 'card' || typeof resource.id !== 'string') {
+      if (resource?.type !== 'card') {
         continue;
       }
-      let localPath: LocalPath;
-      try {
-        let url = this.#virtualNetwork.toURL(resource.id);
-        if (!this.paths.inRealm(url)) {
-          continue;
-        }
-        localPath = this.paths.local(url);
-      } catch {
+      let href = this.#servedHref(resource.id);
+      let file = href ? staged.get(`${href}.json`) : undefined;
+      if (!file || file.removed) {
         continue;
       }
-      if (!staged.has(`${localPath}.json`)) {
+      let content = await readRunOverlayFile(
+        this.#dbAdapter,
+        file.overlay,
+        file.path,
+      );
+      if (content?.kind !== 'file') {
         continue;
       }
-      let card = await this.#stagedCardResource(run, localPath);
+      let card = this.#stagedCardFrom(
+        file.path.replace(/\.json$/, '') as LocalPath,
+        new TextDecoder().decode(content.content),
+        file.paths,
+      );
       // A staged file that isn't a card document has no card to swap in, and
       // the entry that found it links to this resource, so it keeps the
       // index's version.
-      if (!card || card === 'not-a-card' || card === 'removed') {
+      if (card === 'not-a-card') {
         continue;
       }
       let found = resource as LooseCardResource;
@@ -17103,50 +17262,39 @@ export class Realm {
   }
 
   // A search's answer without the results the run staged the removal of (ADR
-  // 027 §1.3): each `data` resource whose card or file the run removed, and
-  // that card's or file's own serialization in `included`. A result is
-  // matched to the path it reads: a card's document is at its URL plus
-  // `.json`, a file's at its URL. Which results match, their order and the
-  // page's counts stay the index's, so a page can hold fewer results than
-  // its size.
-  async #withoutRunRemovals<T>(run: RunOverlayKey, doc: T): Promise<T> {
+  // 027 §1.3), in any realm the run writes: each `data` resource whose card or
+  // file the run removed, and that card's or file's own serialization in
+  // `included`. A result is matched to the path it reads: a card's document is
+  // at its URL plus `.json`, a file's at its URL. Which results match, their
+  // order and the page's counts stay the index's, so a page can hold fewer
+  // results than its size.
+  #withoutRunRemovals<T>(staged: Map<string, RunStaged>, doc: T): T {
     let removed = new Set(
-      await runOverlayRemovedPathsUnder(this.#dbAdapter, run, ''),
+      [...staged].filter(([, file]) => file.removed).map(([href]) => href),
     );
     if (removed.size === 0) {
       return doc;
     }
-    let pathOf = (id: unknown): LocalPath | undefined => {
-      if (typeof id !== 'string') {
-        return undefined;
-      }
-      try {
-        let url = this.#virtualNetwork.toURL(id);
-        return this.paths.inRealm(url) ? this.paths.local(url) : undefined;
-      } catch {
-        return undefined;
-      }
-    };
     let isRemoved = (resource: unknown) => {
       let { id, type, relationships } = (resource ?? {}) as {
         id?: unknown;
         type?: unknown;
         relationships?: { item?: { data?: { type?: unknown } } };
       };
-      let path = pathOf(id);
-      if (path === undefined) {
+      let href = this.#servedHref(id);
+      if (href === undefined) {
         return false;
       }
       let kind = type === 'entry' ? relationships?.item?.data?.type : type;
       if (kind === 'card') {
-        return removed.has(`${path}.json`);
+        return removed.has(`${href}.json`);
       }
       if (kind === 'file-meta') {
-        return removed.has(path);
+        return removed.has(href);
       }
       // An entry that answers with no serialization names a card or a file.
       return (
-        type === 'entry' && (removed.has(`${path}.json`) || removed.has(path))
+        type === 'entry' && (removed.has(`${href}.json`) || removed.has(href))
       );
     };
     let { data, included } = doc as { data?: unknown; included?: unknown };
@@ -17194,7 +17342,10 @@ export class Realm {
   // A core serves one batch. The run's staged paths are listed once, so a
   // path the run hasn't staged costs no overlay read, and each staged file is
   // read once.
-  #runOperationCore(run: RunOverlayKey): OperationCore {
+  #runOperationCore(
+    run: RunOverlayKey,
+    call: AutomationRunCall,
+  ): OperationCore {
     let core = this.operationCore;
     let index = core.indexQueryEngine;
     let paths:
@@ -17306,7 +17457,19 @@ export class Realm {
       cardDocument: async (url, opts) => {
         let staged = await stagedCard(url);
         if (!staged) {
-          return await index.cardDocument(url, opts);
+          // A card the run hasn't staged is the index's, but its `included`
+          // holds the linked cards as the run sees them, as the run's card
+          // read does: a linked card it staged as it staged it, and one it
+          // removed left out. The index may hand back a document it keeps,
+          // so the swap is made on a copy.
+          let result = await index.cardDocument(url, opts);
+          if (result?.type !== 'doc') {
+            return result;
+          }
+          return {
+            ...result,
+            doc: await this.#withStagedCards(call, structuredClone(result.doc)),
+          };
         }
         if ('removed' in staged) {
           return undefined;
@@ -17338,8 +17501,8 @@ export class Realm {
           ? undefined
           : await index.file(url),
       searchEntries: async (query, opts) =>
-        await this.#withoutRunRemovals(
-          run,
+        this.#withoutRunRemovals(
+          await this.#runStaged(call),
           await index.searchEntries(query, opts),
         ),
     };
@@ -19456,6 +19619,38 @@ export class Realm {
           path,
           staged.content,
         );
+      }
+      // A path with no executable extension resolves among the files the run
+      // sees, with the fallbacks the realm's resolution tries below, in its
+      // order. So a card only the run created is redirected to, and a
+      // fallback the run removed isn't. A path the realm holds itself is
+      // served as the realm serves it.
+      if (!hasExecutableExtension(path)) {
+        let seen: LocalPath | undefined;
+        for (let candidate of [
+          path,
+          ...[...executableExtensions, '.json'].map(
+            (extension) => `${path}${extension}` as LocalPath,
+          ),
+        ]) {
+          if (await this.#runSees(run, candidate)) {
+            seen = candidate;
+            break;
+          }
+        }
+        if (!seen) {
+          return notFound(request, requestContext, `${path} not found`);
+        }
+        if (seen !== path) {
+          return createResponse({
+            body: null,
+            init: {
+              status: 302,
+              headers: { Location: this.redirectTarget(seen) },
+            },
+            requestContext,
+          });
+        }
       }
     }
     // A caller the realm ACL declined, whose read the policy gate decides (see
@@ -21767,7 +21962,9 @@ export class Realm {
     // A run resolves against the realm as it sees it, with the cards and
     // modules it staged (see `#runOperationCore`).
     let run = this.#runOverlay(requestContext);
-    let core = run ? this.#runOperationCore(run) : this.operationCore;
+    let core = run
+      ? this.#runOperationCore(run, requestContext.automationRun!)
+      : this.operationCore;
     let caller = this.#callerOf(request, requestContext);
     let scope = newOperationScope(core, {
       caller: scopeCallerFor(caller.actor),
@@ -22071,7 +22268,9 @@ export class Realm {
     // A run's writes resolve against the realm as it sees it, with the cards
     // and modules it staged (see `#runOperationCore`).
     let run = this.#runOverlay(requestContext);
-    let core = run ? this.#runOperationCore(run) : this.operationCore;
+    let core = run
+      ? this.#runOperationCore(run, requestContext.automationRun!)
+      : this.operationCore;
     let storedAt = (path: LocalPath) =>
       this.#storedForVerbatimWrite(path, core);
     let caller = this.#callerOf(request, requestContext);
@@ -23133,15 +23332,13 @@ export class Realm {
       // body are not the ordinary ones: the read reports whether its full mode
       // would project, and the two answers differ in the cache directive and
       // in whether a conditional request may be answered from the validator.
-      // A run that has staged a removal is sent its own document, with the
-      // linked cards it removed left out, and so with no validator and no
-      // cache (see `getCard`). Its `HEAD` states the same, so that no ETag it
-      // reads here can turn its next `GET` into a 304.
-      let run = this.#runOverlay(requestContext);
+      // A run that has staged anything is sent its own document, with the
+      // linked cards it staged as it staged them, and so with no validator
+      // and no cache (see `getCard`). Its `HEAD` states the same, so that no
+      // ETag it reads here can turn its next `GET` into a 304.
+      let call = requestContext.automationRun;
       let runDocument =
-        run !== undefined &&
-        (await runOverlayRemovedPathsUnder(this.#dbAdapter, run, '')).length >
-          0;
+        call !== undefined && (await this.#runHasStagedAnywhere(call));
       if (runDocument) {
         etag = undefined;
       }
@@ -23446,17 +23643,15 @@ export class Realm {
       // response cache from an assembly made for another caller. So neither
       // is taken for them.
       let coarseDeclined = this.#readDeclined(requestContext);
-      // A run that has staged a removal is sent its own document, which no
+      // A run that has staged anything is sent its own document, which no
       // validator describes (see `runBody` below), so the conditional 304
-      // is not taken for it either: a validator it read before the removal
+      // is not taken for it either: a validator it read before it staged
       // would otherwise answer with the document it has since changed.
-      let run = this.#runOverlay(requestContext);
-      let runHasRemovals =
-        run !== undefined &&
-        (await runOverlayRemovedPathsUnder(this.#dbAdapter, run, '')).length >
-          0;
+      let call = requestContext.automationRun;
+      let runHasStaged =
+        call !== undefined && (await this.#runHasStagedAnywhere(call));
       let ifNoneMatch =
-        coarseDeclined.coarseDeclined || runHasRemovals
+        coarseDeclined.coarseDeclined || runHasStaged
           ? null
           : request.headers.get('if-none-match');
       let documentCache = coarseDeclined.coarseDeclined
@@ -23642,13 +23837,15 @@ export class Realm {
         return response;
       }
       servedAnonymous(requestContext);
-      // A run reads its own removals: a linked card it removed isn't among
-      // the document's `included`, as a search leaves it out. That document
-      // is the run's alone, so it carries no validator and isn't kept.
+      // A run reads its own writes: a linked card it staged is among the
+      // document's `included` as it staged it, and one it removed isn't
+      // there, as a search answers them (see `#withStagedCards`). That
+      // document is the run's alone, so it carries no validator and isn't
+      // kept.
       let runBody =
-        run && runHasRemovals
+        call && runHasStaged
           ? JSON.stringify(
-              await this.#withoutRunRemovals(run, JSON.parse(assembly.body)),
+              await this.#withStagedCards(call, JSON.parse(assembly.body)),
               null,
               2,
             )
@@ -23947,7 +24144,8 @@ export class Realm {
   }
 
   // A run reads its own writes (ADR 027 §1.3), and what indexing makes from a
-  // file — its html, its markdown, its captures — is made only by indexing,
+  // file — its html, its markdown, its captures, its dependencies — is made
+  // only by indexing,
   // which never sees a run's overlay. So a run's read of one of those for a
   // path it staged at any of `paths` has no staged version to answer with,
   // and is refused rather than answered with what the realm made from the
@@ -23956,20 +24154,28 @@ export class Realm {
   // an entry is an indexed row's answer, and the run reads its staged card
   // itself as card+json. A path the run staged the removal of is a 404, as
   // its other reads answer it, since the run sees nothing there to render.
-  // Undefined for a caller that isn't a run, and for a run that staged none
-  // of `paths`.
+  // The same read of a path the run hasn't staged is refused too when what
+  // indexing made from it depends on a path the run has staged (see
+  // `#stagedDependencyOf`). Undefined for a caller that isn't a run, and for
+  // a read that depends on nothing the run staged.
   async #stagedRenderingRefusal(
     request: Request,
     requestContext: RequestContext,
     paths: LocalPath[],
     representation: string,
+    // What the refusal names, when the request's own URL isn't the path it
+    // reads, as for a dependency read that names its path in a parameter.
+    target?: string,
   ): Promise<Response | undefined> {
-    let run = this.#runOverlay(requestContext);
-    if (!run) {
+    let call = requestContext.automationRun;
+    if (!call) {
       return undefined;
     }
-    for (let path of new Set(paths)) {
-      let staged = await readRunOverlayFile(this.#dbAdapter, run, path);
+    // A realm the run may only read has nothing of the run's staged in it,
+    // but what it indexed can still depend on what the run staged elsewhere.
+    let run = this.#runOverlay(requestContext);
+    for (let path of run ? new Set(paths) : []) {
+      let staged = await readRunOverlayFile(this.#dbAdapter, run!, path);
       if (staged?.kind === 'removed') {
         return notFound(request, requestContext, `${path} not found`);
       }
@@ -23977,8 +24183,78 @@ export class Realm {
         return notAcceptable(
           request,
           requestContext,
-          `${representation} unavailable: this run staged ${maskLoggedURL(request.url)}, and a staged file is rendered only when the run's commit indexes it`,
+          `${representation} unavailable: this run staged ${maskLoggedURL(target ?? request.url)}, and a staged file is rendered only when the run's commit indexes it`,
         );
+      }
+    }
+    // A path the run hasn't staged is answered from the index only when
+    // nothing indexing made from it reads a path the run has staged. A card's
+    // rendering embeds the cards it links to, and its dependencies name them,
+    // so for a card linking to one the run changed or removed the index holds
+    // only what the realm made from the committed version.
+    let embedded = await this.#stagedDependencyOf(call, paths);
+    if (embedded) {
+      return notAcceptable(
+        request,
+        requestContext,
+        `${representation} unavailable: ${maskLoggedURL(target ?? request.url)} depends on ${maskLoggedURL(embedded)}, which this run staged, and the index holds only what the realm made from the committed version`,
+      );
+    }
+    return undefined;
+  }
+
+  // The first file the run staged, or staged the removal of, in any realm it
+  // writes (ADR 026 §1.6), that the index rows at `paths` depend on: what
+  // their index visit read, what their renders read, or a card their links
+  // name. A card can link to a card in another realm, so a dependency is
+  // matched against every realm's staged files. Undefined when the run has
+  // staged nothing, which costs one overlay read and no index read.
+  async #stagedDependencyOf(
+    call: AutomationRunCall,
+    paths: LocalPath[],
+  ): Promise<string | undefined> {
+    let staged = await this.#runStaged(call);
+    if (staged.size === 0) {
+      return undefined;
+    }
+    // A row's URL is stored as the realm spells it, and its dependencies in
+    // their registered-prefix form where the realm has one.
+    let urls = [...new Set(paths)].flatMap((path) => {
+      let href = this.paths.fileURL(path).href;
+      return [...new Set([href, this.#virtualNetwork.unresolveURL(href)])];
+    });
+    let inList = urls.flatMap((url, index) =>
+      index === 0 ? [param(url)] : [',', param(url)],
+    );
+    let [indexRows, renderRows] = await Promise.all([
+      query(this.#dbAdapter, [
+        'SELECT deps, relationship_deps FROM boxel_index WHERE url IN (',
+        ...inList,
+        ') AND (is_deleted IS NULL OR is_deleted = FALSE)',
+      ]),
+      query(this.#dbAdapter, [
+        'SELECT deps FROM prerendered_html WHERE url IN (',
+        ...inList,
+        ') AND (is_deleted IS NULL OR is_deleted = FALSE)',
+      ]),
+    ]);
+    let deps = [
+      ...indexRows.flatMap((row) => [
+        ...parseDeps(row.deps),
+        ...parseDeps(row.relationship_deps),
+      ]),
+      ...renderRows.flatMap((row) => parseDeps(row.deps)),
+    ];
+    for (let dep of new Set(deps)) {
+      let href = this.#servedHref(dep);
+      if (href === undefined) {
+        continue;
+      }
+      // A card is named by its URL or by its document's, a file by its URL.
+      for (let candidate of [href, `${href}.json`]) {
+        if (staged.has(candidate)) {
+          return candidate;
+        }
       }
     }
     return undefined;
@@ -24678,6 +24954,23 @@ export class Realm {
 
     try {
       let searchEntryQuery = parseSearchEntryQueryFromPayload(payload);
+      // A run reads its own writes (ADR 027 §1.3), and a result's html is
+      // made only by indexing: once the run has staged anything, the index's
+      // html may describe a card the run changed or removed, or embed one, so
+      // a search that asks for html is refused. A run's search asks for
+      // `item` alone, which is answered with what the run staged.
+      let searchRun = requestContext.automationRun;
+      if (
+        searchRun &&
+        searchEntryQuery.fieldset.html &&
+        (await this.#runHasStagedAnywhere(searchRun))
+      ) {
+        return notAcceptable(
+          request,
+          requestContext,
+          `html unavailable: this run has staged files, and a search's html is made only when the run's commit indexes them; ask for fields[entry]=item`,
+        );
+      }
       let duringPrerender = isDuringPrerenderRequest(request);
       // What this realm's policy contributes, for a caller its ACL declined.
       // A caller it allows is never asked: a policy widens what the ACL
@@ -24843,7 +25136,7 @@ export class Realm {
       );
       // A run's search runs on the index and answers each card it staged
       // as staged (see `#withStagedCards`).
-      let run = this.#runOverlay(requestContext);
+      let run = requestContext.automationRun;
       if (run) {
         doc = await this.#withStagedCards(run, doc);
       }
@@ -24946,6 +25239,37 @@ export class Realm {
     });
   }
 
+  // A run's dependency read of a path in this realm, refused as its other
+  // reads of what indexing makes are (see `#stagedRenderingRefusal`). The
+  // path is named in a parameter, and a card is named by its URL or by its
+  // document's.
+  async #stagedDependenciesRefusal(
+    request: Request,
+    requestContext: RequestContext,
+    href: string,
+  ): Promise<Response | undefined> {
+    if (!requestContext.automationRun) {
+      return undefined;
+    }
+    let url: URL;
+    try {
+      url = this.#virtualNetwork.toURL(href);
+    } catch {
+      return undefined;
+    }
+    if (!this.paths.inRealm(url)) {
+      return undefined;
+    }
+    let local = this.paths.local(url).replace(/\.json$/, '') || 'index';
+    return await this.#stagedRenderingRefusal(
+      request,
+      requestContext,
+      [`${local}.json` as LocalPath, this.paths.local(url)],
+      'dependencies',
+      href,
+    );
+  }
+
   private async getCardDependencies(
     request: Request,
     requestContext: RequestContext,
@@ -24961,6 +25285,14 @@ export class Realm {
     let url = Array.isArray(payload.url)
       ? String(payload.url[0])
       : String(payload.url);
+    let stagedRefusal = await this.#stagedDependenciesRefusal(
+      request,
+      requestContext,
+      url,
+    );
+    if (stagedRefusal) {
+      return stagedRefusal;
+    }
 
     try {
       const deps = await this.#realmIndexQueryEngine.getCardDependencies(
@@ -25009,6 +25341,14 @@ export class Realm {
     let acceptedTypes = normalizedType
       ? [normalizedType]
       : ['instance', 'file'];
+    let stagedRefusal = await this.#stagedDependenciesRefusal(
+      request,
+      requestContext,
+      resourceUrl,
+    );
+    if (stagedRefusal) {
+      return stagedRefusal;
+    }
 
     // The answer comes after the caller's own indexing settles, so a module
     // edit that adds an import is reflected in the rows of the cards that
@@ -25791,6 +26131,24 @@ export class Realm {
     };
 
     await traverse();
+
+    // A run reads its own writes (ADR 027 §1.3): a file it staged has the
+    // modified time its file-meta read reports, which is now, and a file it
+    // staged the removal of isn't there.
+    let run = this.#runOverlay(requestContext);
+    if (run) {
+      let [files, removed] = await Promise.all([
+        runOverlayPathsUnder(this.#dbAdapter, run, ''),
+        runOverlayRemovedPathsUnder(this.#dbAdapter, run, ''),
+      ]);
+      for (let path of removed) {
+        delete mtimes[this.paths.fileURL(path).href];
+      }
+      let now = Math.floor(Date.now() / 1000);
+      for (let path of files) {
+        mtimes[this.paths.fileURL(path).href] = now;
+      }
+    }
 
     return createResponse({
       body: JSON.stringify(

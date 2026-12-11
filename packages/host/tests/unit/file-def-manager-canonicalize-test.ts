@@ -9,7 +9,7 @@ import { canonicalizeMatrixMediaKey } from '@cardstack/runtime-common/ai/matrix-
 import FileDefManagerImpl from '@cardstack/host/lib/file-def-manager';
 import type { ExtendedClient } from '@cardstack/host/services/matrix-sdk-loader';
 
-import type { SerializedFile } from '@cardstack/base/file-api';
+import type { FileDef, SerializedFile } from '@cardstack/base/file-api';
 
 function makeFakeFileApi() {
   return {
@@ -80,8 +80,8 @@ module('Unit | file-def-manager canonicalize', function () {
     }
   });
 
-  test('recacheContentHash stores a canonical HTTP URL in contentHashCache', async function (assert) {
-    assert.expect(1);
+  test('an upload of content a room event names reuses its item at the canonical HTTP URL', async function (assert) {
+    assert.expect(2);
 
     let fakeClient: any = {
       getAccessToken() {
@@ -115,8 +115,13 @@ module('Unit | file-def-manager canonicalize', function () {
       'http://localhost/_matrix/media/v3/download/localhost/abc123/somefile.txt?version=1';
 
     await manager.recacheContentHash(contentHash, originalUrl);
+    let uploadedUrl = await manager.uploadContentWithCaching(
+      content,
+      'text/plain',
+    );
 
     const expected = fakeClient.mxcUrlToHttp('mxc://localhost/abc123');
+    assert.strictEqual(uploadedUrl, expected, 'the upload reuses the item');
     assert.strictEqual(
       manager.contentHashCache.get(contentHash),
       expected,
@@ -128,6 +133,9 @@ module('Unit | file-def-manager canonicalize', function () {
     let fakeClient: any = {
       getAccessToken() {
         return 'fake-token';
+      },
+      uploadContent() {
+        return Promise.resolve({ content_uri: 'mxc://localhost/FRESH' });
       },
       mxcUrlToHttp(mxc: string) {
         return `http://localhost/_matrix/media/v3/download/localhost/${mxc.split('/').pop()}`;
@@ -154,6 +162,7 @@ module('Unit | file-def-manager canonicalize', function () {
 
     const realmUrl = 'http://localhost:4201/experiments/image.png';
     await manager.recacheContentHash(contentHash, realmUrl);
+    await manager.uploadContentWithCaching(content, 'image/png');
 
     assert.false(
       downloadCalled,
@@ -161,8 +170,8 @@ module('Unit | file-def-manager canonicalize', function () {
     );
     assert.strictEqual(
       manager.contentHashCache.get(contentHash),
-      undefined,
-      'contentHashCache should not contain a realm URL',
+      fakeClient.mxcUrlToHttp('mxc://localhost/FRESH'),
+      'contentHashCache holds the fresh upload, not the realm URL',
     );
   });
 
@@ -614,7 +623,10 @@ module('Unit | file-def-manager media downloads', function (hooks) {
   let requests: { url: string; authorization: string | null }[];
   // What the fake homeserver serves, by media path.
   let media: Map<string, string>;
+  // Error statuses the fake homeserver answers with, by media path.
+  let statuses: Map<string, number>;
   let originalFetch: typeof globalThis.fetch;
+  let client: ReturnType<typeof createClient>;
   let manager: FileDefManagerImpl;
 
   // The homeserver's authenticated media download path for a media item.
@@ -640,6 +652,7 @@ module('Unit | file-def-manager media downloads', function (hooks) {
   hooks.beforeEach(function () {
     requests = [];
     media = new Map();
+    statuses = new Map();
     originalFetch = globalThis.fetch;
     globalThis.fetch = async (input, init) => {
       let url = new URL(input instanceof Request ? input.url : String(input));
@@ -650,6 +663,13 @@ module('Unit | file-def-manager media downloads', function (hooks) {
         url: url.href,
         authorization: new Headers(init?.headers).get('Authorization'),
       });
+      let status =
+        url.origin === homeserverOrigin
+          ? statuses.get(url.pathname)
+          : undefined;
+      if (status) {
+        return new Response('error', { status });
+      }
       let body =
         url.origin === homeserverOrigin ? media.get(url.pathname) : undefined;
       return body === undefined
@@ -657,7 +677,7 @@ module('Unit | file-def-manager media downloads', function (hooks) {
         : new Response(body);
     };
 
-    let client = createClient({
+    client = createClient({
       baseUrl: homeserverOrigin,
       accessToken,
       userId: '@user:example.test',
@@ -666,7 +686,7 @@ module('Unit | file-def-manager media downloads', function (hooks) {
       owner: null as unknown as Owner,
       client: client as unknown as ExtendedClient,
       getCardAPI: () => ({}) as any,
-      getFileAPI: () => ({}) as any,
+      getFileAPI: () => makeFakeFileApi(),
     });
   });
 
@@ -756,29 +776,329 @@ module('Unit | file-def-manager media downloads', function (hooks) {
     assert.deepEqual(requests, [], 'no request is made');
   });
 
-  test("room events' content hashes are checked against the homeserver's copy", async function (assert) {
+  test('attaching identical content again reuses the first upload', async function (assert) {
+    let uploads = 0;
+    client.uploadContent = (async () => ({
+      content_uri: `mxc://example.test/upload-${++uploads}`,
+    })) as typeof client.uploadContent;
+
+    let bytes = new TextEncoder().encode('same notes');
+    let attach = async (name: string) => {
+      let file = {
+        sourceUrl: `http://test-realm/test/${name}`,
+        name,
+        contentType: 'text/plain',
+      } as unknown as FileDef;
+      await manager.prefetchLocalFileContent(file, bytes, 'text/plain');
+      let [uploaded] = await manager.uploadFiles([file]);
+      return uploaded;
+    };
+
+    let first = await attach('notes.txt');
+    let second = await attach('notes-copy.txt');
+
+    assert.strictEqual(uploads, 1, 'the content is uploaded once');
+    assert.strictEqual(
+      second.url,
+      first.url,
+      'the second attach reuses the first upload',
+    );
+    assert.strictEqual(
+      new URL(first.url!).pathname,
+      mediaPath('example.test', 'upload-1'),
+      'the upload is stored under the authenticated media endpoint',
+    );
+  });
+
+  // Counts uploads instead of sending them to the fake homeserver.
+  function stubUploads() {
+    let uploads = { count: 0 };
+    client.uploadContent = (async () => ({
+      content_uri: `mxc://example.test/upload-${++uploads.count}`,
+    })) as typeof client.uploadContent;
+    return uploads;
+  }
+
+  function mediaUrl(mediaId: string) {
+    return `${homeserverOrigin}${mediaPath('example.test', mediaId)}`;
+  }
+
+  function requestedPaths() {
+    return requests.map(({ url }) => new URL(url).pathname);
+  }
+
+  test('room events download nothing, and an upload of their content checks the newest item once', async function (assert) {
+    let content = cardDocument('Stored');
+    media.set(mediaPath('example.test', 'stored-card'), content);
+    media.set(mediaPath('example.test', 'stored-card-copy'), content);
+    let contentHash = await manager.getContentHash(content);
+    let uploads = stubUploads();
+    let roomPass = async (urls: string[]) => {
+      for (let url of urls) {
+        await manager.recacheContentHash(contentHash, url);
+      }
+    };
+
+    await roomPass([mediaUrl('stored-card')]);
+    await roomPass([mediaUrl('stored-card')]);
+    assert.deepEqual(requests, [], 'room events download nothing');
+
+    // Uploads made together share one check
+    let [first, second] = await Promise.all([
+      manager.uploadContentWithCaching(content, 'application/json'),
+      manager.uploadContentWithCaching(content, 'application/json'),
+    ]);
+    assert.strictEqual(
+      first,
+      `${mediaUrl('stored-card')}?allow_redirect=true`,
+      'the upload reuses the item the room names',
+    );
+    assert.strictEqual(second, first, 'both uploads reuse it');
+
+    await roomPass([mediaUrl('stored-card'), mediaUrl('stored-card-copy')]);
+    let third = await manager.uploadContentWithCaching(
+      content,
+      'application/json',
+    );
+    assert.strictEqual(
+      third,
+      `${mediaUrl('stored-card-copy')}?allow_redirect=true`,
+      'a newly seen item replaces the cached one',
+    );
+
+    // Later passes name both items again
+    await roomPass([mediaUrl('stored-card'), mediaUrl('stored-card-copy')]);
+    await roomPass([mediaUrl('stored-card'), mediaUrl('stored-card-copy')]);
+    await manager.uploadContentWithCaching(content, 'application/json');
+
+    assert.strictEqual(uploads.count, 0, 'nothing is uploaded');
+    assert.deepEqual(
+      requestedPaths(),
+      [
+        mediaPath('example.test', 'stored-card'),
+        mediaPath('example.test', 'stored-card-copy'),
+      ],
+      'each item is downloaded once, however many passes name it',
+    );
+  });
+
+  test('a missing or refused item is dropped, any other failed check is retried, and the content uploads', async function (assert) {
+    statuses.set(mediaPath('example.test', 'refused-card'), 403);
+    statuses.set(mediaPath('example.test', 'failing-card'), 500);
+    let uploads = stubUploads();
+    let items = await Promise.all(
+      ['missing-card', 'refused-card', 'failing-card'].map(async (id) => {
+        let content = cardDocument(id);
+        return {
+          content,
+          contentHash: await manager.getContentHash(content),
+          url: mediaUrl(id),
+        };
+      }),
+    );
+
+    // Two rounds of a room pass followed by an upload of each content. The
+    // uploads are forgotten in between, so each upload checks the room's
+    // items again.
+    for (let round = 0; round < 2; round++) {
+      manager.contentHashCache.clear();
+      for (let { contentHash, url } of items) {
+        await manager.recacheContentHash(contentHash, url);
+      }
+      for (let { content } of items) {
+        await manager.uploadContentWithCaching(content, 'application/json');
+      }
+    }
+
+    assert.strictEqual(uploads.count, 6, 'every upload goes ahead');
+    assert.deepEqual(
+      requestedPaths(),
+      [
+        mediaPath('example.test', 'missing-card'),
+        mediaPath('example.test', 'refused-card'),
+        mediaPath('example.test', 'failing-card'),
+        mediaPath('example.test', 'failing-card'),
+      ],
+      'only the item that failed for another reason is checked again',
+    );
+  });
+
+  test('an item that does not match a content hash is still checked against another', async function (assert) {
+    let content = cardDocument('Checked');
+    let otherContent = cardDocument('Other');
+    media.set(mediaPath('example.test', 'checked-card'), content);
+    let contentHash = await manager.getContentHash(content);
+    let otherHash = await manager.getContentHash(otherContent);
+    let url = mediaUrl('checked-card');
+    let uploads = stubUploads();
+
+    // The uploads are forgotten between rounds, so each upload checks the
+    // room's items again.
+    for (let round = 0; round < 2; round++) {
+      manager.contentHashCache.clear();
+      await manager.recacheContentHash(otherHash, url);
+      await manager.recacheContentHash(contentHash, url);
+      await manager.uploadContentWithCaching(otherContent, 'application/json');
+    }
+    let reused = await manager.uploadContentWithCaching(
+      content,
+      'application/json',
+    );
+
+    assert.strictEqual(
+      reused,
+      `${url}?allow_redirect=true`,
+      'the hash the item matches reuses it',
+    );
+    assert.strictEqual(
+      uploads.count,
+      2,
+      'content the item does not match is uploaded',
+    );
+    assert.strictEqual(
+      requests.length,
+      2,
+      'the mismatched hash is not checked again, and the matching one is',
+    );
+  });
+
+  test('a cached item the homeserver has since said is gone is not reused', async function (assert) {
+    let content = cardDocument('Gone later');
+    let otherContent = cardDocument('Other');
+    media.set(mediaPath('example.test', 'gone-card'), content);
+    let contentHash = await manager.getContentHash(content);
+    let otherHash = await manager.getContentHash(otherContent);
+    let uploads = stubUploads();
+
+    await manager.recacheContentHash(contentHash, mediaUrl('gone-card'));
+    await manager.uploadContentWithCaching(content, 'application/json');
+    // The item is deleted, and another event's check finds it gone
+    media.delete(mediaPath('example.test', 'gone-card'));
+    await manager.recacheContentHash(otherHash, mediaUrl('gone-card'));
+    await manager.uploadContentWithCaching(otherContent, 'application/json');
+    let uploaded = await manager.uploadContentWithCaching(
+      content,
+      'application/json',
+    );
+
+    assert.strictEqual(
+      new URL(uploaded).pathname,
+      mediaPath('example.test', 'upload-2'),
+      'the content is uploaded again',
+    );
+    assert.strictEqual(uploads.count, 2, 'both contents upload');
+  });
+
+  test('a check that finishes after a newer item is named does not cache the older one', async function (assert) {
+    let content = cardDocument('Raced');
+    media.set(mediaPath('example.test', 'older-card'), content);
+    media.set(mediaPath('example.test', 'newer-card'), content);
+    let contentHash = await manager.getContentHash(content);
+    stubUploads();
+    let fetchWithMedia = globalThis.fetch;
+    let releaseOlder: () => void = () => {};
+    let olderRequested = new Promise<void>((requested) => {
+      globalThis.fetch = (async (input, init) => {
+        if (String(input).includes('older-card')) {
+          requested();
+          await new Promise<void>((release) => (releaseOlder = release));
+        }
+        return fetchWithMedia(input, init);
+      }) as typeof globalThis.fetch;
+    });
+
+    await manager.recacheContentHash(contentHash, mediaUrl('older-card'));
+    let firstUpload = manager.uploadContentWithCaching(
+      content,
+      'application/json',
+    );
+    await olderRequested;
+    await manager.recacheContentHash(contentHash, mediaUrl('newer-card'));
+    releaseOlder();
+    let first = await firstUpload;
+    let second = await manager.uploadContentWithCaching(
+      content,
+      'application/json',
+    );
+
+    assert.strictEqual(
+      first,
+      `${mediaUrl('older-card')}?allow_redirect=true`,
+      'the upload in progress still reuses the item it checked',
+    );
+    assert.strictEqual(
+      second,
+      `${mediaUrl('newer-card')}?allow_redirect=true`,
+      'the next upload checks the newer item',
+    );
+  });
+
+  test('an upload waits on a slow check only until it times out', async function (assert) {
+    let content = cardDocument('Stalled');
+    let contentHash = await manager.getContentHash(content);
+    let uploads = stubUploads();
+    let fetchWithMedia = globalThis.fetch;
+    let stalledSignal: AbortSignal | undefined;
+    globalThis.fetch = (async (input, init) => {
+      if (!String(input).includes('stalled-card')) {
+        return fetchWithMedia(input, init);
+      }
+      stalledSignal = init?.signal ?? undefined;
+      // Answers only when the request is canceled
+      return new Promise<Response>((_resolve, reject) =>
+        stalledSignal?.addEventListener('abort', () =>
+          reject(new DOMException('Aborted', 'AbortError')),
+        ),
+      );
+    }) as typeof globalThis.fetch;
+    (
+      manager as unknown as { mediaCheckTimeoutMs: number }
+    ).mediaCheckTimeoutMs = 10;
+
+    await manager.recacheContentHash(contentHash, mediaUrl('stalled-card'));
+    let uploaded = await manager.uploadContentWithCaching(
+      content,
+      'application/json',
+    );
+
+    assert.true(stalledSignal?.aborted, 'the slow download is canceled');
+    assert.strictEqual(uploads.count, 1, 'the content uploads');
+    assert.strictEqual(
+      new URL(uploaded).pathname,
+      mediaPath('example.test', 'upload-1'),
+      'the upload is used',
+    );
+  });
+
+  test("an upload checks a room event's item against the homeserver's copy", async function (assert) {
     let content = cardDocument('Recached');
     media.set(mediaPath('example.test', 'recached-card'), content);
     let contentHash = await manager.getContentHash(content);
-
-    let unnamedContentHash = await manager.getContentHash(
-      cardDocument('Not media'),
-    );
+    let unnamedContent = cardDocument('Not media');
+    let unnamedContentHash = await manager.getContentHash(unnamedContent);
+    stubUploads();
 
     await manager.recacheContentHash(
       contentHash,
       'https://files.example.test/_matrix/media/v3/download/example.test/recached-card',
     );
-    // Room events reach this unawaited, so a URL naming no media item is
-    // skipped rather than rejected.
     await manager.recacheContentHash(
       unnamedContentHash,
       'https://files.example.test/_matrix/media/recached-card.json',
     );
+    let reused = await manager.uploadContentWithCaching(
+      content,
+      'application/json',
+    );
+    let uploaded = await manager.uploadContentWithCaching(
+      unnamedContent,
+      'application/json',
+    );
 
-    assert.false(
-      manager.contentHashCache.has(unnamedContentHash),
-      'a url naming no media item is skipped',
+    assert.strictEqual(
+      new URL(uploaded).pathname,
+      mediaPath('example.test', 'upload-1'),
+      'a url naming no media item is not reused',
     );
     assert.deepEqual(
       requests.map(({ url, authorization }) => ({
@@ -795,14 +1115,10 @@ module('Unit | file-def-manager media downloads', function (hooks) {
       ],
       'the only request goes to the homeserver',
     );
-    let cachedUrl = new URL(
-      manager.contentHashCache.get(contentHash) ?? '',
-      'about:blank',
-    );
     assert.strictEqual(
-      cachedUrl.origin,
+      new URL(reused).origin,
       homeserverOrigin,
-      'the cache keeps the homeserver URL',
+      'the reused url is the homeserver URL',
     );
   });
 });

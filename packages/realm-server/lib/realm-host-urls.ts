@@ -1,6 +1,16 @@
 import type Koa from 'koa';
-import type { DBAdapter, Querier } from '@cardstack/runtime-common';
-import { logger, param, query } from '@cardstack/runtime-common';
+import type {
+  DBAdapter,
+  Expression,
+  Querier,
+  RealmHostURL,
+} from '@cardstack/runtime-common';
+import {
+  logger,
+  param,
+  query,
+  separatedByCommas,
+} from '@cardstack/runtime-common';
 import type { PgAdapter } from '@cardstack/postgres';
 import { fullRequestURL } from '../middleware/index.ts';
 import { domainHostOf } from './domain-host.ts';
@@ -403,4 +413,57 @@ export async function deleteRealmHostURLs(
     `RETURNING host`,
   ]);
   return rows.map((row) => String(row.host));
+}
+
+// A stored host URL as the realm server reports it: written with
+// `serverURL`'s protocol, ending in `/`. `/_host-urls` and
+// `/_federated-info` both report host URLs this way, so the app links the
+// same address from either.
+export function hostURLOfRow(
+  row: { host: string; path_prefix: string },
+  serverURL: string,
+): string {
+  return `${new URL(serverURL).protocol}//${row.host}${row.path_prefix}`;
+}
+
+// Each realm's host URLs, for the realm info `/_federated-info` serves
+// (ADR 033 §1.9), read in one query for the whole batch. The canonical host
+// URL comes first, then the others in the order they were added, each as
+// `hostURLOfRow` writes it. Read from the table on every call, never cached,
+// so a mount, an
+// unmount or a new canonical host URL shows in the next read on every
+// process (ADR 033 §1.3). A realm with no host URLs has no entry.
+export async function hostURLsOfRealms(
+  dbAdapter: DBAdapter,
+  realmURLs: string[],
+  serverURL: string,
+): Promise<Map<string, RealmHostURL[]>> {
+  let byRealm = new Map<string, RealmHostURL[]>();
+  if (realmURLs.length === 0) {
+    return byRealm;
+  }
+  let rows = (await query(dbAdapter, [
+    `SELECT r.url, h.host, h.path_prefix, h.is_canonical`,
+    `FROM realm_host_urls h JOIN realm_registry r ON r.id = h.realm_id`,
+    `WHERE r.url IN (`,
+    ...separatedByCommas(realmURLs.map((url) => [param(url)])),
+    `) ORDER BY r.url, h.is_canonical DESC, h.created_at, h.id`,
+  ] as Expression)) as {
+    url: string;
+    host: string;
+    path_prefix: string;
+    is_canonical: boolean;
+  }[];
+  for (let row of rows) {
+    let list = byRealm.get(row.url);
+    if (!list) {
+      list = [];
+      byRealm.set(row.url, list);
+    }
+    list.push({
+      url: hostURLOfRow(row, serverURL),
+      isCanonical: Boolean(row.is_canonical),
+    });
+  }
+  return byRealm;
 }

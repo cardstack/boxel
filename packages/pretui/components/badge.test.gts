@@ -107,7 +107,7 @@ module('Pretui | components/badge', function (hooks) {
     );
     assert.deepEqual(writes, [], 'no style attribute is written');
     let badge = document.querySelector<HTMLElement>('[data-test-pretui-badge]')!;
-    assert.strictEqual(badge.style.getPropertyValue('--pretui-mark-hue'), 'var(--pretui-info)');
+    assert.strictEqual(badge.style.getPropertyValue('--pretui-mark-hue'), 'var(--info)');
   });
 
   test('a new @tone reaches the element, and a caller\'s hue wins only over the default tone', async function (assert) {
@@ -123,7 +123,7 @@ module('Pretui | components/badge', function (hooks) {
     );
     let badge = document.querySelector<HTMLElement>('[data-test-pretui-badge]')!;
     let hue = () => badge.style.getPropertyValue('--pretui-mark-hue');
-    assert.strictEqual(hue(), 'var(--pretui-info)', 'a passed tone wins over the caller\'s hue');
+    assert.strictEqual(hue(), 'var(--info)', 'a passed tone wins over the caller\'s hue');
     state.tone = 'success';
     await settled();
     assert.strictEqual(hue(), 'var(--success)', 'the new tone');
