@@ -1103,8 +1103,10 @@ export interface GatedOperation {
 // as whatever its extension names. A verbatim write sets it for a path that
 // holds no card document: the extension table does not name every file a
 // realm stores (a `.css`, a `.yml`), and a path it doesn't name would
-// otherwise be judged as a card. Explain sets it for such a file too, so it
-// answers as the verbatim write that would carry the operation out.
+// otherwise be judged as a card. The operations envelope and the capability
+// check set it for an `update` of such a file through
+// `storedFileUpdateOptions`, and explain sets it for one too, so each answers
+// as the verbatim write that would carry the operation out.
 //
 // A route that writes a card sets `cardRoute`. The route answers with the card
 // its write left, or carries out the bytes it was sent at the path it names,
