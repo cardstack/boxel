@@ -134,12 +134,9 @@
   --boxel-box-shadow-hover: 0 3px 10px rgb(0 0 0 / 15%);
   --boxel-deep-box-shadow: 0 5px 15px 0 rgba(0 0 0 / 50%);
 
-  /* outline */
+  /* outline (the color is declared below) */
   --boxel-outline-width: 2px;
-  --boxel-outline-color: var(--primary, var(--boxel-highlight));
   --boxel-outline-style: solid;
-  --boxel-outline: var(--boxel-outline-width) var(--boxel-outline-style)
-    var(--boxel-outline-color);
 
   /* Container sizes */
   --boxel-xxs-container: 15.625rem; /* 250px */
@@ -293,4 +290,22 @@
   --boxel-border-radius-xxl: var(
     --boxel-border-radius-2xl
   ); /* xxl is deprecated, use 2xl */
+}
+
+/* The outline color follows --primary. Re-declared on each `data-theme`
+   element outside a card, so it resolves against that element's --primary
+   instead of inheriting the value computed on :root, where a card's
+   page-wide style can reach (ADR 059 §1.4). */
+:root,
+[data-theme]:not(
+  :where(
+    [data-boxel-card-container],
+    [data-boxel-card-container] *,
+    [data-boxel-theme-scope],
+    [data-boxel-theme-scope] *
+  )
+) {
+  --boxel-outline-color: var(--primary, var(--boxel-highlight));
+  --boxel-outline: var(--boxel-outline-width) var(--boxel-outline-style)
+    var(--boxel-outline-color);
 }

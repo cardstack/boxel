@@ -10,6 +10,9 @@
    palette declared in variables.css, so the palette remains the single
    underlying source of truth for brand colors. A consumer overrides any
    token by redeclaring it on :root (or a scoped element) after this file.
+   A `data-theme="light"` element declares the whole contract itself, and a
+   dark one its colors, so a :root override of those doesn't reach below
+   them. The host's operator mode stamps `<body>` (ADR 059).
 
    The semantic tokens declared here are the contract every theme must
    satisfy. The typography roles (--boxel-<role>-*) are only their defaults
@@ -35,9 +38,19 @@
 
 /* Typography roles, for readers outside a card. Inside one, CardContainer
    publishes the theme's values over these, and resolves to the same
-   defaults when the theme sets no typography. Scheme-independent, so
-   declared once on :root. */
-:root {
+   defaults when the theme sets no typography. Re-declared on each
+   `data-theme` element outside a card, so they resolve against that
+   element's tokens instead of inheriting values computed on :root, where a
+   card's page-wide style can reach (ADR 059 §1.4). */
+:root,
+[data-theme]:not(
+  :where(
+    [data-boxel-card-container],
+    [data-boxel-card-container] *,
+    [data-boxel-theme-scope],
+    [data-boxel-theme-scope] *
+  )
+) {
   /* heading (h1) */
   --boxel-heading-font-family: var(--font-sans);
   --boxel-heading-font-size: var(--boxel-font-size-lg); /* 22px */
@@ -299,13 +312,14 @@
 
 /* ── Dark mode ──────────────────────────────────────────────────────────────
    Opt-in and explicit: add class `dark` or `data-theme="dark"` to <html>, or to
-   any subtree you want themed dark. Force light back on inside a dark subtree
+   any subtree you want themed dark. Under a `data-theme` element, such as the
+   host's `<body>` stamp in operator mode, switch that element's value instead:
+   it hides a scheme set on <html>. Force light back on inside a dark subtree
    with `data-theme="light"` (see the light block above).
 
    OS-driven dark ('system' preference) has no token set of its own: consumers
-   (e.g. the host theme service) resolve `prefers-color-scheme` to a concrete
-   `data-theme="light"|"dark"` so these two blocks stay the single source of
-   truth in both directions. */
+   resolve `prefers-color-scheme` to a concrete `data-theme="light"|"dark"` so
+   these two blocks stay the single source of truth in both directions. */
 .dark,
 [data-theme='dark'] {
   --boxel-color-scheme: dark;

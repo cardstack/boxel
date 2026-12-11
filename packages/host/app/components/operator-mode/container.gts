@@ -15,6 +15,7 @@ import perform from 'ember-concurrency/helpers/perform';
 
 import FromElseWhere from 'ember-elsewhere/components/from-elsewhere';
 
+import { modifier } from 'ember-modifier';
 import { provide } from 'ember-provide-consume-context';
 
 import stringify from 'safe-stable-stringify';
@@ -63,6 +64,14 @@ import type StoreService from '../../services/store';
 import type ToolService from '../../services/tool-service';
 import type { CardContext } from '@cardstack/base/card-api';
 const waiter = buildWaiter('operator-mode-container:saveCard-waiter');
+
+// Host chrome takes the theme contract from this stamp, not from :root, where
+// a card's page-wide style can reach. <body> also holds the dropdown and
+// tooltip containers (ADR 059 §1.1).
+const stampChromeTheme = modifier(() => {
+  document.body.setAttribute('data-theme', 'light');
+  return () => document.body.removeAttribute('data-theme');
+});
 
 interface Signature {
   Args: {
@@ -220,7 +229,7 @@ export default class OperatorModeContainer extends Component<Signature> {
   }
 
   <template>
-    <div class='operator-mode' ...attributes>
+    <div class='operator-mode' {{stampChromeTheme}} ...attributes>
       <FileChooserModal />
       <PolicyAuditConfirmationModal />
       <CreateListingModal />
