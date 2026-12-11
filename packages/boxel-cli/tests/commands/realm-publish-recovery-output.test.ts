@@ -17,7 +17,7 @@ vi.mock('@cardstack/runtime-common/realm-operations', async (importActual) => {
     >();
   return {
     ...actual,
-    fetchPublishabilityReport: vi.fn(async () => ({
+    fetchSettledPublishabilityReport: vi.fn(async () => ({
       publishable: true,
       violations: [],
     })),

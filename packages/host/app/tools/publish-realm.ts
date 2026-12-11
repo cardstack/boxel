@@ -20,6 +20,10 @@ import type {
 } from '../services/realm';
 import type * as BaseToolModule from '@cardstack/base/command';
 
+// How long the gate waits for the realm's indexing to settle before it
+// refuses a report that is still pending.
+const PUBLISHABILITY_SETTLE_TIMEOUT_MS = 300_000;
+
 // Publishes a realm to one or more destinations (subdirectory Boxel Spaces or
 // custom domains) and reports per-target status. `_publish-realm` returns 202
 // before the published realm is indexed, so `realm.publish` polls each
@@ -78,9 +82,12 @@ export default class PublishRealmTool extends HostBaseTool<
     }
 
     // Pre-publish gate: refuse to publish a realm with private-dependency or
-    // error-document violations unless the caller explicitly forces it.
+    // error-document violations unless the caller explicitly forces it. A
+    // realm still indexing, such as one the agent just wrote to, is waited for.
     if (!input.force) {
-      let report = await this.realm.fetchPrivateDependencyReport(realmURL);
+      let report = await this.realm.fetchPrivateDependencyReport(realmURL, {
+        settleTimeoutMs: PUBLISHABILITY_SETTLE_TIMEOUT_MS,
+      });
       if (!report.publishable) {
         throw new Error(
           describeViolations(report.violations, report.warningTypes),
@@ -135,7 +142,7 @@ function describeViolations(
   warningTypes: PublishabilityWarningType[] = [],
 ): string {
   if (violations.length === 0 && warningTypes.includes('index-pending')) {
-    return `The realm is still indexing, so whether it can be published isn't known yet. Try again once indexing finishes, or pass force=true to override.`;
+    return `The realm was still indexing when the wait timed out, so whether it can be published isn't known yet. Try again once indexing finishes.`;
   }
   let privateCount = violations.filter(
     (v) => v.kind === 'private-dependency',

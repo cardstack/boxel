@@ -41,6 +41,7 @@ import {
   Deferred,
   ensureTrailingSlash,
   fetchPublishabilityReport,
+  fetchSettledPublishabilityReport,
   logger,
   nowDate,
   ReadinessTimeoutError,
@@ -686,15 +687,21 @@ class RealmResource {
     await this.fetchInfo();
   }
 
-  async fetchPrivateDependencyReport(): Promise<RealmPrivateDependencyReport> {
+  async fetchPrivateDependencyReport(opts?: {
+    settleTimeoutMs?: number;
+  }): Promise<RealmPrivateDependencyReport> {
     // Ensure the realm token is minted before the operation's authedFetch
     // routes the `_publishability` request through the per-realm token
     // middleware.
     await this.loginTask.perform();
+    let input = { realmURL: this.realmURL };
     return waitForPromise(
-      fetchPublishabilityReport(this.realmClient, {
-        realmURL: this.realmURL,
-      }),
+      opts?.settleTimeoutMs !== undefined
+        ? fetchSettledPublishabilityReport(this.realmClient, {
+            ...input,
+            timeoutMs: opts.settleTimeoutMs,
+          })
+        : fetchPublishabilityReport(this.realmClient, input),
     );
   }
 
@@ -1655,11 +1662,14 @@ export default class RealmService extends Service {
     return await resource.publish(publishedRealmURLs);
   }
 
+  // With `settleTimeoutMs`, a report answered while the realm is still
+  // indexing is asked for again until indexing settles or the time is up.
   async fetchPrivateDependencyReport(
     realmURL: string,
+    opts?: { settleTimeoutMs?: number },
   ): Promise<RealmPrivateDependencyReport> {
     let resource = this.getOrCreateRealmResource(realmURL);
-    return await resource.fetchPrivateDependencyReport();
+    return await resource.fetchPrivateDependencyReport(opts);
   }
 
   async unpublish(realmURL: string, publishedRealmURL: string) {

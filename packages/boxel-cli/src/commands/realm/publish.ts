@@ -1,7 +1,7 @@
 import type { Command } from 'commander';
 import { ensureTrailingSlash } from '@cardstack/runtime-common/paths';
 import {
-  fetchPublishabilityReport,
+  fetchSettledPublishabilityReport,
   publishRealm as publishRealmOperation,
   type PublishProgress,
   type PublishRealmOutput,
@@ -124,10 +124,15 @@ export async function publishRealm(
 
   // Pre-publish gate: refuse to publish a realm with private-dependency or
   // error-document violations (which would break the published site) unless
-  // the caller forces it.
+  // the caller forces it. A realm still indexing, such as one just pushed to,
+  // is waited for within the same time budget as the readiness wait.
   if (!options.force) {
-    let report = await fetchPublishabilityReport(client, {
+    let report = await fetchSettledPublishabilityReport(client, {
       realmURL: normalizedSource,
+      timeoutMs: Math.min(
+        DEFAULT_TIMEOUT_MS,
+        options.timeoutMs ?? DEFAULT_TIMEOUT_MS,
+      ),
     });
     if (!report.publishable) {
       throw new Error(
@@ -320,7 +325,7 @@ export function describeViolations(
   warningTypes: PublishabilityWarningType[] = [],
 ): string {
   if (violations.length === 0 && warningTypes.includes('index-pending')) {
-    return `The realm is still indexing, so whether it can be published isn't known yet. Try again once indexing finishes, or pass --force to override.`;
+    return `The realm was still indexing when the wait timed out, so whether it can be published isn't known yet. Try again once indexing finishes.`;
   }
   let privateCount = violations.filter(
     (v) => v.kind === 'private-dependency',

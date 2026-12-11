@@ -616,6 +616,42 @@ export const fetchPublishabilityReport: RealmOperation<
   };
 };
 
+// --- fetchSettledPublishabilityReport --------------------------------------
+
+export interface FetchSettledPublishabilityReportInput extends FetchPublishabilityReportInput {
+  // How long to keep asking while indexing is the only thing the report holds
+  // against the realm. The last report is returned at the deadline.
+  timeoutMs: number;
+  pollIntervalMs?: number;
+}
+
+// The publishability report a gate should decide on. The endpoint stops
+// waiting for indexing at its read budget and answers `index-pending` when a
+// pass is still in flight, which says nothing about whether the realm can be
+// published. A caller that has just written, such as a push followed by a
+// publish, would otherwise be refused for its own pass, so this asks again
+// until the realm's passes settle or the deadline passes. That includes a
+// pending report that lists violations: the pass may be the one that fixes
+// them.
+export const fetchSettledPublishabilityReport: RealmOperation<
+  FetchSettledPublishabilityReportInput,
+  RealmPublishabilityReport
+> = async (client, input) => {
+  let deadline = Date.now() + input.timeoutMs;
+  let pollIntervalMs =
+    input.pollIntervalMs ?? DEFAULT_READINESS_POLL_INTERVAL_MS;
+  for (;;) {
+    let report = await fetchPublishabilityReport(client, input);
+    let remaining = deadline - Date.now();
+    if (!report.warningTypes?.includes('index-pending') || remaining <= 0) {
+      return report;
+    }
+    await new Promise((resolve) =>
+      setTimeout(resolve, Math.min(pollIntervalMs, remaining)),
+    );
+  }
+};
+
 // --- fetchPublishProgress --------------------------------------------------
 
 // Where a published realm is in the two passes a publish waits on. `index`

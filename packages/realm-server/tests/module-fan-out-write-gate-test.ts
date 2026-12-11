@@ -61,9 +61,15 @@ const NO_WAIT_CEILING_MS = 2_000;
 const studentGts = `
   import { contains, field, CardDef } from "@cardstack/base/card-api";
   import StringField from "@cardstack/base/string";
+  import { operation } from "@cardstack/base/operations";
 
   export class Student extends CardDef {
     @field name = contains(StringField);
+
+    @operation static rename = {
+      base: 'transform',
+      set: { name: 'Renamed' },
+    };
   }
 `;
 
@@ -71,10 +77,16 @@ const studentGts = `
 const studentWithGradeGts = `
   import { contains, field, CardDef } from "@cardstack/base/card-api";
   import StringField from "@cardstack/base/string";
+  import { operation } from "@cardstack/base/operations";
 
   export class Student extends CardDef {
     @field name = contains(StringField);
     @field grade = contains(StringField);
+
+    @operation static rename = {
+      base: 'transform',
+      set: { name: 'Renamed' },
+    };
   }
 `;
 
@@ -961,6 +973,59 @@ module(basename(import.meta.filename), function () {
       );
 
       hold!.release();
+      assert.strictEqual(
+        (await changed).status,
+        204,
+        'the module write succeeded',
+      );
+    });
+
+    test("a transform of a card built on the module being re-indexed waits for the module's pass", async function (assert) {
+      assert.timeout(240_000);
+      let { changed } = await startHeldModuleChange(
+        writeModule(studentWithGradeGts),
+      );
+
+      let transformed = request
+        .post('/_operations')
+        .set('Accept', SupportedMimeType.BoxelOperations)
+        .set('Content-Type', SupportedMimeType.BoxelOperations)
+        .set('Authorization', auth(OTHER_WRITER))
+        .send(
+          JSON.stringify({
+            'boxel:operations': [
+              { op: 'invoke', 'boxel:name': 'rename', href: '/student-1' },
+            ],
+          }),
+        )
+        .then((response) => response);
+      // Longer than the read budget, so a transform that waited only as long
+      // as a read does would have answered by now.
+      let waitedMs = READ_DRAIN_BUDGET_MS + NO_WAIT_CEILING_MS;
+      let early = await Promise.race([
+        transformed,
+        new Promise<undefined>((resolve) =>
+          setTimeout(() => resolve(undefined), waitedMs),
+        ),
+      ]);
+      assert.strictEqual(
+        early,
+        undefined,
+        `the transform had not answered after ${waitedMs} ms with the pass over its card's module held`,
+      );
+
+      hold!.release();
+      let response = await transformed;
+      assert.strictEqual(
+        response.status,
+        200,
+        `the transform succeeded once the pass landed: ${response.text}`,
+      );
+      assert.strictEqual(
+        (await storedFields('/student-1.json')).name,
+        'Renamed',
+        'the transform landed',
+      );
       assert.strictEqual(
         (await changed).status,
         204,

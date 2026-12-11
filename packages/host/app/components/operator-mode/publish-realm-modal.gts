@@ -219,6 +219,13 @@ export default class PublishRealmModal extends Component<Signature> {
     return this.checkPrivateDependenciesTask.isRunning;
   }
 
+  // Only the first check replaces the results with a loading message. A
+  // re-check keeps the previous results, and the control that started it,
+  // until the new report arrives.
+  get isAwaitingFirstCheck() {
+    return this.isCheckingPrivateDependencies && this.warningTypes === null;
+  }
+
   get shouldShowDanglingRoutingWarning() {
     return (
       Array.isArray(this.danglingRoutingRules) &&
@@ -590,7 +597,6 @@ export default class PublishRealmModal extends Component<Signature> {
 
   private checkPrivateDependenciesTask = restartableTask(async () => {
     this.privateDependencyCheckError = null;
-    this.warningTypes = null;
     try {
       let report = await this.realm.fetchPrivateDependencyReport(
         this.currentRealmURL,
@@ -1046,103 +1052,110 @@ export default class PublishRealmModal extends Component<Signature> {
             </div>
           </div>
         {{/if}}
-        {{#if this.privateDependencyCheckError}}
-          <div class='publish-warning error' data-test-private-dependency-error>
-            {{this.privateDependencyCheckError}}
-          </div>
-        {{else if this.isCheckingPrivateDependencies}}
-          <div
-            class='publish-warning info'
-            data-test-private-dependency-loading
-          >
-            <LoadingIndicator />
-            Checking for private dependencies…
-          </div>
-        {{else}}
-          {{#if this.shouldShowIndexPendingWarning}}
+        <div role='status' data-test-publishability-status>
+          {{#if this.privateDependencyCheckError}}
             <div
-              class='publish-warning warning'
-              data-test-index-pending-warning
+              class='publish-warning error'
+              data-test-private-dependency-error
             >
-              <WarningIcon
-                class='publish-warning-icon'
-                width='20'
-                height='20'
-                role='presentation'
-              />
-              <div class='publish-warning-body'>
-                <div>
-                  This workspace is still indexing, so the check for private
-                  dependencies and cards that failed to index may be incomplete.
-                </div>
-                <BoxelButton
-                  @kind='secondary-light'
-                  @size='extra-small'
-                  class='index-pending-recheck'
-                  {{on 'click' this.recheckPublishability}}
-                  data-test-index-pending-recheck
-                >
-                  Check again
-                </BoxelButton>
-              </div>
+              {{this.privateDependencyCheckError}}
             </div>
-          {{/if}}
-          {{#if this.shouldShowPrivateDependencyWarning}}
+          {{else if this.isAwaitingFirstCheck}}
             <div
-              class='publish-warning warning'
-              data-test-private-dependency-warning
+              class='publish-warning info'
+              data-test-private-dependency-loading
             >
-              <WarningIcon
-                class='publish-warning-icon'
-                width='20'
-                height='20'
-                role='presentation'
-              />
-              <div class='publish-warning-body'>
-                <div>
-                  This workspace will have rendering errors when published
-                  because of private external dependencies.
-                </div>
-                <ul class='violation-list'>
-                  {{#each this.privateDependencyViolations as |violation|}}
-                    <PrivateDependencyViolationComponent
-                      @violation={{violation}}
-                      @privateRealmURLs={{this.privateRealmURLsForViolation
-                        violation
-                      }}
-                    />
-                  {{/each}}
-                </ul>
-              </div>
+              <LoadingIndicator />
+              Checking for private dependencies…
             </div>
-          {{/if}}
-          {{#if this.shouldShowErrorDocumentWarning}}
-            <div
-              class='publish-warning warning'
-              data-test-error-document-warning
-            >
-              <WarningIcon
-                class='publish-warning-icon'
-                width='20'
-                height='20'
-                role='presentation'
-              />
-              <div class='publish-warning-body'>
-                <div>
-                  This workspace contains cards that failed to index and cannot
-                  be safely published.
+          {{else}}
+            {{#if this.shouldShowIndexPendingWarning}}
+              <div
+                class='publish-warning warning'
+                data-test-index-pending-warning
+              >
+                <WarningIcon
+                  class='publish-warning-icon'
+                  width='20'
+                  height='20'
+                  role='presentation'
+                />
+                <div class='publish-warning-body'>
+                  <div>
+                    This workspace is still indexing, so the check for private
+                    dependencies and cards that failed to index may be
+                    incomplete.
+                  </div>
+                  <BoxelButton
+                    @kind='secondary-light'
+                    @size='extra-small'
+                    @loading={{this.isCheckingPrivateDependencies}}
+                    class='index-pending-recheck'
+                    {{on 'click' this.recheckPublishability}}
+                    data-test-index-pending-recheck
+                  >
+                    Check again
+                  </BoxelButton>
                 </div>
-                <ul class='violation-list'>
-                  {{#each this.errorDocumentViolations as |violation|}}
-                    <li>
-                      {{violation.resource}}
-                    </li>
-                  {{/each}}
-                </ul>
               </div>
-            </div>
+            {{/if}}
+            {{#if this.shouldShowPrivateDependencyWarning}}
+              <div
+                class='publish-warning warning'
+                data-test-private-dependency-warning
+              >
+                <WarningIcon
+                  class='publish-warning-icon'
+                  width='20'
+                  height='20'
+                  role='presentation'
+                />
+                <div class='publish-warning-body'>
+                  <div>
+                    This workspace will have rendering errors when published
+                    because of private external dependencies.
+                  </div>
+                  <ul class='violation-list'>
+                    {{#each this.privateDependencyViolations as |violation|}}
+                      <PrivateDependencyViolationComponent
+                        @violation={{violation}}
+                        @privateRealmURLs={{this.privateRealmURLsForViolation
+                          violation
+                        }}
+                      />
+                    {{/each}}
+                  </ul>
+                </div>
+              </div>
+            {{/if}}
+            {{#if this.shouldShowErrorDocumentWarning}}
+              <div
+                class='publish-warning warning'
+                data-test-error-document-warning
+              >
+                <WarningIcon
+                  class='publish-warning-icon'
+                  width='20'
+                  height='20'
+                  role='presentation'
+                />
+                <div class='publish-warning-body'>
+                  <div>
+                    This workspace contains cards that failed to index and
+                    cannot be safely published.
+                  </div>
+                  <ul class='violation-list'>
+                    {{#each this.errorDocumentViolations as |violation|}}
+                      <li>
+                        {{violation.resource}}
+                      </li>
+                    {{/each}}
+                  </ul>
+                </div>
+              </div>
+            {{/if}}
           {{/if}}
-        {{/if}}
+        </div>
 
         {{#if this.shouldShowDanglingRoutingWarning}}
           <div
