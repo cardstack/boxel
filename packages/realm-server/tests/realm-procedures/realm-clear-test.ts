@@ -65,7 +65,7 @@ const ADMINISTER: RouteDescriptor = {
 };
 
 function call(descriptor: RouteDescriptor, url = URL_IN_REALM): RealmCall {
-  return { url, posture: descriptor.posture, route: { mcp: descriptor.name } };
+  return { url, posture: descriptor.posture };
 }
 
 function dispatch(flags: Partial<RequestDispatch> = {}): RequestDispatch {

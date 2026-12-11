@@ -8722,7 +8722,7 @@ export class Realm {
           return;
         }
 
-        // Same reservation `Realm.clear` enforces for direct writes,
+        // Same reservation Clear (`clearRealmCall`) enforces for direct writes,
         // read from the one place it is stated.
         let reserved = reservedWriteDestination(localPath);
         if (reserved) {
@@ -11806,15 +11806,7 @@ export class Realm {
     return {
       choice,
       state,
-      call: {
-        url: request.url,
-        posture: choice.descriptor.posture,
-        route:
-          choice.kind === 'route'
-            ? choice.route
-            : { mcp: choice.descriptor.name },
-        ...(request.method === 'HEAD' ? { method: 'HEAD' as const } : {}),
-      },
+      call: { url: request.url, posture: choice.descriptor.posture },
       host: this.#clearHost(state, {
         label,
         automation,
@@ -11978,7 +11970,7 @@ export class Realm {
   // the choice names is known before any of them is judged. Every answer the
   // realm gives past its authorization check is chosen here, so each one
   // says whether it consumes the ACL's recorded outcome and the terminal
-  // assertion in `Realm.clear` sees all of them. `#bindRoute` turns the
+  // assertion in Clear (`clearRealmCall`) sees all of them. `#bindRoute` turns the
   // choice into the dispatch that answers.
   #chooseRoute(request: Request, localPath: LocalPath): RouteChoice {
     // Capture serving dispatches on the path prefix, not the router
@@ -12326,7 +12318,7 @@ export class Realm {
 
   // The realm ACL's decision on an external request, recorded on the request
   // context. The decision is the one `#decide` makes; an ACL refusal
-  // is kept to be answered after routing (see `Realm.clear`), while a
+  // is kept to be answered after routing (see `clearRealmCall`), while a
   // credential the realm cannot accept is still refused here. `dispatch` is
   // what will answer the request, which decides whether it needs credentials
   // at all.
@@ -14058,7 +14050,7 @@ export class Realm {
   // the only public reference — MediaCache hashes surface solely as ETags —
   // so a re-capture changes what the URL serves, never the URL itself.
   //
-  // Beyond realm read (enforced by `Realm.clear` before dispatch), the
+  // Beyond realm read (enforced by Clear before dispatch), the
   // captured instance or file must be live: this gives per-instance ACLs a
   // place to land, and captures of a deleted source stop serving the moment
   // its index tombstone appears, ahead of GC reclaiming their artifacts. The
@@ -14095,7 +14087,7 @@ export class Realm {
     );
     let searchParams = new URL(request.url).searchParams;
     // The capture-URL token is an authorization credential, not addressing —
-    // verified upstream in `Realm.clear`. Dropped here so it reaches neither
+    // verified upstream, by Identify and Clear. Dropped here so it reaches neither
     // the `name=` exclusivity check nor the capture-spec parse (which refuses
     // unknown params by name), and so it can never enter the ledger identity.
     searchParams.delete(CAPTURE_URL_TOKEN_PARAM);
@@ -23997,14 +23989,15 @@ export class Realm {
           throw e.cause;
         }
         // A refusal the work threw as one of the refusal classes is answered
-        // as the value it is. Anything else is no refusal and goes on up.
+        // as the value it is, worded as one it returned would be. Anything
+        // else is no refusal and goes on up.
         let refusal = state.context
           ? refusalOf(state.context, descriptor.level, e)
           : undefined;
         if (!refusal) {
           throw e;
         }
-        return httpResponseFor(refusal, { requestContext: state.context! });
+        return this.#httpRefusal(refusal, state.context!);
       }
       let requestContext = state.context!;
       // A refusal Clear decided is not charged to the caller's budget; one

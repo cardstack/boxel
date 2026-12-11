@@ -51,15 +51,10 @@ export type Requester =
 // How a user's credential came in. A realm session, including the realm's
 // own Matrix user's and a render's, is `session`; a read-only session minted
 // for ai-bot is `delegated`; an operator's diagnostic session is
-// `diagnostic`; a signed capture URL is `capture`; an OAuth access token is
-// `oauth`, and the tab token a render holds for an OAuth grant is `tab`.
-export type UserVia =
-  | 'session'
-  | 'delegated'
-  | 'diagnostic'
-  | 'capture'
-  | 'oauth'
-  | 'tab';
+// `diagnostic`; an OAuth access token is `oauth`, and the tab token a render
+// holds for an OAuth grant is `tab`. A signed capture URL is no user's
+// session: it is a `CaptureRequester` beside the caller it came with.
+export type UserVia = 'session' | 'delegated' | 'diagnostic' | 'oauth' | 'tab';
 
 // What a user's credential itself caps, apart from the user's permissions.
 // Set when the requester is built, read by clearance.
@@ -574,7 +569,7 @@ export function requesterFromCaptureToken(
 }
 
 // Why a token did not verify, from the error its verifier threw.
-export function credentialFailureOf(e: any): CredentialFailure {
+function credentialFailureOf(e: any): CredentialFailure {
   return e?.constructor?.name === 'TokenExpiredError'
     ? { kind: 'expired', message: e.message, expiredAt: e.expiredAt }
     : e?.constructor?.name === 'JsonWebTokenError'
