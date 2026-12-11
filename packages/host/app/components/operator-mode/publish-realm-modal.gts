@@ -204,6 +204,17 @@ export default class PublishRealmModal extends Component<Signature> {
     );
   }
 
+  // The report was answered while an index pass was still running, so the
+  // private dependencies and error documents it lists may be incomplete.
+  get shouldShowIndexPendingWarning() {
+    return this.warningTypes?.includes('index-pending') ?? false;
+  }
+
+  @action
+  recheckPublishability() {
+    this.checkPrivateDependenciesTask.perform();
+  }
+
   get isCheckingPrivateDependencies() {
     return this.checkPrivateDependenciesTask.isRunning;
   }
@@ -1048,6 +1059,34 @@ export default class PublishRealmModal extends Component<Signature> {
             Checking for private dependencies…
           </div>
         {{else}}
+          {{#if this.shouldShowIndexPendingWarning}}
+            <div
+              class='publish-warning warning'
+              data-test-index-pending-warning
+            >
+              <WarningIcon
+                class='publish-warning-icon'
+                width='20'
+                height='20'
+                role='presentation'
+              />
+              <div class='publish-warning-body'>
+                <div>
+                  This workspace is still indexing, so the check for private
+                  dependencies and cards that failed to index may be incomplete.
+                </div>
+                <BoxelButton
+                  @kind='secondary-light'
+                  @size='extra-small'
+                  class='index-pending-recheck'
+                  {{on 'click' this.recheckPublishability}}
+                  data-test-index-pending-recheck
+                >
+                  Check again
+                </BoxelButton>
+              </div>
+            </div>
+          {{/if}}
           {{#if this.shouldShowPrivateDependencyWarning}}
             <div
               class='publish-warning warning'
@@ -1771,6 +1810,10 @@ export default class PublishRealmModal extends Component<Signature> {
 
       .publish-warning-icon {
         flex-shrink: 0;
+      }
+
+      .index-pending-recheck {
+        align-self: flex-start;
       }
 
       .publish-warning.error {
