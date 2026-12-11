@@ -1,9 +1,5 @@
 import type { OAuthScope } from '../oauth-route-admission.ts';
-import type {
-  RegisteredRoute,
-  RouteDescriptor,
-  RouteOptions,
-} from '../router.ts';
+import type { RouteDescriptor, RouteOptions } from '../router.ts';
 import type { RequestContext } from '../realm.ts';
 import type { Clearance } from './clearance.ts';
 import type { Procedure, ProcedureRun, ProcedureServer } from './contract.ts';
@@ -19,32 +15,23 @@ import type { Refusal } from './refusal.ts';
 export type RealmDescriptor = RouteDescriptor;
 
 // What a realm's Clear judges a call by, beyond the requester and the
-// descriptor: everything it reads of the call that is not a credential. The
-// procedure's `callOf` gives the part that holds whichever way the call came
-// in; the HTTP adapter adds what only a request carries, and `/mcp` what
-// only the connector knows.
+// descriptor: what it reads of the call as values. The procedure's `callOf`
+// gives the part that holds whichever way the call came in; `/mcp` adds what
+// only the connector knows. What else Clear's steps read of an HTTP call
+// (its method, the route the router chose for the OAuth route map, the
+// caller's address, whether the route stages a run's writes) reaches them
+// through the host the HTTP side binds for the call (`RealmClearHost`) and
+// the dispatch it binds, not through this value.
 export interface RealmCall {
   // The URL the call names, in the realm that clears it.
   url: string;
   // The posture Clear treats its answer by, resolved for this call where
   // the descriptor's depends on what the call names.
   posture: RouteOptions;
-  // The route the realm's router chose, which an OAuth token's route map
-  // must admit (ADR 021 §1.3); for a call through `/mcp`, the procedure it
-  // runs, as `mcp` names it.
-  route: RegisteredRoute | { mcp: string };
-  // A `HEAD`, which asks nothing of the caller on a discovery probe and is
-  // answered with the realm's identity for a caller who may not read.
-  method?: 'HEAD';
-  // The caller's address, for anonymous admission and its budget.
-  address?: string;
   // The scopes of the OAuth resource the caller's token was issued for,
   // which set the ceiling and name the scopes a refusal at it asks for: the
   // realm's own for an HTTP call, `/mcp`'s for a call through it.
   resourceScopes?: readonly OAuthScope[];
-  // The route stages an automation run's writes rather than writing the
-  // realm (the run-write gate).
-  takesRunWrites?: boolean;
 }
 
 // A realm route's work with HTTP taken out: the shared `ProcedureRun`

@@ -26,8 +26,10 @@ export type Transport = 'http' | 'mcp';
 
 // Only a server's Clear makes a clearance. The brand keeps a literal from
 // standing in for one; `mint`, which sets it, is importable only where a
-// Clear is written and in tests (the `no-restricted-imports` rule in each
-// package's eslint config), which is what makes "only Clear" hold.
+// Clear is written and in tests, and a cast to a clearance type is refused
+// outside those files too (the `no-restricted-imports` and
+// `no-restricted-syntax` rules in each package's eslint config), which is
+// what makes "only Clear" hold.
 declare const minted: unique symbol;
 export interface Minted {
   readonly [minted]: true;

@@ -80,11 +80,7 @@ export const listDirectory: RealmProcedure<
   // posture, and an OAuth token's route map is matched against the
   // procedure's name. The HTTP adapter puts the route its router chose in
   // that name's place.
-  callOf: ({ url }) => ({
-    url,
-    posture: LIST_DIRECTORY.posture,
-    route: { mcp: LIST_DIRECTORY.name },
-  }),
+  callOf: ({ url }) => ({ url, posture: LIST_DIRECTORY.posture }),
   run: list,
 };
 

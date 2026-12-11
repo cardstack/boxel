@@ -43,6 +43,21 @@ export default defineConfig([
           ],
         },
       ],
+      'no-restricted-syntax': [
+        'error',
+        {
+          selector:
+            'TSAsExpression > TSTypeReference > Identifier.typeName[name=/Clearance(View)?$/]',
+          message:
+            'Only a server’s Clear makes a clearance (ADR 055 §1.3); a cast is not one.',
+        },
+        {
+          selector:
+            'TSSatisfiesExpression > TSTypeReference > Identifier.typeName[name=/Clearance(View)?$/]',
+          message:
+            'Only a server’s Clear makes a clearance (ADR 055 §1.3); a cast is not one.',
+        },
+      ],
     },
   },
 ]);

@@ -74,7 +74,7 @@ import {
   type RealmKind,
 } from '../refusal-matrix/harness.ts';
 
-// Clear (`Realm.clear`) is the one place the realm admits or refuses a call
+// Clear (`clearRealmCall`) is the one place the realm admits or refuses a call
 // (ADR 056 §1.1), and it answers with an Outcome: the clearance the call runs
 // under, or a refusal as a value (§1.2). These tests call it directly, with
 // the refusal matrix's realms and credentials, and assert the values: which
