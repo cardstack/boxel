@@ -70,6 +70,7 @@ import {
   STRANGER,
   WRITER,
   REALM_KINDS,
+  realmSession,
   realmURLOf,
   type Credential,
   type MatrixServer,
@@ -2015,6 +2016,81 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function (hooks) {
             );
           }
         }
+      }
+    });
+
+    // A request to the permissions path asks for administer whichever route
+    // claims it, the directory listing too: a reader is refused it, through
+    // the route and through `/mcp` alike, whichever their credential. An OAuth
+    // token's ceiling stops below administer, so `/mcp` refuses it there.
+    test('lists the permissions path only for an administrator', async function (assert) {
+      let target = started.realms.private;
+      let origin = new URL(target.url).origin;
+      let url = `${target.url}_permissions/`;
+      let list = async (token: string) =>
+        (
+          await target.handle(
+            new Request(url, {
+              headers: {
+                Accept: SupportedMimeType.DirectoryListing,
+                Authorization: `Bearer ${token}`,
+                [CLIENT_IP_HEADER]: '127.0.0.1',
+              },
+            }),
+          )
+        )?.status;
+      assert.strictEqual(
+        await list(realmSession(target, READER, ['read'])),
+        403,
+        "a reader's realm session is refused the listing",
+      );
+      assert.strictEqual(
+        await list(
+          realmSession(target, OWNER, ['read', 'write', 'realm-owner']),
+        ),
+        404,
+        'the owner is admitted, and the realm holds no such directory',
+      );
+
+      let mcp = buildRegistry(origin).find(
+        (resource) => resourcePath(resource) === MCP_RESOURCE_PATH,
+      ) as OAuthResource;
+      let access = inProcessRealmAccess(
+        inProcessHostFor(started.dbAdapter, origin, async () => target),
+      );
+      for (let scope of ['boxel:read', 'boxel:write']) {
+        let { token } = await insertBoxelApiAccessToken(
+          started.dbAdapter,
+          READER,
+          scope,
+          { origin },
+        );
+        let lookup = await resolveOAuthAccessToken(
+          started.dbAdapter,
+          token,
+          oauthIssuer(origin),
+        );
+        if (!lookup.ok) {
+          throw new Error(`${scope}: the token did not resolve`);
+        }
+        assert.strictEqual(
+          await list(token),
+          403,
+          `a reader's ${scope} token is refused the listing by the route`,
+        );
+        let connector = await access.listDirectory(
+          { url },
+          {
+            scopes: lookup.caller.scopes,
+            oauthCaller: lookup.caller,
+            requester: requesterFromOAuthCaller(lookup.caller, mcp),
+          },
+        );
+        assert.strictEqual(
+          isRealmRefusal(connector) ? connector.refused : 'listed',
+          'ceiling-exceeded',
+          `a reader's ${scope} token is refused the listing through /mcp`,
+        );
       }
     });
 
