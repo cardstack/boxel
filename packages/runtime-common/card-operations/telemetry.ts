@@ -449,7 +449,10 @@ export interface PolicySearchScopeEvent {
   operation: string;
   // The anchor types the search names, as `module/name`, comma-separated.
   types: string;
-  transport: 'search' | 'federated-search' | 'envelope' | 'explain';
+  // The surface the search arrived on: a realm's `_search`, the realm
+  // server's `_federated-search`, the operations envelope, an explain, or
+  // a connector tool through `/mcp`.
+  transport: 'search' | 'federated-search' | 'envelope' | 'explain' | 'mcp';
   outcome: 'scoped' | 'none' | 'failed';
   // The rules and grants that contributed a filter, comma-separated in policy
   // order. Empty for anything but `scoped`.

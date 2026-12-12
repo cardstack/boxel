@@ -11,7 +11,9 @@ import { test } from 'node:test';
 import type { McpCaller } from '../src/types.ts';
 import {
   realmAccessWith,
+  type JsonApiDocument,
   type RealmAccess,
+  type RealmRefusal,
   type Workspace,
 } from '../src/realm-access.ts';
 import {
@@ -79,7 +81,65 @@ function memoryRealmAccess(
       }
       return { workspaces };
     },
+    searchCards: async (input) =>
+      memorySearch(store, input.query, input.realms),
+    searchEntries: async (input) =>
+      memorySearch(store, input.query, input.realms),
   });
+}
+
+// A search, as the reference holds it: no workspace stores a card, so every
+// search answers no rows. The realms it names must each be a workspace this
+// store holds, and with none named it searches the caller's own.
+// The members a card query's filter is built from.
+const FILTER_MEMBERS = new Set([
+  'type',
+  'on',
+  'eq',
+  'contains',
+  'range',
+  'any',
+  'every',
+  'not',
+  'matches',
+]);
+
+function memorySearch(
+  store: Map<string, Stored[]>,
+  query: Record<string, unknown>,
+  realms: readonly string[] | undefined,
+): JsonApiDocument | RealmRefusal {
+  if (realms !== undefined) {
+    if (realms.length === 0) {
+      return {
+        refused: 'invalid-input',
+        message: 'realms must be supplied in request body',
+      };
+    }
+    let held = new Set(
+      [...store.values()].flatMap((stored) => stored.map(({ url }) => url)),
+    );
+    let unknown = realms.filter((url) => !held.has(url));
+    if (unknown.length > 0) {
+      return {
+        refused: 'not-found',
+        message: `Realms not found: ${unknown.join(', ')}`,
+      };
+    }
+  }
+  let { filter } = query;
+  if (
+    filter !== undefined &&
+    (typeof filter !== 'object' ||
+      filter === null ||
+      Object.keys(filter).some((member) => !FILTER_MEMBERS.has(member)))
+  ) {
+    return {
+      refused: 'invalid-input',
+      message: 'Invalid query: unknown filter member',
+    };
+  }
+  return { data: [], meta: { page: { total: 0 } } };
 }
 
 function harness(): RealmAccessHarness<MemoryCaller> {
@@ -88,6 +148,7 @@ function harness(): RealmAccessHarness<MemoryCaller> {
   let users = 0;
   return {
     access: () => access,
+    served: ['searchCards', 'searchEntries'],
     async userWith(seeds: readonly WorkspaceSeed[], { readOnly = false } = {}) {
       let user = `@user-${users++}:memory.example`;
       store.set(

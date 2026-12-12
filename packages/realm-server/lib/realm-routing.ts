@@ -23,7 +23,9 @@ import {
   prerenderedJoin,
   query,
   RealmPaths,
+  separatedByCommas,
   unavailableRouteMayAnswer,
+  type Expression,
 } from '@cardstack/runtime-common';
 import {
   indexCandidateExpressions,
@@ -593,4 +595,69 @@ export function candidateRealmURLs(requestURL: URL): string[] {
     candidates.push(`${requestURL.origin}${path}`);
   }
   return [...new Set(candidates)];
+}
+
+// The realms among `realmList`, each named in the URL it is registered
+// under, that no realm on this server is registered as: a federated call
+// naming one is answered `realmsNotFound`, by the route and by `/mcp` alike.
+export async function unregisteredRealms(
+  realmList: string[],
+  {
+    realms,
+    reconciler,
+    dbAdapter,
+  }: {
+    realms: Realm[];
+    reconciler: RealmRegistryReconciler;
+    dbAdapter: DBAdapter;
+  },
+): Promise<string[]> {
+  // Registry-presence check. Source realms are mounted lazily, on
+  // their first per-realm request via findOrMountRealm; a federated
+  // call naming a realm that hasn't been touched yet in this process's
+  // lifetime must not 404 just because realms[] hasn't observed it.
+  // This confirms the URL is a known registry row but does NOT force a
+  // mount — the search mounts lazily per-realm via
+  // reconciler.lookupOrMount() as it needs a Realm reference, avoiding
+  // N simultaneous realm.start() calls on a cold first federated
+  // search.
+  //
+  // Mirrors findOrMountRealm's lookup order for the exact-URL case:
+  //   1. realms[] — covers mounted realms including the mid-start
+  //      window. Federated payloads carry exact realm URLs so we
+  //      don't need findOrMountRealm's prefix walk.
+  //   2. reconciler.knownByUrl — the reconciler's in-memory
+  //      reflection of realm_registry, refreshed on boot,
+  //      NOTIFY, and the safety-net poll.
+  //   3. direct realm_registry probe — covers the gap between a
+  //      peer instance's INSERT + NOTIFY and this instance's next
+  //      reconcile pass.
+  let mountedUrls = new Set(realms.map((r) => r.url));
+  let urlsToProbe: string[] = [];
+  for (let realmURL of realmList) {
+    if (mountedUrls.has(realmURL)) continue;
+    if (reconciler.knownByUrl.has(realmURL)) continue;
+    urlsToProbe.push(realmURL);
+  }
+  let unknownRealms: string[] = [];
+  if (urlsToProbe.length > 0) {
+    let rows = (await query(dbAdapter, [
+      'SELECT url FROM realm_registry WHERE url IN (',
+      ...separatedByCommas(urlsToProbe.map((url) => [param(url)])),
+      ')',
+    ] as Expression)) as { url: string }[];
+    let foundInDb = new Set(rows.map((r) => r.url));
+    for (let realmURL of urlsToProbe) {
+      if (!foundInDb.has(realmURL)) {
+        unknownRealms.push(realmURL);
+      }
+    }
+  }
+  return unknownRealms;
+}
+
+// The wording of a federated call that names realms this server doesn't
+// hold.
+export function realmsNotFound(unknownRealms: string[]): string {
+  return `Realms not found: ${unknownRealms.join(', ')}. Each entry in realms must be the URL of a realm on this server, or an identifier registered for one such as @cardstack/catalog/`;
 }

@@ -22,6 +22,7 @@ scope:
   - packages/realm-server/handlers/handle-run-command.ts
   - packages/realm-server/handlers/handle-capture.ts
   - packages/realm-server/handlers/handle-search.ts
+  - packages/realm-server/realm-procedures/procedures/search-entries.ts
   - packages/runtime-common/jobs/capture.ts
   - packages/runtime-common/tasks/capture.ts
   - packages/host/app/utils/realm-sessions.ts

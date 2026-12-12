@@ -198,14 +198,7 @@ module(`realm-procedures/${basename(import.meta.filename)}`, function (hooks) {
       );
     });
 
-    test('several realms and the server are refused as programming errors', async function (assert) {
-      await assert.rejects(
-        clearFor(session(person('a')), descriptor('read', 'realms'), {
-          kind: 'realms',
-          realms: [],
-        }),
-        /does not clear a realms target/,
-      );
+    test('the server is refused as a programming error', async function (assert) {
       await assert.rejects(
         clearFor(session(person('a')), descriptor('read', 'server'), {
           kind: 'server',
@@ -682,6 +675,171 @@ module(`realm-procedures/${basename(import.meta.filename)}`, function (hooks) {
     });
   });
 
+  module('5. several realms', function () {
+    // A search's descriptor: open to callers with no credential, carrying a
+    // realm the caller can't read, as `/_federated-search` declares it.
+    let carry = descriptor('read', 'realms', {
+      callers: 'user-or-anonymous',
+      unreadableRealms: 'carry',
+    });
+    let refuse = descriptor('read', 'realms', {
+      callers: 'user-or-anonymous',
+    });
+
+    async function realmURL(
+      permissions: RealmPermissions,
+      options?: { archived?: boolean },
+    ) {
+      return (await realm(permissions, options)).realm;
+    }
+
+    function realmsSubject(clearance: ServerClearance<Requester>) {
+      if (clearance.subject.kind !== 'realms') {
+        throw new Error(`not a realms subject: ${clearance.subject.kind}`);
+      }
+      return clearance.subject;
+    }
+
+    test('a user reads some, is scoped into others, and is served nothing from an archived one', async function (assert) {
+      let user = person('a');
+      let own = await realmURL({ [user]: ['read'] });
+      let open = await realmURL({ '*': ['read'] });
+      let closed = await realmURL({});
+      let archived = await realmURL({ [user]: ['read'] }, { archived: true });
+      let clearance = await cleared_(session(user), carry, {
+        kind: 'realms',
+        realms: [own, open, closed, archived],
+      });
+      let subject = realmsSubject(clearance);
+      if ('anonymousPending' in subject) {
+        throw new Error('a user is never left pending');
+      }
+      assert.deepEqual(subject.readable, [own, open]);
+      assert.deepEqual(subject.scoped, [closed]);
+      assert.deepEqual(subject.failed, [archived]);
+      assert.strictEqual(clearance.effectiveUser, user);
+      assert.strictEqual(clearance.level, 'read');
+    });
+
+    test('where the route refuses an unreadable realm, the user is refused as insufficient', async function (assert) {
+      let user = person('a');
+      let closed = await realmURL({});
+      let refusal = await refused(session(user), refuse, {
+        kind: 'realms',
+        realms: [closed],
+      });
+      assert.strictEqual(refusal.kind, 'insufficient');
+      assert.deepEqual(refusal.reason, { code: 'forbidden' });
+      assert.strictEqual(
+        refusal.message,
+        `Insufficient permissions to read realms: ${closed}`,
+      );
+    });
+
+    test('a credential bound to one realm is judged against the realms named, in the federated routes’ words', async function (assert) {
+      let user = person('a');
+      let own = await realmURL({ [user]: ['read'] });
+      let other = await realmURL({ '*': ['read'] });
+      let bound = session(user, { limits: { boundRealm: own } });
+      await cleared_(bound, carry, { kind: 'realms', realms: [own] });
+      let refusal = await refused(bound, carry, {
+        kind: 'realms',
+        realms: [own, other],
+      });
+      assert.strictEqual(refusal.kind, 'final');
+      assert.deepEqual(refusal.reason, { code: 'authentication-required' });
+      assert.strictEqual(refusal.message, 'Token invalid');
+    });
+
+    test('a delegated session reads the realm it is bound to, and is refused, never scoped, where its user no longer reads it', async function (assert) {
+      let user = person('a');
+      let own = await realmURL({ [user]: ['read'] });
+      let delegated = (boundRealm: string) =>
+        session(user, { via: 'delegated', limits: { boundRealm } });
+      let clearance = await cleared_(delegated(own), carry, {
+        kind: 'realms',
+        realms: [own],
+      });
+      assert.deepEqual(realmsSubject(clearance).readable, [own]);
+
+      let revoked = await realmURL({});
+      let refusal = await refused(delegated(revoked), carry, {
+        kind: 'realms',
+        realms: [revoked],
+      });
+      assert.strictEqual(refusal.kind, 'final');
+      assert.deepEqual(refusal.reason, { code: 'authentication-required' });
+      assert.strictEqual(refusal.effectiveUser, user);
+    });
+
+    test('an OAuth caller whose scopes read nothing is refused at its ceiling; one that reads is judged as its user', async function (assert) {
+      let user = person('a');
+      let own = await realmURL({ [user]: ['read'] });
+      let none = await refused(oauth(user, ['boxel:spend-credit']), carry, {
+        kind: 'realms',
+        realms: [own],
+      });
+      assert.strictEqual(none.reason.code, 'ceiling-exceeded');
+      let reader = await cleared_(oauth(user, ['boxel:read'], 'read'), carry, {
+        kind: 'realms',
+        realms: [own],
+      });
+      assert.deepEqual(realmsSubject(reader).readable, [own]);
+      assert.strictEqual(reader.transport, 'http');
+    });
+
+    test('a caller with no credential is left for the realms it can’t read to admit, asking no policy', async function (assert) {
+      let open = await realmURL({ '*': ['read'] });
+      let closed = await realmURL({});
+      let archived = await realmURL({}, { archived: true });
+      let clearance = await cleared_({ kind: 'anonymous' }, carry, {
+        kind: 'realms',
+        realms: [open, closed, archived],
+      });
+      let subject = realmsSubject(clearance);
+      assert.ok('anonymousPending' in subject, 'admission is left pending');
+      if ('anonymousPending' in subject) {
+        assert.deepEqual(subject.readable, [open]);
+        assert.deepEqual(subject.requiring, [closed, archived]);
+        assert.deepEqual(
+          subject.askable,
+          [closed],
+          'an archived realm is never asked',
+        );
+      }
+      assert.strictEqual(clearance.effectiveUser, undefined);
+    });
+
+    test('a caller with no credential reads what anyone may read, and where the route refuses the rest, is told to authenticate', async function (assert) {
+      let open = await realmURL({ '*': ['read'] });
+      let closed = await realmURL({});
+      let clearance = await cleared_({ kind: 'anonymous' }, carry, {
+        kind: 'realms',
+        realms: [open],
+      });
+      assert.deepEqual(realmsSubject(clearance).readable, [open]);
+      let refusal = await refused({ kind: 'anonymous' }, refuse, {
+        kind: 'realms',
+        realms: [open, closed],
+      });
+      assert.strictEqual(refusal.kind, 'unauthenticated');
+      assert.strictEqual(
+        refusal.message,
+        `Authorization required for realms: ${closed}`,
+      );
+    });
+
+    test('a route for users refuses a caller with no credential before reading any realm', async function (assert) {
+      let open = await realmURL({ '*': ['read'] });
+      let refusal = await refused(
+        { kind: 'anonymous' },
+        descriptor('read', 'realms'),
+        { kind: 'realms', realms: [open] },
+      );
+      assert.strictEqual(refusal.message, 'a token is required');
+    });
+  });
+
   module('serve and its target readers', function () {
     // A route served from a stub procedure, which answers what Clear gave
     // it: the subject it was cleared about.
@@ -702,6 +860,10 @@ module(`realm-procedures/${basename(import.meta.filename)}`, function (hooks) {
             ? clearance.subject.realm
             : undefined,
       }),
+      failure: ServeCodec<Target, Answer, Requester>['failure'] | null = {
+        answer: 'The answer could not be read. Try again.',
+        log: 'read the answer',
+      },
     ) {
       // The target the codec read is what Clear judges.
       let procedure: ServerProcedure<Target, Answer, Requester, {}> =
@@ -718,12 +880,10 @@ module(`realm-procedures/${basename(import.meta.filename)}`, function (hooks) {
           encode: async (ctxt, answer) => {
             ctxt.body = answer;
           },
-          failure: {
-            answer: 'The answer could not be read. Try again.',
-            log: 'read the answer',
-          },
+          ...(failure ? { failure } : {}),
         }),
       );
+      koa.silent = true;
       return supertest(koa.callback());
     }
     type Answer = { subject?: string; realm?: string };
@@ -823,6 +983,23 @@ module(`realm-procedures/${basename(import.meta.filename)}`, function (hooks) {
           `could not clear ${d.name} for user ${pseudonym(user)}; the error is in Sentry`,
         ],
       );
+    });
+
+    test('a route with no failure wording lets a throw while clearing reach Koa, as the route’s other failures do', async function (assert) {
+      let d = descriptor('read', 'realm');
+      let response = await app(
+        d,
+        session(person('a')),
+        async () => ({
+          kind: 'realm',
+          realm: `${SERVER}unreadable/`,
+          registry: { id: uuidv4(), diskId: uuidv4(), kind: 'source' },
+        }),
+        { ...clearedDepsFor(db, SERVER), dbAdapter: unreadableDb() },
+        undefined,
+        null,
+      ).get('/');
+      assert.strictEqual(response.status, 500, response.text);
     });
 
     test('a throw while reading the target is answered 503 as Clear’s own', async function (assert) {

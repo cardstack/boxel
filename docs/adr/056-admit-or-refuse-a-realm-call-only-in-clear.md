@@ -10,6 +10,7 @@ scope:
   - packages/realm-server/realm-procedures/**
   - packages/realm-server/middleware/**
   - packages/realm-server/lib/mcp-realm-access.ts
+  - packages/realm-server/lib/anonymous-search-admission.ts
   - packages/realm-server/handlers/**
   - packages/realm-server/routes.ts
   - packages/realm-server/utils/jwt.ts
@@ -115,7 +116,12 @@ allows; a secure session, where the posture asks for one; the OAuth ceiling
 against the level; the target's ACL decision; the archived seal. The seal
 MUST apply only where the posture asks for it, and never at `administer`,
 since restoring a realm has to reach it. It MUST NOT ask a realm's policy: a
-call a policy could admit reaches the realm, which judges it. A route reaches
+call a policy could admit reaches the realm, which judges it. So where a call
+names several realms and its posture carries the ones the caller can't read,
+Clear MUST leave a caller with no credential who can't read one of them still
+to be admitted, and the work asks those realms' policies. When none admits
+the caller, the work refuses them as `unauthenticated`: the one refusal the
+realm server's work makes in Clear's place. A route reaches
 it through `execute` (`packages/realm-server/realm-procedures/server.ts`),
 served by `serve`. Before Clear, only two steps MAY answer a call: the
 middleware that verifies the credential, for a credential that fails to

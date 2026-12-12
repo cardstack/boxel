@@ -51,6 +51,11 @@ export interface ServerPosture {
   // caller must be a direct writer there, a person with a `write` row of
   // their own, never a bot.
   asPerson?: true;
+  // For a `realms` target: a realm the caller may not read is carried as
+  // reached only through its policy rather than refusing the call, so each
+  // realm answers for itself (`UnreadableRealms`). Off by default: the call
+  // is refused.
+  unreadableRealms?: 'carry';
   // A `read` or `write` call on an archived realm is refused. Off by default:
   // routes answer an archived realm differently, and an `administer` call is
   // never refused for it, since restoring a realm has to reach it.
