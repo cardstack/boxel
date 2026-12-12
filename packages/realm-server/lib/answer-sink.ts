@@ -58,16 +58,24 @@ const SERVER_RESET = 'serverResetResponse';
 // arrived in full. `res` closes with `writableEnded` still false only when
 // the socket went away before the response was finished, which is exactly the
 // case worth cancelling.
+//
+// A sink made after the client already left, as one made once Clear has
+// read the run's row can be, starts gone.
 export function koaAnswerSink(ctxt: Koa.Context): AnswerSink {
   let controller = new AbortController();
-  ctxt.res.once('close', () => {
+  let clientLeft = () => {
     // A reset the server made itself is not the client leaving.
     if (!ctxt.res.writableEnded && !ctxt.state[SERVER_RESET]) {
       controller.abort(
         new Error('Client disconnected before the response was finished'),
       );
     }
-  });
+  };
+  if (ctxt.res.destroyed || ctxt.res.closed) {
+    clientLeft();
+  } else {
+    ctxt.res.once('close', clientLeft);
+  }
   let gone = controller.signal;
   let res = ctxt.res;
   // Set once the server resets the response itself. An HTTP/2 response has

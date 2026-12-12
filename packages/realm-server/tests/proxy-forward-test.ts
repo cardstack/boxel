@@ -1,6 +1,10 @@
 import QUnit from 'qunit';
 const { module, test } = QUnit;
 import { basename } from 'path';
+import http from 'node:http';
+import type { AddressInfo } from 'node:net';
+import Koa from 'koa';
+import { koaAnswerSink, type AnswerSink } from '../lib/answer-sink.ts';
 import {
   isClientDisconnectError,
   upstreamCallSignal,
@@ -109,6 +113,63 @@ module(basename(import.meta.filename), function () {
         isClientDisconnectError(a, signal),
         'a cycle is bounded rather than spun',
       );
+    });
+  });
+
+  module('koaAnswerSink', function () {
+    // Serves one request whose sink is made only after `delayMs`, as the
+    // forward's codec makes it once Clear has read the run's row, and
+    // answers what the sink said a little later.
+    async function sinkMadeAfter(
+      delayMs: number,
+      clientLeavesAfterMs: number | undefined,
+    ): Promise<{ gone: boolean; closed: boolean }> {
+      let seen: Promise<{ gone: boolean; closed: boolean }>;
+      let app = new Koa();
+      let resolveSeen: (value: { gone: boolean; closed: boolean }) => void;
+      seen = new Promise((resolve) => (resolveSeen = resolve));
+      app.use(async (ctxt) => {
+        await new Promise((resolve) => setTimeout(resolve, delayMs));
+        let sink: AnswerSink = koaAnswerSink(ctxt);
+        await new Promise((resolve) => setTimeout(resolve, 50));
+        resolveSeen({ gone: sink.gone.aborted, closed: sink.closed });
+        ctxt.body = 'answered';
+      });
+      let server = http.createServer(app.callback());
+      await new Promise<void>((resolve) =>
+        server.listen(0, '127.0.0.1', resolve),
+      );
+      let { port } = server.address() as AddressInfo;
+      try {
+        let request = http.request({
+          host: '127.0.0.1',
+          port,
+          path: '/',
+          method: 'POST',
+        });
+        request.on('error', () => {});
+        request.on('response', (response) => response.resume());
+        request.end('{}');
+        if (clientLeavesAfterMs !== undefined) {
+          setTimeout(() => request.destroy(), clientLeavesAfterMs);
+        }
+        return await seen;
+      } finally {
+        server.closeAllConnections();
+        await new Promise((resolve) => server.close(resolve));
+      }
+    }
+
+    test('a sink made after the client left starts gone', async function (assert) {
+      let seen = await sinkMadeAfter(200, 20);
+      assert.true(seen.gone, 'the upstream call is cancelled');
+      assert.true(seen.closed);
+    });
+
+    test('a sink whose client is still there is not gone', async function (assert) {
+      let seen = await sinkMadeAfter(20, undefined);
+      assert.false(seen.gone);
+      assert.false(seen.closed);
     });
   });
 });
