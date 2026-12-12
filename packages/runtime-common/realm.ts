@@ -4371,6 +4371,8 @@ export class Realm {
   // keyed by the handler the router holds, which the pipeline answers
   // through `executeProcedure` instead of running.
   #served = new WeakMap<RouteHandler, ServedAnswer>();
+  // Refusals `#execute` read from a refusal class the work threw.
+  #thrownRefusals = new WeakSet<Refusal>();
   // What the realm's procedures read of it (`#hostForProcedures`).
   #procedureHost: RealmProcedureHost;
   #clearanceObserver: ClearanceObserver | undefined;
@@ -11797,29 +11799,6 @@ export class Realm {
     });
   }
 
-  // The HTTP transport's way into Clear: Identify the caller from the
-  // request's credential, choose the route the request names, then Clear the
-  // call. `isLocal` is a realm-internal dispatch; `automation` a call
-  // carrying a run token.
-  async clearRequest(
-    request: Request,
-    {
-      isLocal,
-      automation = false,
-      search,
-    }: { isLocal: boolean; automation?: boolean } & InProcessRequestOptions,
-  ): Promise<Cleared> {
-    let requester = await requesterFromRequest(
-      request,
-      { isLocal, automation },
-      this.#identifyDeps,
-    );
-    return await this.#clearHttpCall(
-      requester,
-      this.#httpCall(request, { automation, search }),
-    );
-  }
-
   // What the HTTP side reads of a request before Clear: the route the
   // request names, chosen from its method, path and media type alone, so the
   // level is the route's own (ADR 055 §1.2) and is known before the run is
@@ -11891,6 +11870,7 @@ export class Realm {
     requester: Requester,
     descriptor: RealmDescriptor,
     target: RealmTarget,
+    state: ClearState,
   ): Promise<Clearance | Refusal> {
     if (requester.kind !== 'user' || !requester.oauth) {
       throw new Error('/mcp called a realm without an OAuth caller');
@@ -11930,7 +11910,7 @@ export class Realm {
           admitsDespiteCoarseRefusal: (context, dispatch) =>
             this.#admitsDespiteCoarseRefusal(undefined, context, dispatch),
         },
-        { http: false, state: {} },
+        { http: false, state },
       ),
     );
   }
@@ -15269,6 +15249,33 @@ export class Realm {
           }
         : {}),
     };
+  }
+
+  // Test seams. Neither has a production caller: `clearRequest` gives a test
+  // the outcome Clear reached for a request without answering it, and
+  // `observeClearance` counts what Clear's steps cost.
+
+  // Clears a request as the pipeline does: Identify the caller from the
+  // request's credential, choose the route the request names, then Clear the
+  // call, and hand back Clear's outcome. `isLocal` is a realm-internal
+  // dispatch; `automation` a call carrying a run token.
+  async clearRequest(
+    request: Request,
+    {
+      isLocal,
+      automation = false,
+      search,
+    }: { isLocal: boolean; automation?: boolean } & InProcessRequestOptions,
+  ): Promise<Cleared> {
+    let requester = await requesterFromRequest(
+      request,
+      { isLocal, automation },
+      this.#identifyDeps,
+    );
+    return await this.#clearHttpCall(
+      requester,
+      this.#httpCall(request, { automation, search }),
+    );
   }
 
   // Watches what judging calls costs the realm: each session verified, each
@@ -24026,6 +24033,7 @@ export class Realm {
             input: () => codec.input(request),
             transport: 'http',
           },
+          state,
           // The realm's Clear over the facts read of the request. An
           // admitted OAuth caller's token leaves the request as soon as
           // Clear has decided, before the input is decoded or the work runs,
@@ -24048,27 +24056,21 @@ export class Realm {
         );
       } catch (e) {
         // Clear's own failure goes up as it would from the pipeline, so the
-        // error logged is the one Clear met.
+        // error logged is the one Clear met. Anything else is no refusal and
+        // goes on up.
         if (e instanceof ClearFailed) {
           throw e.cause;
         }
-        // A refusal the work threw as one of the refusal classes is answered
-        // as the value it is, worded as one it returned would be. Anything
-        // else is no refusal and goes on up.
-        let refusal = state.context
-          ? refusalOf(state.context, descriptor.level, e)
-          : undefined;
-        if (!refusal) {
-          throw e;
-        }
-        return this.#httpRefusal(refusal, state.context!);
+        throw e;
       }
       let requestContext = state.context!;
-      // A refusal Clear decided is not charged to the caller's budget; one
+      // A refusal Clear decided is not charged to the caller's budget, nor
+      // one the work threw, as on a route not served from a procedure; one
       // the decode or the work returned is, as any answer the route gives.
       if (isRefusal(executed)) {
         let response = this.#httpRefusal(executed, requestContext);
-        return this.#clearances.has(requestContext)
+        return this.#clearances.has(requestContext) &&
+          !this.#thrownRefusals.has(executed)
           ? await this.#anonymous.charge(request, requestContext, response)
           : response;
       }
@@ -24100,27 +24102,45 @@ export class Realm {
         `${procedure.descriptor.name} was executed for an HTTP call outside the realm's pipeline`,
       );
     }
-    return await this.#execute(procedure, call, undefined);
+    return await this.#execute(procedure, call, {}, undefined);
   }
 
   // Runs a procedure for a call through `executeProcedure` (ADR 055 §1.5):
   // the realm's Clear as `serve` runs it for an HTTP call, over the facts it
   // read of the request, or for an `/mcp` call over a host built from the
   // call itself; then the work, over the one host every procedure reads the
-  // realm through.
+  // realm through. `state` is where Clear leaves the call's context.
+  //
+  // A refusal the work throws as one of the refusal classes is answered as
+  // the value it is, on every transport, so HTTP and `/mcp` give one answer
+  // even from a procedure that breaks ADR 055 §1.3. Clear's own failure, and
+  // any other throw, goes on up.
   async #execute<I, O>(
     procedure: RealmProcedure<I, O>,
     call: RealmCall<I>,
+    state: ClearState,
     clear: ClearCall<Clearance, RealmDescriptor, RealmTarget> | undefined,
   ): Promise<Executed<O, Clearance>> {
-    return await executeProcedure(
-      procedure,
-      call,
-      clear ??
-        ((requester, descriptor, target) =>
-          this.#clearMcpCall(requester, descriptor, target)),
-      this.#procedureHost,
-    );
+    try {
+      return await executeProcedure(
+        procedure,
+        call,
+        clear ??
+          ((requester, descriptor, target) =>
+            this.#clearMcpCall(requester, descriptor, target, state)),
+        this.#procedureHost,
+      );
+    } catch (e) {
+      if (e instanceof ClearFailed || !state.context) {
+        throw e;
+      }
+      let refusal = refusalOf(state.context, procedure.descriptor.level, e);
+      if (!refusal) {
+        throw e;
+      }
+      this.#thrownRefusals.add(refusal);
+      return refusal;
+    }
   }
 
   // What the realm's procedures read of it (ADR 055 §1.3), built once, for

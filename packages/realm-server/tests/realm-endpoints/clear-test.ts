@@ -13,9 +13,16 @@ import {
 import { CLIENT_IP_HEADER } from '@cardstack/runtime-common/anonymous-access';
 import { carriesRunToken } from '@cardstack/runtime-common/run-token';
 import {
+  AuthorizationError,
   CoarseAuthenticationRequired,
   type CoarseRefusal,
 } from '@cardstack/runtime-common/router';
+import { defineProcedure } from '@cardstack/runtime-common/realm-procedures/contract';
+import type {
+  RealmProcedure,
+  RealmTarget,
+} from '@cardstack/runtime-common/realm-procedures/procedure';
+import { LIST_DIRECTORY } from '@cardstack/runtime-common/realm-procedures/procedures/list-directory';
 import type { Cleared } from '@cardstack/runtime-common/realm';
 import { isRefused } from '@cardstack/runtime-common/realm';
 import type {
@@ -2009,6 +2016,44 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function (hooks) {
           }
         }
       }
+    });
+
+    // ADR 055 §1.3 forbids a procedure throwing a refusal; one that does is
+    // still answered as the refusal it is, through `/mcp` as over HTTP, not
+    // as a failure.
+    test('a refusal the work throws is answered as that refusal, not a failure', async function (assert) {
+      let target = started.realms.private;
+      let origin = new URL(target.url).origin;
+      let mcp = buildRegistry(origin).find(
+        (resource) => resourcePath(resource) === MCP_RESOURCE_PATH,
+      ) as OAuthResource;
+      let lookup = await resolveOAuthAccessToken(
+        started.dbAdapter,
+        tokens.oauth.read,
+        oauthIssuer(origin),
+      );
+      if (!lookup.ok) {
+        throw new Error('the token did not resolve');
+      }
+      let throwing: RealmProcedure<RealmTarget, undefined> = defineProcedure(
+        LIST_DIRECTORY,
+        async () => {
+          throw new AuthorizationError('not this directory');
+        },
+      );
+      let directory = { url: target.url };
+      let executed = await target.execute(throwing, {
+        requester: requesterFromOAuthCaller(lookup.caller, mcp),
+        target: directory,
+        input: async () => directory,
+        transport: 'mcp',
+      });
+      if (!('refusal' in executed)) {
+        throw new Error('the work ran without refusing');
+      }
+      assert.strictEqual(executed.reason.code, 'forbidden');
+      assert.strictEqual(executed.message, 'not this directory');
+      assert.strictEqual(connectorRefusal(executed).refused, 'forbidden');
     });
   });
 
