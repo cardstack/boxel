@@ -149,8 +149,9 @@ export interface ServeCodec<I, O, R extends Requester> {
   ): Promise<void>;
   // How a failure in the work (a Matrix server or a database that can't be
   // read) is answered, 503, and logged: the caller only by pseudonym, the
-  // error only in Sentry (ADR 011, ADR 054).
-  failure: { answer: string; log: string };
+  // error only in Sentry (ADR 011, ADR 054). A route that has always let
+  // its work's failure escape, for Koa to answer 500, leaves it out.
+  failure?: { answer: string; log: string };
 }
 
 // Reports a call that failed outright, whose caller is told only to try
@@ -296,6 +297,9 @@ export function serve<
       if (e instanceof ClearFailed) {
         await couldNotClear(e);
         return;
+      }
+      if (!codec.failure) {
+        throw e;
       }
       reportFailure(log, `could not ${codec.failure.log} of ${caller}`, e);
       await sendResponseForError(

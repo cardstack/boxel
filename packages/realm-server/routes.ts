@@ -121,13 +121,17 @@ import {
 } from './handlers/handle-host-urls.ts';
 import handleUnlistedRealmPathRequest from './handlers/handle-unlisted-realm-path.ts';
 import handlePrerenderProxy from './handlers/handle-prerender-proxy.ts';
-import handleSearch from './handlers/handle-search.ts';
+import searchCodec from './handlers/handle-search.ts';
 import type { JobScopedSearchCache } from './job-scoped-search-cache.ts';
 import type { LiveSearchCache } from './live-search-cache.ts';
 import handleRealmIndexCounts from './handlers/handle-realm-index-counts.ts';
 import handleRealmInfo from './handlers/handle-realm-info.ts';
 import handleFederatedTypes from './handlers/handle-federated-types.ts';
-import { multiRealmAuthorization } from './middleware/multi-realm-authorization.ts';
+import {
+  identifyFederatedCaller,
+  multiRealmAuthorization,
+} from './middleware/multi-realm-authorization.ts';
+import { searchEntries } from './realm-procedures/procedures/search-entries.ts';
 import handleDownloadRealm from './handlers/handle-download-realm.ts';
 import {
   handleBotRegistrationRequest,
@@ -964,18 +968,23 @@ export function createRoutes(args: CreateRoutesArgs) {
       dbAdapter: args.dbAdapter,
     }),
   );
+  // The federated search, served from its procedure: the realms it names
+  // are Clear's `realms` target, read by `identifyFederatedCaller` before it
+  // verifies the credential.
   router.all(
     '/_federated-search',
-    multiRealmAuthorization(multiRealmDeps, { unreadableRealms: 'carry' }),
-    handleSearch({
-      reconciler: args.reconciler,
-      realmsRootPath: args.realmsRootPath,
-      searchCache,
-      dbAdapter: args.dbAdapter,
-      virtualNetwork: args.virtualNetwork,
-      liveSearchCache: args.liveSearchCache,
-      linkShapePolicy: args.linkShapePolicy,
-    }),
+    identifyFederatedCaller(multiRealmDeps),
+    serve(
+      searchEntries,
+      server,
+      searchCodec({
+        reconciler: args.reconciler,
+        searchCache,
+        dbAdapter: args.dbAdapter,
+        virtualNetwork: args.virtualNetwork,
+        liveSearchCache: args.liveSearchCache,
+      }),
+    ),
   );
   router.all(
     '/_federated-info',

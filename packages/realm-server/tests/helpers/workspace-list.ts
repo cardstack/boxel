@@ -6,6 +6,7 @@ import {
   insertPermissions,
   param,
   query,
+  VirtualNetwork,
   type DBAdapter,
   type RealmPermissions,
 } from '@cardstack/runtime-common';
@@ -141,13 +142,36 @@ export function clearedDepsFor(
   };
 }
 
+// What a search reads of the realm server where no realm is mounted: every
+// realm is a registry row, which the realm server finds in the database.
+function noRealmsMounted(): SearchHost {
+  return {
+    realms: [],
+    reconciler: {
+      knownByUrl: new Map(),
+      mounted: new Map(),
+    } as unknown as RealmServerDeps['reconciler'],
+    realmsRootPath: '/nonexistent',
+    virtualNetwork: new VirtualNetwork(),
+  };
+}
+
+// What `InProcessRealmAccessHost` reads for a search: the realms this server
+// has mounted, and where it finds and mounts the rest.
+export type SearchHost = Pick<
+  InProcessRealmAccessHost,
+  'realms' | 'reconciler' | 'realmsRootPath' | 'virtualNetwork'
+>;
+
 // What `/mcp`'s in-process access is handed on a server at `issuer`: what
 // the realm server's Clear and the procedures the access serves read, with
-// `/mcp` as the OAuth resource, and `realmFor`.
+// `/mcp` as the OAuth resource, and `realmFor`. A search reads `search`'s
+// realms, or with none, finds no realm mounted.
 export function inProcessHostFor(
   dbAdapter: DBAdapter,
   issuer: string,
   realmFor: InProcessRealmAccessHost['realmFor'],
+  search: SearchHost = noRealmsMounted(),
 ): InProcessRealmAccessHost {
   let mcp = buildRegistry(issuer).find(
     (resource) => resourcePath(resource) === MCP_RESOURCE_PATH,
@@ -158,6 +182,7 @@ export function inProcessHostFor(
   return {
     ...listWorkspacesHost(dbAdapter),
     ...clearedDepsFor(dbAdapter, issuer),
+    ...search,
     oauthResource: {
       scopes: mcp.scopes,
       challenge: (options) => bearerChallenge(issuer, mcp, options),

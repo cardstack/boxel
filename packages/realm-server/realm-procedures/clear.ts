@@ -25,13 +25,17 @@
 // 5. The target: nothing to judge for the caller; for a realm, its ACL
 //    (the caller's own row, `*`, and `users` for a user with an account),
 //    the realm's administrators for `administer`, its direct writers for a
-//    call made in a person's name.
-// 6. The archived seal, where the route asks for it.
+//    call made in a person's name; for several realms, which the caller
+//    reads, which it reaches only through their policy, and which serve it
+//    nothing (`clearRealms`). For a caller who presented no credential on a
+//    route that carries the realms it can't read, those realms are left to
+//    be asked by the work, since asking a policy is not Clear's.
+// 6. The archived seal, where the route asks for it. Several realms are
+//    sealed by `clearRealms`: nothing is served from an archived one.
 //
 // It admits no run: no realm-server Identify builds a run requester, so a
-// run is refused at step 1. It clears neither several realms, which
-// `authorizeRealms` judges, nor the server as a target, and throws for
-// either.
+// run is refused at step 1. It doesn't clear the server as a target, and
+// throws for one.
 
 import {
   fetchRealmPermissions,
@@ -56,10 +60,11 @@ import {
   mint,
   type Transport,
 } from '@cardstack/runtime-common/realm-procedures/contract';
-import type {
-  Refusal,
-  RefusalKind,
-  RefusalReason,
+import {
+  isRefusal,
+  type Refusal,
+  type RefusalKind,
+  type RefusalReason,
 } from '@cardstack/runtime-common/realm-procedures/refusal';
 import type {
   AnonymousRequester,
@@ -73,6 +78,7 @@ import type {
   Subject,
   Target,
 } from './clearance.ts';
+import { clearRealms } from './authorize-realms.ts';
 import type { ServerDescriptor, ServerPosture } from './procedure.ts';
 
 // The facts Clear may ask for.
@@ -106,7 +112,7 @@ export async function clear<R extends Requester = UserRequester>(
       `${descriptor.name} names a ${descriptor.target} target, but was cleared for a ${target.kind}`,
     );
   }
-  if (target.kind === 'realms' || target.kind === 'server') {
+  if (target.kind === 'server') {
     throw new Error(
       `the realm server's Clear does not clear a ${target.kind} target (${descriptor.name})`,
     );
@@ -124,8 +130,11 @@ export async function clear<R extends Requester = UserRequester>(
   }
   let user = caller.kind === 'user' ? caller.bearer : undefined;
 
-  if (caller.kind === 'user') {
-    // 2. What the credential itself allows.
+  // 2. What the credential itself allows. For several realms, what a
+  // credential bound to one realm or given to a command may read of them is
+  // part of reading them, which `clearRealms` judges at step 5, in the words
+  // the federated routes have always answered with.
+  if (caller.kind === 'user' && target.kind !== 'realms') {
     let refused = credentialRefusal(caller, level, target, posture);
     if (refused) {
       return refused;
@@ -187,6 +196,18 @@ export async function clear<R extends Requester = UserRequester>(
   let subject: Subject;
   if (target.kind === 'caller') {
     subject = { kind: 'caller' };
+  } else if (target.kind === 'realms') {
+    let judged = await clearRealms(requester, target.realms, host, {
+      ...(posture.unreadableRealms
+        ? { unreadableRealms: posture.unreadableRealms }
+        : {}),
+      deferAnonymousAdmission: posture.unreadableRealms === 'carry',
+    });
+    if (isRefusal(judged)) {
+      return judged;
+    }
+    let { requester: _judged, ...decided } = judged;
+    subject = { kind: 'realms', ...decided };
   } else {
     let judged = await judgeRealm(
       requester,
