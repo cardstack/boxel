@@ -97,8 +97,8 @@ export async function clear<R extends Requester = UserRequester>(
   requester: Requester,
   descriptor: ServerDescriptor,
   target: Target,
+  transport: Transport,
   host: ClearHost,
-  transport: Transport = 'http',
 ): Promise<ServerOutcome<R>> {
   let { level, posture } = descriptor;
   if (target.kind !== descriptor.target) {

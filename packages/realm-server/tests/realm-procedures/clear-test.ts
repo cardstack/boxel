@@ -122,7 +122,13 @@ module(`realm-procedures/${basename(import.meta.filename)}`, function (hooks) {
     d: ServerDescriptor,
     target: Target = { kind: 'caller' },
   ) {
-    return clear<Requester>(requester, d, target, clearedDepsFor(db, SERVER));
+    return clear<Requester>(
+      requester,
+      d,
+      target,
+      'http',
+      clearedDepsFor(db, SERVER),
+    );
   }
 
   async function cleared_(
