@@ -630,9 +630,9 @@ import type {
   RouteDescriptor,
   RouteHandler,
   ServedRoute,
-  ArchivedRealmError,
 } from './router.ts';
 import {
+  ArchivedRealmError,
   AuthenticationError,
   AuthenticationErrorMessages,
   Router,
@@ -647,6 +647,7 @@ import {
   refusalOf,
   refusalOfThrown,
   requesterOf,
+  sealRefusal,
   runRequester,
   contextRefusal,
   type Answer,
@@ -3758,7 +3759,8 @@ export interface RequestDispatch {
   // The dispatch takes an automation run's write into the run's overlay (see
   // `RouteOptions.takesRunWrites`).
   takesRunWrites?: boolean;
-  handle: () => Promise<ResponseWithNodeStream>;
+  // The answer: a response, or a refusal the route returned as a value.
+  handle: () => Promise<ResponseWithNodeStream | Refusal>;
 }
 
 // What the realm's HTTP side answers for a call it cleared
@@ -8678,7 +8680,13 @@ export class Realm {
   // answers every refusal with, as a caller the realm ACL declined may be
   // told it (see `#refusalSeenBy`). Anything that is not an operation's
   // refusal, the archived realm's seal among them, is the router's to answer.
-  #atomicRefusal(err: unknown, requestContext: RequestContext): Response {
+  #atomicRefusal(
+    err: unknown,
+    requestContext: RequestContext,
+  ): Response | Refusal {
+    if (err instanceof ArchivedRealmError) {
+      return sealRefusal(requestContext, err);
+    }
     if (!isOperationFailure(err)) {
       throw err;
     }
@@ -8831,7 +8839,7 @@ export class Realm {
   private async handleAtomicOperations(
     request: Request,
     requestContext: RequestContext,
-  ): Promise<Response> {
+  ): Promise<Response | Refusal> {
     let body = await request.text();
     let json;
     try {
@@ -8933,7 +8941,7 @@ export class Realm {
       new URL(request.url).searchParams.get('waitForIndex') === 'true';
     let operations = filterAtomicOperations(atomicOperations);
     let files = new Map<LocalPath, string>();
-    let screen = async (): Promise<Response | undefined> => {
+    let screen = async (): Promise<Response | Refusal | undefined> => {
       try {
         await admission.locked();
       } catch (err: unknown) {
@@ -9154,7 +9162,7 @@ export class Realm {
     atomicOperations: AtomicOperation[],
     admission: VerbatimAdmission,
     run: RunOverlayKey | undefined,
-  ): Promise<Response> {
+  ): Promise<Response | Refusal> {
     let checkErrors = async () => {
       if (run) {
         return await this.#runAtomicRefusal(
@@ -9309,10 +9317,15 @@ export class Realm {
   private async handleOperations(
     request: Request,
     requestContext: RequestContext,
-  ): Promise<Response> {
+  ): Promise<Response | Refusal> {
     try {
       return await this.#runOperationsBatch(request, requestContext);
     } catch (err: unknown) {
+      // The archived seal, where no entry's own refusal is the answer
+      // instead (see `#disclosableFailure`).
+      if (err instanceof ArchivedRealmError) {
+        return sealRefusal(requestContext, err);
+      }
       if (!isOperationFailure(err)) {
         throw err;
       }
@@ -10240,7 +10253,7 @@ export class Realm {
   private async handleCapabilities(
     request: Request,
     requestContext: RequestContext,
-  ): Promise<Response> {
+  ): Promise<Response | Refusal> {
     let started = Date.now();
     try {
       let body: unknown;
@@ -10297,7 +10310,7 @@ export class Realm {
       // is all there is to decide it by.
       let seal = requestContext.archivedSeal;
       if (seal && admitsAny) {
-        throw seal;
+        return sealRefusal(requestContext, seal);
       }
       emitCapabilityCheck({
         kind: 'capability-check',
@@ -11765,11 +11778,14 @@ export class Realm {
       return this.#httpRefusal(cleared.outcome, requestContext);
     }
     try {
-      return await this.#anonymous.charge(
-        request,
-        requestContext,
-        await cleared.dispatch.handle(),
-      );
+      let answer = await cleared.dispatch.handle();
+      // A refusal the route returned is answered as Clear's are, and is not
+      // charged to the caller's budget: the seal is the only one a route
+      // returns, and it is returned before the route runs anything.
+      if (isRefusal(answer)) {
+        return this.#httpRefusal(answer, requestContext);
+      }
+      return await this.#anonymous.charge(request, requestContext, answer);
     } catch (e) {
       // A refusal a handler threw as one of the refusal classes is answered
       // as the value it is, through the same mapper. Anything else is no
@@ -12328,7 +12344,7 @@ export class Realm {
   #grantableBytesDispatch(
     request: Request,
     requestContext: RequestContext,
-    serve: () => Promise<ResponseWithNodeStream>,
+    serve: () => Promise<ResponseWithNodeStream | Refusal>,
   ): Omit<RequestDispatch, 'name'> {
     return {
       consumesCoarseOutcome: true,
@@ -14421,7 +14437,7 @@ export class Realm {
   private async serveHashedScopedCSS(
     request: Request,
     requestContext: RequestContext,
-  ): Promise<ResponseWithNodeStream> {
+  ): Promise<ResponseWithNodeStream | Refusal> {
     let pathname = new URL(request.url).pathname;
     let parsed = parseScopedCSSRequest(pathname);
     if (parsed.form !== 'hashed') {
@@ -14438,7 +14454,7 @@ export class Realm {
       return notFound(request, requestContext);
     }
     if (requestContext.archivedSeal) {
-      throw requestContext.archivedSeal;
+      return sealRefusal(requestContext, requestContext.archivedSeal);
     }
     return createResponse({
       body: scopedCSSInjectorSource(pathname, rows[0].css),
@@ -18811,7 +18827,7 @@ export class Realm {
   private async upsertCardSource(
     request: Request,
     requestContext: RequestContext,
-  ): Promise<Response> {
+  ): Promise<Response | Refusal> {
     let run = this.#runOverlay(requestContext);
     if (run) {
       return (
@@ -18870,7 +18886,10 @@ export class Realm {
     err: unknown,
     request: Request,
     requestContext: RequestContext,
-  ): Response {
+  ): Response | Refusal {
+    if (err instanceof ArchivedRealmError) {
+      return sealRefusal(requestContext, err);
+    }
     if (!isOperationFailure(err)) {
       throw err;
     }
@@ -18891,7 +18910,7 @@ export class Realm {
   private async upsertBinaryFile(
     request: Request,
     requestContext: RequestContext,
-  ): Promise<Response> {
+  ): Promise<Response | Refusal> {
     let run = this.#runOverlay(requestContext);
     if (run) {
       return (
@@ -19462,7 +19481,7 @@ export class Realm {
   private async removeCardSource(
     request: Request,
     requestContext: RequestContext,
-  ): Promise<Response> {
+  ): Promise<Response | Refusal> {
     let run = this.#runOverlay(requestContext);
     if (requestContext.automationRun) {
       let runRefusal = run
@@ -19616,7 +19635,7 @@ export class Realm {
     requestContext: RequestContext,
     run: RunOverlayKey,
     path: LocalPath,
-  ): Promise<Response> {
+  ): Promise<Response | Refusal> {
     try {
       let admission = await this.#admitVerbatimWrites(
         request,
@@ -20410,15 +20429,18 @@ export class Realm {
   private async createCard(
     request: Request,
     requestContext: RequestContext,
-  ): Promise<Response> {
+  ): Promise<Response | Refusal> {
     let timings = new RequestTimings();
     let startedAt = Date.now();
     // Set from the response, so a refusal the handler answers with is reported
-    // as the code it sent; left as `failed` when it threw and sent nothing.
+    // as the code it sent; left as `failed` when it threw, or returned a
+    // refusal for the pipeline to word, and so sent nothing itself.
     let status = 'failed';
     try {
       let response = await this.#createCard(request, requestContext, timings);
-      status = String(response.status);
+      if (!isRefusal(response)) {
+        status = String(response.status);
+      }
       return response;
     } finally {
       this.#emitWriteTiming('POST', request, startedAt, timings, status);
@@ -20429,7 +20451,7 @@ export class Realm {
     request: Request,
     requestContext: RequestContext,
     timings: RequestTimings,
-  ): Promise<Response> {
+  ): Promise<Response | Refusal> {
     // A skip-index-wait caller (see SKIP_INDEX_WAIT_HEADER) gets the same
     // write-side treatment as a prerender write: index deferred, answer from
     // the serialized echo. `answerFromEcho` gates exactly those two decisions
@@ -20922,11 +20944,12 @@ export class Realm {
   private async patchCardInstance(
     request: Request,
     requestContext: RequestContext,
-  ): Promise<Response> {
+  ): Promise<Response | Refusal> {
     let timings = new RequestTimings();
     let startedAt = Date.now();
     // Set from the response, so a refusal the handler answers with is reported
-    // as the code it sent; left as `failed` when it threw and sent nothing.
+    // as the code it sent; left as `failed` when it threw, or returned a
+    // refusal for the pipeline to word, and so sent nothing itself.
     let status = 'failed';
     try {
       let response = await this.#patchCardInstance(
@@ -20934,7 +20957,9 @@ export class Realm {
         requestContext,
         timings,
       );
-      status = String(response.status);
+      if (!isRefusal(response)) {
+        status = String(response.status);
+      }
       return response;
     } finally {
       this.#emitWriteTiming('PATCH', request, startedAt, timings, status);
@@ -20945,7 +20970,7 @@ export class Realm {
     request: Request,
     requestContext: RequestContext,
     timings: RequestTimings,
-  ): Promise<Response> {
+  ): Promise<Response | Refusal> {
     let localPath = this.paths.local(new URL(request.url));
     let instanceURL = this.paths.fileURL(localPath).href.replace(/\.json$/, '');
     if (this.#runOverlay(requestContext)) {
@@ -22345,7 +22370,10 @@ export class Realm {
     request: Request,
     requestContext: RequestContext,
     identity: { id?: string; lid?: string } = {},
-  ): Response {
+  ): Response | Refusal {
+    if (err instanceof ArchivedRealmError) {
+      return sealRefusal(requestContext, err);
+    }
     if (!isOperationFailure(err)) {
       throw err;
     }
@@ -23862,7 +23890,7 @@ export class Realm {
   private async removeCard(
     request: Request,
     requestContext: RequestContext,
-  ): Promise<Response> {
+  ): Promise<Response | Refusal> {
     // An automation run's `DELETE` is staged in its overlay (ADR 027 §1.2):
     // the card's removal, or the `delete` the card's type declares, such as a
     // soft delete, through the run's batch (see `#runBatchCore`). A run that
@@ -24283,7 +24311,7 @@ export class Realm {
   private async searchEntriesResponse(
     request: Request,
     requestContext: RequestContext,
-  ): Promise<Response> {
+  ): Promise<Response | Refusal> {
     if (request.method !== 'QUERY') {
       return createResponse({
         body: JSON.stringify(buildSearchErrorBody('method must be QUERY')),
@@ -24480,7 +24508,7 @@ export class Realm {
         let seal = requestContext.archivedSeal;
         if (seal) {
           if (await this.#answersWithARow(searchEntryQuery)) {
-            throw seal;
+            return sealRefusal(requestContext, seal);
           }
           return noRows();
         }

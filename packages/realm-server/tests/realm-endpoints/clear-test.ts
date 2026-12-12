@@ -25,12 +25,13 @@ import type {
   Clearance,
   Level,
 } from '@cardstack/runtime-common/realm-procedures/clearance';
-import type {
-  AclDeclined,
-  Refusal,
-  RefusalKind,
-  RefusalReasonCode,
-  ShownAs,
+import {
+  isRefusal,
+  type AclDeclined,
+  type Refusal,
+  type RefusalKind,
+  type RefusalReasonCode,
+  type ShownAs,
 } from '@cardstack/runtime-common/realm-procedures/refusal';
 import { setupCatalogTestSubset } from '../helpers/catalog-test-subset.ts';
 import {
@@ -1619,6 +1620,11 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function (hooks) {
             );
           }
           let response = await cleared.dispatch.handle();
+          if (isRefusal(response)) {
+            throw new Error(
+              `${kind} | ${probe.label} | ${label}: expected a response, got the refusal ${response.reason.code}`,
+            );
+          }
           assert.strictEqual(
             response.status,
             200,
