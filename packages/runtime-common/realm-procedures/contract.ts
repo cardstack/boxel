@@ -14,23 +14,25 @@
 // transport's whole job is a codec: decode the request into a
 // `ProcedureCall`, encode the result or the refusal into its own answer.
 
-import { isRefusal, type Refusal } from './refusal.ts';
+// The leaf `refusal-value.ts`, not `refusal.ts`: this module imports nothing
+// that loads the realm, so it can be the first module loaded.
+import { isRefusal, type Refusal } from './refusal-value.ts';
 import type { Requester } from './requester.ts';
 
 // The permission a call asks for.
 export type Level = 'read' | 'write' | 'administer';
 
 // How a call came in: over HTTP, or through the connector's `/mcp` resource
-// (ADR 057). Clear records it on the clearance, and the policy gate's
-// records name the route by it (`policyRouteFor`).
+// (ADR 057). Clear records it on the clearance, and `policyRouteFor` names
+// a policy gate record's route by it.
 export type Transport = 'http' | 'mcp';
 
 // Only a server's Clear makes a clearance. The brand keeps a literal from
 // standing in for one; `mint`, which sets it, is importable only where a
-// Clear is written and in tests, and a cast to a clearance type is refused
-// outside those files too (the `no-restricted-imports` and
-// `no-restricted-syntax` rules in each package's eslint config), which is
-// what makes "only Clear" hold.
+// Clear is written and in tests, and a cast that names a clearance type is
+// refused outside those files too (the `no-restricted-imports` and
+// `no-restricted-syntax` rules in each package's eslint config). It is a
+// guardrail, not a boundary: a cast through `any` still compiles.
 declare const minted: unique symbol;
 export interface Minted {
   readonly [minted]: true;
