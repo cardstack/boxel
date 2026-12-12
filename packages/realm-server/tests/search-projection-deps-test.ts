@@ -210,6 +210,13 @@ module(basename(import.meta.filename), function () {
     // Runs the list page's engine call — the item-only projection in the
     // default 'all' scope (no `scope` on the wire) — capturing each statement
     // and running the page's statement through the block counter.
+    function isPageStatement(sql: string) {
+      return (
+        sql.includes('FROM winners AS w JOIN boxel_index AS i') ||
+        (sql.includes('GROUP BY i.url, i.type') && !sql.includes('COUNT('))
+      );
+    }
+
     async function listPage(filterUrls?: string[]) {
       let executed: string[] = [];
       let pageBlocks: BlockCounts | undefined;
@@ -219,7 +226,7 @@ module(basename(import.meta.filename), function () {
         opts?: Parameters<typeof originalExecute>[1],
       ) => {
         executed.push(sql);
-        if (sql.includes('GROUP BY i.url, i.type') && !sql.includes('COUNT(')) {
+        if (isPageStatement(sql)) {
           let { rows, blocks } = await runCountingBlocks(
             dbAdapter,
             sql,
@@ -273,10 +280,7 @@ module(basename(import.meta.filename), function () {
         'no instance row carries prerendered deps',
       );
 
-      let page = executed.find(
-        (sql) =>
-          sql.includes('GROUP BY i.url, i.type') && !sql.includes('COUNT('),
-      );
+      let page = executed.find(isPageStatement);
       assert.ok(page, 'captured the page statement');
       // Every mention of ph.deps in the projection is gated to file rows.
       let ungated = page!
