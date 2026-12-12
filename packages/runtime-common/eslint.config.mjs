@@ -1,6 +1,10 @@
 import { defineConfig, globalIgnores } from 'eslint/config';
 
-import { boxel, rootConfig } from '../../eslint/shared.mjs';
+import {
+  boxel,
+  NO_COMPILATION_REQUIRED_TS_SELECTORS,
+  rootConfig,
+} from '../../eslint/shared.mjs';
 
 // What mints a clearance: only a server's Clear may (ADR 055 §1.3).
 const MINTERS = [
@@ -37,6 +41,20 @@ const NO_CLEARANCE_CAST = [
     message:
       'Only a server’s Clear makes a clearance (ADR 055 §1.3); a cast is not one.',
   },
+  {
+    selector:
+      'TSTypeAssertion > TSTypeReference > Identifier.typeName[name=/Clearance(View)?$/]',
+    message:
+      'Only a server’s Clear makes a clearance (ADR 055 §1.3); a cast is not one.',
+  },
+];
+
+// A block that sets `no-restricted-syntax` replaces the shared one, so it
+// keeps the shared erasable-syntax selectors beside its own.
+const CLEARANCE_SYNTAX = [
+  'error',
+  ...NO_COMPILATION_REQUIRED_TS_SELECTORS,
+  ...NO_CLEARANCE_CAST,
 ];
 
 export default defineConfig([
@@ -88,7 +106,7 @@ export default defineConfig([
         'error',
         { patterns: [...MINTERS, CLEAR_REALM_CALL] },
       ],
-      'no-restricted-syntax': ['error', ...NO_CLEARANCE_CAST],
+      'no-restricted-syntax': CLEARANCE_SYNTAX,
     },
   },
   {
