@@ -3,8 +3,10 @@ import type {
   Procedure,
   ProcedureCall,
 } from '@cardstack/runtime-common/realm-procedures/contract';
+import type { AutomationRunCallRefusal } from '@cardstack/runtime-common';
 import type {
-  Requester,
+  AnonymousRequester,
+  RunRequester,
   UserRequester,
 } from '@cardstack/runtime-common/realm-procedures/requester';
 import type { ServerClearance, Target, TargetKind } from './clearance.ts';
@@ -21,14 +23,38 @@ import type { RealmServerDeps } from './server.ts';
 // fails rather than refuses (the Matrix server or the database can't be
 // read) throws, and the adapter words it as the route does.
 //
-// `R` is the requester the procedure's posture admits: a user, unless the
-// posture opens the route to callers with no credential.
+// `C` is who the procedure's posture admits (`ServerPosture.callers`), so its
+// clearance names the requester Clear guarantees (`AdmittedRequester`).
 export type ServerProcedure<
   I,
   O,
-  R extends Requester = UserRequester,
+  C extends ServerCallers = 'user',
   H extends Partial<RealmServerDeps> = RealmServerDeps,
-> = Procedure<I, O, ServerClearance<R>, ServerDescriptor, H>;
+> = Procedure<
+  I,
+  O,
+  ServerClearance<AdmittedRequester<C>>,
+  ServerDescriptor<C>,
+  H
+>;
+
+// Who a realm-server route admits at all: a user; a user or a caller who
+// presented no credential, judged by the target's `*` row; an automation
+// run, as the person it acts as; or a user or a run.
+export type ServerCallers =
+  | 'user'
+  | 'user-or-anonymous'
+  | 'run'
+  | 'user-or-run';
+
+// The requester a route that admits `C` runs its work for, which Clear
+// guarantees.
+export type AdmittedRequester<C extends ServerCallers> = {
+  user: UserRequester;
+  'user-or-anonymous': UserRequester | AnonymousRequester;
+  run: RunRequester;
+  'user-or-run': UserRequester | RunRequester;
+}[C];
 
 // A call to a realm-server procedure: the shared `ProcedureCall` whose target
 // is what the realm server's Clear judges.
@@ -36,10 +62,15 @@ export type ServerCall<I> = ProcedureCall<I, Target>;
 
 // How a realm-server route wants Clear to judge its caller, beside the level
 // it asks at. A route sets only the options it needs.
-export interface ServerPosture {
-  // Who may call at all: a user (the default), or a user or a caller who
-  // presented no credential, judged by the target's `*` row.
-  callers?: 'user' | 'user-or-anonymous';
+export interface ServerPosture<C extends ServerCallers = ServerCallers> {
+  // Who may call at all (`ServerCallers`).
+  callers: C;
+  // The call reaches no realm, so the OAuth ceiling, which holds a caller to
+  // what its scopes let it do in a realm, has nothing to hold it to: the
+  // Boxel API's route map, which the controller checks before Clear, is what
+  // admits an OAuth caller here (ADR 021 §1.3). A route that spends the
+  // user's credits and reads or writes no realm sets it.
+  reachesNoRealm?: true;
   // The credential must be the user's own session: no OAuth token, no tab
   // token, no delegated, diagnostic or capture session, and no session that
   // renders under a realm's authority (ADR 021 §1.6).
@@ -63,12 +94,38 @@ export interface ServerPosture {
     // A caller the target realm's ACL, or the direct-writer check, declined.
     forbidden?: (caller: string, realm: string) => string;
     archived?: (realm: string) => string;
+    // A caller the route doesn't admit (`callers`): one who presented no
+    // credential is refused 401 with `anonymous`, and any other 403 with
+    // `notACaller` where the route words it so. Without them, each is a
+    // 401 saying a token is required.
+    anonymous?: string;
+    notACaller?: string;
+    // A run whose admission refuses it (`clear.ts`, the run's admission).
+    run?: RunRefusalWords;
   };
+}
+
+// How a route words a run's refusal, so each keeps its own words and
+// statuses. Each has a default, as the realm words the same refusal.
+export interface RunRefusalWords {
+  // The sessions of the person the run acts as were revoked after the
+  // token was minted: a 401.
+  revoked?: string;
+  // The run's row refuses the call: no such run, a run that isn't running,
+  // or one another attempt owns. A 401 unless `forbidden`, then a 403.
+  notRunning?: {
+    message: (why: AutomationRunCallRefusal, state?: string) => string;
+    forbidden?: true;
+  };
+  // The run's row names another person than the token does: a 401.
+  mismatch?: string;
 }
 
 // What a realm-server procedure declares beside its code: the name, level
 // and posture every descriptor has (`BaseDescriptor`), and what kind of
 // target it names. Its registration reads all four from here (ADR 055 §1.2).
-export interface ServerDescriptor extends BaseDescriptor<ServerPosture> {
+export interface ServerDescriptor<
+  C extends ServerCallers = ServerCallers,
+> extends BaseDescriptor<ServerPosture<C>> {
   target: TargetKind;
 }

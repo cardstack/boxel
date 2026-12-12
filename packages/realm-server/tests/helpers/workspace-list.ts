@@ -6,6 +6,7 @@ import {
   insertPermissions,
   param,
   query,
+  VirtualNetwork,
   type DBAdapter,
   type RealmPermissions,
 } from '@cardstack/runtime-common';
@@ -123,8 +124,8 @@ export function listWorkspacesHost(
 }
 
 // What a served route hands the realm server's Clear on a server at
-// `issuer`: the database, the test homeserver's name, and the Boxel API's
-// scopes and challenge.
+// `issuer`: the database, the test homeserver's name, a virtual network that
+// maps no realm, and the Boxel API's scopes and challenge.
 export function clearedDepsFor(
   dbAdapter: DBAdapter,
   issuer: string,
@@ -134,6 +135,7 @@ export function clearedDepsFor(
     dbAdapter,
     matrixServerName: testMatrixClient().serverName,
     serverURL: issuer,
+    virtualNetwork: new VirtualNetwork(),
     oauthResource: {
       scopes: resource.scopes,
       challenge: (options) => bearerChallenge(issuer, resource, options),

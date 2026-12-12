@@ -7,7 +7,11 @@
 // it is about, its target, and nothing on the realm server asks a realm's
 // policy, so its clearance stops at the coarse decision (ADR 056 §1.5).
 
-import type { RealmAction, RealmPermissions } from '@cardstack/runtime-common';
+import type {
+  AutomationRun,
+  RealmAction,
+  RealmPermissions,
+} from '@cardstack/runtime-common';
 import type {
   BaseClearance,
   ClearOutcome,
@@ -62,13 +66,23 @@ export type Subject =
 // procedure.
 //
 // The realm server never honours assume-user, so the user the call acts as
-// (`effectiveUser`) is always the requester's bearer, unset for a caller who
-// presented no credential.
+// (`effectiveUser`) is always the requester's bearer: for a run, the person
+// it acts as. It is unset for a caller who presented no credential.
 export interface ServerClearance<
   R extends Requester = Requester,
 > extends BaseClearance<R> {
   subject: Subject;
   secureSession?: { id: string; client: SecureSessionClient };
+  // The run Clear admitted, set exactly when the requester is a run.
+  run?: AdmittedRun;
+}
+
+// An automation run as Clear admitted it: its row, read for the call, which
+// said the run is running, owned by the token's attempt, as the token's
+// person; and that attempt.
+export interface AdmittedRun {
+  row: AutomationRun;
+  attempt: number;
 }
 
 // What Clear produces for a call: its clearance, or its refusal. Tell them

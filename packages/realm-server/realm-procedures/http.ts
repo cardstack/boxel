@@ -24,10 +24,7 @@ import {
   type Refusal,
   type RefusalReason,
 } from '@cardstack/runtime-common/realm-procedures/refusal';
-import type {
-  Requester,
-  UserRequester,
-} from '@cardstack/runtime-common/realm-procedures/requester';
+import type { Requester } from '@cardstack/runtime-common/realm-procedures/requester';
 import {
   requesterOfRequest,
   sendResponseForBadRequest,
@@ -42,7 +39,11 @@ import { tagGuard } from '../lib/route-guards.ts';
 import { normalizeRealmURL } from '../utils/realm-url.ts';
 import type { ClearHost } from './clear.ts';
 import type { ServerClearance, Target } from './clearance.ts';
-import type { ServerProcedure } from './procedure.ts';
+import type {
+  AdmittedRequester,
+  ServerCallers,
+  ServerProcedure,
+} from './procedure.ts';
 import { execute, type RealmServerDeps } from './server.ts';
 
 const log = logger('realm-server');
@@ -240,12 +241,12 @@ function targetRefusal(
 export function serve<
   I,
   O,
-  R extends Requester = UserRequester,
+  C extends ServerCallers = 'user',
   H extends Partial<RealmServerDeps> = RealmServerDeps,
 >(
-  procedure: ServerProcedure<I, O, R, H>,
+  procedure: ServerProcedure<I, O, C, H>,
   server: ClearHost & Pick<RealmServerDeps, 'oauthResource'> & NoInfer<H>,
-  codec: ServeCodec<I, O, R>,
+  codec: ServeCodec<I, O, AdmittedRequester<C>>,
 ): (ctxt: Koa.Context, next: Koa.Next) => Promise<void> {
   let challenge = server.oauthResource?.challenge;
   let handler = async function (ctxt: Koa.Context, _next: Koa.Next) {
@@ -284,7 +285,7 @@ export function serve<
       await answerRefusal(ctxt, target, challenge);
       return;
     }
-    let executed: Executed<O, ServerClearance<R>>;
+    let executed: Executed<O, ServerClearance<AdmittedRequester<C>>>;
     try {
       executed = await execute(server, procedure, {
         requester,

@@ -20,8 +20,11 @@ import {
 import type {
   AnonymousRequester,
   RequesterLimits,
+  RunRequester,
+  UnidentifiedRequester,
   UserRequester,
 } from '@cardstack/runtime-common/realm-procedures/requester';
+import type { RunTokenContext } from '@cardstack/runtime-common/run-token';
 import type { RealmServerTokenClaim } from '../utils/jwt.ts';
 
 // The requester an OAuth access token's verified caller is, or a tab token's,
@@ -113,4 +116,24 @@ export function requesterFromSessionClaim(
 // not known here: a realm records it when its policy admits the caller.
 export function anonymousRequester(): AnonymousRequester {
   return { kind: 'anonymous' };
+}
+
+// The requester a verified run token is: the run it names, acting as the
+// person the token names, with the token's claims for Clear to check against
+// the run's row (`clear.ts`, the run's admission). The token's signature and
+// expiry are the middleware's to have checked (`runTokenMiddleware`).
+export function requesterFromRunToken(token: RunTokenContext): RunRequester {
+  return {
+    kind: 'run',
+    bearer: token.actsAs,
+    run: { id: token.runId, attempt: token.attempt },
+    token,
+  };
+}
+
+// The requester a request is whose credential nobody verified, on a route
+// that admits only a run: what it presented is no run token, so whatever it
+// is, it is nobody the route admits, and Clear refuses it.
+export function unidentifiedRequester(): UnidentifiedRequester {
+  return { kind: 'unidentified' };
 }
