@@ -23,16 +23,22 @@ const log = logger('realm-server:host-urls');
 //
 // The host URL change has already been stored when this runs. A failure here
 // is logged and not thrown, so the request still reports the change it made.
+//
+// `priority` is the queue tier of the index pass: the user-initiated tier by
+// default, since a writer is waiting to see the change. The v1 site migration
+// renders many realms again, and uses a lower one.
 export async function renderAgainAfterHostURLChange({
   realmURL,
   dbAdapter,
   queue,
   reconciler,
+  priority = userInitiatedPriority,
 }: {
   realmURL: string;
   dbAdapter: DBAdapter;
   queue: QueuePublisher;
   reconciler: RealmRegistryReconciler;
+  priority?: number;
 }): Promise<void> {
   try {
     let realm = await reconciler.lookupOrMount(realmURL);
@@ -53,7 +59,7 @@ export async function renderAgainAfterHostURLChange({
       await realm.getRealmOwnerUsername(),
       queue,
       dbAdapter,
-      userInitiatedPriority,
+      priority,
       // The realm's users did not ask for an index pass, and the cards they
       // see do not change. A pass already running read the index card's
       // modified time, and whether the realm has a host URL, before this

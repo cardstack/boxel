@@ -102,7 +102,8 @@ export type OperatorScope =
   | 'data-keys'
   | 'system-keys'
   | 'platform-secrets'
-  | 'diagnostic-render';
+  | 'diagnostic-render'
+  | 'v1-site-migration';
 
 /**
  * Mint an operator token for one family of the realm server's operator

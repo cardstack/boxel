@@ -121,6 +121,10 @@ import {
   handleSetCanonicalHostURL,
   handleUnmountHostURL,
 } from './handlers/handle-host-urls.ts';
+import {
+  handleV1SiteMigration,
+  handleV1SiteMigrationStatus,
+} from './handlers/handle-v1-site-migration.ts';
 import handleUnlistedRealmPathRequest from './handlers/handle-unlisted-realm-path.ts';
 import handlePrerenderProxy from './handlers/handle-prerender-proxy.ts';
 import handleSearch from './handlers/handle-search.ts';
@@ -1227,6 +1231,24 @@ export function createRoutes(args: CreateRoutesArgs) {
     `${PLATFORM_SECRETS_PATH}/:name`,
     platformSecretsAuthorization,
     handleDeletePlatformSecret(args),
+  );
+
+  // The one-time migration of v1 published sites to host URLs. Only an
+  // operator token for `v1-site-migration` reaches these.
+  let v1SiteMigrationAuthorization = operatorAuthorization(
+    args.realmSecretSeed,
+    'v1-site-migration',
+    args.serverURL,
+  );
+  router.get(
+    '/_v1-site-migration',
+    v1SiteMigrationAuthorization,
+    handleV1SiteMigrationStatus(),
+  );
+  router.post(
+    '/_v1-site-migration',
+    v1SiteMigrationAuthorization,
+    handleV1SiteMigration(args),
   );
 
   // Diagnostic sessions: what an operator renders a live card under to see it

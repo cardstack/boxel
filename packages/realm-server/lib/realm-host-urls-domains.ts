@@ -209,6 +209,34 @@ export class HostURLDomains {
   }
 }
 
+// A v1 "Your Boxel Space" URL from before the deployment had a Space domain
+// of its own, when a Space was served on the site domain: one path segment
+// under a subdomain of the site domain. Undefined for any other URL. `check`
+// refuses these, so no new host URL is mounted there. Only the v1 site
+// migration accepts one, so the v1 site keeps its address, as a Boxel Space
+// host URL with the same rules: its owner's Space and the realm's name.
+export function legacyBoxelSpace(
+  domains: HostURLDomainsConfig,
+  hostURL: URL,
+): Extract<AcceptedHostURL, { kind: 'boxel-space' }> | undefined {
+  let site = domains.boxelSite ? parseDomainHost(domains.boxelSite) : undefined;
+  if (!site) {
+    return undefined;
+  }
+  let requestHost = domainHostOf(hostURL);
+  let subdomain = subdomainOf(requestHost, site);
+  let segments = hostURL.pathname.split('/').filter(Boolean);
+  if (subdomain === undefined || segments.length !== 1) {
+    return undefined;
+  }
+  return {
+    kind: 'boxel-space',
+    host: requestHost.host,
+    pathPrefix: `/${segments[0]}/`,
+    subdomain,
+  };
+}
+
 // The resolver's filter: hosts it returns false for are never looked up.
 // Undefined when no domain is configured, which means every host is looked
 // up.

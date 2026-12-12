@@ -194,6 +194,13 @@ const SERVER_PROBES: ServerProbe[] = [
     accept: SupportedMimeType.JSON,
   },
   {
+    label: 'GET /_v1-site-migration',
+    lands: 'GET /_v1-site-migration',
+    method: 'GET',
+    path: '/_v1-site-migration',
+    accept: SupportedMimeType.JSON,
+  },
+  {
     label: `GET ${PLATFORM_SECRETS_PATH}`,
     lands: `GET ${PLATFORM_SECRETS_PATH}`,
     method: 'GET',
