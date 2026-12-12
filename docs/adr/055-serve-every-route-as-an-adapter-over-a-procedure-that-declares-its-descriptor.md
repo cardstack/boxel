@@ -11,6 +11,7 @@ scope:
   - packages/realm-server/middleware/index.ts
   - packages/realm-server/handlers/**
   - packages/realm-server/lib/oauth-provider/serve.ts
+  - packages/realm-server/lib/answer-sink.ts
 ---
 
 # 055. Serve every route as an adapter over a procedure that declares its descriptor
@@ -84,7 +85,10 @@ package's lint holds these rules, and refuses a cast that names a clearance
 type. A procedure's host MUST be a `Pick` of its server's one host interface
 (the realm's `RealmProcedureHost`, the realm server's `RealmServerDeps`), so
 it states what it reads and is tested without its server. A procedure MUST NOT
-import `Realm`.
+import `Realm`. A procedure whose answer goes out as it arrives, as a
+forward's does, MUST write it to the answer sink its codec hands it as input
+(`AnswerSink`, `packages/realm-server/lib/answer-sink.ts`), which the
+transport implements, and never to a response.
 
 ### 1.4. The clearance an adapter hands over
 

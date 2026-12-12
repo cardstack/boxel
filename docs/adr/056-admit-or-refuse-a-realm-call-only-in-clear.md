@@ -114,21 +114,28 @@ several realms, or the server itself), the transport and a host. It MUST
 return a `ServerClearance` or a `Refusal`, and §1.2 and §1.3 hold for it. It
 MUST run its checks in this order: who may call; what the credential itself
 allows; a secure session, where the posture asks for one; the OAuth ceiling
-against the level; the target's ACL decision; the archived seal. The seal
-MUST apply only where the posture asks for it, and never at `administer`,
-since restoring a realm has to reach it. It MUST NOT ask a realm's policy: a
-call a policy could admit reaches the realm, which judges it. So where a call
-names several realms and its posture carries the ones the caller can't read,
-Clear MUST leave a caller with no credential who can't read one of them still
-to be admitted, and the work asks those realms' policies. When none admits
-the caller, the work refuses them as `unauthenticated`: the one refusal the
-realm server's work makes in Clear's place. A route reaches
-it through `execute` (`packages/realm-server/realm-procedures/server.ts`),
-served by `serve`. Before Clear, only two steps MAY answer a call: the
-middleware that verifies the credential, for a credential that fails to
-verify or a route the OAuth route map doesn't admit (ADR 021 §1.3); and the
-reading of the target, which refuses a malformed or unregistered realm as a
-value that `serve` answers as the route's own 400 or 404.
+against the level, unless the posture says the call reaches no realm; the
+target's ACL decision; the archived seal. The seal MUST apply only where the
+posture asks for it, and never at `administer`, since restoring a realm has to
+reach it. For an automation run, what its credential allows is its admission,
+from the run's row on every call: the person it acts as kept their sessions,
+the run is running and owned by its token's attempt, as that person, and the
+person is a direct writer of its realm (ADR 026 §1.5). Clear MUST stop a run
+it refuses because its person is no longer a direct writer, as a realm's Clear
+does, and MUST admit a run only for a call whose target is its caller. It MUST
+NOT ask a realm's policy: a call a policy could admit reaches the realm, which
+judges it. So where a call names several realms and its posture carries the
+ones the caller can't read, Clear MUST leave a caller with no credential who
+can't read one of them still to be admitted, and the work asks those realms'
+policies. When none admits the caller, the work refuses them as
+`unauthenticated`: the one refusal the realm server's work makes in Clear's
+place. A route reaches it through `execute`
+(`packages/realm-server/realm-procedures/server.ts`), served by `serve`.
+Before Clear, only two steps MAY answer a call: the middleware that verifies
+the credential, for a credential that fails to verify or a route the OAuth
+route map doesn't admit (ADR 021 §1.3); and the reading of the target, which
+refuses a malformed or unregistered realm as a value that `serve` answers as
+the route's own 400 or 404.
 
 ### 1.6. What Clear records
 
