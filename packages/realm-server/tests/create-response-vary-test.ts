@@ -7,6 +7,7 @@ import {
   type RequestContext,
   type Realm,
 } from '@cardstack/runtime-common';
+import { withDisclosure } from '@cardstack/runtime-common/realm-procedures/disclose';
 
 // What a realm response declares its representation varies on.
 //
@@ -24,10 +25,10 @@ import {
 // stamp the realm-url / public-readable headers. Nothing here exercises a
 // realm, so a stub with those two members is the whole dependency.
 function requestContext(publicReadable = true): RequestContext {
-  return {
+  return withDisclosure({
     realm: { url: 'http://localhost:4201/test/' } as Realm,
     permissions: publicReadable ? { '*': ['read'] } : {},
-  };
+  });
 }
 
 function varyOf(response: Response): string | null {

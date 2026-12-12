@@ -28,6 +28,7 @@ import {
   RunActsAsNoDirectWriter,
   SupportedMimeType,
 } from '../router.ts';
+import { withDisclosure } from '../realm-procedures/disclose.ts';
 
 const WRITER = '@writer-user:example.test';
 const READER = '@reader-user:example.test';
@@ -41,11 +42,11 @@ const METADATA = 'http://realm.test/.well-known/oauth-protected-resource';
 // A request context as the realm's pipeline leaves it. The mapper reads the
 // realm's URL and whether it is published; a stand-in is enough.
 function context(fields: Partial<RequestContext> = {}): RequestContext {
-  return {
+  return withDisclosure({
     realm: { url: REALM, isPublished: false } as Realm,
     permissions: { ...ROWS },
     ...fields,
-  };
+  });
 }
 
 // The resource's challenge, as the realm server words it (RFC 6750 §3).

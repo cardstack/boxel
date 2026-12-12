@@ -32,6 +32,7 @@ import {
   CoarseAuthenticationRequired,
   CoarsePermissionInsufficient,
 } from '../router.ts';
+import { withDisclosure } from '../realm-procedures/disclose.ts';
 
 // The kind a thrown refusal class is refused with at `level`, as the
 // procedure boundary reads one; undefined for anything that is no refusal.
@@ -62,11 +63,11 @@ const ROWS: RealmPermissions = {
 // A request context as the realm's pipeline leaves it. The realm itself is
 // never read by the view, so a stand-in is enough.
 function context(fields: Partial<RequestContext> = {}): RequestContext {
-  return {
+  return withDisclosure({
     realm: {} as Realm,
     permissions: { ...ROWS },
     ...fields,
-  };
+  });
 }
 
 // A view must not leave a caller unaccounted for: adding a requester state

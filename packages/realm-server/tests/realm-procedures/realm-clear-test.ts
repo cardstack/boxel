@@ -2,6 +2,7 @@ import QUnit from 'qunit';
 const { module, test } = QUnit;
 import { basename } from 'path';
 import type {
+  Realm,
   RequestContext,
   RequestDispatch,
 } from '@cardstack/runtime-common/realm';
@@ -24,6 +25,7 @@ import {
 import { disclose } from '@cardstack/runtime-common/realm-procedures/disclose';
 import type { Requester } from '@cardstack/runtime-common/realm-procedures/requester';
 import type { RouteDescriptor } from '@cardstack/runtime-common/router';
+import { withDisclosure } from '@cardstack/runtime-common/realm-procedures/disclose';
 
 // The realm's Clear as a free function, against a fake realm: which steps it
 // runs, in which order, for each requester state and each posture, and what
@@ -140,10 +142,13 @@ function fakeRealm(
     open: async (requester) => {
       steps.push('open');
       opened.push(requester);
-      context = {
+      context = withDisclosure({
+        realm: { url: REALM } as Realm,
         permissions: {},
-        ...(requester.kind === 'realm-internal' ? { realmInternal: true } : {}),
-      } as RequestContext;
+        ...(requester.kind === 'realm-internal'
+          ? { realmInternal: true as const }
+          : {}),
+      });
       return context;
     },
     close: () => {

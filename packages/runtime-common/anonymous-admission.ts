@@ -735,7 +735,7 @@ export function countRefusalResponse(
       headers: {
         'content-type': SupportedMimeType.JSONAPI,
         'Retry-After': String(error.meta!.retryAfterSeconds),
-        'X-Boxel-Realm-Url': requestContext.realm.url,
+        'X-Boxel-Realm-Url': requestContext.disclosure.realmURL,
       },
     },
     requestContext,
