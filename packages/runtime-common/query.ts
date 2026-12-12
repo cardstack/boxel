@@ -26,13 +26,94 @@ type JSONValue = JsonValue;
 
 export type SparseFieldsets = Record<string, string[]>;
 
+export interface FacetRange {
+  key?: string;
+  label?: string;
+  from?: number | string;
+  to?: number | string;
+}
+
+export interface FacetRequest {
+  by: string;
+  on?: CodeRef;
+  limit?: number;
+  missing?: boolean;
+  stats?: boolean;
+  ranges?: FacetRange[];
+  own?: 'ignore';
+}
+
+export interface FacetBucket {
+  value: string | number | boolean | null;
+  count: number;
+  label?: string;
+}
+
+export interface FacetStats {
+  min?: number;
+  max?: number;
+  sum?: number;
+  avg?: number;
+  count: number;
+}
+
+export interface FacetResult {
+  by: string;
+  buckets: FacetBucket[];
+  hasMore?: boolean;
+  stats?: FacetStats;
+}
+
+export interface CollapseSpec {
+  by: string;
+  on?: CodeRef;
+  perGroup?: number;
+}
+
+export interface LetBinding {
+  from: Query & {
+    log?: string;
+    logs?: string[] | { under: string };
+  };
+  select?: string;
+  one?: boolean;
+}
+
+export interface ExpressionSortExpression {
+  expression: string;
+  direction?: 'asc' | 'desc';
+  top?: number;
+}
+
+export interface BlendSignal {
+  by?: string;
+  expression?: string;
+  on?: CodeRef;
+  direction?: 'asc' | 'desc';
+  weight?: number;
+}
+
+export interface BlendSortExpression {
+  blend: BlendSignal[];
+  method?: 'rrf' | 'weighted';
+  k?: number;
+  direction?: 'asc' | 'desc';
+}
+
 interface QueryCommon {
+  types?: Record<string, CodeRef>;
   filter?: Filter;
   sort?: Sort;
+  facets?: FacetRequest[];
+  collapse?: CollapseSpec;
+  let?: Record<string, LetBinding>;
+  explain?: boolean;
   page?: {
     number?: number; // page.number is 0-based
     size: number;
     generation?: number;
+    total?: 'exact' | 'capped' | 'none';
+    session?: string;
   };
 }
 
@@ -80,6 +161,14 @@ export type Filter =
   | RangeFilter
   | MatchesFilter
   | PathsFilter
+  | ExpressionFilter
+  | HasFieldFilter
+  | LinksFilter
+  | TextFilter
+  | PatternFilter
+  | WithinFilter
+  | NearFilter
+  | LogLinesFilter
   | CardTypeFilter;
 
 export interface TypedFilter {
@@ -114,10 +203,16 @@ type SortExpressionWithCodeRefWithInterpolations = {
   direction?: string;
 };
 
-type SortExpression = SortExpressionWithoutCodeRef | SortExpressionWithCodeRef;
+type SortExpression =
+  | SortExpressionWithoutCodeRef
+  | SortExpressionWithCodeRef
+  | ExpressionSortExpression
+  | BlendSortExpression;
 type SortExpressionWithInterpolations =
   | SortExpressionWithoutCodeRefWithInterpolations
-  | SortExpressionWithCodeRefWithInterpolations;
+  | SortExpressionWithCodeRefWithInterpolations
+  | ExpressionSortExpression
+  | BlendSortExpression;
 export type Sort = SortExpression[];
 type SortWithInterpolations = SortExpressionWithInterpolations[];
 
@@ -193,6 +288,80 @@ export interface PathsFilter extends TypedFilter {
   paths: string[];
 }
 
+export type BxlExpressionSource =
+  | string
+  | { readonly $bxl: string }
+  | { readonly source: string };
+
+export type ExpressionFilter = TypedFilter & {
+  types?: Record<string, CodeRef>;
+  includePrerelease?: boolean;
+} & (
+    | { expression: BxlExpressionSource; $bxl?: never }
+    | { readonly $bxl: string; expression?: never }
+  );
+
+export interface HasFieldFilter extends TypedFilter {
+  hasField:
+    | CodeRef
+    | {
+        type: CodeRef;
+        path?: string;
+        where?: Filter;
+      };
+}
+
+export interface LinksFilter extends TypedFilter {
+  links: {
+    via?: string;
+    type?: CodeRef;
+    where?: Filter;
+    hops?: number | { min?: number; max: number };
+  };
+}
+
+export interface TextFilter extends TypedFilter {
+  text: {
+    query: string;
+    prefix?: boolean;
+    typos?: boolean;
+    minSimilarity?: number;
+    scope?: 'title' | 'all';
+  };
+}
+
+export interface PatternFilter extends TypedFilter {
+  pattern: {
+    field: string;
+    regex: string;
+    caseInsensitive?: boolean;
+  };
+}
+
+export interface WithinFilter extends TypedFilter {
+  within: {
+    query: string;
+    heading?: string;
+  };
+}
+
+export interface NearFilter extends TypedFilter {
+  near: {
+    vector: number[];
+    field?: string;
+    model?: string;
+    maxDistance?: number;
+  };
+}
+
+export interface LogLinesFilter extends TypedFilter {
+  logLines: {
+    level?: 'error' | 'warn' | 'info' | 'debug';
+    contains?: string;
+    pattern?: string;
+  };
+}
+
 export function isCardTypeFilter(filter: Filter): filter is CardTypeFilter {
   return (filter as CardTypeFilter).type !== undefined;
 }
@@ -235,6 +404,13 @@ export function collectPositiveMatchTerms(
   if ('matches' in filter) {
     return polarity === 'positive' && filter.matches.trim() !== ''
       ? [filter.matches]
+      : [];
+  }
+  if ('text' in filter) {
+    return polarity === 'positive' &&
+      typeof filter.text?.query === 'string' &&
+      filter.text.query.trim() !== ''
+      ? [filter.text.query]
       : [];
   }
   if ('not' in filter) {
@@ -285,6 +461,20 @@ export function assertQuery(
 
   for (let [key, value] of Object.entries(query)) {
     switch (key) {
+      case 'types':
+        if (
+          typeof value !== 'object' ||
+          value == null ||
+          Array.isArray(value)
+        ) {
+          throw new InvalidQueryError(
+            `${pointer.concat('types').join('/') || '/'}: types must be an object mapping aliases to CodeRefs`,
+          );
+        }
+        for (let [alias, ref] of Object.entries(value)) {
+          assertCardType(ref, pointer.concat('types', alias));
+        }
+        break;
       case 'filter':
         assertFilter(value, pointer.concat('filter'));
         break;
@@ -309,6 +499,15 @@ export function assertQuery(
         break;
       case 'page':
         assertPage(value, pointer.concat('page'));
+        break;
+      case 'facets':
+        assertFacets(value, pointer.concat('facets'));
+        break;
+      case 'collapse':
+        assertCollapse(value, pointer.concat('collapse'));
+        break;
+      case 'let':
+        assertLetBindings(value, pointer.concat('let'));
         break;
       case 'realm':
         assertRealm(value, pointer.concat('realm'));
@@ -405,6 +604,15 @@ function assertFields(
   }
 }
 
+function assertDirection(dir: unknown, pointer: string[]) {
+  if (dir === undefined) return;
+  if (dir !== 'asc' && dir !== 'desc') {
+    throw new InvalidQueryError(
+      `${pointer.concat('direction').join('/')}: direction must be "asc" or "desc"`,
+    );
+  }
+}
+
 function assertSortExpression(
   sort: any,
   pointer: string[],
@@ -413,6 +621,50 @@ function assertSortExpression(
     throw new InvalidQueryError(
       `${pointer.join('/') || '/'}: missing sort object`,
     );
+  }
+  if ('expression' in sort) {
+    if (typeof sort.expression !== 'string' || !sort.expression.trim()) {
+      throw new InvalidQueryError(
+        `${pointer.concat('expression').join('/')}: sort expression must be a non-empty string`,
+      );
+    }
+    assertDirection(sort.direction, pointer);
+    return;
+  }
+  if ('blend' in sort) {
+    if (!Array.isArray(sort.blend) || sort.blend.length === 0) {
+      throw new InvalidQueryError(
+        `${pointer.concat('blend').join('/')}: blend sort must be a non-empty array`,
+      );
+    }
+    if (sort.blend.length > 8) {
+      throw new InvalidQueryError(
+        `${pointer.concat('blend').join('/')}: blend supports at most 8 signals`,
+      );
+    }
+    if (
+      sort.k !== undefined &&
+      (typeof sort.k !== 'number' || !Number.isFinite(sort.k) || sort.k <= 0)
+    ) {
+      throw new InvalidQueryError(
+        `${pointer.concat('k').join('/')}: blend.k must be a finite positive number`,
+      );
+    }
+    assertDirection(sort.direction, pointer);
+    sort.blend.forEach((sig: any, idx: number) => {
+      if (sig && typeof sig === 'object') {
+        assertDirection(sig.direction, pointer.concat(`blend[${idx}]`));
+        if (
+          sig.weight !== undefined &&
+          (typeof sig.weight !== 'number' || !Number.isFinite(sig.weight))
+        ) {
+          throw new InvalidQueryError(
+            `${pointer.concat(`blend[${idx}]/weight`).join('/')}: weight must be a finite number`,
+          );
+        }
+      }
+    });
+    return;
   }
   if (!('by' in sort)) {
     throw new InvalidQueryError(
@@ -468,12 +720,27 @@ function assertPage(
   }
 
   if ('size' in page) {
+    let n = Number(page.size);
     if (
       (typeof page.size !== 'number' && typeof page.size !== 'string') ||
-      (typeof page.size === 'string' && isNaN(page.size))
+      !Number.isFinite(n) ||
+      n < 0
     ) {
       throw new InvalidQueryError(
-        `${pointer.concat('size').join('/') || '/'}: size must be a number`,
+        `${pointer.concat('size').join('/') || '/'}: size must be a finite non-negative number`,
+      );
+    }
+  }
+
+  if ('number' in page && page.number !== undefined) {
+    let n = Number(page.number);
+    if (
+      (typeof page.number !== 'number' && typeof page.number !== 'string') ||
+      !Number.isFinite(n) ||
+      n < 0
+    ) {
+      throw new InvalidQueryError(
+        `${pointer.concat('number').join('/') || '/'}: number must be a finite non-negative number`,
       );
     }
   }
@@ -482,6 +749,198 @@ function assertPage(
     throw new InvalidQueryError(
       `${pointer.concat('cursor').join('/') || '/'}: cursor must be a string`,
     );
+  }
+
+  if (
+    'total' in page &&
+    page.total !== undefined &&
+    page.total !== 'exact' &&
+    page.total !== 'capped' &&
+    page.total !== 'none'
+  ) {
+    throw new InvalidQueryError(
+      `${pointer.concat('total').join('/') || '/'}: total must be "exact", "capped", or "none"`,
+    );
+  }
+}
+
+function assertFacets(
+  facets: any,
+  pointer: string[],
+): asserts facets is FacetRequest[] {
+  if (!Array.isArray(facets)) {
+    throw new InvalidQueryError(
+      `${pointer.join('/') || '/'}: facets must be an array`,
+    );
+  }
+  if (facets.length > 20) {
+    throw new InvalidQueryError(
+      `${pointer.join('/') || '/'}: facets supports at most 20 requests per query`,
+    );
+  }
+  facets.forEach((f, idx) => {
+    let at = pointer.concat(`facets[${idx}]`);
+    if (typeof f !== 'object' || f == null || Array.isArray(f)) {
+      throw new InvalidQueryError(
+        `${at.join('/')}: facet entry must be an object`,
+      );
+    }
+    if (typeof f.by !== 'string' || !f.by.trim()) {
+      throw new InvalidQueryError(
+        `${at.concat('by').join('/')}: facet "by" must be a non-empty string`,
+      );
+    }
+    if ('on' in f && f.on !== undefined) {
+      assertCardType(f.on, at.concat('on'));
+    }
+    if (
+      'limit' in f &&
+      f.limit !== undefined &&
+      (typeof f.limit !== 'number' || !Number.isInteger(f.limit) || f.limit < 1)
+    ) {
+      throw new InvalidQueryError(
+        `${at.concat('limit').join('/')}: facet "limit" must be a positive integer`,
+      );
+    }
+    if (
+      'missing' in f &&
+      f.missing !== undefined &&
+      typeof f.missing !== 'boolean'
+    ) {
+      throw new InvalidQueryError(
+        `${at.concat('missing').join('/')}: facet "missing" must be a boolean`,
+      );
+    }
+    if ('stats' in f && f.stats !== undefined && typeof f.stats !== 'boolean') {
+      throw new InvalidQueryError(
+        `${at.concat('stats').join('/')}: facet "stats" must be a boolean`,
+      );
+    }
+    if ('ranges' in f && f.ranges !== undefined) {
+      if (!Array.isArray(f.ranges) || f.ranges.length > 50) {
+        throw new InvalidQueryError(
+          `${at.concat('ranges').join('/')}: facet "ranges" must be an array of at most 50 ranges`,
+        );
+      }
+      f.ranges.forEach((r: unknown, rIdx: number) => {
+        if (typeof r !== 'object' || r == null || Array.isArray(r)) {
+          throw new InvalidQueryError(
+            `${at.concat(`ranges[${rIdx}]`).join('/')}: range must be an object`,
+          );
+        }
+        let rec = r as Record<string, unknown>;
+        if (
+          rec.from !== undefined &&
+          typeof rec.from !== 'number' &&
+          typeof rec.from !== 'string'
+        ) {
+          throw new InvalidQueryError(
+            `${at.concat(`ranges[${rIdx}]`, 'from').join('/')}: range "from" must be a number or string`,
+          );
+        }
+        if (
+          rec.to !== undefined &&
+          typeof rec.to !== 'number' &&
+          typeof rec.to !== 'string'
+        ) {
+          throw new InvalidQueryError(
+            `${at.concat(`ranges[${rIdx}]`, 'to').join('/')}: range "to" must be a number or string`,
+          );
+        }
+      });
+    }
+  });
+}
+
+function assertCollapse(
+  collapse: any,
+  pointer: string[],
+): asserts collapse is CollapseSpec {
+  if (
+    typeof collapse !== 'object' ||
+    collapse == null ||
+    Array.isArray(collapse)
+  ) {
+    throw new InvalidQueryError(
+      `${pointer.join('/')}: collapse must be an object`,
+    );
+  }
+  if (typeof collapse.by !== 'string' || !collapse.by.trim()) {
+    throw new InvalidQueryError(
+      `${pointer.concat('by').join('/')}: collapse "by" must be a non-empty string`,
+    );
+  }
+  if (
+    'perGroup' in collapse &&
+    collapse.perGroup !== undefined &&
+    (typeof collapse.perGroup !== 'number' ||
+      !Number.isInteger(collapse.perGroup) ||
+      collapse.perGroup < 1)
+  ) {
+    throw new InvalidQueryError(
+      `${pointer.concat('perGroup').join('/')}: perGroup must be a positive integer`,
+    );
+  }
+}
+
+function assertLetBindings(
+  lets: any,
+  pointer: string[],
+): asserts lets is Record<string, LetBinding> {
+  if (typeof lets !== 'object' || lets == null || Array.isArray(lets)) {
+    throw new InvalidQueryError(
+      `${pointer.join('/')}: let must be a map of $name -> { from, select?, one? }`,
+    );
+  }
+  for (let [name, binding] of Object.entries(lets)) {
+    let at = pointer.concat(name);
+    if (!name.startsWith('$') || name.length < 2) {
+      throw new InvalidQueryError(
+        `${at.join('/')}: let binding name must start with "$"`,
+      );
+    }
+    if (
+      typeof binding !== 'object' ||
+      binding == null ||
+      Array.isArray(binding)
+    ) {
+      throw new InvalidQueryError(
+        `${at.join('/')}: let binding must be an object`,
+      );
+    }
+    let from = (binding as LetBinding).from;
+    if (typeof from !== 'object' || from == null || Array.isArray(from)) {
+      throw new InvalidQueryError(
+        `${at.concat('from').join('/')}: let binding "from" must be an object`,
+      );
+    }
+    if ('log' in from || 'logs' in from) {
+      let { log, logs, ...rest } = from as Record<string, unknown>;
+      if (log !== undefined && typeof log !== 'string') {
+        throw new InvalidQueryError(
+          `${at.concat('from', 'log').join('/')}: log must be a string URL or path`,
+        );
+      }
+      if (logs !== undefined) {
+        let validArray =
+          Array.isArray(logs) && logs.every((l) => typeof l === 'string');
+        let validUnder =
+          typeof logs === 'object' &&
+          logs != null &&
+          !Array.isArray(logs) &&
+          typeof (logs as Record<string, unknown>).under === 'string';
+        if (!validArray && !validUnder) {
+          throw new InvalidQueryError(
+            `${at.concat('from', 'logs').join('/')}: logs must be an array of strings or { under: string }`,
+          );
+        }
+      }
+      if (Object.keys(rest).length > 0) {
+        assertQuery(rest, at.concat('from'));
+      }
+    } else {
+      assertQuery(from, at.concat('from'));
+    }
   }
 }
 
@@ -501,9 +960,150 @@ const FILTER_OPERATOR_ASSERTS: Record<
   range: assertRangeFilter,
   matches: assertMatchesFilter,
   paths: assertPathsFilter,
+  expression: assertExpressionFilter,
+  $bxl: assertExpressionFilter,
+  hasField: assertHasFieldFilter,
+  links: assertLinksFilter,
+  text: assertTextFilter,
+  pattern: assertPatternFilter,
+  within: assertWithinFilter,
+  near: assertNearFilter,
+  logLines: assertLogLinesFilter,
 };
 
-const FILTER_OPERATORS = Object.keys(FILTER_OPERATOR_ASSERTS);
+function assertExpressionFilter(filter: any, pointer: string[]) {
+  let raw =
+    typeof filter.$bxl === 'string'
+      ? filter.$bxl
+      : typeof filter.expression === 'string'
+        ? filter.expression
+        : filter.expression && typeof filter.expression === 'object'
+          ? (filter.expression.$bxl ?? filter.expression.source)
+          : undefined;
+  if (typeof raw !== 'string' || !raw.trim()) {
+    throw new InvalidQueryError(
+      `${pointer.join('/') || '/'}: expression must be a non-empty BXL/jq string or bxl\`...\` template`,
+    );
+  }
+  if ('types' in filter && filter.types !== undefined) {
+    if (
+      typeof filter.types !== 'object' ||
+      filter.types == null ||
+      Array.isArray(filter.types)
+    ) {
+      throw new InvalidQueryError(
+        `${pointer.concat('types').join('/') || '/'}: types must be a map of alias -> CodeRef`,
+      );
+    }
+    for (let [alias, ref] of Object.entries(filter.types)) {
+      assertCardType(ref, pointer.concat('types', alias));
+    }
+  }
+}
+
+function assertHasFieldFilter(filter: any, pointer: string[]) {
+  let hf = filter.hasField;
+  if (isCodeRef(hf)) return;
+  if (typeof hf !== 'object' || hf == null || Array.isArray(hf)) {
+    throw new InvalidQueryError(
+      `${pointer.concat('hasField').join('/') || '/'}: hasField must be a CodeRef or { type, path?, where? }`,
+    );
+  }
+  assertCardType(hf.type, pointer.concat('hasField', 'type'));
+  if ('where' in hf && hf.where !== undefined) {
+    assertFilter(hf.where, pointer.concat('hasField', 'where'));
+  }
+}
+
+function assertLinksFilter(filter: any, pointer: string[]) {
+  let l = filter.links;
+  if (typeof l !== 'object' || l == null || Array.isArray(l)) {
+    throw new InvalidQueryError(
+      `${pointer.concat('links').join('/') || '/'}: links must be an object`,
+    );
+  }
+  if ('type' in l && l.type !== undefined) {
+    assertCardType(l.type, pointer.concat('links', 'type'));
+  }
+  if ('where' in l && l.where !== undefined) {
+    assertFilter(l.where, pointer.concat('links', 'where'));
+  }
+}
+
+function assertTextFilter(filter: any, pointer: string[]) {
+  let t = filter.text;
+  if (typeof t !== 'object' || t == null || Array.isArray(t)) {
+    throw new InvalidQueryError(
+      `${pointer.concat('text').join('/')}: text must be an object`,
+    );
+  }
+  if (typeof t.query !== 'string' || !t.query.trim()) {
+    throw new InvalidQueryError(
+      `${pointer.concat('text', 'query').join('/')}: text.query must be a non-empty string`,
+    );
+  }
+}
+
+function assertPatternFilter(filter: any, pointer: string[]) {
+  let p = filter.pattern;
+  if (typeof p !== 'object' || p == null || Array.isArray(p)) {
+    throw new InvalidQueryError(
+      `${pointer.concat('pattern').join('/')}: pattern must be an object`,
+    );
+  }
+  if (typeof p.field !== 'string' || !p.field.trim()) {
+    throw new InvalidQueryError(
+      `${pointer.concat('pattern', 'field').join('/')}: pattern.field must be a non-empty string`,
+    );
+  }
+  if (typeof p.regex !== 'string' || !p.regex) {
+    throw new InvalidQueryError(
+      `${pointer.concat('pattern', 'regex').join('/')}: pattern.regex must be a non-empty string`,
+    );
+  }
+}
+
+function assertWithinFilter(filter: any, pointer: string[]) {
+  let w = filter.within;
+  if (typeof w !== 'object' || w == null || Array.isArray(w)) {
+    throw new InvalidQueryError(
+      `${pointer.concat('within').join('/')}: within must be an object`,
+    );
+  }
+  if (typeof w.query !== 'string' || !w.query.trim()) {
+    throw new InvalidQueryError(
+      `${pointer.concat('within', 'query').join('/')}: within.query must be a non-empty string`,
+    );
+  }
+}
+
+function assertNearFilter(filter: any, pointer: string[]) {
+  let n = filter.near;
+  if (typeof n !== 'object' || n == null || Array.isArray(n)) {
+    throw new InvalidQueryError(
+      `${pointer.concat('near').join('/')}: near must be an object`,
+    );
+  }
+  if (
+    !(typeof n.vector === 'string' && n.vector.startsWith('$')) &&
+    (!Array.isArray(n.vector) || n.vector.length === 0)
+  ) {
+    throw new InvalidQueryError(
+      `${pointer.concat('near', 'vector').join('/')}: near.vector must be a non-empty number array`,
+    );
+  }
+}
+
+function assertLogLinesFilter(filter: any, pointer: string[]) {
+  let l = filter.logLines;
+  if (typeof l !== 'object' || l == null || Array.isArray(l)) {
+    throw new InvalidQueryError(
+      `${pointer.concat('logLines').join('/')}: logLines must be an object`,
+    );
+  }
+}
+
+export const FILTER_OPERATORS = Object.keys(FILTER_OPERATOR_ASSERTS);
 
 // The operator keys present on a filter node, in the canonical operator
 // order. Exactly one is legal; the client-side matcher consults this too
@@ -699,6 +1299,11 @@ function assertInFilter(
   }
   Object.entries(filter.in).forEach(([key, value]) => {
     assertKey(key, inPointer);
+    // Allow `$var` let-binding reference strings, which `resolveLetBindings`
+    // expands into arrays before SQL compilation.
+    if (typeof value === 'string' && value.startsWith('$')) {
+      return;
+    }
     if (!Array.isArray(value)) {
       throw new InvalidQueryError(
         `${inPointer.concat(key).join('/') || '/'}: in values must be arrays`,

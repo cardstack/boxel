@@ -480,6 +480,11 @@ function matchIn(
   rawValues: any[],
   api: CardAPIForMatching,
 ): MatchResult {
+  // Unresolved `let` binding reference (e.g. `in: { postId: '$engaged' }`):
+  // cannot be evaluated client-side; fall back to server evaluation.
+  if (!Array.isArray(rawValues)) {
+    return 'unresolvable';
+  }
   // The server compiles an empty `in` list to FALSE.
   if (rawValues.length === 0) {
     return 'no-match';
@@ -711,7 +716,7 @@ function sortValue(
   // queries never reach this comparator (server results pass through
   // unsorted). If `matches` ever becomes client-evaluable, this needs a
   // relevance shim.
-  if (isMatchRelevanceSort(expression)) {
+  if (!('by' in expression) || isMatchRelevanceSort(expression)) {
     return null;
   }
   if ('on' in expression && expression.on) {

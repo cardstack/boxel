@@ -520,9 +520,11 @@ class CrmAppTemplate extends Component<typeof CrmApp> {
   }
 
   get taskSort() {
+    let first = this.selectedSort?.sort?.[0];
     return {
-      by: this.selectedSort?.sort?.[0]?.by as TaskSortBy | undefined,
-      order: this.selectedSort?.sort?.[0]?.direction,
+      by:
+        first && 'by' in first ? (first.by as TaskSortBy | undefined) : undefined,
+      order: first?.direction,
     };
   }
 
