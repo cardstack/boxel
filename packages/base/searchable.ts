@@ -22,6 +22,7 @@ import {
   type LinkNotFoundValue,
 } from './field-support';
 import {
+  CardInfoField,
   createFromSerialized,
   getStore,
   queryableValue,
@@ -397,7 +398,11 @@ async function searchableQueryableValue(
   let entries = (await settleBranches(branches)).filter(
     (entry): entry is [string, any] => entry !== undefined,
   );
-  return Object.fromEntries(entries);
+  let doc = Object.fromEntries(entries);
+  if (fieldCard === CardInfoField) {
+    CardInfoField.omitEmptySearchMetadata(doc);
+  }
+  return doc;
 }
 
 // A `linksTo` value: `{ id }` when the link isn't made searchable (or is
