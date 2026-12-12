@@ -612,15 +612,15 @@ export async function unregisteredRealms(
     dbAdapter: DBAdapter;
   },
 ): Promise<string[]> {
-  // Registry-presence check. Phase 3 lazy-mounts source
-  // realms on first per-realm request via findOrMountRealm; a
-  // federated request for a realm that hasn't been touched yet in
-  // this process's lifetime must not 404 just because realms[]
-  // hasn't observed it. The middleware confirms the URL is a known
-  // registry row but does NOT force a mount — handlers mount
-  // lazily per-realm via reconciler.lookupOrMount() as they need a
-  // Realm reference, avoiding N simultaneous realm.start() calls
-  // on a cold first federated search.
+  // Registry-presence check. Source realms are mounted lazily, on
+  // their first per-realm request via findOrMountRealm; a federated
+  // call naming a realm that hasn't been touched yet in this process's
+  // lifetime must not 404 just because realms[] hasn't observed it.
+  // This confirms the URL is a known registry row but does NOT force a
+  // mount — the search mounts lazily per-realm via
+  // reconciler.lookupOrMount() as it needs a Realm reference, avoiding
+  // N simultaneous realm.start() calls on a cold first federated
+  // search.
   //
   // Mirrors findOrMountRealm's lookup order for the exact-URL case:
   //   1. realms[] — covers mounted realms including the mid-start

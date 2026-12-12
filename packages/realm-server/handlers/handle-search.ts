@@ -129,16 +129,9 @@ export default function searchCodec(opts: {
 
   async function respond(ctxt: Koa.Context, prepared: PreparedSearch) {
     let { shape, timings, startedAt, counts } = prepared;
+    let { loggingCorrelationId, prerenderJobId, consumingRealm } =
+      prepared.request;
     let cacheOutcome: SearchShapeCacheOutcome = 'none';
-    let loggingCorrelationId = sanitizeLoggingCorrelationId(
-      ctxt.get(X_BOXEL_LOGGING_CORRELATION_ID_HEADER),
-    );
-    let prerenderJobId = sanitizePrerenderJobId(
-      ctxt.get(PRERENDER_JOB_ID_HEADER),
-    );
-    let consumingRealm = sanitizeConsumingRealmHeader(
-      ctxt.get(X_BOXEL_CONSUMING_REALM_HEADER),
-    );
 
     // Called once by whichever path answers the request — a fresh compute, any
     // of the cache outcomes, a 304, the time-budget cutoff, or a throw. The

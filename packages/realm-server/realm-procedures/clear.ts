@@ -133,7 +133,7 @@ export async function clear<R extends Requester = UserRequester>(
   // 2. What the credential itself allows. For several realms, what a
   // credential bound to one realm or given to a command may read of them is
   // part of reading them, which `clearRealms` judges at step 5, in the words
-  // the federated routes have always answered with.
+  // the federated routes answer with.
   if (caller.kind === 'user' && target.kind !== 'realms') {
     let refused = credentialRefusal(caller, level, target, posture);
     if (refused) {

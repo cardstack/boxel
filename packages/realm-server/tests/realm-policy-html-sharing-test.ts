@@ -795,13 +795,13 @@ module(basename(import.meta.filename), function (hooks) {
     // caller the `/mcp` controller verified, which is an OAuth caller and so
     // never a render: a named query's unshareable formats are withheld from
     // it, and it is answered the document the route answers the same user.
-    test('a connector caller is withheld what the query withholds, and answered as the route answers its user', async function (assert) {
+    async function throughMcp(user: string, payload: Record<string, unknown>) {
       let origin = new URL(EDUCATION).origin;
       let mcp = buildRegistry(origin).find(
         (resource) => resourcePath(resource) === MCP_RESOURCE_PATH,
       ) as OAuthResource;
       let oauthCaller: OAuthCaller = {
-        user: ADMIN,
+        user,
         userId: randomUUID(),
         grantId: 'unused',
         clientId: 'boxel-cli',
@@ -817,15 +817,34 @@ module(basename(import.meta.filename), function (hooks) {
           virtualNetwork,
         }),
       );
-      let { realms: _realms, ...query } = named('listPrivate', 'embedded');
-      let connector = await access.searchEntries(
-        { query, realms: [EDUCATION] },
+      let { realms, ...query } = payload;
+      return await access.searchEntries(
+        { query, realms: realms as string[] },
         {
           scopes: oauthCaller.scopes,
           oauthCaller,
           requester: requesterFromOAuthCaller(oauthCaller, mcp),
         },
       );
+    }
+
+    async function throughRoute(user: string, payload: object) {
+      let response = await request
+        .post('/_federated-search')
+        .set('Accept', SupportedMimeType.CardJson)
+        .set('Content-Type', 'application/json')
+        .set('X-HTTP-Method-Override', 'QUERY')
+        .set('Authorization', `Bearer ${await oauthAccessToken(user)}`)
+        .send(payload);
+      if (response.status !== 200) {
+        throw new Error(`search answered ${response.status}: ${response.text}`);
+      }
+      return response.body as unknown;
+    }
+
+    test('a connector caller is withheld what the query withholds, and answered as the route answers its user', async function (assert) {
+      let payload = named('listPrivate', 'embedded');
+      let connector = await throughMcp(ADMIN, payload);
       assert.false(isRealmRefusal(connector), JSON.stringify(connector));
       let served = markup(connector as unknown as EntryBody);
       assert.true(served.has(ALGEBRA), 'the row is served');
@@ -833,17 +852,42 @@ module(basename(import.meta.filename), function (hooks) {
         (served.get(ALGEBRA) ?? '').includes('Ada, Ben'),
         'the embedded markup the query withholds is withheld',
       );
+      assert.deepEqual(
+        connector,
+        await throughRoute(ADMIN, payload),
+        'the route’s document',
+      );
+    });
 
-      let token = await oauthAccessToken(ADMIN);
-      let route = await request
-        .post('/_federated-search')
-        .set('Accept', SupportedMimeType.CardJson)
-        .set('Content-Type', 'application/json')
-        .set('X-HTTP-Method-Override', 'QUERY')
-        .set('Authorization', `Bearer ${token}`)
-        .send(named('listPrivate', 'embedded'));
-      assert.strictEqual(route.status, 200, route.text);
-      assert.deepEqual(connector, route.body, 'the route’s document');
+    // Where `/mcp` runs the search differently from the route (the policy
+    // decision's transport, the connection tenant), the answer is the same.
+    test('a caller the realm’s policy scopes, and one it doesn’t know, are answered as the route answers them', async function (assert) {
+      let payload = named('listShared', 'embedded');
+      let teacher = await throughMcp(TEACHER, payload);
+      assert.false(isRealmRefusal(teacher), JSON.stringify(teacher));
+      assert.true(
+        rowIds(teacher as unknown as EntryBody).length > 0,
+        'the policy grants the teacher rows',
+      );
+      assert.deepEqual(
+        teacher,
+        await throughRoute(TEACHER, payload),
+        'the teacher: the route’s document',
+      );
+
+      let stranger = `@stranger-${randomUUID()}:localhost`;
+      let unknown = await throughMcp(stranger, payload);
+      assert.false(isRealmRefusal(unknown), JSON.stringify(unknown));
+      assert.deepEqual(
+        rowIds(unknown as unknown as EntryBody),
+        [],
+        'no rows for a stranger',
+      );
+      assert.deepEqual(
+        unknown,
+        await throughRoute(stranger, payload),
+        'the stranger: the route’s document',
+      );
     });
   });
 
