@@ -147,9 +147,11 @@ export function clearedDepsFor(
 function noRealmsMounted(): SearchHost {
   return {
     realms: [],
+    // A registered realm this server holds no files for: it never mounts.
     reconciler: {
       knownByUrl: new Map(),
       mounted: new Map(),
+      lookupOrMount: async () => undefined,
     } as unknown as RealmServerDeps['reconciler'],
     realmsRootPath: '/nonexistent',
     virtualNetwork: new VirtualNetwork(),
