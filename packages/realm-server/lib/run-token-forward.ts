@@ -1,8 +1,4 @@
 import {
-  automationRunForCall,
-  stopAutomationRunNotADirectWriter,
-  runActsAsDirectWriter,
-  isSessionRevoked,
   logger,
   type DBAdapter,
   type DefinitionLookup,
@@ -23,7 +19,7 @@ import {
 import { openRouterModelsRealmURL } from './ai-batch-estimate.ts';
 import { checkAutomationModel } from './automation-models.ts';
 import { openRouterModelPrice } from './openrouter-model-price.ts';
-import { verifyRunToken } from './run-token.ts';
+import type { AdmittedRun } from '../realm-procedures/clearance.ts';
 
 const log = logger('request-forward');
 
@@ -33,10 +29,12 @@ export const OPENROUTER_CHAT_COMPLETIONS_URL =
   'https://openrouter.ai/api/v1/chat/completions';
 
 // A run-token request to `_request-forward`, held to the run and its
-// automation's declaration before it is sent (ADR 026 §1.3, ADR 029 §1.5):
+// automation's declaration before it is sent (ADR 026 §1.3, ADR 029 §1.5).
+// The realm server's Clear has admitted the run (`clear.ts`): its token
+// verified, its person's sessions weren't revoked after it was minted, the
+// run is running and owned by the token's attempt, and its person is still a
+// direct writer of its realm. Here:
 //
-// - the token verifies, its person's sessions weren't revoked after it was
-//   minted, and the run is running and owned by the token's attempt;
 // - the request is a chat completion to OpenRouter, not streamed: the only
 //   request a run forwards is a `resolve` call;
 // - its model has a listed price, and is the default `realm.resolve` model or
@@ -73,27 +71,24 @@ export async function admitRunForward(
     dbAdapter,
     definitionLookup,
     virtualNetwork,
-    realmSecretSeed,
-    matrixServerName,
     reportRunChange,
   }: {
     dbAdapter: DBAdapter;
     definitionLookup: DefinitionLookup;
     virtualNetwork: VirtualNetwork;
-    realmSecretSeed: string;
-    matrixServerName: string;
     // Told when the request ends the run at a cap.
     reportRunChange?: ReportRunChange;
   },
   {
-    token,
+    run: admitted,
     url,
     method,
     stream,
     multipart,
     body,
   }: {
-    token: string;
+    // The run Clear admitted, with the attempt its token names.
+    run: AdmittedRun;
     url: string;
     method: string;
     stream: boolean;
@@ -113,63 +108,12 @@ export async function admitRunForward(
     log.warn(`run-token request forward to ${url} refused: ${why}`);
     return { ok: false as const, status, message };
   };
-  let context = verifyRunToken(token, realmSecretSeed);
-  if (!context) {
-    return refuse(401, 'Invalid token', 'the run token did not verify');
-  }
-  if (await isSessionRevoked(dbAdapter, context.actsAs, context.iat)) {
-    return refuse(
-      401,
-      'Session revoked',
-      `the sessions of ${context.actsAs}, whom run ${context.runId} acts as, were revoked after the token was minted`,
-    );
-  }
-  let call = await automationRunForCall(
-    dbAdapter,
-    context.runId,
-    context.attempt,
-  );
-  if (!call.ok) {
-    return refuse(
-      401,
-      'The automation run is not running',
-      `run ${context.runId} attempt ${context.attempt}: ${call.reason}`,
-    );
-  }
-  if (call.run.actsAs !== context.actsAs) {
-    return refuse(
-      401,
-      'Invalid token',
-      `run ${context.runId} acts as ${call.run.actsAs}, but the token names ${context.actsAs}`,
-    );
-  }
-  if (
-    !(await runActsAsDirectWriter(
-      { dbAdapter, virtualNetwork, matrixServerName },
-      call.run,
-    ))
-  ) {
-    if (
-      await stopAutomationRunNotADirectWriter(
-        dbAdapter,
-        context.runId,
-        context.attempt,
-      )
-    ) {
-      await reportRunChange?.(context.runId);
-    }
-    return refuse(
-      403,
-      "The person this run acts as is not a direct writer of the automation's workspace, so the run has stopped",
-      `${context.actsAs}, whom run ${context.runId} acts as, is not a direct writer of ${call.run.realm}; the run stops`,
-    );
-  }
   let run = {
-    runId: context.runId,
-    attempt: context.attempt,
-    automationId: call.run.automationId,
-    actsAs: context.actsAs,
-    realm: call.run.realm,
+    runId: admitted.row.id,
+    attempt: admitted.attempt,
+    automationId: admitted.row.automationId,
+    actsAs: admitted.row.actsAs,
+    realm: admitted.row.realm,
   };
   if (
     url !== OPENROUTER_CHAT_COMPLETIONS_URL ||

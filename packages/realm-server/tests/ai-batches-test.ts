@@ -69,7 +69,13 @@ import { createJWT as createRealmServerJWT } from '../utils/jwt.ts';
 import { AllowedProxyDestinations } from '../lib/allowed-proxy-destinations.ts';
 import { mintRunToken } from '../lib/run-token.ts';
 import { outboundSettings } from '../lib/outbound/client.ts';
-import { handleSubmitAIBatch } from '../handlers/handle-ai-batches.ts';
+import { submitAIBatchCodec } from '../handlers/handle-ai-batches.ts';
+import {
+  INVALID_BATCH_RUN_TOKEN,
+  submitAIBatch,
+} from '../realm-procedures/procedures/ai-batches.ts';
+import { serve } from '../realm-procedures/http.ts';
+import { notARun, runTokenMiddleware } from '../middleware/index.ts';
 import { setSecretOpenFailureSink } from '../lib/secrets-at-rest/index.ts';
 import { logLinesDuring } from './helpers/log-capture.ts';
 import { BATCHED_AI_RESERVE_FACTOR } from '../lib/automation-ai-spending.ts';
@@ -2383,10 +2389,11 @@ module(basename(import.meta.filename), function () {
         );
       });
 
-      // Submits two requests through the submit handler mounted with a
-      // deployed server's callback URL, since the test server's URL is local
-      // and its submits carry none. Answers the callback URL OpenRouter was
-      // sent.
+      // Submits two requests through the submit procedure served as a
+      // deployed server, since the test server's URL is local and its
+      // submits carry no callback URL. Answers the callback URL OpenRouter
+      // was sent.
+      const DEPLOYED_SERVER_URL = 'https://app.boxel.ai/';
       const DEPLOYED_CALLBACK_URL = 'https://app.boxel.ai/_ai-batch-callback';
       async function submitWithCallbackURL(
         assert: Assert,
@@ -2394,16 +2401,23 @@ module(basename(import.meta.filename), function () {
         let router = new Router();
         router.post(
           '/_ai-batches',
-          handleSubmitAIBatch({
-            dbAdapter,
-            // The test realm indexes no automation card, so the caps
-            // snapshot answers for the opt-in.
-            definitionLookup: {} as DefinitionLookup,
-            realmSecretSeed,
-            virtualNetwork,
-            matrixServerName: 'localhost',
-            callbackURL: DEPLOYED_CALLBACK_URL,
+          runTokenMiddleware(realmSecretSeed, {
+            invalid: INVALID_BATCH_RUN_TOKEN,
+            otherwise: notARun,
           }),
+          serve(
+            submitAIBatch,
+            {
+              dbAdapter,
+              // The test realm indexes no automation card, so the caps
+              // snapshot answers for the opt-in.
+              definitionLookup: {} as DefinitionLookup,
+              virtualNetwork,
+              matrixServerName: 'localhost',
+              serverURL: DEPLOYED_SERVER_URL,
+            },
+            submitAIBatchCodec,
+          ),
         );
         let app = new Koa();
         app.use(router.routes());

@@ -62,14 +62,13 @@ import handleArchivedRealms from './handlers/handle-archived-realms.ts';
 import {
   healthCheck,
   jwtMiddleware as userTokenMiddleware,
+  notARun,
+  runTokenMiddleware,
   grafanaAuthorization,
   operatorAuthorization,
-  sendResponseForUnauthorizedRequest,
 } from './middleware/index.ts';
 import type Koa from 'koa';
-import { runTokenOf } from '@cardstack/runtime-common/run-token';
-import { verifyRunToken } from './lib/run-token.ts';
-import { checksItself, guardOf, tagGuard } from './lib/route-guards.ts';
+import { checksItself } from './lib/route-guards.ts';
 import handleCreateUserRequest from './handlers/handle-create-user.ts';
 import handleClientTelemetry from './handlers/handle-client-telemetry.ts';
 import handleQueueStatusRequest from './handlers/handle-queue-status.ts';
@@ -88,17 +87,23 @@ import handleRemoveRealmUserPermission from './handlers/handle-remove-realm-user
 import handleRevokeUserSessions from './handlers/handle-revoke-user-sessions.ts';
 import handleInviteCheck from './handlers/handle-invite-check.ts';
 import handleCreateStripeSessionRequest from './handlers/handle-create-stripe-session.ts';
-import handleRequestForward from './handlers/handle-request-forward.ts';
+import { requestForwardCodec } from './handlers/handle-request-forward.ts';
+import { requestForward } from './realm-procedures/procedures/request-forward.ts';
 import {
-  handleRunJournal,
-  handleAIBatchStatus,
-  handleSubmitAIBatch,
+  readAIBatchCodec,
+  readRunJournalCodec,
+  submitAIBatchCodec,
 } from './handlers/handle-ai-batches.ts';
+import {
+  INVALID_BATCH_RUN_TOKEN,
+  readAIBatch,
+  readRunJournal,
+  submitAIBatch,
+} from './realm-procedures/procedures/ai-batches.ts';
 import { handleAIBatchCallback } from './handlers/handle-ai-batch-callback.ts';
 import {
   AI_BATCHES_PATH,
   AI_BATCH_CALLBACK_PATH,
-  aiBatchCallbackURL,
 } from './lib/openrouter-batches.ts';
 import { RUN_JOURNAL_PATH } from '@cardstack/runtime-common/automation-run-journal';
 import handleOpenRouterPassthrough from './handlers/handle-openrouter-passthrough.ts';
@@ -432,10 +437,15 @@ export function createRoutes(args: CreateRoutesArgs) {
   let multiRealmDeps = { ...args, boxelApi };
   // The realm server as its procedures and its Clear read it, for the
   // routes served from a procedure (`serve`), with the Boxel API's scopes and
-  // challenge for an OAuth caller Clear refuses.
+  // challenge for an OAuth caller Clear refuses. A run's change is reported
+  // in the background, so the call that made it isn't held up by it.
   let server: RealmServerDeps = {
     ...args,
     matrixServerName: args.matrixClient.serverName,
+    reportRunChange: realmServerRunChangeReporter({
+      ...args,
+      background: true,
+    }),
     oauthResource: boxelApi
       ? {
           scopes: boxelApi.resource.scopes,
@@ -822,69 +832,33 @@ export function createRoutes(args: CreateRoutesArgs) {
     handleSecureWindowCards(args),
   );
   // A request carrying an automation run's token skips the session check,
-  // which refuses it on its signature. Its own signature is verified here, in
-  // the session check's place, so a bearer that only looks like a run token
-  // is refused before the handler reads anything. The handler then checks
-  // the run itself.
+  // which refuses it on its signature: its own signature is verified here,
+  // so a bearer that only looks like a run token is refused before anything
+  // is read, and the realm server's Clear admits the run it names.
   //
   // The route spends the user's AI credits, so a command an OAuth app runs may reach
   // it from its tab with a tab token whose grant holds `boxel:spend-credit`.
-  let requestForwardSession = jwtMiddleware(
-    args.realmSecretSeed,
-    args.dbAdapter,
-    { admitsCommandTabTokens: true },
-  );
-  let requestForwardGuard = async (ctxt: Koa.Context, next: Koa.Next) => {
-    let runToken = runTokenOf(ctxt.req.headers['authorization'] ?? null);
-    if (!runToken) {
-      return await requestForwardSession(ctxt, next);
-    }
-    if (!verifyRunToken(runToken, args.realmSecretSeed)) {
-      return await sendResponseForUnauthorizedRequest(
-        ctxt,
-        AuthenticationErrorMessages.TokenInvalid,
-      );
-    }
-    await next();
-  };
   router.post(
     REQUEST_FORWARD_PATH,
-    tagGuard(requestForwardGuard, {
-      guard: 'run token or jwtMiddleware',
-      options: guardOf(requestForwardSession)?.options,
-    }),
-    handleRequestForward({
-      dbAdapter: args.dbAdapter,
-      definitionLookup: args.definitionLookup,
-      virtualNetwork: args.virtualNetwork,
-      realmSecretSeed: args.realmSecretSeed,
-      matrixServerName: args.matrixClient.serverName,
-      reportRunChange: realmServerRunChangeReporter({
-        ...args,
-        background: true,
+    runTokenMiddleware(args.realmSecretSeed, {
+      invalid: AuthenticationErrorMessages.TokenInvalid,
+      otherwise: jwtMiddleware(args.realmSecretSeed, args.dbAdapter, {
+        admitsCommandTabTokens: true,
       }),
     }),
+    serve(requestForward, server, requestForwardCodec),
   );
-  // An automation run's calls to OpenRouter's Batch API. They carry a run
-  // token, which the handler checks itself, since an ordinary session is
-  // refused.
+  // An automation run's calls to OpenRouter's Batch API, and its journal
+  // read. Only a run calls them: its token is verified here, and the realm
+  // server's Clear admits the run it names, refusing anyone else.
+  let runOnly = runTokenMiddleware(args.realmSecretSeed, {
+    invalid: INVALID_BATCH_RUN_TOKEN,
+    otherwise: notARun,
+  });
   router.post(
     AI_BATCHES_PATH,
-    checksItself(
-      'run token',
-      handleSubmitAIBatch({
-        dbAdapter: args.dbAdapter,
-        definitionLookup: args.definitionLookup,
-        realmSecretSeed: args.realmSecretSeed,
-        virtualNetwork: args.virtualNetwork,
-        matrixServerName: args.matrixClient.serverName,
-        reportRunChange: realmServerRunChangeReporter({
-          ...args,
-          background: true,
-        }),
-        callbackURL: aiBatchCallbackURL(args.serverURL),
-      }),
-    ),
+    runOnly,
+    serve(submitAIBatch, server, submitAIBatchCodec),
   );
   // OpenRouter's completion webhook for a batch submitted with this server's
   // `callback_url`. It carries no session: the handler verifies the
@@ -909,35 +883,13 @@ export function createRoutes(args: CreateRoutesArgs) {
   // before its script runs.
   router.get(
     RUN_JOURNAL_PATH,
-    checksItself(
-      'run token',
-      handleRunJournal({
-        dbAdapter: args.dbAdapter,
-        realmSecretSeed: args.realmSecretSeed,
-        virtualNetwork: args.virtualNetwork,
-        matrixServerName: args.matrixClient.serverName,
-        reportRunChange: realmServerRunChangeReporter({
-          ...args,
-          background: true,
-        }),
-      }),
-    ),
+    runOnly,
+    serve(readRunJournal, server, readRunJournalCodec),
   );
   router.get(
     `${AI_BATCHES_PATH}/:batchId`,
-    checksItself(
-      'run token',
-      handleAIBatchStatus({
-        dbAdapter: args.dbAdapter,
-        realmSecretSeed: args.realmSecretSeed,
-        virtualNetwork: args.virtualNetwork,
-        matrixServerName: args.matrixClient.serverName,
-        reportRunChange: realmServerRunChangeReporter({
-          ...args,
-          background: true,
-        }),
-      }),
-    ),
+    runOnly,
+    serve(readAIBatch, server, readAIBatchCodec),
   );
   // Batched client performance beacons. The host sends its server session
   // token as `Authorization: Bearer <token>`, and the secure origin's pages
