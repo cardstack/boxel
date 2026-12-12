@@ -673,7 +673,12 @@ import {
   httpResponseFor,
   realmIdentityResponse,
 } from './realm-procedures/http.ts';
-import { disclose } from './realm-procedures/disclose.ts';
+import {
+  disclose,
+  disclosureOf,
+  withDisclosure,
+  type Disclosure,
+} from './realm-procedures/disclose.ts';
 import {
   ClearFailed,
   executeProcedure,
@@ -3647,6 +3652,10 @@ export interface InProcessRequestOptions {
 export type RequestContext = {
   realm: Realm;
   permissions: RealmPermissions;
+  // What every response to the call tells its caller about the realm,
+  // decided from the facts below and decided again whenever Clear records
+  // more of them (`disclosureOf`, `contextOf`).
+  disclosure: Disclosure;
   // The effective matrix user this request runs as (post `X-Boxel-Assume-User`
   // indirection), recorded by `#decide` when it sees a verifiable
   // token, including one whose user the realm ACL then declines. Undefined
@@ -12081,6 +12090,7 @@ export class Realm {
         let requestContext = await this.createRequestContext();
         if (requester.kind === 'realm-internal') {
           requestContext.realmInternal = true;
+          requestContext.disclosure = disclosureOf(requestContext);
         }
         if (via.search) {
           requestContext.inProcessSearch = via.search;
@@ -28458,10 +28468,7 @@ export class Realm {
       ...(await fetchRealmPermissions(this.#dbAdapter, new URL(this.url))),
     };
 
-    return {
-      realm: this,
-      permissions,
-    };
+    return withDisclosure({ realm: this, permissions });
   }
 
   public async visibility(): Promise<RealmVisibility> {

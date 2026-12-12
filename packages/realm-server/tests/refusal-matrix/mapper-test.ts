@@ -14,6 +14,7 @@ import {
   buildRegistry,
 } from '../../lib/oauth-provider/registry.ts';
 import { bearerChallenge } from '../../lib/oauth-provider/resource.ts';
+import { withDisclosure } from '@cardstack/runtime-common/realm-procedures/disclose';
 
 // Every refusal the matrix recorded (`realm.json`) that the refusal mapper
 // words, read back into its reason by the mapper's inverse and worded again,
@@ -87,12 +88,12 @@ const challenge: ChallengeWording = (options) =>
 // so any of them serves.
 function contextFor(cells: string[]): RequestContext {
   let realms = cells.map((cell) => cell.split(' | ')[0]);
-  return {
+  return withDisclosure({
     realm: { url: REALM, isPublished: false } as Realm,
     permissions: realms.some((realm) => PUBLIC_REALMS.includes(realm))
       ? { '*': ['read'] }
       : {},
-  };
+  });
 }
 
 module(`refusal-matrix/${basename(import.meta.filename)}`, function () {

@@ -9,6 +9,7 @@ import { ensureTrailingSlash } from '../paths.ts';
 import type { AutomationRunCall, RequestContext } from '../realm.ts';
 import type { RealmResourceIdentifier } from '../realm-identifiers.ts';
 import type { ArchivedRealmError } from '../router.ts';
+import { disclosureOf } from './disclose.ts';
 import {
   mint,
   type BaseClearance,
@@ -139,6 +140,7 @@ export type ClearanceDraft = Partial<
 // is filled from the draft, never the reverse.
 export function contextOf(facts: ClearanceDraft, context: RequestContext) {
   Object.assign(context, facts);
+  context.disclosure = disclosureOf(context);
 }
 
 // What Clear produces for a call: the clearance it grants, or its refusal.

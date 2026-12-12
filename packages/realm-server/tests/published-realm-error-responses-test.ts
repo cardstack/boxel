@@ -13,6 +13,7 @@ import {
   testRealmHref,
 } from './helpers/index.ts';
 import { isRefusal } from '@cardstack/runtime-common/realm-procedures/refusal';
+import { withDisclosure } from '@cardstack/runtime-common/realm-procedures/disclose';
 
 // A published realm is a public site: whatever it answers a crawler, a
 // link-preview bot or a scanner, it answers to anyone. It shows a server stack
@@ -253,7 +254,10 @@ module(basename(import.meta.filename), function () {
       }
       let response = await router.handle(
         request,
-        requestContext as RequestContext,
+        withDisclosure({
+          permissions: {},
+          ...requestContext,
+        } as RequestContext),
         route,
       );
       if (isRefusal(response)) {

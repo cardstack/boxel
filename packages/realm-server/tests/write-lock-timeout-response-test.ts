@@ -29,6 +29,7 @@ import {
 import { DefinitionNotReadyError } from '@cardstack/runtime-common/search-bounds';
 import { sendResponseForSystemError } from '../middleware/index.ts';
 import { isRefusal } from '@cardstack/runtime-common/realm-procedures/refusal';
+import { withDisclosure } from '@cardstack/runtime-common/realm-procedures/disclose';
 
 // How a write that gave up waiting for its write locks is answered over HTTP.
 // The adapter raises `WriteLockTimeoutError`; every surface a write reaches the
@@ -41,10 +42,10 @@ const REALM = 'http://localhost:4201/test/';
 // `responseWithError` and `createResponse` read only the realm's url and
 // permissions off the context.
 function requestContext(): RequestContext {
-  return {
+  return withDisclosure({
     realm: { url: REALM } as Realm,
     permissions: { '*': ['read'] },
-  };
+  });
 }
 
 function koaContext(): Koa.Context {

@@ -57,7 +57,7 @@ export function httpResponseFor(
         init: {
           status: 401,
           headers: {
-            'X-Boxel-Realm-Url': requestContext.realm.url,
+            'X-Boxel-Realm-Url': requestContext.disclosure.realmURL,
           },
         },
         requestContext,
@@ -87,7 +87,7 @@ export function httpResponseFor(
           headers: {
             'content-type': SupportedMimeType.JSONAPI,
             'X-Boxel-Realm-Archived': 'true',
-            'X-Boxel-Realm-Url': requestContext.realm.url,
+            'X-Boxel-Realm-Url': requestContext.disclosure.realmURL,
           },
         },
         requestContext,
@@ -207,7 +207,7 @@ export function authenticationRequiredResponse(
       status: 401,
       headers: {
         'content-type': SupportedMimeType.JSONAPI,
-        'X-Boxel-Realm-Url': requestContext.realm.url,
+        'X-Boxel-Realm-Url': requestContext.disclosure.realmURL,
       },
     },
     requestContext,
