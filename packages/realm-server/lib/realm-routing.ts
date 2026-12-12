@@ -612,7 +612,7 @@ export async function unregisteredRealms(
     dbAdapter: DBAdapter;
   },
 ): Promise<string[]> {
-  // Registry-presence check (CS-11238). Phase 3 lazy-mounts source
+  // Registry-presence check. Phase 3 lazy-mounts source
   // realms on first per-realm request via findOrMountRealm; a
   // federated request for a realm that hasn't been touched yet in
   // this process's lifetime must not 404 just because realms[]
