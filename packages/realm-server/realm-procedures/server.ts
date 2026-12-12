@@ -56,7 +56,7 @@ export async function execute<
     procedure,
     call,
     (requester, descriptor, target, transport) =>
-      clear<R>(requester, descriptor, target, server, transport),
+      clear<R>(requester, descriptor, target, transport, server),
     server,
   );
 }
