@@ -153,6 +153,19 @@ export interface ServeCodec<I, O, R extends Requester> {
   failure: { answer: string; log: string };
 }
 
+// Reports a call that failed outright, whose caller is told only to try
+// again: the log line names the caller only by pseudonym and holds none of
+// the error's text, which goes to Sentry alone (ADR 011, ADR 054). A failure
+// to clear is reported as the error Clear met.
+export function reportFailure(
+  channel: { error(message: string): void },
+  line: string,
+  cause: unknown,
+): void {
+  channel.error(`${line}; the error is in Sentry`);
+  Sentry.captureException(cause instanceof ClearFailed ? cause.cause : cause);
+}
+
 // The target of a call that names nothing but its caller.
 export const callerTarget = (): Target => ({ kind: 'caller' });
 
@@ -248,10 +261,11 @@ export function serve<
     // Reading the target is part of clearing the call: a throw there (a
     // `realm_registry` that can't be read) is answered as Clear's own.
     let couldNotClear = async (cause: unknown) => {
-      log.error(
-        `could not clear ${procedure.descriptor.name} for ${caller}; the error is in Sentry`,
+      reportFailure(
+        log,
+        `could not clear ${procedure.descriptor.name} for ${caller}`,
+        cause,
       );
-      Sentry.captureException(cause);
       await sendResponseForError(
         ctxt,
         503,
@@ -280,13 +294,10 @@ export function serve<
       });
     } catch (e: unknown) {
       if (e instanceof ClearFailed) {
-        await couldNotClear(e.cause);
+        await couldNotClear(e);
         return;
       }
-      log.error(
-        `could not ${codec.failure.log} of ${caller}; the error is in Sentry`,
-      );
-      Sentry.captureException(e);
+      reportFailure(log, `could not ${codec.failure.log} of ${caller}`, e);
       await sendResponseForError(
         ctxt,
         503,
