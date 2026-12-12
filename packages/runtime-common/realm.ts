@@ -694,14 +694,9 @@ import type {
 } from './realm-procedures/procedure.ts';
 import {
   listDirectory,
-  listDirectoryFor,
   type DirectoryListing,
   type ListDirectoryInput,
 } from './realm-procedures/procedures/list-directory.ts';
-import {
-  PERMISSIONS_PATH,
-  PERMISSIONS_PATH_READ,
-} from './realm-procedures/permissions-path.ts';
 import {
   decideAccess,
   type AccessDecisionHost,
@@ -2959,6 +2954,9 @@ function writeSizeType(
     : 'file';
 }
 
+// The path the realm's permissions routes answer at (see `#chooseRoute`).
+const PERMISSIONS_PATH = '_permissions';
+
 // Why a path is not a caller's to write to, or undefined when it is. Every
 // reservation answers here so every surface that chooses a write destination —
 // a direct write, an `/_atomic` operation, a batch entry — refuses the same
@@ -3996,7 +3994,11 @@ const PERMISSIONS_PATH_CATCH_ALL: Record<EntryMode, RouteDescriptor> = {
     level: 'administer',
     posture: ACL_ONLY,
   },
-  get: PERMISSIONS_PATH_READ,
+  get: {
+    name: 'permissions-path.read',
+    level: 'administer',
+    posture: ACL_ONLY,
+  },
   write: {
     name: 'permissions-path.write',
     level: 'administer',
@@ -5278,9 +5280,7 @@ export class Realm {
       .get(
         '.*/',
         SupportedMimeType.DirectoryListing,
-        this.serve(listDirectory, directoryListingCodec, (target) =>
-          listDirectoryFor(this.paths, target),
-        ),
+        this.serve(listDirectory, directoryListingCodec),
       );
 
     // Realm discovery: a `HEAD` on any path, in any `Accept` bucket without a
@@ -12085,7 +12085,9 @@ export class Realm {
     // The permissions path belongs to the permissions routes. Any other
     // request to it, including one a catch-all route takes for a card or a
     // file, asks for administer as they do: a creation write is refused, and
-    // anything else reaches the route that claims it, or the file serve.
+    // anything else reaches the route that claims it, or the file serve. A
+    // route served from a procedure never claims it: the procedure asks for
+    // its own level on every transport, so the file serve answers here.
     if (localPath === PERMISSIONS_PATH) {
       let matched = this.#router.lookupRoute(request);
       if (matched && matched.registered.path === `/${PERMISSIONS_PATH}`) {
@@ -12104,7 +12106,7 @@ export class Realm {
         };
       }
       let descriptor = PERMISSIONS_PATH_CATCH_ALL[entryModeOf(request.method)];
-      if (matched) {
+      if (matched && !this.#served.has(matched.handler)) {
         return {
           kind: 'route',
           descriptor,
@@ -24012,17 +24014,9 @@ export class Realm {
   // work, goes through the realm's one mapper. The handler the router holds
   // for it is never run: `internalHandle` answers a served route before it
   // binds a dispatch's handler.
-  //
-  // Where the level depends on what the call names, `procedureFor` chooses
-  // the procedure from the target the codec read (ADR 055 §1.2). The one it
-  // chooses must carry the descriptor the pipeline chose the route under, so
-  // the route and the procedure ask Clear for the same level; a mismatch is
-  // a bug, and fails the request rather than clear it under another level.
   serve<I, O>(
     procedure: RealmProcedure<I, O>,
     codec: RealmCodec<I, O>,
-    procedureFor: (target: RealmTarget) => RealmProcedure<I, O> = () =>
-      procedure,
   ): ServedRoute {
     let { descriptor } = procedure;
     let handle = async (): Promise<Response> => {
@@ -24033,20 +24027,21 @@ export class Realm {
     this.#served.set(
       handle,
       async (requester, { request, choice, facts, state }) => {
-        let target = codec.target(request);
-        let chosen = procedureFor(target);
-        if (chosen.descriptor !== choice.descriptor) {
+        // Route choice clears a served route under its procedure's own level.
+        // Were it ever to choose another, the procedure would run under a level
+        // Clear never asked for, so the request fails instead.
+        if (choice.descriptor !== descriptor) {
           throw new Error(
-            `${choice.descriptor.name} was chosen for ${request.url}, but ${descriptor.name} serves it as ${chosen.descriptor.name}`,
+            `${descriptor.name} is served, but ${choice.descriptor.name} was chosen for ${request.url}`,
           );
         }
         let executed: Executed<O, Clearance>;
         try {
           executed = await this.#execute(
-            chosen,
+            procedure,
             {
               requester,
-              target,
+              target: codec.target(request),
               input: () => codec.input(request),
               transport: 'http',
             },

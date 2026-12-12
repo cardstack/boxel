@@ -2019,11 +2019,12 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function (hooks) {
       }
     });
 
-    // A request to the permissions path asks for administer whichever route
-    // claims it, the directory listing too: a reader is refused it, through
-    // the route and through `/mcp` alike, whichever their credential. An OAuth
-    // token's ceiling stops below administer, so `/mcp` refuses it there.
-    test('lists the permissions path only for an administrator', async function (assert) {
+    // Over HTTP the permissions path belongs to the permissions routes, and
+    // a request to it asks for administer: the directory listing, served from
+    // a procedure, never claims it, so a reader is refused whichever their
+    // credential. `/mcp` names a directory, never that URL, so the listing
+    // asks for its own level there, as for any directory.
+    test('keeps the permissions path for an administrator over HTTP, and lists it at read through /mcp', async function (assert) {
       let target = started.realms.private;
       let origin = new URL(target.url).origin;
       let url = `${target.url}_permissions/`;
@@ -2088,8 +2089,8 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function (hooks) {
         );
         assert.strictEqual(
           isRealmRefusal(connector) ? connector.refused : 'listed',
-          'ceiling-exceeded',
-          `a reader's ${scope} token is refused the listing through /mcp`,
+          'not-found',
+          `a reader's ${scope} token is admitted to the listing through /mcp, and the realm holds no such directory`,
         );
       }
     });
