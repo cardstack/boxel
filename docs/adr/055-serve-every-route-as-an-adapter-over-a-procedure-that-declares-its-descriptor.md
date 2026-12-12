@@ -9,111 +9,151 @@ scope:
   - packages/realm-server/routes.ts
   - packages/realm-server/server.ts
   - packages/realm-server/middleware/index.ts
-  - packages/realm-server/middleware/cleared.ts
   - packages/realm-server/handlers/**
   - packages/realm-server/lib/oauth-provider/serve.ts
 ---
 
 # 055. Serve every route as an adapter over a procedure that declares its descriptor
 
-Every route is two parts: a **procedure**, the route's work as a function of
-typed input and a `Clearance`, which returns a result or a `Refusal` value,
-and an **adapter**, which decodes the request into that input and encodes the
-result. The procedure declares a **descriptor** beside its code, naming the
-level it needs and its posture, and the route's registration reads both from
-it, instead of deriving the level from the HTTP method. So anything in the
-process can call a route's work without building an HTTP request. Every
-existing route, one method that parses, checks, works and responds, is a
-known gap, moved one at a time. The types are in
-`packages/runtime-common/realm-procedures/`.
+Every route is two parts: a **procedure**, the route's work as a value that
+declares its **descriptor** (the level it needs and its posture), and an
+**adapter**, a codec between the procedure and a transport. Every transport
+runs a procedure through one function, `executeProcedure`, which clears the
+call once and then runs the work. So anything in the process can call a
+route's work without building an HTTP request, and gets the answer the route
+gives. The types are in `packages/runtime-common/realm-procedures/`.
 
 ## 1. Decision
 
 ### 1.1. Two parts
 
 Every realm route and every realm-server route MUST be a procedure plus an
-adapter. The procedure MUST take typed input and a `Clearance`
-(`realm-procedures/clearance.ts`), or for a realm-server route the
-`ServerClearance` the realm server's Clear grants
-(`packages/realm-server/realm-procedures/clearance.ts`, ADR 056 §1.5), and
-MUST return its result or a `Refusal`
-(`realm-procedures/refusal.ts`). The adapter MUST decode the request into the
-procedure's input only after clearance (a realm-server route reads the realm
-it names before, as its target: ADR 056 §1.5), MUST call the procedure, and MUST
-encode the result or the refusal as the response. What stays HTTP-shaped (a
+adapter. A procedure MUST be a `Procedure` (`realm-procedures/contract.ts`)
+made by `defineProcedure`: its descriptor (§1.2) beside its work, which takes
+typed input, the clearance its server's Clear granted and a host of what it
+reads, and MUST return its result or a `Refusal`
+(`realm-procedures/refusal.ts`). A route reached in two entry modes (a read
+and a write of one path) MUST be two procedure values, one per descriptor,
+which MAY share one `run`. A realm route runs under a realm's `Clearance`, a
+realm-server route under the realm server's `ServerClearance` (ADR 056 §1.5);
+both extend `BaseClearance`.
+
+The adapter MUST read what the call names (its target, of the type its
+server's Clear judges) from the transport, MUST hand the call to
+`executeProcedure` (§1.5) with the rest of its input decoded only once Clear
+admits the call, and MUST encode the result or the refusal as the
+transport's answer. A malformed or missing target, and a malformed input, is
+a refusal (`invalid-input`, `not-found`), never a throw. The adapters are
+`Realm.serve`, the realm server's `serve`
+(`packages/realm-server/realm-procedures/http.ts`), and `/mcp`'s in-process
+access
+(`packages/realm-server/lib/mcp-realm-access.ts`). What stays HTTP-shaped (a
 redirect by extension, `If-None-Match` and `304`, the response cache, the
 headers) belongs to the adapter. A route that only carries another protocol
-(the connector's `/mcp` transport, whose tools call procedures) or serves the
-worker manager's own page does no realm work of its own and is not bound.
+(`/mcp`'s transport) or serves the worker manager's own page does no realm
+work and is not bound.
 
 ### 1.2. The descriptor
 
-A procedure MUST declare an `OperationDescriptor`
-(`realm-procedures/procedure.ts`), or for a realm-server route a
-`ServerOperationDescriptor`
+A procedure MUST declare a `RealmDescriptor` (`realm-procedures/procedure.ts`),
+or for a realm-server route a `ServerDescriptor`
 (`packages/realm-server/realm-procedures/procedure.ts`), which also names the
-kind of target the call names and whose posture words its refusals by the
-target rather than varying with the input, beside its code: its name, the level it
-needs (`read`, `write` or `administer`) and its posture, which is the set of
-route options that say how clearance's answer is treated. A posture that
-depends on what the call names MUST be a function of the input. The route's
-registration MUST take the level and the posture from the descriptor, and
-MUST NOT derive the level from the HTTP method. The level is the permission
-the call requires (ADR 006 §1.1), not a stored permission level (ADR 006
-§1.2): `administer` names what a `write` row of one's own grants.
+kind of target. Both extend `BaseDescriptor`: the procedure's name, the level
+it needs (`read`, `write` or `administer`) and its posture, the options that
+say how Clear's answer is treated. Each server keeps its own posture
+vocabulary. A descriptor's posture MUST be a plain value; a posture that
+depends on what the call names MUST be a second procedure value with its own
+descriptor. The route's registration MUST take the level and the posture from
+the descriptor, and MUST NOT derive the level from the HTTP method. The level
+is the permission the call requires (ADR 006 §1.1), not a stored permission
+level (ADR 006 §1.2). "Operation" stays the card operations' word
+(`card-operations/`).
 
 ### 1.3. What a procedure never does
 
 A procedure MUST NOT read a credential, seek clearance, build an HTTP
 response, or throw a refusal. A refusal the policy gate throws while the
 procedure works MUST be caught at the procedure's boundary and returned as a
-`Refusal`.
+`Refusal`. Nothing but a server's Clear MAY make a clearance: a clearance
+carries a brand (`Minted`) that only `mint` sets, and `mint` and
+`clearanceFrom` MUST be imported only where a Clear is written and in tests.
+A server's Clear MUST be run only by its server: `clearRealmCall` by
+`realm.ts`, the realm server's `clear` by its runner
+(`packages/realm-server/realm-procedures/server.ts`) and its adapter. Each
+package's lint holds these rules, and refuses a cast that names a clearance
+type. A procedure's host MUST be a `Pick` of its server's one host interface
+(the realm's `RealmProcedureHost`, the realm server's `RealmServerDeps`), so
+it states what it reads and is tested without its server. A procedure MUST NOT
+import `Realm`.
 
 ### 1.4. The clearance an adapter hands over
 
-An adapter for a realm route MUST hand the procedure the clearance Clear
-granted the call (`Cleared.outcome`), which the realm holds for the call's
-request context. It MUST NOT build one with `clearanceOf`
-(`realm-procedures/clearance.ts`): that is a view of what the context
-records, and it cannot be asked again (`Clearance.ask`). An adapter MUST
-answer a refusal the procedure returns with the response the route gave
-before it moved.
+The procedure MUST run under the clearance its server's Clear granted that
+call, as `executeProcedure` hands it over. An adapter MUST NOT build one or
+reuse one granted another call. A realm route not yet served from a procedure
+reads the call's request context, which the realm fills from what its Clear
+recorded (ADR 056 §1.6), never the reverse. An adapter MUST answer a refusal
+the procedure returns with the response the route gave before it moved.
+
+### 1.5. One runner
+
+Every transport MUST run a procedure through
+`executeProcedure(procedure, call, clear, host)`
+(`realm-procedures/contract.ts`), with its server's Clear and host. The work
+is reachable only through it: `defineProcedure` keeps it in a module-private
+table, so an exported procedure has no `run` to call. `executeProcedure`
+clears the call once (requester, descriptor, target, transport), then decodes
+the input, then runs the work, and answers `Executed`: the result beside its
+clearance, or a refusal. A failure of Clear itself MUST surface as
+`ClearFailed`, so an adapter words it apart from a failure in the work, as
+the route did before it moved. A refusal class the work throws despite §1.3
+MUST be answered as the refusal it is, on every transport.
 
 ## 2. Rationale
 
-The connector (`/mcp`) calls the realm in process and must get the same
-answer a route gives, with the same checks. A procedure is the one
-implementation both can call. Declaring the level beside the work, instead of
-deriving it from the HTTP method, lets an in-process caller ask at the right
-level, and lets a test pin that the route's derived level equals the
-declared one (ADR 006 §1.1). A refusal as a value is what an in-process
-caller can act on; an HTTP response is not. Decoding the body after clearance
-keeps a malformed body from an unauthenticated caller a `401`, not a `400`.
+The connector (`/mcp`) calls the realm in process and must get the answer a
+route gives, with the same checks. A procedure is the one implementation both
+call. Declaring the level beside the work lets an in-process caller ask at
+the right level, and lets a test pin it (ADR 006 §1.1). A refusal as a value
+is what an in-process caller can act on; a response is not. Decoding after
+clearance keeps a malformed body from an unauthenticated caller a `401`, not a
+`400`. One runner makes all three hold for every transport at once: a
+transport that cleared and ran on its own could decode first or run under a
+clearance it built.
 
-The rule binds every route, not only new ones, so that the state of the
-migration is visible where the code is: each existing route is listed as a
-gap, and the ticket that moves it removes its entry. A new route meets the
-rule from the day it is added, so nothing is built twice. A realm-server
-procedure takes the realm server's own clearance rather than a realm's,
-since its call names its target instead of being about the realm that
-serves it (ADR 056 §1.5); either way, a procedure never admits its caller
-itself.
+The rule binds every route, not only new ones, so the migration's state is
+visible where the code is: each existing route is a gap until its ticket
+moves it. A realm-server procedure takes the realm server's clearance, since
+its call names its target rather than being about the realm that serves it
+(ADR 056 §1.5).
 
 ## 3. Considered options
 
 - **Every route as an adapter over a procedure (chosen).**
 - **Only new routes.** Rejected: the existing routes would be invisible to
-  `scripts/adr-for.mts`, and nothing would say how far the migration has
-  come.
+  `scripts/adr-for.mts`, and nothing would say how far the migration has come.
 - **Build a `Request` in process and send it through the realm's `handle`.**
   Rejected: permission and policy stay tied to HTTP, in-process code poses as
   a client to itself, and the realm server's routes are not on the virtual
   network.
-- **Repeat the checks in the in-process caller.** Rejected: a second copy of
-  the checks drifts from the routes and can skip one.
+- **Repeat the checks in the in-process caller.** Rejected: a second copy
+  drifts and can skip a check.
+- **Each adapter clears and runs the procedure itself.** Rejected after it
+  was built: each wrote the same three steps its own way, and `/mcp` held
+  Clear before the procedure only by the order of two statements.
+- **A posture computed from the input inside the descriptor.** Rejected: the
+  registration and the route listing read a descriptor without any input.
+- **A procedure resolves what Clear judges from its input (`callOf`).**
+  Rejected after it was built: the target is the server's, the same for every
+  procedure, so the codec reads it.
+- **A brand on the clearance without the lint.** Rejected: a cast still makes
+  one; the brand stops only a literal.
+- **The procedure takes its server as its host.** Rejected: nothing would
+  state what it reads, the realm members it reads would become public, and it
+  could not be tested without a realm.
 - **A method per route on `Realm`.** Rejected: procedures take the realm's
   collaborators as arguments, as `card-operations/` takes `OperationCore`, so
-  they can be tested without a realm and moved without growing `Realm`.
+  they are tested without a realm and don't grow `Realm`.
 
 ## 4. Remediation
 

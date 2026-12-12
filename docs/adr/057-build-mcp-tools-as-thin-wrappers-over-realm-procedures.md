@@ -31,14 +31,20 @@ connector's time and size limits.
 A tool MUST reach Boxel only through the `RealmAccess` it is handed in its
 `ToolContext`, and MUST NOT import from `realm-server`, `runtime-common`,
 `host` or `base`, build an HTTP request, or call a `Realm` directly. Every
-`RealmAccess` call MUST take the verified caller and never a token. The
-realm server's implementation (`packages/realm-server/lib/mcp-realm-access.ts`)
-MUST clear each call with the realm server's Clear (ADR 056 §1.5) and serve
-it through the procedure the call's route shares, with the requester the
-`/mcp` controller built, so the call and the route give one answer for one
-user. A call an implementation does not serve MUST be refused
-`not-implemented` as a value (`realmAccessWith`), never left undefined.
-Every implementation MUST pass the contract suite
+`RealmAccess` call MUST take the verified caller and never a token. The realm
+server's implementation (`packages/realm-server/lib/mcp-realm-access.ts`) MUST
+run each call through `executeProcedure` (ADR 055 §1.5), by the `execute` of
+the server that serves the call's route, with the procedure that route shares
+and the requester the `/mcp` controller built: `Realm.execute`, cleared by the
+realm's Clear, for a call a realm serves (ADR 056 §1.1); the realm server's
+`execute` (`packages/realm-server/realm-procedures/server.ts`), cleared by its
+Clear, for one it serves (ADR 056 §1.5). So the call and the route give one
+answer for one user. A call a realm serves MUST be reshaped in one place,
+`runInRealm`, which holds the URL it names to a realm this server serves,
+runs the procedure in that realm, and maps its refusal, a result that isn't
+there and a failure to the connector's answers. A call an implementation does
+not serve MUST be refused `not-implemented` as a value (`realmAccessWith`),
+never left undefined. Every implementation MUST pass the contract suite
 (`src/realm-access-contract.ts`).
 
 ### 1.2. The realm decides

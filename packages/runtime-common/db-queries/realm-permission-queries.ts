@@ -143,7 +143,7 @@ export async function fetchRealmPermissions(
 }
 
 /**
- * One user's effective permissions in one realm — what `Realm#checkPermission`
+ * One user's effective permissions in one realm — what `Realm#decide`
  * will compute for them, so this is the set to mint a session token from.
  *
  * Needs only the database and the paired homeserver's server name, so it

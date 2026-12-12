@@ -1,0 +1,223 @@
+// The contract a realm and the realm server share for clearing a call and
+// running its procedure (ADR 055 §1.1, §1.5; ADR 056 §1.2). Each server
+// extends these types with what only it has: a realm's `Clearance`
+// (`clearance.ts`) and the realm server's `ServerClearance`
+// (`packages/realm-server/realm-procedures/clearance.ts`), each server's
+// descriptor and posture options, and what each server's Clear judges a call
+// by. A field goes here only if both servers' types carry it, with one
+// meaning. Nothing here reads `realm.ts`.
+//
+// One function, `executeProcedure`, runs a procedure for every transport:
+// it clears the call with the server's Clear, decodes the rest of the
+// input, runs the work over the server's host. The HTTP
+// route's `serve` and the connector's `RealmAccess` both call it, so a
+// transport's whole job is a codec: decode the request into a
+// `ProcedureCall`, encode the result or the refusal into its own answer.
+
+// The leaf `refusal-value.ts`, not `refusal.ts`: this module imports nothing
+// that loads the realm, so it can be the first module loaded.
+import { isRefusal, type Refusal } from './refusal-value.ts';
+import type { Requester } from './requester.ts';
+
+// The permission a call asks for.
+export type Level = 'read' | 'write' | 'administer';
+
+// How a call came in: over HTTP, or through the connector's `/mcp` resource
+// (ADR 057). Clear records it on the clearance, and `policyRouteFor` names
+// a policy gate record's route by it.
+export type Transport = 'http' | 'mcp';
+
+// Only a server's Clear makes a clearance. The brand keeps a literal from
+// standing in for one; `mint`, which sets it, is importable only where a
+// Clear is written and in tests, and a cast that names a clearance type is
+// refused outside those files too (the `no-restricted-imports` and
+// `no-restricted-syntax` rules in each package's eslint config). It is a
+// guardrail, not a boundary: a cast through `any` still compiles.
+declare const minted: unique symbol;
+export interface Minted {
+  readonly [minted]: true;
+}
+
+// What every clearance carries, on a realm and on the realm server.
+export interface BaseClearance<R extends Requester = Requester> extends Minted {
+  // Who is calling, as the credential the call presented identifies them.
+  requester: R;
+  // The user the call acts as. It is the requester's bearer, unless the
+  // server that cleared the call let the caller act as another user, which
+  // only a realm does (assume-user). Unset when the call authenticated
+  // nobody.
+  effectiveUser?: string;
+  // The level Clear judged the call at.
+  level: Level;
+  // How the call came in.
+  transport: Transport;
+}
+
+// Marks a clearance as Clear's. The brand is a type: nothing is written to
+// the object. `C` is the clearance being minted.
+export function mint<C extends Minted>(clearance: Omit<C, keyof Minted>): C {
+  return clearance as C;
+}
+
+// What a Clear produces for a call: the clearance it grants, or its refusal.
+// Tell them apart with `isRefusal`.
+export type ClearOutcome<C extends BaseClearance = BaseClearance> = C | Refusal;
+
+// What every procedure declares beside its code: its name, the level it
+// needs, and its posture, which is how it wants Clear's answer treated. `P`
+// is the posture vocabulary of the server that runs it.
+export interface BaseDescriptor<P = unknown> {
+  name: string;
+  level: Level;
+  posture: P;
+}
+
+// A procedure's work with HTTP taken out (ADR 055 §1.3). It takes typed
+// input, the clearance `C` its server's Clear granted, and a host `H` holding
+// what it reads of that server, does the work, and returns its result or a
+// refusal as a value. It never seeks clearance, reads a credential, builds a
+// response or throws a refusal. What fails rather than refuses throws.
+export type ProcedureRun<I, O, C extends BaseClearance, H> = (
+  input: I,
+  clearance: C,
+  host: H,
+) => Promise<O | Refusal>;
+
+// The types a procedure was defined with, carried by the type alone: nothing
+// is written to the value.
+declare const procedureTypes: unique symbol;
+
+// A procedure, for one entry mode: what it declares, and its work, which
+// only `executeProcedure` reaches (`defineProcedure`).
+//   I  the input; O the result; C the server's clearance
+//   D  the server's descriptor type; H what the procedure reads of its server
+// A route reached two ways (`/_operations` as a read and as a write) is two
+// procedures, one per descriptor, sharing one `run`; so is a route whose
+// posture depends on what the call names. The descriptor's posture is a
+// value.
+export interface Procedure<
+  I,
+  O,
+  C extends BaseClearance,
+  D extends BaseDescriptor,
+  H,
+> {
+  readonly descriptor: D;
+  readonly [procedureTypes]?: ProcedureRun<I, O, C, H>;
+}
+
+// The host a procedure reads: what its server hands it, as a `Pick` of the
+// server's one host (ADR 055 §1.3). A caller that serves several procedures
+// is handed the intersection of theirs.
+export type ProcedureHost<P> =
+  P extends Procedure<any, any, any, any, infer H> ? H : never;
+
+// Each procedure's work, by the procedure. Only `executeProcedure` reads it,
+// so a procedure's work never runs except under the clearance its server's
+// Clear granted the call.
+const runs = new WeakMap<object, ProcedureRun<any, any, any, any>>();
+
+// A procedure: its descriptor beside its work. The value has no `run` to
+// call; `executeProcedure` runs it.
+export function defineProcedure<
+  I,
+  O,
+  C extends BaseClearance,
+  D extends BaseDescriptor,
+  H,
+>(descriptor: D, run: ProcedureRun<I, O, C, H>): Procedure<I, O, C, D, H> {
+  let procedure: Procedure<I, O, C, D, H> = Object.freeze({ descriptor });
+  runs.set(procedure, run);
+  return procedure;
+}
+
+// A call as a transport hands it over: who is calling, what the call is
+// about (the server's target, which its Clear judges, read before Clear),
+// the rest of the input (decoded only after Clear admits the call, so a
+// malformed body from a caller the server refuses is refused, not answered
+// 400), and how it came in. `R` is the requester the
+// transport admits: `/mcp` hands over an OAuth caller.
+export interface ProcedureCall<I, T, R extends Requester = Requester> {
+  requester: R;
+  target: T;
+  // The rest of the input, decoded only once Clear admits the call. An input
+  // that is malformed is a refusal (`invalid-input`), never a throw: a throw
+  // is the work failing, and is answered as the server's 503.
+  input(): Promise<I | Refusal>;
+  transport: Transport;
+}
+
+// A server's Clear, as `executeProcedure` asks it: the requester, the
+// descriptor of what the call runs, the target the call names and how it
+// came in, answered with the clearance the call runs under or a refusal.
+export type ClearCall<C extends BaseClearance, D extends BaseDescriptor, T> = (
+  requester: Requester,
+  descriptor: D,
+  target: T,
+  transport: Transport,
+) => Promise<C | Refusal>;
+
+// What `executeProcedure` answers: the result beside the clearance it ran
+// under (an HTTP adapter's encoder reads the clearance; a tool ignores it),
+// or the refusal.
+export type Executed<O, C extends BaseClearance> =
+  | { result: O; clearance: C }
+  | Refusal;
+
+// Thrown when Clear itself could not decide (a database that can't be
+// read), as distinct from a failure in the work, so an adapter words the two
+// apart. `cause` is what Clear threw.
+export class ClearFailed extends Error {
+  descriptor: string;
+  cause: unknown;
+  constructor(descriptor: string, cause: unknown) {
+    super(`could not clear ${descriptor}`);
+    this.descriptor = descriptor;
+    this.cause = cause;
+  }
+}
+
+// Runs a procedure for a call: clears it once with its server's Clear,
+// decodes the rest of its input, runs the work over the server's host (ADR
+// 055 §1.5). The one place a clearance meets a procedure, whichever way the
+// call came in.
+export async function executeProcedure<
+  I,
+  O,
+  C extends BaseClearance,
+  D extends BaseDescriptor,
+  T,
+  H,
+>(
+  procedure: Procedure<I, O, C, D, H>,
+  call: ProcedureCall<I, T>,
+  clear: ClearCall<C, D, T>,
+  host: H,
+): Promise<Executed<O, C>> {
+  let run = runs.get(procedure) as ProcedureRun<I, O, C, H> | undefined;
+  if (!run) {
+    throw new Error(
+      `${procedure.descriptor.name} was not made by defineProcedure`,
+    );
+  }
+  let cleared: C | Refusal;
+  try {
+    cleared = await clear(
+      call.requester,
+      procedure.descriptor,
+      call.target,
+      call.transport,
+    );
+  } catch (e) {
+    throw new ClearFailed(procedure.descriptor.name, e);
+  }
+  if (isRefusal(cleared)) {
+    return cleared;
+  }
+  let input = await call.input();
+  if (isRefusal(input)) {
+    return input;
+  }
+  let result = await run(input, cleared, host);
+  return isRefusal(result) ? result : { result, clearance: cleared };
+}

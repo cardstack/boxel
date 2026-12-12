@@ -13,7 +13,6 @@ import type { PgAdapter } from '@cardstack/postgres';
 import {
   listWorkspaces,
   listWorkspacesDescriptor,
-  type ListWorkspacesHost,
 } from '../../realm-procedures/procedures/list-workspaces.ts';
 import { requesterFromOAuthCaller } from '../../realm-procedures/requester.ts';
 import {
@@ -21,7 +20,7 @@ import {
   buildRegistry,
 } from '../../lib/oauth-provider/registry.ts';
 import { ensureMatrixAdminUser, setupDB } from '../helpers/index.ts';
-import { clear } from '../../realm-procedures/clear.ts';
+import { execute } from '../../realm-procedures/server.ts';
 import {
   clearedDepsFor,
   listWorkspacesHost,
@@ -68,23 +67,20 @@ module(`realm-procedures/${basename(import.meta.filename)}`, function (hooks) {
     },
   });
 
-  function host(): ListWorkspacesHost {
-    return listWorkspacesHost(db);
-  }
-
-  // Clear, then the procedure, as every caller in the process calls it: the
-  // procedure admits nobody itself.
+  // Through `execute`, as every caller calls it: Clear, then the
+  // procedure, which admits nobody itself.
   async function outcomeFor(requester: Requester) {
-    let clearance = await clear(
-      requester,
-      listWorkspacesDescriptor,
-      { kind: 'caller' },
-      clearedDepsFor(db, SERVER),
+    let executed = await execute(
+      { ...clearedDepsFor(db, SERVER), ...listWorkspacesHost(db) },
+      listWorkspaces,
+      {
+        requester,
+        target: { kind: 'caller' },
+        input: async () => ({}),
+        transport: 'http',
+      },
     );
-    if (isRefusal(clearance)) {
-      return clearance;
-    }
-    return await listWorkspaces({}, clearance, host());
+    return isRefusal(executed) ? executed : executed.result;
   }
 
   async function listed(requester: Requester) {
@@ -282,7 +278,11 @@ module(`realm-procedures/${basename(import.meta.filename)}`, function (hooks) {
       bearer: user.userId,
       via: 'oauth',
       issuedAt: ISSUED_AT,
-      oauth: { clientId: 'boxel-cli', scopes },
+      oauth: {
+        clientId: 'boxel-cli',
+        scopes,
+        resourceScopes: BOXEL_API.scopes,
+      },
       limits: { ceiling },
     });
 
@@ -361,7 +361,11 @@ module(`realm-procedures/${basename(import.meta.filename)}`, function (hooks) {
       bearer: user.userId,
       via: 'oauth',
       issuedAt: ISSUED_AT,
-      oauth: { clientId: 'boxel-cli', scopes: ['boxel:spend-credit'] },
+      oauth: {
+        clientId: 'boxel-cli',
+        scopes: ['boxel:spend-credit'],
+        resourceScopes: BOXEL_API.scopes,
+      },
       limits: {},
     });
     assert.strictEqual(refusal.kind, 'final');

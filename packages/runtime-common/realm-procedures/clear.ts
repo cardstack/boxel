@@ -1,0 +1,303 @@
+// A realm's Clear (ADR 056 §1.1): the one place a realm admits or refuses a
+// call, as a free function over the realm (`RealmClearHost`), so it reads the
+// realm only through the host's surface and never a `Request`. It takes the
+// caller as their transport identified them (a Requester), never a
+// credential, the descriptor of the operation the call runs, and the URL the
+// call names (`RealmTarget`).
+//
+// It runs every check in one fixed order, which the refusal matrix records:
+// run admission as one unit; OAuth admission (lookup, route map, scope,
+// ceiling, assume-user); the run-write gate; the capture-URL token or the
+// ACL, whose decision is recorded; the archived seal; policy and anonymous
+// admission for a caller the ACL declined; a non-reader's `HEAD`; the index
+// being available; and the anonymous budget. It answers with the clearance
+// the call runs under, or with a refusal as a value, never a response (ADR
+// 056 §1.2).
+//
+// The realm builds the host for one call (`Realm.#clearHost`): over HTTP,
+// from the facts its pipeline read of the request, having chosen the route
+// the request names, with the steps that still read the request bound to
+// it; through `/mcp`, from the operation's descriptor and the URL its input
+// names. What a step learns about the caller it records on the
+// call's draft, which the clearance is minted from.
+
+import type { RequestContext, RequestDispatch } from '../realm.ts';
+import { ArchivedRealmError, AuthorizationError } from '../router.ts';
+import type { DecisionEntry } from './access-decision.ts';
+import {
+  clearanceFrom,
+  refusalOf,
+  runRequester,
+  type Clearance,
+  type ClearanceDraft,
+} from './clearance.ts';
+import type { Level, Transport } from './contract.ts';
+import type { RealmDescriptor, RealmTarget } from './procedure.ts';
+import type { Refusal } from './refusal.ts';
+import type { CaptureRequester, Requester } from './requester.ts';
+
+// What a realm's Clear reads of the realm, for one call. Each step that
+// reads the call's request is bound to it by the HTTP side that builds the
+// host, so Clear reads values alone.
+export interface RealmClearHost {
+  // How the call's log lines name it.
+  label: DecisionEntry;
+  // An HTTP call carrying a run token, which is admitted as the run or
+  // refused.
+  automation: boolean;
+  // Whether a URL an `/mcp` call names is in this realm.
+  inRealm(url: string): boolean;
+  // Opens the call: its request context, with the caller Identify found
+  // and the draft Clear's steps record on.
+  open(requester: Requester): Promise<RequestContext>;
+  // The call is decided: its draft is done with.
+  close(context: RequestContext): void;
+  // Records what a step learned about the caller, on the draft and on the
+  // request context the routes read.
+  record(context: RequestContext, facts: ClearanceDraft): void;
+  draft(context: RequestContext): ClearanceDraft;
+  // Admits a run-token call as its run, or throws its refusal.
+  admitRun(
+    requester: Requester,
+    context: RequestContext,
+    level: Level,
+  ): Promise<NonNullable<RequestContext['automationRun']>>;
+  // The dispatch that answers the call, bound once its run is admitted.
+  bind(context: RequestContext): RequestDispatch;
+  admitOAuthCaller(
+    requester: Requester,
+    context: RequestContext,
+    dispatch: RequestDispatch,
+    level: Level,
+  ): Refusal | undefined;
+  // The user a capture-URL token names, where it authorizes this call.
+  capturedAs(
+    capture: CaptureRequester,
+    context: RequestContext,
+  ): Promise<string | undefined>;
+  recordCoarsePermission(
+    context: RequestContext,
+    level: Level,
+    dispatch: RequestDispatch,
+  ): Promise<void>;
+  isSealed(dispatch: RequestDispatch): Promise<boolean>;
+  headForNonReader(context: RequestContext): Promise<Refusal | undefined>;
+  admitsDespiteCoarseRefusal(
+    context: RequestContext,
+    dispatch: RequestDispatch,
+  ): Promise<boolean>;
+  refusalUnderPolicy(
+    url: string,
+    dispatch: RequestDispatch,
+    level: Level,
+    context: RequestContext,
+  ): Promise<Refusal | undefined>;
+  // The refusal when the realm's index is not available.
+  indexUnavailable(context: RequestContext): Refusal | undefined;
+  // The refusal of a caller admitted without a session whose address has no
+  // budget left (see `AnonymousAdmission.callerFor`).
+  turnedAway(context: RequestContext): Refusal | undefined;
+  // A re-ask under the clearance (`Clearance.ask`).
+  ask: (context: RequestContext, level: Level) => ReturnType<Clearance['ask']>;
+  // Holds the clearance granted for the call's context.
+  grant(context: RequestContext, clearance: Clearance): void;
+  warn(message: string): void;
+  realmURL: string;
+}
+
+export async function clearRealmCall(
+  identified: Requester,
+  descriptor: RealmDescriptor,
+  target: RealmTarget,
+  transport: Transport,
+  host: RealmClearHost,
+): Promise<Clearance | Refusal> {
+  // An `/mcp` call names its URL apart from any request, so it is held to
+  // this realm here, as a request's URL is by the router that handed it in.
+  if (transport === 'mcp' && !host.inRealm(target.url)) {
+    throw new Error(`${target.url} is not in the realm ${host.realmURL}`);
+  }
+  // A capture-URL token is judged at its own step, below. Every other step
+  // judges the call as whoever its other credential identifies.
+  let capture = identified.kind === 'capture' ? identified : undefined;
+  let requester = capture ? capture.presented : identified;
+  let isLocal = requester.kind === 'realm-internal';
+  let { automation, label } = host;
+  let { level } = descriptor;
+  let context = await host.open(requester);
+  let capturedAs: string | undefined;
+  try {
+    if (automation) {
+      host.record(context, {
+        automationRun: await host.admitRun(requester, context, level),
+      });
+    }
+    // Bind: the dispatch that answers, which reads the context the run
+    // admission filled.
+    let dispatch = host.bind(context);
+    if (!isLocal && !automation) {
+      let oauthRefusal = host.admitOAuthCaller(
+        requester,
+        context,
+        dispatch,
+        level,
+      );
+      if (oauthRefusal) {
+        return oauthRefusal;
+      }
+    }
+    // A run's writes are staged, never written to the realm while it runs
+    // (ADR 027 §1.2), so a run's write reaches only a route that stages it,
+    // or one that answers why it can't (a card or file removal). Any other
+    // route that would change the realm refuses the run here.
+    let run = context.automationRun;
+    if (run && level === 'write' && !dispatch.takesRunWrites) {
+      host.warn(
+        `run-token call ${label.call} refused: run ${run.runId} wrote through a route that doesn't stage its writes`,
+      );
+      // Refused before the permission check records whom the run acts as,
+      // so the refusal carries the run and that person itself.
+      throw new AuthorizationError(
+        "An automation run's writes are staged until the run commits them together, and this route doesn't stage its write",
+        { requester: runRequester(run), effectiveUser: run.actsAs },
+      );
+    }
+    if (!isLocal) {
+      // A capture-URL token (`?token=` on a `_capture/` GET) authorizes
+      // exactly this call without an Authorization header — the door for
+      // fetches the host's auth service worker cannot reach (`<object>`/
+      // `<embed>` loads, top-level navigations). A missing or failing token
+      // falls through to the normal permission check, so a public realm still
+      // serves and a private realm still 401s the usual way. Identify reads
+      // one only off a call that carries no run token: a run's call is judged
+      // as the run's identity alone (ADR 026 §1.5).
+      let captureTokenUser = capture
+        ? await host.capturedAs(capture, context)
+        : undefined;
+      if (captureTokenUser !== undefined) {
+        capturedAs = captureTokenUser;
+        host.record(context, {
+          authenticatedUser: captureTokenUser,
+          coarseAllowed: true,
+        });
+      } else {
+        await host.recordCoarsePermission(context, level, dispatch);
+      }
+      // An archived realm is sealed for everyone, owner included: once a
+      // caller is authorized, every external content request is
+      // short-circuited with 403 (archived). The seal applies only to a
+      // caller the ACL allowed, so a caller the ACL refuses gets its normal
+      // 401/403 rather than being told the realm is archived — only callers
+      // who could otherwise reach the content see the sealed response. In a
+      // realm with a policy, a caller the policy judges is admitted after
+      // routing (below), and meets the seal only once the realm would run
+      // something a grant admits them to. A public realm's readers are
+      // allowed by the ACL, so they do see the seal (the realm's existence is
+      // already public). The seal is method-agnostic, so reads and writes are
+      // blocked by this one check. The realm's public operational endpoints
+      // stay reachable while archived: the `_readiness-check` health probe
+      // (so health checks don't read an archived realm as down) and
+      // `_session` (so authentication still works). A call passes by the
+      // dispatch that answers it, not by its path (see
+      // `RequestDispatch.operationalEndpoint`), and a bare health probe that
+      // sends no `Accept` header passes too. The archive-management endpoints
+      // live on the realm SERVER router and never reach this boundary, so
+      // they stay reachable.
+      //
+      // A `HEAD` passes the ACL whoever sends it, so its passing shows
+      // nothing about the caller. It meets the seal only from a caller who
+      // may read the realm. Anyone else gets the discovery answer, which is
+      // what their `HEAD` of any path gets from the realm while it is active,
+      // unless a policy grant admits them to a card there, so the answer does
+      // not say whether the realm is archived. It is given here rather than
+      // by the route: a route that would answer this caller with a read a
+      // grant admits would then run that read in a sealed realm.
+      if (context.coarseAllowed && (await host.isSealed(dispatch))) {
+        if (label.method === 'HEAD') {
+          let discovery = await host.headForNonReader(context);
+          if (discovery) {
+            return discovery;
+          }
+        }
+        throw new ArchivedRealmError(`Realm ${host.realmURL} is archived`);
+      }
+    }
+    // The terminal assertion: nothing reaches a handler with the ACL's
+    // refusal on it unless its route consumes that outcome, so a route that
+    // says nothing is refused exactly as the ACL would have refused it. A
+    // refusal of administration is never consumed, whichever route the call
+    // lands on: administration is the ACL's alone to grant.
+    if (context.coarseAllowed === false) {
+      if (
+        !dispatch.consumesCoarseOutcome ||
+        level === 'administer' ||
+        !(await host.admitsDespiteCoarseRefusal(context, dispatch))
+      ) {
+        let answer = await host.refusalUnderPolicy(
+          target.url,
+          dispatch,
+          level,
+          context,
+        );
+        if (answer) {
+          return answer;
+        }
+        throw (
+          context.coarseRefusal ??
+          new AuthorizationError(
+            'Insufficient permissions to perform this action',
+          )
+        );
+      }
+      // An admitted caller meets the archived seal where the realm would run
+      // something a grant admits them to, and nowhere before, so one no grant
+      // admits gets the answer the realm gives them while it is active. Only
+      // the route knows where that point is, so a route that applies the seal
+      // itself (see `APPLIES_ARCHIVED_SEAL`) is handed it. Every other route
+      // seals the caller here, as does a caller the ACL lets read the realm,
+      // who can learn it is archived from any read.
+      if (await host.isSealed(dispatch)) {
+        let seal = new ArchivedRealmError(`Realm ${host.realmURL} is archived`);
+        if (!dispatch.appliesArchivedSeal || context.coarseReadAllowed) {
+          throw seal;
+        }
+        host.record(context, { archivedSeal: seal });
+      }
+    }
+    if (!isLocal && label.method === 'HEAD' && dispatch.coarseReadOnly) {
+      let answer = await host.headForNonReader(context);
+      if (answer) {
+        return answer;
+      }
+    }
+    let unavailable = host.indexUnavailable(context);
+    if (unavailable) {
+      return unavailable;
+    }
+    let turnedAway = host.turnedAway(context);
+    if (turnedAway) {
+      return turnedAway;
+    }
+    let clearance = clearanceFrom(host.draft(context), {
+      requester,
+      level,
+      transport,
+      rows: context.permissions,
+      ask: (asked) => host.ask(context, asked),
+      ...(capturedAs !== undefined ? { capturedAs } : {}),
+    });
+    host.grant(context, clearance);
+    return clearance;
+  } catch (e) {
+    // A refusal a check threw as one of the refusal classes is the value it
+    // is, naming the caller the decision was about. Anything else is no
+    // refusal and goes on up.
+    let refusal = refusalOf(context, level, e);
+    if (!refusal) {
+      throw e;
+    }
+    return refusal;
+  } finally {
+    host.close(context);
+  }
+}

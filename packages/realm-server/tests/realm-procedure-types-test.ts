@@ -146,7 +146,19 @@ module(basename(import.meta.filename), function () {
       await runSharedTest(realmProcedureTypesTests, assert, {});
     });
 
-    test('a posture is read as declared or computed from the input', async function (assert) {
+    test('a clearance names the requester Clear was given, without its credential', async function (assert) {
+      await runSharedTest(realmProcedureTypesTests, assert, {});
+    });
+
+    test("an OAuth caller's clearance carries the ceiling Clear found", async function (assert) {
+      await runSharedTest(realmProcedureTypesTests, assert, {});
+    });
+
+    test("a capture-URL token's call reads as the token's user", async function (assert) {
+      await runSharedTest(realmProcedureTypesTests, assert, {});
+    });
+
+    test('a caller the policy admitted without a session is anonymous at its address', async function (assert) {
       await runSharedTest(realmProcedureTypesTests, assert, {});
     });
   });

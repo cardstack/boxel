@@ -47,8 +47,7 @@ import {
   setupDB,
 } from './helpers/index.ts';
 import {
-  clearedDepsFor,
-  listWorkspacesHost,
+  inProcessHostFor,
   realmsOf,
   registerListUser,
   setWorkspaceListOf,
@@ -71,15 +70,10 @@ const MCP = buildRegistry(SERVER).find(
   (resource) => resourcePath(resource) === MCP_RESOURCE_PATH,
 ) as OAuthResource;
 
+// No realm is mounted here, so no URL names one: a call that names a realm
+// is not found.
 function mcpHost(db: PgAdapter): InProcessRealmAccessHost {
-  let { dbAdapter, matrixServerName, serverURL } = clearedDepsFor(db, SERVER);
-  return {
-    ...listWorkspacesHost(db),
-    dbAdapter,
-    matrixServerName,
-    serverURL,
-    oauthResource: { scopes: MCP.scopes },
-  };
+  return inProcessHostFor(db, SERVER, async () => undefined);
 }
 
 function oauthCaller(user: string, scopes: readonly string[]): OAuthCaller {
@@ -140,6 +134,7 @@ module(basename(import.meta.filename), function (hooks) {
 
   let harness: RealmAccessHarness<RealmServerMcpCaller> = {
     access: () => inProcessRealmAccess(mcpHost(db)),
+    served: ['listDirectory'],
     async userWith(seeds: readonly WorkspaceSeed[], { readOnly = false } = {}) {
       let user = await registerListUser('mcp-access');
       // The `users` row admits only a user with a Boxel account here.
@@ -186,6 +181,26 @@ module(basename(import.meta.filename), function (hooks) {
       await run(assert);
     });
   }
+
+  // A directory names a URL, which the access first looks up among the realms
+  // this server serves. Nothing is mounted here, so every URL is one no
+  // realm holds; the answers a realm gives are `clear-test.ts`'s ('listing a
+  // directory through /mcp').
+  test('a directory no realm on this server holds is not found, and a URL that is none is invalid', async function (assert) {
+    let access = inProcessRealmAccess(mcpHost(db));
+    let caller = callerOf('@mcp-directory:localhost', ['boxel:read']);
+    let offServer = refusalIn(
+      await access.listDirectory(
+        { url: 'http://127.0.0.1:4444/no-such-realm/' },
+        caller,
+      ),
+    );
+    assert.strictEqual(offServer.refused, 'not-found');
+    let notAURL = refusalIn(
+      await access.listDirectory({ url: 'not a url' }, caller),
+    );
+    assert.strictEqual(notAURL.refused, 'invalid-input');
+  });
 
   // The procedure refuses a caller whose credential can't list, and the
   // access passes that on as the connector's code. None of these can reach
@@ -322,6 +337,8 @@ module(basename(import.meta.filename), function (hooks) {
       'assume-user': 'forbidden',
       archived: 'archived',
       'ceiling-exceeded': 'ceiling-exceeded',
+      'invalid-input': 'invalid-input',
+      'not-found': 'not-found',
       http: 'unavailable',
     };
     for (let code of REFUSAL_REASON_CODES) {
