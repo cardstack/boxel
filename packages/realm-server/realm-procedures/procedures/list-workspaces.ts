@@ -53,6 +53,14 @@ export interface WorkspaceList {
 // The call names nothing but its caller, who must be a user: Clear refuses
 // a credential that is not the user's own with this server, and an OAuth
 // token whose ceiling reads nothing.
+// How a failure to read the list (the homeserver or the database didn't
+// answer) is worded to the caller and named in the log line, by the route and
+// by `/mcp` alike.
+export const LIST_WORKSPACES_FAILURE = {
+  answer: 'Your workspace list could not be read. Try again.',
+  log: 'read the workspace list',
+};
+
 export const listWorkspacesDescriptor: ServerDescriptor = {
   name: 'listWorkspaces',
   level: 'read',

@@ -18,19 +18,17 @@
 // `boxel:mcp` line names the user only by pseudonym and holds none of the
 // error's text, which can carry a Matrix ID (ADR 054 §1.3).
 
-import * as Sentry from '@sentry/node';
 import { logger } from '@cardstack/runtime-common';
 import {
+  isRealmRefusal,
   realmAccessWith,
   type RealmAccess,
   type RealmRefusal,
   type RealmRefusalCode,
   type Workspace,
 } from '@cardstack/mcp-server/src/realm-access';
-import {
-  ClearFailed,
-  type ProcedureHost,
-} from '@cardstack/runtime-common/realm-procedures/contract';
+import type { ProcedureHost } from '@cardstack/runtime-common/realm-procedures/contract';
+import type { UserRequester } from '@cardstack/runtime-common/realm-procedures/requester';
 import {
   isRefusal,
   type Refusal,
@@ -44,7 +42,13 @@ import { listDirectory } from '@cardstack/runtime-common/realm-procedures/proced
 import { MCP_CHANNEL, type RealmServerMcpCaller } from './mcp-telemetry.ts';
 import { pseudonym } from './oauth-provider/events.ts';
 import type { ClearHost } from '../realm-procedures/clear.ts';
-import { listWorkspaces } from '../realm-procedures/procedures/list-workspaces.ts';
+import {
+  LIST_WORKSPACES_FAILURE,
+  listWorkspaces,
+} from '../realm-procedures/procedures/list-workspaces.ts';
+import { reportFailure } from '../realm-procedures/http.ts';
+import type { ServerProcedure } from '../realm-procedures/procedure.ts';
+import type { Target } from '../realm-procedures/clearance.ts';
 import { execute, type RealmServerDeps } from '../realm-procedures/server.ts';
 
 const log = logger(MCP_CHANNEL);
@@ -77,38 +81,24 @@ export function inProcessRealmAccess(
         },
       }),
     async listWorkspaces(_input, caller) {
-      let outcome;
-      try {
-        // Through `execute`, as the route is served: a throw from Clear or
-        // from the work is the same failure to the caller.
-        outcome = await execute(host, listWorkspaces, {
-          requester: caller.requester,
-          target: { kind: 'caller' },
-          input: async () => ({}),
-          transport: 'mcp',
-        });
-      } catch (e: any) {
-        log.error(
-          `could not read the workspace list of user ${pseudonym(caller.oauthCaller.userId)}; the error is in Sentry`,
-        );
-        Sentry.captureException(e instanceof ClearFailed ? e.cause : e);
-        return {
-          refused: 'unavailable',
-          message: 'Your workspace list could not be read. Try again.',
-        };
-      }
-      if (isRefusal(outcome)) {
-        return connectorRefusal(outcome);
-      }
-      // The route answers this 404: this server keeps no list for the user.
-      if (outcome.result === undefined) {
-        return {
-          refused: 'not-found',
-          message: 'this server keeps no workspace list for you',
-        };
+      // Through the realm server's `execute`, as the route is served.
+      let list = await runOnServer(
+        host,
+        listWorkspaces,
+        caller,
+        { target: { kind: 'caller' }, input: {} },
+        {
+          // The route answers this 404: this server keeps no list for the
+          // user.
+          notFound: 'this server keeps no workspace list for you',
+          failure: LIST_WORKSPACES_FAILURE,
+        },
+      );
+      if (isRealmRefusal(list)) {
+        return list;
       }
       return {
-        workspaces: outcome.result.reachableRealms.flatMap((realm) => {
+        workspaces: list.reachableRealms.flatMap((realm) => {
           let workspace = workspaceOf(realm);
           return workspace ? [workspace] : [];
         }),
@@ -178,11 +168,56 @@ async function runInRealm<O>(
       return { refused: 'not-found', message: notFound(target.url) };
     }
     return executed.result;
-  } catch (e: any) {
-    log.error(
-      `could not ${failure.log} for user ${pseudonym(caller.oauthCaller.userId)}; the error is in Sentry`,
+  } catch (e: unknown) {
+    reportFailure(
+      log,
+      `could not ${failure.log} for user ${pseudonym(caller.oauthCaller.userId)}`,
+      e,
     );
-    Sentry.captureException(e instanceof ClearFailed ? e.cause : e);
+    return { refused: 'unavailable', message: failure.answer };
+  }
+}
+
+// Runs a realm-server procedure for a call: the realm server's counterpart of
+// `runInRealm`. The realm server's `execute` clears the call with its Clear,
+// as the route's is cleared, for the requester the `/mcp` controller built.
+// Its refusal is mapped to the connector's code, a result that isn't there
+// is `not-found` worded by `notFound`, and a call that fails outright, in
+// Clear or in the work, is `unavailable` worded by `failure`, as the route
+// words its 503.
+async function runOnServer<I, O, H extends Partial<RealmServerDeps>>(
+  host: ClearHost & NoInfer<H>,
+  procedure: ServerProcedure<I, O | undefined, UserRequester, H>,
+  caller: RealmServerMcpCaller,
+  call: { target: Target; input: I },
+  {
+    notFound,
+    failure,
+  }: {
+    notFound: string;
+    failure: { answer: string; log: string };
+  },
+): Promise<O | RealmRefusal> {
+  try {
+    let executed = await execute(host, procedure, {
+      requester: caller.requester,
+      target: call.target,
+      input: async () => call.input,
+      transport: 'mcp',
+    });
+    if (isRefusal(executed)) {
+      return connectorRefusal(executed);
+    }
+    if (executed.result === undefined) {
+      return { refused: 'not-found', message: notFound };
+    }
+    return executed.result;
+  } catch (e: unknown) {
+    reportFailure(
+      log,
+      `could not ${failure.log} of user ${pseudonym(caller.oauthCaller.userId)}`,
+      e,
+    );
     return { refused: 'unavailable', message: failure.answer };
   }
 }

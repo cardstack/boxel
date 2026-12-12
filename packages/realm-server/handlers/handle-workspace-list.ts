@@ -25,9 +25,10 @@ import {
   callerTarget,
   type ServeCodec,
 } from '../realm-procedures/http.ts';
-import type {
-  ListWorkspacesInput,
-  WorkspaceList,
+import {
+  LIST_WORKSPACES_FAILURE,
+  type ListWorkspacesInput,
+  type WorkspaceList,
 } from '../realm-procedures/procedures/list-workspaces.ts';
 import { pseudonym } from '../lib/oauth-provider/events.ts';
 
@@ -78,10 +79,7 @@ export const workspaceListCodec: ServeCodec<
       ),
     );
   },
-  failure: {
-    answer: 'Your workspace list could not be read. Try again.',
-    log: 'read the workspace list',
-  },
+  failure: LIST_WORKSPACES_FAILURE,
 };
 
 // How many realms one edit may name, added and removed together.
