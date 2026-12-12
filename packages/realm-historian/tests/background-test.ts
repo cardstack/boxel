@@ -73,6 +73,7 @@ class FakeRecorder implements ManagedRecorder {
       sweep: async () => {
         this.sweeps.push(job.kind);
       },
+      recordUnattributed: async () => ({ outcome: 'unchanged' }),
     });
     return 'ran';
   }
