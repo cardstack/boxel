@@ -69,8 +69,9 @@ export interface AnonymousDispatch {
   // opens something in the write lane: a write, whether a base operation or
   // one a type declares, or a `callApi`, which travels as one.
   operations: readonly string[] | 'any' | 'any-write';
-  // - `once-served`: one unit once the request serves what it asked for
-  //   (see `AnonymousCaller.served`).
+  // - `once-served`: one unit once the request serves what it asked for,
+  //   counted when the call is settled (see `AnonymousCaller.served`,
+  //   `settle`).
   // - `by-handler`: the handler counts what the request costs, before it does
   //   anything that cost would pay for: a capability check per pair, a write
   //   per entry once the whole batch is admitted.
@@ -424,51 +425,14 @@ export class AnonymousAdmission {
       : this.#countUnavailableResponse(requestContext);
   }
 
-  // Counts a request the realm's policy admitted though it authenticated
-  // nobody, once it has served what it asked for (see
-  // `AnonymousCaller.served`), so a request no grant admits, a redirect, and a
-  // target that isn't there cost the caller nothing. An address with no
-  // budget left was turned away at admission, before the request ran; one
-  // that spends its last unit concurrently with another request is answered
-  // here in the served response's place. A caller of ours is recorded and
-  // never counted.
-  async charge(
-    request: Request,
-    requestContext: RequestContext,
-    response: ResponseWithNodeStream,
-  ): Promise<ResponseWithNodeStream> {
-    let caller = requestContext.anonymousCaller;
-    if (!caller || caller.turnedAway) {
-      return response;
-    }
-    // A refusal raised inside a handler, such as a batch that didn't fit,
-    // carries when to try again in its body; the header says the same.
-    if (
-      caller.retryAfterSeconds !== undefined &&
-      (response.status === 429 || response.status === 503)
-    ) {
-      response.headers.set('Retry-After', String(caller.retryAfterSeconds));
-      return response;
-    }
-    if (!caller.served) {
-      if (response.status === 401 || request.method === 'HEAD') {
-        let failures = caller.request.failures;
-        this.#record(request, caller, {
-          outcome: 'refused',
-          ...(failures.length > 0 ? { actingUserFailures: [...failures] } : {}),
-        });
-      }
-      return response;
-    }
-    if (caller.counted !== 'once-served') {
-      return response;
-    }
-    let answer = await this.count(request, requestContext, 1);
-    if (answer) {
-      await discardBody(response);
-      return answer;
-    }
-    return response;
+  // Records a caller the realm admitted without a session as refused, with
+  // the acting-user failures its request met (see `settle`).
+  recordRefused(request: Request, caller: AnonymousCaller): void {
+    let failures = caller.request.failures;
+    this.#record(request, caller, {
+      outcome: 'refused',
+      ...(failures.length > 0 ? { actingUserFailures: [...failures] } : {}),
+    });
   }
 
   // Counts `cost` invocations by a caller the realm admitted without a
@@ -735,7 +699,7 @@ export function countRefusalResponse(
       headers: {
         'content-type': SupportedMimeType.JSONAPI,
         'Retry-After': String(error.meta!.retryAfterSeconds),
-        'X-Boxel-Realm-Url': requestContext.realm.url,
+        'X-Boxel-Realm-Url': requestContext.disclosure.realmURL,
       },
     },
     requestContext,
@@ -744,7 +708,9 @@ export function countRefusalResponse(
 
 // Releases a response that is answered in place of, so a file stream it holds
 // is closed rather than left open.
-async function discardBody(response: ResponseWithNodeStream): Promise<void> {
+export async function discardBody(
+  response: ResponseWithNodeStream,
+): Promise<void> {
   response.nodeStream?.destroy();
   await response.body?.cancel().catch(() => {});
 }

@@ -563,7 +563,6 @@ import {
   travelsAsWrite,
   refusalForNonReader,
   refusalSeenBy,
-  AUTHENTICATION_REQUIRED,
   type EntryPosition,
   type OperationDefinition,
   type OperationError,
@@ -623,7 +622,6 @@ import { TRANSPILE_VERSION, transpileJS } from './transpile.ts';
 import { recordModuleCompile } from './module-compile-stats.ts';
 import type {
   AnonymousRouteOptions,
-  CoarseRefusal,
   Method,
   RefusedIdentity,
   RegisteredRoute,
@@ -632,19 +630,14 @@ import type {
   RouteDescriptor,
   RouteHandler,
   ServedRoute,
-  ArchivedRealmError,
 } from './router.ts';
 import {
+  ArchivedRealmError,
   AuthenticationError,
   AuthenticationErrorMessages,
-  AuthorizationError,
-  CoarseAuthenticationRequired,
-  CoarsePermissionInsufficient,
   Router,
-  RunActsAsNoDirectWriter,
   routeFlagsOf,
   SupportedMimeType,
-  isCoarseRefusal,
   routedPath,
 } from './router.ts';
 import {
@@ -652,20 +645,39 @@ import {
   type ClearanceDraft,
   oauthRequester,
   refusalOf,
+  refusalOfThrown,
   requesterOf,
+  sealRefusal,
   runRequester,
-  wordedRefusal,
+  contextRefusal,
   type Answer,
   type Clearance,
   type Level,
 } from './realm-procedures/clearance.ts';
 import {
-  coarseRefusalKindOf,
+  declined,
+  isAclDeclined,
   isRefusal,
+  kindOfDeclined,
+  reasonOfDeclined,
+  type AclDeclined,
+  type Declined,
+  type DeclinedAs,
   type Refusal,
   type RefusalReason,
 } from './realm-procedures/refusal.ts';
-import { httpResponseFor } from './realm-procedures/http.ts';
+import {
+  authenticationRequiredResponse,
+  httpResponseFor,
+  realmIdentityResponse,
+} from './realm-procedures/http.ts';
+import { settle } from './realm-procedures/settle.ts';
+import {
+  disclose,
+  disclosureOf,
+  withDisclosure,
+  type Disclosure,
+} from './realm-procedures/disclose.ts';
 import {
   ClearFailed,
   executeProcedure,
@@ -1302,23 +1314,13 @@ function runRefusedIdentity(
   };
 }
 
-// The error the realm raises for a refusal the access decision made, as its
-// callers catch it.
-function decisionError(
-  error: DecisionError,
-  message: string,
-): AuthenticationError | AuthorizationError {
-  switch (error) {
-    case 'authentication':
-      return new AuthenticationError(message);
-    case 'authorization':
-      return new AuthorizationError(message);
-    case 'coarse-authentication-required':
-      return new CoarseAuthenticationRequired(message);
-    case 'coarse-permission-insufficient':
-      return new CoarsePermissionInsufficient(message);
-  }
-}
+// The decline each refusal the access decision makes is.
+const DECLINED_AS: Record<DecisionError, DeclinedAs> = {
+  authentication: 'authentication',
+  authorization: 'authorization',
+  'coarse-authentication-required': 'acl-unauthenticated',
+  'coarse-permission-insufficient': 'acl-insufficient',
+};
 
 // How the decision's log lines name a call over HTTP: its method, its URL
 // with any token masked, and the media type it accepts.
@@ -1754,11 +1756,11 @@ function namesGrantableBytes(localPath: LocalPath): boolean {
 // Whether the realm ACL's `refusal` was of a verified user's permission,
 // rather than of a request that authenticated nobody.
 function refusesVerifiedUser(
-  refusal: unknown,
+  refusal: AclDeclined | undefined,
   requestContext: RequestContext,
 ): boolean {
   return (
-    refusal instanceof CoarsePermissionInsufficient &&
+    refusal?.declined === 'acl-insufficient' &&
     Boolean(requestContext.authenticatedUser)
   );
 }
@@ -3604,6 +3606,10 @@ export interface InProcessRequestOptions {
 export type RequestContext = {
   realm: Realm;
   permissions: RealmPermissions;
+  // What every response to the call tells its caller about the realm,
+  // decided from the facts below and decided again whenever Clear records
+  // more of them (`disclosureOf`, `contextOf`).
+  disclosure: Disclosure;
   // The effective matrix user this request runs as (post `X-Boxel-Assume-User`
   // indirection), recorded by `#decide` when it sees a verifiable
   // token, including one whose user the realm ACL then declines. Undefined
@@ -3686,7 +3692,7 @@ export type RequestContext = {
   // reach, which the ACL admits from anyone, records the refusal its re-ask
   // at `read` got here as well (see `#grantableBytesDispatch`).
   coarseAllowed?: boolean;
-  coarseRefusal?: CoarseRefusal;
+  coarseRefusal?: AclDeclined;
   // For a request the ACL declined for writing, whether it would have allowed
   // the same caller to read. A batch that writes can also read, and those
   // reads are still the ACL's to answer.
@@ -3763,7 +3769,8 @@ export interface RequestDispatch {
   // The dispatch takes an automation run's write into the run's overlay (see
   // `RouteOptions.takesRunWrites`).
   takesRunWrites?: boolean;
-  handle: () => Promise<ResponseWithNodeStream>;
+  // The answer: a response, or a refusal the route returned as a value.
+  handle: () => Promise<ResponseWithNodeStream | Refusal>;
 }
 
 // What the realm's HTTP side answers for a call it cleared
@@ -3806,12 +3813,12 @@ interface HttpCallFacts {
   // The call carries a run token, which is admitted as the run or refused.
   automation: boolean;
   search?: InProcessRequestOptions['search'];
-  // Admits a run-token call as its run, or throws its refusal.
+  // Admits a run-token call as its run, or declines it.
   admitRun(
     requester: Requester,
     context: RequestContext,
     level: Level,
-  ): Promise<AutomationRunCall>;
+  ): Promise<AutomationRunCall | Declined>;
   // The dispatch that answers the call, bound once its run is admitted.
   bind(context: RequestContext): RequestDispatch;
   // Whether the realm's policy, or its anonymous admission of the request's
@@ -5301,7 +5308,7 @@ export class Realm {
       ) {
         let discovery = async () => {
           let requestContext = await this.createRequestContext();
-          return this.realmIdentityResponse(requestContext);
+          return realmIdentityResponse(requestContext);
         };
         this.#router
           .head(
@@ -5335,7 +5342,7 @@ export class Realm {
       SupportedMimeType.CardJson,
       async () => {
         let requestContext = await this.createRequestContext();
-        return this.realmIdentityResponse(requestContext);
+        return realmIdentityResponse(requestContext);
       },
       { name: 'search.head', level: 'read', posture: {} },
     );
@@ -8681,9 +8688,16 @@ export class Realm {
 
   // A refusal of an atomic request, in the JSON:API errors document the route
   // answers every refusal with, as a caller the realm ACL declined may be
-  // told it (see `#refusalSeenBy`). Anything that is not an operation's
-  // refusal, the archived realm's seal among them, is the router's to answer.
-  #atomicRefusal(err: unknown, requestContext: RequestContext): Response {
+  // told it (see `#refusalSeenBy`). The archived realm's seal is the refusal
+  // it is, for the pipeline to word; anything else that is not an
+  // operation's refusal goes on up.
+  #atomicRefusal(
+    err: unknown,
+    requestContext: RequestContext,
+  ): Response | Refusal {
+    if (err instanceof ArchivedRealmError) {
+      return sealRefusal(requestContext, err);
+    }
     if (!isOperationFailure(err)) {
       throw err;
     }
@@ -8836,7 +8850,7 @@ export class Realm {
   private async handleAtomicOperations(
     request: Request,
     requestContext: RequestContext,
-  ): Promise<Response> {
+  ): Promise<Response | Refusal> {
     let body = await request.text();
     let json;
     try {
@@ -8938,7 +8952,7 @@ export class Realm {
       new URL(request.url).searchParams.get('waitForIndex') === 'true';
     let operations = filterAtomicOperations(atomicOperations);
     let files = new Map<LocalPath, string>();
-    let screen = async (): Promise<Response | undefined> => {
+    let screen = async (): Promise<Response | Refusal | undefined> => {
       try {
         await admission.locked();
       } catch (err: unknown) {
@@ -9159,7 +9173,7 @@ export class Realm {
     atomicOperations: AtomicOperation[],
     admission: VerbatimAdmission,
     run: RunOverlayKey | undefined,
-  ): Promise<Response> {
+  ): Promise<Response | Refusal> {
     let checkErrors = async () => {
       if (run) {
         return await this.#runAtomicRefusal(
@@ -9314,10 +9328,15 @@ export class Realm {
   private async handleOperations(
     request: Request,
     requestContext: RequestContext,
-  ): Promise<Response> {
+  ): Promise<Response | Refusal> {
     try {
       return await this.#runOperationsBatch(request, requestContext);
     } catch (err: unknown) {
+      // The archived seal, where no entry's own refusal is the answer
+      // instead (see `#disclosableFailure`).
+      if (err instanceof ArchivedRealmError) {
+        return sealRefusal(requestContext, err);
+      }
       if (!isOperationFailure(err)) {
         throw err;
       }
@@ -10245,7 +10264,7 @@ export class Realm {
   private async handleCapabilities(
     request: Request,
     requestContext: RequestContext,
-  ): Promise<Response> {
+  ): Promise<Response | Refusal> {
     let started = Date.now();
     try {
       let body: unknown;
@@ -10302,7 +10321,7 @@ export class Realm {
       // is all there is to decide it by.
       let seal = requestContext.archivedSeal;
       if (seal && admitsAny) {
-        throw seal;
+        return sealRefusal(requestContext, seal);
       }
       emitCapabilityCheck({
         kind: 'capability-check',
@@ -10381,7 +10400,7 @@ export class Realm {
     let writeCaller =
       !policyJudgesWrite &&
       !requestContext.anonymousCaller &&
-      write.coarse instanceof CoarseAuthenticationRequired &&
+      write.coarse?.declined === 'acl-unauthenticated' &&
       !requestContext.authenticatedUser
         ? await this.#anonymous.callerFor(request, ANONYMOUS_WRITE_CHECK)
         : undefined;
@@ -11766,25 +11785,44 @@ export class Realm {
     }
     let cleared = await this.#clearHttpCall(requester, http);
     let { requestContext, level } = cleared;
+    let call = { request, context: requestContext };
     if (isRefused(cleared)) {
-      return this.#httpRefusal(cleared.outcome, requestContext);
-    }
-    try {
-      return await this.#anonymous.charge(
-        request,
-        requestContext,
-        await cleared.dispatch.handle(),
+      return await settle(
+        call,
+        this.#httpRefusal(cleared.outcome, requestContext),
+        'unserved',
+        this.#anonymous,
       );
+    }
+    let answer: ResponseWithNodeStream | Refusal;
+    try {
+      answer = await cleared.dispatch.handle();
     } catch (e) {
       // A refusal a handler threw as one of the refusal classes is answered
       // as the value it is, through the same mapper. Anything else is no
       // refusal and goes on up.
-      let refusal = refusalOf(requestContext, level, e);
+      let refusal = refusalOfThrown(requestContext, level, e);
       if (!refusal) {
         throw e;
       }
-      return httpResponseFor(refusal, { requestContext });
+      return await settle(
+        call,
+        httpResponseFor(refusal, { requestContext }),
+        'unserved',
+        this.#anonymous,
+      );
     }
+    // A refusal the route returned is answered as Clear's are: the seal is
+    // the only one a route returns, and it is returned before the route runs
+    // anything.
+    return isRefusal(answer)
+      ? await settle(
+          call,
+          this.#httpRefusal(answer, requestContext),
+          'unserved',
+          this.#anonymous,
+        )
+      : await settle(call, answer, 'answered', this.#anonymous);
   }
 
   // A refusal Clear decided, answered through the one mapper, so a
@@ -11934,6 +11972,7 @@ export class Realm {
         let requestContext = await this.createRequestContext();
         if (requester.kind === 'realm-internal') {
           requestContext.realmInternal = true;
+          requestContext.disclosure = disclosureOf(requestContext);
         }
         if (via.search) {
           requestContext.inProcessSearch = via.search;
@@ -11958,8 +11997,12 @@ export class Realm {
       },
       record: (requestContext, facts) => this.#record(requestContext, facts),
       draft: (requestContext) => this.#drafts.get(requestContext) ?? {},
-      admitRun: (requester, requestContext, level) =>
-        via.admitRun(requester, requestContext, level),
+      admitRun: async (requester, requestContext, level) => {
+        let admitted = await via.admitRun(requester, requestContext, level);
+        return 'declined' in admitted
+          ? refusalOf(requestContext, level, admitted)
+          : admitted;
+      },
       bind: (requestContext) => {
         let dispatch = via.bind(requestContext);
         state.dispatch = dispatch;
@@ -11989,27 +12032,32 @@ export class Realm {
         if (this.#realmIndexQueryEngine) {
           return undefined;
         }
-        let message = 'search index is not available';
-        return wordedRefusal(
+        return contextRefusal(
           requestContext,
           'final',
-          systemError({ requestContext, message }),
-          message,
+          { code: 'index-unavailable' },
+          'search index is not available',
         );
       },
       turnedAway: (requestContext) => {
         // A caller admitted without a session whose address has no budget
         // left is answered before the request runs (see
         // `AnonymousAdmission.callerFor`).
-        let turnedAway = this.#anonymous.turnedAway(requestContext);
-        return turnedAway
-          ? wordedRefusal(
-              requestContext,
-              'unauthenticated',
-              turnedAway,
-              `the caller was admitted without a session, and its address is turned away: ${requestContext.anonymousCaller?.turnedAway?.kind}`,
-            )
-          : undefined;
+        let turnedAway = requestContext.anonymousCaller?.turnedAway;
+        if (!turnedAway) {
+          return undefined;
+        }
+        return contextRefusal(
+          requestContext,
+          'unauthenticated',
+          turnedAway.kind === 'rate-limited'
+            ? {
+                code: 'rate-limited',
+                retryAfterSeconds: turnedAway.retryAfterSeconds,
+              }
+            : { code: 'count-unavailable' },
+          `the caller was admitted without a session, and its address is turned away: ${turnedAway.kind}`,
+        );
       },
       ask: (requestContext, level) => this.#ask(requestContext, level),
       grant: (requestContext, clearance) => {
@@ -12324,7 +12372,7 @@ export class Realm {
   #grantableBytesDispatch(
     request: Request,
     requestContext: RequestContext,
-    serve: () => Promise<ResponseWithNodeStream>,
+    serve: () => Promise<ResponseWithNodeStream | Refusal>,
   ): Omit<RequestDispatch, 'name'> {
     return {
       consumesCoarseOutcome: true,
@@ -12335,7 +12383,7 @@ export class Realm {
           if (read !== 'allowed') {
             let { coarse } = read;
             if (!coarse) {
-              return this.realmIdentityResponse(requestContext);
+              return realmIdentityResponse(requestContext);
             }
             requestContext.coarseAllowed = false;
             requestContext.coarseRefusal = coarse;
@@ -12346,7 +12394,7 @@ export class Realm {
                 { anonymous: ANONYMOUS_BYTES_READ },
               ))
             ) {
-              return this.realmIdentityResponse(requestContext);
+              return realmIdentityResponse(requestContext);
             }
             let turnedAway = this.#anonymous.turnedAway(requestContext);
             if (turnedAway) {
@@ -12372,39 +12420,48 @@ export class Realm {
     };
   }
 
-  // The realm ACL's decision on an external request, recorded on the request
-  // context. The decision is the one `#decide` makes; an ACL refusal
-  // is kept to be answered after routing (see `clearRealmCall`), while a
-  // credential the realm cannot accept is still refused here. `dispatch` is
-  // what will answer the request, which decides whether it needs credentials
-  // at all.
+  // Records the ACL's verdict on the call at `requiredPermission`, the one
+  // `#decide` makes. The ACL's own decline is recorded, for the policy or
+  // anonymous admission to judge after routing (see `clearRealmCall`); any
+  // other decline (a credential the realm cannot accept) is the call's
+  // refusal, returned at once. `dispatch` is what will answer the request,
+  // which decides whether it needs credentials at all.
   async #recordCoarsePermission(
     requestContext: RequestContext,
     requiredPermission: RequiredPermission,
     dispatch: RequestDispatch,
-  ): Promise<void> {
-    try {
-      let { requester, entry } = this.#identifiedFor(requestContext);
-      await this.#decide(requester, requiredPermission, requestContext, {
+  ): Promise<Refusal | undefined> {
+    let { requester, entry } = this.#identifiedFor(requestContext);
+    let decline = await this.#decide(
+      requester,
+      requiredPermission,
+      requestContext,
+      {
         entry,
         answersWithoutCredentials: dispatch.answersWithoutCredentials,
-      });
+      },
+    );
+    if (!decline) {
       this.#record(requestContext, { coarseAllowed: true });
-    } catch (e) {
-      if (!isCoarseRefusal(e)) {
-        throw e;
-      }
-      this.#record(requestContext, { coarseAllowed: false, coarseRefusal: e });
-      if (
-        requiredPermission === 'write' &&
-        (await this.#policyJudges(e, requestContext))
-      ) {
-        this.#record(requestContext, {
-          coarseReadAllowed:
-            (await this.#ask(requestContext, 'read')) === 'allowed',
-        });
-      }
+      return undefined;
     }
+    if (!isAclDeclined(decline)) {
+      return refusalOf(requestContext, requiredPermission, decline);
+    }
+    this.#record(requestContext, {
+      coarseAllowed: false,
+      coarseRefusal: decline,
+    });
+    if (
+      requiredPermission === 'write' &&
+      (await this.#policyJudges(decline, requestContext))
+    ) {
+      this.#record(requestContext, {
+        coarseReadAllowed:
+          (await this.#ask(requestContext, 'read')) === 'allowed',
+      });
+    }
+    return undefined;
   }
 
   // Whether a request the realm ACL refused is admitted anyway by a route
@@ -12469,10 +12526,10 @@ export class Realm {
     request: Request,
     requestContext: RequestContext,
     dispatch: AnonymousDispatch,
-    refusal: unknown = requestContext.coarseRefusal,
+    refusal: AclDeclined | null | undefined = requestContext.coarseRefusal,
   ): Promise<boolean> {
     if (
-      !(refusal instanceof CoarseAuthenticationRequired) ||
+      refusal?.declined !== 'acl-unauthenticated' ||
       requestContext.authenticatedUser
     ) {
       return false;
@@ -12517,7 +12574,7 @@ export class Realm {
   // with `refusal`: the realm names a policy, and the refusal was of a verified
   // user's permission rather than of a request that authenticated nobody.
   async #policyJudges(
-    refusal: unknown,
+    refusal: AclDeclined | undefined,
     requestContext: RequestContext,
   ): Promise<boolean> {
     if (!refusesVerifiedUser(refusal, requestContext)) {
@@ -12533,16 +12590,16 @@ export class Realm {
   // the ACL's.
   //
   // - A request that authenticated nobody, on a route that consumes the ACL's
-  //   outcome, is told to authenticate in the form the route's own refusals
-  //   take: an `actor-required` error. It gets the same answer for a path
-  //   that names a card and one that names nothing.
+  //   outcome, is shown as told to authenticate in the form the route's own
+  //   refusals take: an `actor-required` error. It gets the same answer for a
+  //   path that names a card and one that names nothing.
   // - A caller the ACL does not let read the realm, on a coarse-read-only
-  //   route, is told nothing is there. That is what such a caller is told of
-  //   a card no grant admits, and of a card that does not exist, so the
-  //   routes no grant reaches say no more than the ones a grant might.
+  //   route, is shown as told nothing is there. That is what such a caller is
+  //   told of a card no grant admits, and of a card that does not exist, so
+  //   the routes no grant reaches say no more than the ones a grant might.
   //
-  // The answer is the ACL's refusal, with the kind it has at this level,
-  // carried as the response the policy words it with.
+  // The answer is the ACL's refusal, with the kind and reason it has at this
+  // level, masked by Disclose.
   async #refusalUnderPolicy(
     // The URL the call names, which a not-found answer names.
     url: string,
@@ -12552,10 +12609,10 @@ export class Realm {
   ): Promise<Refusal | undefined> {
     let refusal = requestContext.coarseRefusal;
     let unauthenticated =
-      refusal instanceof CoarseAuthenticationRequired &&
+      refusal?.declined === 'acl-unauthenticated' &&
       dispatch.consumesCoarseOutcome;
     let unreadable =
-      refusal instanceof CoarsePermissionInsufficient &&
+      refusal?.declined === 'acl-insufficient' &&
       dispatch.coarseReadOnly === true &&
       requiredPermission === 'read';
     if (
@@ -12566,37 +12623,15 @@ export class Realm {
     ) {
       return undefined;
     }
-    return wordedRefusal(
-      requestContext,
-      coarseRefusalKindOf(refusal, requiredPermission),
-      unauthenticated
-        ? this.#authenticationRequired(requestContext)
-        : responseWithError(
-            new CardError(`Could not find ${url}`, { status: 404, id: url }),
-            requestContext,
-          ),
-      refusal.message,
+    return disclose(
+      contextRefusal(
+        requestContext,
+        kindOfDeclined(refusal, requiredPermission),
+        reasonOfDeclined(refusal),
+        refusal.message,
+      ),
+      unauthenticated ? { as: 'sign-in' } : { as: 'not-found', id: url },
     );
-  }
-
-  // What a realm with a policy tells a request that authenticated nobody and
-  // that nothing admitted: to authenticate. A caller the policy admitted
-  // without a session is told the same wherever no grant admits what it asked
-  // for, including a target that isn't there, so the answer is the same for a
-  // path that names a card and one that names nothing, and the same as for a
-  // caller no grant admitted at all.
-  #authenticationRequired(requestContext: RequestContext): Response {
-    return createResponse({
-      body: JSON.stringify(errorsDocument(AUTHENTICATION_REQUIRED), null, 2),
-      init: {
-        status: 401,
-        headers: {
-          'content-type': SupportedMimeType.JSONAPI,
-          'X-Boxel-Realm-Url': requestContext.realm.url,
-        },
-      },
-      requestContext,
-    });
   }
 
   // A `HEAD` passes the realm's permission check whoever sends it, so on a
@@ -12606,8 +12641,8 @@ export class Realm {
   // may not read is, so the route says nothing about the path. That answer
   // carries the realm-identity headers, which are all a client discovering
   // the realm before it holds credentials reads. The refusal is the read
-  // question's, with its kind, carried as that answer. Clear asks it before
-  // it has granted a clearance, so it asks the realm directly, as the
+  // question's, with its kind and reason, shown as that answer. Clear asks it
+  // before it has granted a clearance, so it asks the realm directly, as the
   // clearance's `ask` would.
   async #headForNonReader(
     requestContext: RequestContext,
@@ -12616,11 +12651,14 @@ export class Realm {
     if (read === 'allowed') {
       return undefined;
     }
-    return wordedRefusal(
-      requestContext,
-      read.refused,
-      this.realmIdentityResponse(requestContext),
-      read.refusal.message,
+    return disclose(
+      contextRefusal(
+        requestContext,
+        read.refused,
+        read.refusal.reason,
+        read.refusal.message,
+      ),
+      { as: 'discovery' },
     );
   }
 
@@ -12637,10 +12675,10 @@ export class Realm {
   // at whichever check did. Built at each, the stack would name the check.
   #bytesNotThere(request: Request, requestContext: RequestContext): Response {
     if (request.method === 'HEAD') {
-      return this.realmIdentityResponse(requestContext);
+      return realmIdentityResponse(requestContext);
     }
     return requestContext.anonymousCaller
-      ? this.#authenticationRequired(requestContext)
+      ? authenticationRequiredResponse(requestContext)
       : notFound(request, requestContext);
   }
 
@@ -14423,7 +14461,7 @@ export class Realm {
   private async serveHashedScopedCSS(
     request: Request,
     requestContext: RequestContext,
-  ): Promise<ResponseWithNodeStream> {
+  ): Promise<ResponseWithNodeStream | Refusal> {
     let pathname = new URL(request.url).pathname;
     let parsed = parseScopedCSSRequest(pathname);
     if (parsed.form !== 'hashed') {
@@ -14440,7 +14478,7 @@ export class Realm {
       return notFound(request, requestContext);
     }
     if (requestContext.archivedSeal) {
-      throw requestContext.archivedSeal;
+      return sealRefusal(requestContext, requestContext.archivedSeal);
     }
     return createResponse({
       body: scopedCSSInjectorSource(pathname, rows[0].css),
@@ -15000,7 +15038,7 @@ export class Realm {
     // policy grant admitted are this caller's alone, whatever the realm's
     // permissions say.
     let cacheVisibility =
-      requestContext.permissions['*']?.includes('read') &&
+      requestContext.disclosure.publicReadable &&
       this.#coarseDeclined(requestContext) === 'none'
         ? 'public'
         : 'private';
@@ -15322,7 +15360,7 @@ export class Realm {
   // OAuth caller and an automation run are judged by the realm's own steps
   // for them; every other requester by `decideAccess`, whose answer this
   // applies: it logs the decision's lines, records who the caller is on the
-  // request context, as the routes read it, and throws the refusal's error.
+  // request context, as the routes read it, and returns the decline.
   // Nothing here reads a request or a credential, so a re-ask judges the
   // caller again without verifying anything again.
   //
@@ -15346,7 +15384,7 @@ export class Realm {
       probe?: boolean;
       answersWithoutCredentials?: boolean;
     },
-  ) {
+  ): Promise<Declined | undefined> {
     // A refusal the caller asked for rather than ran into is not a failed
     // request, and logging every unauthenticated discovery probe as one buries
     // the refusals that are.
@@ -15357,25 +15395,23 @@ export class Realm {
     };
     let oauthCaller = requestContext.oauthCaller;
     if (oauthCaller) {
-      await this.#checkOAuthCallerPermission(
+      return await this.#checkOAuthCallerPermission(
         entry,
         requestContext,
         oauthCaller,
         requiredPermission,
         warnRefusal,
       );
-      return;
     }
     let run = requestContext.automationRun;
     if (run) {
-      await this.#checkRunPermission(
+      return await this.#checkRunPermission(
         entry,
         requestContext,
         run,
         requiredPermission,
         warnRefusal,
       );
-      return;
     }
     let decision = await decideAccess(
       requester,
@@ -15395,21 +15431,23 @@ export class Realm {
     }
     this.#record(requestContext, decision.record);
     if (decision.outcome === 'allowed') {
-      return;
+      return undefined;
     }
     if (decision.outcome === 'failed') {
       throw decision.error;
     }
-    let e = decisionError(decision.error, decision.message);
     // A refusal made before the context records whom it refused names the
     // session Identify verified, as the requester it refused (ADR 056 §1.2).
-    if (!requestContext.authenticatedUser && requester.kind === 'user') {
-      e.refused = {
-        requester: withoutCredential(requester),
-        effectiveUser: requester.bearer,
-      };
-    }
-    throw e;
+    return declined(
+      DECLINED_AS[decision.error],
+      decision.message,
+      !requestContext.authenticatedUser && requester.kind === 'user'
+        ? {
+            requester: withoutCredential(requester),
+            effectiveUser: requester.bearer,
+          }
+        : undefined,
+    );
   }
 
   // What the access decision looks up of this realm (`decideAccess`).
@@ -15470,7 +15508,7 @@ export class Realm {
     request: Request,
     entry: DecisionEntry,
     requiredPermission: RequiredPermission,
-  ): Promise<AutomationRunCall> {
+  ): Promise<AutomationRunCall | Declined> {
     let described = entry.call;
     // Whom a refusal refuses: nobody until the token decodes, then the run
     // it names, and its automation card once the run's row is read. The
@@ -15479,9 +15517,9 @@ export class Realm {
     let refuse = (
       why: string,
       message: string = AuthenticationErrorMessages.TokenInvalid,
-    ): never => {
+    ): Declined => {
       this.#log.warn(`run-token call ${described} refused: ${why}`);
-      throw new AuthenticationError(message, refused);
+      return declined('authentication', message, refused);
     };
     if (requester.kind !== 'run' || !requester.token) {
       let failure =
@@ -15551,7 +15589,8 @@ export class Realm {
       this.#log.warn(
         `run-token call ${described} refused: run ${context.runId} may only read ${this.url}`,
       );
-      throw new AuthorizationError(
+      return declined(
+        'authorization',
         'An automation run may only read this realm',
         refused,
       );
@@ -15565,7 +15604,8 @@ export class Realm {
       this.#log.warn(
         `run-token call ${described} refused: run ${context.runId} attempted to administer ${this.url}`,
       );
-      throw new AuthorizationError(
+      return declined(
+        'authorization',
         'An automation run may not administer a realm',
         refused,
       );
@@ -15639,7 +15679,8 @@ export class Realm {
       ) {
         void this.reportRunChange(context.runId);
       }
-      throw new RunActsAsNoDirectWriter(
+      return declined(
+        'not-a-direct-writer',
         "The person this run acts as is not a direct writer of the automation's workspace, so the run may not continue",
         refused,
       );
@@ -15652,7 +15693,8 @@ export class Realm {
       this.#log.warn(
         `run-token call ${described} refused: ${context.actsAs}, whom run ${context.runId} acts as, is not a direct writer of ${this.url}, which the automation ${writable ? 'writes' : 'reads'}`,
       );
-      throw new AuthorizationError(
+      return declined(
+        'authorization',
         'The person this automation run acts as is not a realm administrator of this workspace',
         refused,
       );
@@ -15677,7 +15719,8 @@ export class Realm {
       this.#log.warn(
         `run-token call ${described} refused: run ${context.runId}'s token isn't its commit token`,
       );
-      throw new AuthorizationError(
+      return declined(
+        'authorization',
         "Only Boxel commits an automation run's writes, once the run's script has finished",
         refused,
       );
@@ -15703,7 +15746,7 @@ export class Realm {
   async #admitRunCommitApply(
     request: Request,
     context: RunTokenContext,
-    refuse: (why: string, message?: string) => never,
+    refuse: (why: string, message?: string) => Declined,
     // Told the run's row once it is read, so a refusal after that names the
     // automation card too.
     identity: {
@@ -15711,7 +15754,7 @@ export class Realm {
         automationId: RealmResourceIdentifier;
       }) => RefusedIdentity;
     },
-  ): Promise<AutomationRunCall> {
+  ): Promise<AutomationRunCall | Declined> {
     let described = `${request.method} ${maskLoggedURL(request.url)}`;
     if (
       request.method !== 'POST' ||
@@ -15771,7 +15814,8 @@ export class Realm {
       this.#log.warn(
         `run-token call ${described} held: ${context.actsAs}, whom run ${context.runId} acts as, is not a direct writer of ${ownWriter ? this.url : run.realm}`,
       );
-      throw new AuthorizationError(
+      return declined(
+        'authorization',
         'The person this automation run acts as is not a realm administrator of this workspace, so the run’s commit waits',
         refused,
       );
@@ -15823,7 +15867,7 @@ export class Realm {
     run: AutomationRunCall,
     requiredPermission: RequiredPermission,
     warnRefusal: (message: string) => void,
-  ): Promise<void> {
+  ): Promise<Declined | undefined> {
     let checker = new RealmPermissionChecker(
       requestContext.permissions,
       this.#dbAdapter,
@@ -15837,11 +15881,13 @@ export class Realm {
       warnRefusal(
         `auth failed for ${entry.call} (accept: ${entry.accept}), run ${run.runId} acts as ${run.actsAs}, who lacks ${requiredPermission} permission`,
       );
-      throw new CoarsePermissionInsufficient(
+      return declined(
+        'acl-insufficient',
         'Insufficient permissions to perform this action',
       );
     }
     this.#record(requestContext, { principal: run.actsAs });
+    return undefined;
   }
 
   // OAuth admission (ADR 021 §1.3, §1.5): an OAuth caller Identify found must
@@ -16130,7 +16176,7 @@ export class Realm {
     caller: NonNullable<RequestContext['oauthCaller']>,
     requiredPermission: RequiredPermission,
     warnRefusal: (message: string) => void,
-  ): Promise<void> {
+  ): Promise<Declined | undefined> {
     let described = `${entry.call} (accept: ${entry.accept})`;
     // Every caller has applied the ceiling before asking here, at this level,
     // so this is not reached. It asserts that rather than deciding again: an
@@ -16157,11 +16203,13 @@ export class Realm {
       // The user is known; only their permission fell short. The realm's
       // policy judges such a caller by who they are, as it judges a
       // session's user, so the identity is kept with the refusal.
-      throw new CoarsePermissionInsufficient(
+      return declined(
+        'acl-insufficient',
         'Insufficient permissions to perform this action',
       );
     }
     this.#record(requestContext, { principal: caller.user });
+    return undefined;
   }
 
   // Verifies a session presented to this realm: a diagnostic session, a
@@ -18803,7 +18851,7 @@ export class Realm {
   private async upsertCardSource(
     request: Request,
     requestContext: RequestContext,
-  ): Promise<Response> {
+  ): Promise<Response | Refusal> {
     let run = this.#runOverlay(requestContext);
     if (run) {
       return (
@@ -18862,7 +18910,10 @@ export class Realm {
     err: unknown,
     request: Request,
     requestContext: RequestContext,
-  ): Response {
+  ): Response | Refusal {
+    if (err instanceof ArchivedRealmError) {
+      return sealRefusal(requestContext, err);
+    }
     if (!isOperationFailure(err)) {
       throw err;
     }
@@ -18883,7 +18934,7 @@ export class Realm {
   private async upsertBinaryFile(
     request: Request,
     requestContext: RequestContext,
-  ): Promise<Response> {
+  ): Promise<Response | Refusal> {
     let run = this.#runOverlay(requestContext);
     if (run) {
       return (
@@ -19454,7 +19505,7 @@ export class Realm {
   private async removeCardSource(
     request: Request,
     requestContext: RequestContext,
-  ): Promise<Response> {
+  ): Promise<Response | Refusal> {
     let run = this.#runOverlay(requestContext);
     if (requestContext.automationRun) {
       let runRefusal = run
@@ -19608,7 +19659,7 @@ export class Realm {
     requestContext: RequestContext,
     run: RunOverlayKey,
     path: LocalPath,
-  ): Promise<Response> {
+  ): Promise<Response | Refusal> {
     try {
       let admission = await this.#admitVerbatimWrites(
         request,
@@ -20402,15 +20453,18 @@ export class Realm {
   private async createCard(
     request: Request,
     requestContext: RequestContext,
-  ): Promise<Response> {
+  ): Promise<Response | Refusal> {
     let timings = new RequestTimings();
     let startedAt = Date.now();
     // Set from the response, so a refusal the handler answers with is reported
-    // as the code it sent; left as `failed` when it threw and sent nothing.
+    // as the code it sent; left as `failed` when it threw, or returned a
+    // refusal for the pipeline to word, and so sent nothing itself.
     let status = 'failed';
     try {
       let response = await this.#createCard(request, requestContext, timings);
-      status = String(response.status);
+      if (!isRefusal(response)) {
+        status = String(response.status);
+      }
       return response;
     } finally {
       this.#emitWriteTiming('POST', request, startedAt, timings, status);
@@ -20421,7 +20475,7 @@ export class Realm {
     request: Request,
     requestContext: RequestContext,
     timings: RequestTimings,
-  ): Promise<Response> {
+  ): Promise<Response | Refusal> {
     // A skip-index-wait caller (see SKIP_INDEX_WAIT_HEADER) gets the same
     // write-side treatment as a prerender write: index deferred, answer from
     // the serialized echo. `answerFromEcho` gates exactly those two decisions
@@ -20914,11 +20968,12 @@ export class Realm {
   private async patchCardInstance(
     request: Request,
     requestContext: RequestContext,
-  ): Promise<Response> {
+  ): Promise<Response | Refusal> {
     let timings = new RequestTimings();
     let startedAt = Date.now();
     // Set from the response, so a refusal the handler answers with is reported
-    // as the code it sent; left as `failed` when it threw and sent nothing.
+    // as the code it sent; left as `failed` when it threw, or returned a
+    // refusal for the pipeline to word, and so sent nothing itself.
     let status = 'failed';
     try {
       let response = await this.#patchCardInstance(
@@ -20926,7 +20981,9 @@ export class Realm {
         requestContext,
         timings,
       );
-      status = String(response.status);
+      if (!isRefusal(response)) {
+        status = String(response.status);
+      }
       return response;
     } finally {
       this.#emitWriteTiming('PATCH', request, startedAt, timings, status);
@@ -20937,7 +20994,7 @@ export class Realm {
     request: Request,
     requestContext: RequestContext,
     timings: RequestTimings,
-  ): Promise<Response> {
+  ): Promise<Response | Refusal> {
     let localPath = this.paths.local(new URL(request.url));
     let instanceURL = this.paths.fileURL(localPath).href.replace(/\.json$/, '');
     if (this.#runOverlay(requestContext)) {
@@ -22337,7 +22394,10 @@ export class Realm {
     request: Request,
     requestContext: RequestContext,
     identity: { id?: string; lid?: string } = {},
-  ): Response {
+  ): Response | Refusal {
+    if (err instanceof ArchivedRealmError) {
+      return sealRefusal(requestContext, err);
+    }
     if (!isOperationFailure(err)) {
       throw err;
     }
@@ -22349,7 +22409,7 @@ export class Realm {
     // A caller who isn't signed in gets the answers every such request gets,
     // with their codes: told to authenticate, or told when to try again.
     if (error.code === 'actor-required') {
-      return this.#authenticationRequired(requestContext);
+      return authenticationRequiredResponse(requestContext);
     }
     if (
       error.code === 'rate-limited' ||
@@ -22501,7 +22561,7 @@ export class Realm {
     // strict that intermediaries can't serve stale-while-revalidate
     // even briefly. With `max-age=0` the browser always asks, the
     // ETag short-circuit returns 304 cheaply when nothing changed.
-    let cacheVisibility = requestContext.permissions['*']?.includes('read')
+    let cacheVisibility = requestContext.disclosure.publicReadable
       ? 'public'
       : 'private';
     return `${cacheVisibility}, max-age=0, must-revalidate`;
@@ -22659,7 +22719,7 @@ export class Realm {
           read.coarse ?? null,
         ))
       ) {
-        return this.realmIdentityResponse(requestContext);
+        return realmIdentityResponse(requestContext);
       }
       let turnedAway = this.#anonymous.turnedAway(requestContext);
       if (turnedAway) {
@@ -22741,7 +22801,7 @@ export class Realm {
           coarseDeclined.coarseDeclined &&
           refusalForNonReader(e.error).code === 'target-not-found'
         ) {
-          return this.realmIdentityResponse(requestContext);
+          return realmIdentityResponse(requestContext);
         }
         return await this.#respondToCardJsonOutcome(
           cardJsonAssemblyFromFailure(e),
@@ -22851,13 +22911,6 @@ export class Realm {
     }
   }
 
-  // The realm-identity answer: the headers `createResponse` stamps on every
-  // response and nothing else. It is what a discovery probe reads, and what a
-  // `HEAD` falls back to whenever it is not answering a read.
-  private realmIdentityResponse(requestContext: RequestContext): Response {
-    return createResponse({ init: { status: 200 }, requestContext });
-  }
-
   // Asks again for a call Clear admitted, through the clearance Clear granted
   // it (`Clearance.ask`, ADR 056 §1.3). A handler is reached only through
   // Clear, which holds the clearance before it hands over the dispatch, so a
@@ -22919,31 +22972,26 @@ export class Realm {
         },
       };
     }
-    try {
-      await this.#decide(identified.requester, level, requestContext, {
-        entry: identified.entry,
-        probe: true,
-      });
+    let decline = await this.#decide(
+      identified.requester,
+      level,
+      requestContext,
+      { entry: identified.entry, probe: true },
+    );
+    if (!decline) {
       return 'allowed';
-    } catch (e) {
-      let refusal =
-        e instanceof AuthenticationError || e instanceof AuthorizationError
-          ? refusalOf(requestContext, level, e)
-          : undefined;
-      if (!refusal) {
-        throw e;
-      }
-      // A final refusal goes to neither the policy nor anonymous admission,
-      // so it carries no ACL refusal for them to judge, even where the ACL
-      // made it (administration).
-      return {
-        refused: refusal.kind,
-        refusal,
-        ...(isCoarseRefusal(e) && refusal.kind !== 'final'
-          ? { coarse: e }
-          : {}),
-      };
     }
+    let refusal = refusalOf(requestContext, level, decline);
+    // A final refusal goes to neither the policy nor anonymous admission, so
+    // it carries no ACL refusal for them to judge, even where the ACL made it
+    // (administration).
+    return {
+      refused: refusal.kind,
+      refusal,
+      ...(isAclDeclined(decline) && refusal.kind !== 'final'
+        ? { coarse: decline }
+        : {}),
+    };
   }
 
   // A run's card+json read of a path it staged (ADR 027 §1.3), answered from
@@ -23017,7 +23065,7 @@ export class Realm {
   private async getCard(
     request: Request,
     requestContext: RequestContext,
-  ): Promise<Response> {
+  ): Promise<Response | Refusal> {
     // Read-your-writes: wait (scoped, bounded) on the requester's own
     // in-flight incremental indexing before reading the card from the
     // index. See drainRequestersOwnIndexing.
@@ -23237,16 +23285,25 @@ export class Realm {
         );
       let assembly: CardJsonAssembly;
       let cacheOutcome: CardDocumentCacheOutcome | undefined;
-      if (documentCache && peekEtag && !assembles) {
-        ({ assembly, outcome: cacheOutcome } =
-          await documentCache.getOrPopulate({
-            url: url.href,
-            etag: peekEtag,
-            skipQueryBackedExpansion,
-            populate: assemble,
-          }));
-      } else {
-        assembly = await assemble();
+      try {
+        if (documentCache && peekEtag && !assembles) {
+          ({ assembly, outcome: cacheOutcome } =
+            await documentCache.getOrPopulate({
+              url: url.href,
+              etag: peekEtag,
+              skipQueryBackedExpansion,
+              populate: assemble,
+            }));
+        } else {
+          assembly = await assemble();
+        }
+      } catch (e) {
+        // The policy gate seals an archived realm against a caller it admits
+        // to the read; the seal is the refusal it is.
+        if (e instanceof ArchivedRealmError) {
+          return sealRefusal(requestContext, e);
+        }
+        throw e;
       }
       // Every outcome reports how the cache served it, not just the ones
       // that produced a body: a joined 404 still says the request shared
@@ -23255,7 +23312,7 @@ export class Realm {
         ? { [CARD_DOCUMENT_CACHE_HEADER]: cacheOutcome }
         : {};
       if (assembly.kind === 'not-found' && requestContext.anonymousCaller) {
-        return this.#authenticationRequired(requestContext);
+        return authenticationRequiredResponse(requestContext);
       }
       if (assembly.kind !== 'document') {
         let response = await this.#respondToCardJsonOutcome(
@@ -23866,7 +23923,7 @@ export class Realm {
   private async removeCard(
     request: Request,
     requestContext: RequestContext,
-  ): Promise<Response> {
+  ): Promise<Response | Refusal> {
     // An automation run's `DELETE` is staged in its overlay (ADR 027 §1.2):
     // the card's removal, or the `delete` the card's type declares, such as a
     // soft delete, through the run's batch (see `#runBatchCore`). A run that
@@ -24076,24 +24133,30 @@ export class Realm {
           throw e;
         }
         let requestContext = state.context!;
-        // A refusal Clear decided is not charged to the caller's budget, nor
-        // one the work threw, as on a route not served from a procedure; one
-        // the decode or the work returned is, as any answer the route gives.
+        let call = { request, context: requestContext };
+        // A refusal Clear decided went unserved, as did one the work threw, as
+        // on a route not served from a procedure; one the decode or the work
+        // returned was answered, as any answer the route gives.
         if (isRefusal(executed)) {
-          let response = this.#httpRefusal(executed, requestContext);
-          return this.#clearances.has(requestContext) &&
-            !this.#thrownRefusals.has(executed)
-            ? await this.#anonymous.charge(request, requestContext, response)
-            : response;
+          return await settle(
+            call,
+            this.#httpRefusal(executed, requestContext),
+            this.#clearances.has(requestContext) &&
+              !this.#thrownRefusals.has(executed)
+              ? 'answered'
+              : 'unserved',
+            this.#anonymous,
+          );
         }
-        return await this.#anonymous.charge(
-          request,
-          requestContext,
+        return await settle(
+          call,
           await codec.encode(executed.result, {
             request,
             requestContext,
             clearance: executed.clearance,
           }),
+          'answered',
+          this.#anonymous,
         );
       },
     );
@@ -24147,7 +24210,11 @@ export class Realm {
       if (e instanceof ClearFailed || !state.context) {
         throw e;
       }
-      let refusal = refusalOf(state.context, procedure.descriptor.level, e);
+      let refusal = refusalOfThrown(
+        state.context,
+        procedure.descriptor.level,
+        e,
+      );
       if (!refusal) {
         throw e;
       }
@@ -24283,7 +24350,7 @@ export class Realm {
   private async searchEntriesResponse(
     request: Request,
     requestContext: RequestContext,
-  ): Promise<Response> {
+  ): Promise<Response | Refusal> {
     if (request.method !== 'QUERY') {
       return createResponse({
         body: JSON.stringify(buildSearchErrorBody('method must be QUERY')),
@@ -24336,7 +24403,7 @@ export class Realm {
       // caller who isn't signed in, so one is told to authenticate before the
       // declaration is read.
       if (requestContext.anonymousCaller) {
-        return this.#authenticationRequired(requestContext);
+        return authenticationRequiredResponse(requestContext);
       }
       if (
         this.#coarseDeclined(requestContext) === 'all' &&
@@ -24480,7 +24547,7 @@ export class Realm {
         let seal = requestContext.archivedSeal;
         if (seal) {
           if (await this.#answersWithARow(searchEntryQuery)) {
-            throw seal;
+            return sealRefusal(requestContext, seal);
           }
           return noRows();
         }
@@ -27791,10 +27858,7 @@ export class Realm {
       ...(await fetchRealmPermissions(this.#dbAdapter, new URL(this.url))),
     };
 
-    return {
-      realm: this,
-      permissions,
-    };
+    return withDisclosure({ realm: this, permissions });
   }
 
   public async visibility(): Promise<RealmVisibility> {

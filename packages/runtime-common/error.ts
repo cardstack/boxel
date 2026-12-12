@@ -1094,7 +1094,7 @@ export function responseWithError(
       `Could not fashion error response, requestContext is missing`,
     );
   }
-  let realmURL = requestContext.realm?.url;
+  let realmURL = requestContext.disclosure?.realmURL;
   let responseBody = body ? { ...body } : serializableError(error);
   if (typeof responseBody.stack === 'string') {
     responseBody.stack = withoutSchedulingFrames(responseBody.stack);

@@ -12,11 +12,7 @@ import {
 } from '@cardstack/runtime-common';
 import { CLIENT_IP_HEADER } from '@cardstack/runtime-common/anonymous-access';
 import { carriesRunToken } from '@cardstack/runtime-common/run-token';
-import {
-  AuthorizationError,
-  CoarseAuthenticationRequired,
-  type CoarseRefusal,
-} from '@cardstack/runtime-common/router';
+import { AuthorizationError } from '@cardstack/runtime-common/router';
 import { defineProcedure } from '@cardstack/runtime-common/realm-procedures/contract';
 import type {
   RealmProcedure,
@@ -29,10 +25,13 @@ import type {
   Clearance,
   Level,
 } from '@cardstack/runtime-common/realm-procedures/clearance';
-import type {
-  Refusal,
-  RefusalKind,
-  RefusalReasonCode,
+import {
+  isRefusal,
+  type AclDeclined,
+  type Refusal,
+  type RefusalKind,
+  type RefusalReasonCode,
+  type ShownAs,
 } from '@cardstack/runtime-common/realm-procedures/refusal';
 import { setupCatalogTestSubset } from '../helpers/catalog-test-subset.ts';
 import {
@@ -203,8 +202,8 @@ interface Seen {
   outcome: 'cleared' | 'refused';
   kind?: RefusalKind;
   code?: RefusalReasonCode;
-  // The status of a refusal worded as a response (the `http` escape hatch).
-  status?: number;
+  // What Disclose shows the refusal as, where it masks it.
+  shown?: ShownAs['as'];
   // The scopes an OAuth refusal says would do.
   scope?: string[];
   requester: string;
@@ -238,7 +237,7 @@ function seen(cleared: Cleared): Seen {
       outcome: 'refused',
       kind: cleared.outcome.kind,
       code: reason.code,
-      ...(reason.code === 'http' ? { status: reason.response.status } : {}),
+      ...(cleared.outcome.shown ? { shown: cleared.outcome.shown.as } : {}),
       ...('scope' in reason ? { scope: reason.scope } : {}),
       requester: requesterLabel(outcome),
       ...(outcome.effectiveUser
@@ -1244,8 +1243,8 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function (hooks) {
         {
           outcome: 'refused',
           kind: 'insufficient',
-          code: 'http',
-          status: 200,
+          code: 'forbidden',
+          shown: 'discovery',
           requester: `user:session:${STRANGER}`,
           effectiveUser: STRANGER,
         },
@@ -1289,12 +1288,12 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function (hooks) {
         {
           outcome: 'refused',
           kind: 'insufficient',
-          code: 'http',
-          status: 200,
+          code: 'forbidden',
+          shown: 'discovery',
           requester: `user:session:${STRANGER}`,
           effectiveUser: STRANGER,
         },
-        "carried as the response it is, with the read probe's kind",
+        "the read probe's refusal, with its kind, shown as the discovery answer",
       );
       await expect(
         assert,
@@ -1302,8 +1301,8 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function (hooks) {
         {
           outcome: 'refused',
           kind: 'unauthenticated',
-          code: 'http',
-          status: 200,
+          code: 'authentication-required',
+          shown: 'discovery',
           requester: 'anonymous',
         },
         'and for nobody, the unauthenticated kind',
@@ -1328,8 +1327,8 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function (hooks) {
         {
           outcome: 'refused',
           kind: 'insufficient',
-          code: 'http',
-          status: 404,
+          code: 'forbidden',
+          shown: 'not-found',
           requester: `user:session:${STRANGER}`,
           effectiveUser: STRANGER,
         },
@@ -1341,8 +1340,8 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function (hooks) {
         {
           outcome: 'refused',
           kind: 'unauthenticated',
-          code: 'http',
-          status: 401,
+          code: 'authentication-required',
+          shown: 'sign-in',
           requester: 'anonymous',
         },
         "nobody, on a route a grant cannot admit them to, is told to sign in in the policy's words",
@@ -1426,8 +1425,8 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function (hooks) {
         {
           outcome: 'refused',
           kind: 'unauthenticated',
-          code: 'http',
-          status: 401,
+          code: 'authentication-required',
+          shown: 'sign-in',
           requester: 'anonymous',
         },
         "a query it does not open is told to sign in, in the policy's words",
@@ -1479,11 +1478,11 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function (hooks) {
 
     // Which of the ACL's two refusals an answer carries for the policy and
     // anonymous admission to judge, if any.
-    function coarseLabel(coarse: CoarseRefusal | undefined) {
+    function coarseLabel(coarse: AclDeclined | undefined) {
       if (!coarse) {
         return undefined;
       }
-      return coarse instanceof CoarseAuthenticationRequired
+      return coarse.declined === 'acl-unauthenticated'
         ? 'unauthenticated'
         : 'insufficient';
     }
@@ -1621,6 +1620,11 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function (hooks) {
             );
           }
           let response = await cleared.dispatch.handle();
+          if (isRefusal(response)) {
+            throw new Error(
+              `${kind} | ${probe.label} | ${label}: expected a response, got the refusal ${response.reason.code}`,
+            );
+          }
           assert.strictEqual(
             response.status,
             200,
@@ -1984,13 +1988,23 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function (hooks) {
             let route: unknown;
             if (response.status === 200) {
               route = JSON.parse(await response.text());
+            } else if (response.status === 404) {
+              // The inverse never reads a 404, which the route words alike
+              // for a directory that isn't there and one Disclose masks.
+              route = { refused: 'not-found' };
             } else {
               let worded = await refusalFromHttpResponse(response);
+              if (!worded) {
+                throw new Error(
+                  `${kind} | ${label} | ${path}: no refusal reads from the route's ${response.status}`,
+                );
+              }
               route = {
                 refused: connectorRefusal({
                   refusal: true,
                   kind: 'final',
-                  reason: worded?.reason ?? { code: 'http', response },
+                  reason: worded.reason,
+                  ...(worded.shown ? { shown: worded.shown } : {}),
                   requester: caller.requester,
                   message: '',
                 }).refused,

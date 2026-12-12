@@ -29,6 +29,7 @@ import {
   removeRealmFiles,
 } from './realm-destruction-utils.ts';
 import { deleteRegistryRowByUrl } from '../lib/realm-registry-writes.ts';
+import { withDisclosure } from '@cardstack/runtime-common/realm-procedures/disclose';
 
 const log = logger('handle-unpublish');
 
@@ -223,10 +224,10 @@ export default function handleUnpublishRealm({
             'content-type': SupportedMimeType.JSONAPI,
           },
         },
-        requestContext: {
+        requestContext: withDisclosure({
           realm: realmForResponse as Realm,
           permissions: {},
-        },
+        }),
       });
       await setContextResponse(ctxt, response);
       return;

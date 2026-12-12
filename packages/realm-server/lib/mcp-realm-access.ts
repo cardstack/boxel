@@ -33,6 +33,7 @@ import {
   isRefusal,
   type Refusal,
 } from '@cardstack/runtime-common/realm-procedures/refusal';
+import { shownMessage } from '@cardstack/runtime-common/realm-procedures/disclose';
 import type { ReachableRealm, Realm } from '@cardstack/runtime-common';
 import type {
   RealmProcedure,
@@ -247,8 +248,22 @@ function workspaceOf({
 // contract names it, with the message the procedure worded. Every call the
 // access serves maps its refusals here, so the connector names a refusal one
 // way. A reason that carries more than its code (the scopes a step-up needs)
-// keeps it only in the message, which the procedure worded with it.
+// keeps it only in the message, which the procedure worded with it. A refusal
+// Disclose masked is named and worded by its mask, as HTTP shows it, so the
+// connector learns no more of it than a route's caller does.
 export function connectorRefusal(refusal: Refusal): RealmRefusal {
+  let { shown } = refusal;
+  if (shown?.as === 'not-found') {
+    return { refused: 'not-found', message: shownMessage(shown)! };
+  }
+  if (shown?.as === 'sign-in') {
+    return {
+      refused: 'authentication-required',
+      message: shownMessage(shown)!,
+    };
+  }
+  // The discovery answer masks only a `HEAD`, which `/mcp` never sends, so
+  // such a refusal is named by its reason.
   return { refused: codeOf(refusal), message: refusal.message };
 }
 
@@ -276,34 +291,12 @@ function codeOf({ reason }: Refusal): RealmRefusalCode {
       return 'invalid-input';
     case 'not-found':
       return 'not-found';
-    case 'http':
-      return codeOfStatus(reason.response.status);
-  }
-}
-
-// A refusal the realm words only as a response (ADR 055's remediation lists
-// it), named by its status: the statuses the realm's routes answer a caller's
-// request with, and `unavailable` for any other, since a status this map
-// doesn't name is one the realm didn't choose for the caller.
-function codeOfStatus(status: number): RealmRefusalCode {
-  switch (status) {
-    case 400:
-    case 413:
-    case 415:
-    case 422:
-      return 'invalid-input';
-    case 401:
-      return 'authentication-required';
-    case 403:
-      return 'forbidden';
-    case 404:
-      return 'not-found';
-    case 409:
-    case 412:
-      return 'version-conflict';
-    case 429:
+    case 'rate-limited':
       return 'rate-limited';
-    default:
+    // The realm could not serve the call for want of its index or of a
+    // count of the caller's budget; trying again later may succeed.
+    case 'index-unavailable':
+    case 'count-unavailable':
       return 'unavailable';
   }
 }

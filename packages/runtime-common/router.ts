@@ -8,6 +8,7 @@ import type { RequestContext } from './index.ts';
 import { RealmPaths, logger } from './index.ts';
 import { isTransientDefinitionLookupError } from './definition-lookup.ts';
 import { isDefinitionNotReadyError } from './search-bounds.ts';
+import type { Refusal } from './realm-procedures/refusal.ts';
 import type { Requester } from './realm-procedures/requester.ts';
 import type { Level } from './realm-procedures/clearance.ts';
 import type { BaseDescriptor } from './realm-procedures/contract.ts';
@@ -81,10 +82,12 @@ export const AuthenticationErrorMessages = {
 export type AuthenticationErrorMessages =
   (typeof AuthenticationErrorMessages)[keyof typeof AuthenticationErrorMessages];
 
+// A route answers with a response, or with a refusal as a value, which the
+// realm's pipeline words through the one mapper (ADR 055 §1.4).
 export type RouteHandler = (
   request: Request,
   requestContext: RequestContext,
-) => Promise<Response>;
+) => Promise<Response | Refusal>;
 
 function formatUnknownError(
   error: unknown,
@@ -645,14 +648,14 @@ export class Router {
     request: Request,
     requestContext: RequestContext,
     route: Route,
-  ): Promise<Response> {
+  ): Promise<Response | Refusal> {
     try {
       return await route.handler(request, requestContext);
     } catch (err) {
-      // The archived seal is answered at the realm's request boundary, with
-      // the marker a client reads it by, wherever in a request it is raised.
-      // A handler raises it where the realm would run what a caller its
-      // policy admitted asked for.
+      // A route returns the archived seal as a refusal, where the realm would
+      // run what a caller its policy admitted asked for. One thrown instead
+      // goes up to the realm's request boundary, which answers it as the
+      // refusal it is (ADR 055 §1.5).
       if (err instanceof ArchivedRealmError) {
         throw err;
       }
