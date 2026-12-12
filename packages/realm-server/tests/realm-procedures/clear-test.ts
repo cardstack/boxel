@@ -24,6 +24,7 @@ import type { RunTokenContext } from '@cardstack/runtime-common/run-token';
 import {
   defineProcedure,
   mint,
+  ProcedureFailure,
   type ProcedureRun,
 } from '@cardstack/runtime-common/realm-procedures/contract';
 import { isRefusal } from '@cardstack/runtime-common/realm-procedures/refusal';
@@ -1351,6 +1352,47 @@ module(`realm-procedures/${basename(import.meta.filename)}`, function (hooks) {
         ],
       );
     });
+
+    test('a failure the work words is answered with its own status and words, and not reported again', async function (assert) {
+      let d = descriptor('read', 'caller');
+      let user = person('a');
+      for (let [status, statusText] of [
+        [500, 'System Error'],
+        [502, 'Bad Gateway'],
+        [503, 'Service Unavailable'],
+        [504, 'Gateway Timeout'],
+      ] as const) {
+        let response: supertest.Response;
+        let lines = await logLinesDuring(['realm-server'], async () => {
+          response = await app(
+            d,
+            session(user),
+            callerTarget,
+            clearedDepsFor(db, SERVER),
+            async () => {
+              throw new ProcedureFailure(status, `failed with ${status}`);
+            },
+          ).get('/');
+        });
+        assert.strictEqual(response!.status, status, response!.text);
+        assert.strictEqual(
+          (response! as unknown as { res: { statusMessage: string } }).res
+            .statusMessage,
+          statusText,
+          `${status}: reason phrase`,
+        );
+        assert.deepEqual(
+          response!.body,
+          { errors: [`failed with ${status}`] },
+          `${status}: body`,
+        );
+        assert.deepEqual(
+          lines.filter((line) => line.level === 'error'),
+          [],
+          `${status}: nothing reported`,
+        );
+      }
+    });
   });
 
   module('the refusal mapper', function () {
@@ -1391,6 +1433,18 @@ module(`realm-procedures/${basename(import.meta.filename)}`, function (hooks) {
       ] as const) {
         let response = await answered(refusalWith({ code }));
         assert.strictEqual(response.status, 403, code);
+        assert.deepEqual(response.body, { errors: ['the message'] }, code);
+      }
+    });
+
+    test('what the work refuses of the call is the server’s 409, 422 or 425, with the message', async function (assert) {
+      for (let [code, status] of [
+        ['conflict', 409],
+        ['unprocessable', 422],
+        ['too-early', 425],
+      ] as const) {
+        let response = await answered(refusalWith({ code }));
+        assert.strictEqual(response.status, status, code);
         assert.deepEqual(response.body, { errors: ['the message'] }, code);
       }
     });

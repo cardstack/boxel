@@ -73,7 +73,10 @@ import {
   type RunJournalEntry,
   type RunJournalRead,
 } from '@cardstack/runtime-common/automation-run-journal';
-import { defineProcedure } from '@cardstack/runtime-common/realm-procedures/contract';
+import {
+  defineProcedure,
+  ProcedureFailure,
+} from '@cardstack/runtime-common/realm-procedures/contract';
 import {
   isRefusal,
   type Refusal,
@@ -87,10 +90,14 @@ import type {
 } from '../procedure.ts';
 import type { RealmServerDeps } from '../server.ts';
 import {
-  answeredWith,
+  conflict,
   forbidden,
   invalidInput,
   notFound,
+  refuseOrFail,
+  refusalOrFailure,
+  tooEarly,
+  unprocessable,
 } from '../work-refusals.ts';
 
 const log = logger('ai-batches');
@@ -339,10 +346,8 @@ async function submitAIBatchRun(
   // pay for, a second one of the same requests.
   let earlier = await listAIBatchesForRun(dbAdapter, run.id);
   if (earlier.length >= MAX_RUN_BATCHES) {
-    return answeredWith(
+    return conflict(
       requester,
-      409,
-      'Conflict',
       `This run has submitted ${earlier.length} batches, and a run submits at most ${MAX_RUN_BATCHES}`,
     );
   }
@@ -350,19 +355,15 @@ async function submitAIBatchRun(
     (batch) => !batch.resultsReadAt && !isLateAIBatch(batch),
   );
   if (unanswered) {
-    return answeredWith(
+    return conflict(
       requester,
-      409,
-      'Conflict',
       `This run has batch ${unanswered.batchId}, whose answers no pass has read yet, so it submits no other`,
     );
   }
 
   if (!currentPricing()) {
-    return answeredWith(
-      requester,
+    throw new ProcedureFailure(
       503,
-      'Service Unavailable',
       'The realm server has no prices configured, so it submits no batches',
     );
   }
@@ -375,10 +376,8 @@ async function submitAIBatchRun(
 
   let modelsRealmURL = openRouterModelsRealmURL(virtualNetwork);
   if (!modelsRealmURL) {
-    return answeredWith(
-      requester,
+    throw new ProcedureFailure(
       503,
-      'Service Unavailable',
       'The realm server has no model prices, so it submits no batches',
     );
   }
@@ -389,20 +388,12 @@ async function submitAIBatchRun(
     requests.map(({ body }) => JSON.stringify(body)),
   );
   if (!estimated.ok) {
-    return answeredWith(
-      requester,
-      422,
-      'Unprocessable Entity',
-      estimated.message,
-    );
+    return unprocessable(requester, estimated.message);
   }
   let allowed = await checkAutomationModel(dbAdapter, virtualNetwork, model);
   if (!allowed.ok) {
-    return answeredWith(
-      requester,
-      allowed.status,
-      allowed.status === 503 ? 'Service Unavailable' : 'Unprocessable Entity',
-      allowed.message,
+    return refuseOrFail(
+      refusalOrFailure(requester, allowed.status, allowed.message),
     );
   }
 
@@ -467,10 +458,8 @@ async function submitAIBatchRun(
   } catch (error) {
     await release();
     log.error(`could not record the batch submit of run ${run.id}`, error);
-    return answeredWith(
-      requester,
+    throw new ProcedureFailure(
       500,
-      'System Error',
       'The batch submit could not be recorded, so it was not sent',
     );
   }
@@ -509,7 +498,7 @@ async function submitAIBatchRun(
   if (answer.kind === 'not-sent') {
     await release();
     await submitRefused();
-    return answer.refusal;
+    return refuseOrFail(answer.outcome);
   }
   if (answer.kind === 'unknown') {
     // The submit went out and its outcome is unknown, so a batch may exist
@@ -521,7 +510,7 @@ async function submitAIBatchRun(
       extra: unrecorded,
     });
     await submitReported();
-    return answer.refusal;
+    return refuseOrFail(answer.outcome);
   }
   let { status, json, text } = answer;
   if (status >= 500) {
@@ -562,10 +551,8 @@ async function submitAIBatchRun(
       extra: unrecorded,
     });
     await submitReported();
-    return answeredWith(
-      requester,
+    throw new ProcedureFailure(
       500,
-      'System Error',
       'OpenRouter answered the batch submit with no batch',
     );
   }
@@ -599,10 +586,8 @@ async function submitAIBatchRun(
       extra: { batchId: batch.id, ...unrecorded },
     });
     await submitReported();
-    return answeredWith(
-      requester,
+    throw new ProcedureFailure(
       500,
-      'System Error',
       'The batch was submitted but could not be recorded',
     );
   }
@@ -625,7 +610,7 @@ async function submitAIBatchRun(
       tags: { 'ai-batch-submit': 'journal-not-kept' },
       extra: { batchId: batch.id, runId: run.id },
     });
-    return answeredWith(requester, 500, 'System Error', message);
+    throw new ProcedureFailure(500, message);
   }
   log.info(
     `run ${run.id} submitted batch ${batch.id}: ${requests.length} requests to ${model}, estimated at ${estimated.estimate.usd} USD priced as ${estimated.estimate.pricedAs}, deadline ${deadline.toISOString()}`,
@@ -662,7 +647,7 @@ async function readAIBatchRun(
         extra: { batchId: batch.batchId, runId: run.id },
       });
     }
-    return answer.refusal;
+    return refuseOrFail(answer.outcome);
   }
   let { status, json, text } = answer;
   if (status >= 200 && status < 300) {
@@ -753,10 +738,8 @@ async function readRunJournalRun(
     // the run must use (ADR 030 §1.5): the tab asks again, and the run
     // goes back to waiting when none of its tries reads the batch, rather
     // than paying for its requests twice.
-    return answeredWith(
-      requester,
+    throw new ProcedureFailure(
       503,
-      'Service Unavailable',
       `Batch ${batch.batchId} completed, and OpenRouter couldn't be read for its results; ask again`,
     );
   }
@@ -769,10 +752,8 @@ async function readRunJournalRun(
     // for an attempt that took the pass over right after its submit: the
     // run waits on it again rather than sending its requests at the normal
     // price.
-    return answeredWith(
+    return tooEarly(
       requester,
-      425,
-      'Too Early',
       `Batch ${batch.batchId} is still being answered, and its deadline is ${current.deadline}`,
     );
   }
@@ -1080,10 +1061,8 @@ function readSubmit(
     );
   }
   if (runJournalChars(journal) > MAX_RUN_JOURNAL_CHARS) {
-    return answeredWith(
+    return unprocessable(
       requester,
-      422,
-      'Unprocessable Entity',
       `The run's journal holds more than ${MAX_RUN_JOURNAL_CHARS} characters`,
     );
   }
@@ -1183,14 +1162,16 @@ function readSubmit(
 
 // Sends one call to OpenRouter's Batch API with the platform's OpenRouter
 // key, and reads the whole answer. A call that was never sent (no key covers
-// the URL, or the outbound guard refused it before sending) is `not-sent`,
-// and its refusal is answered here. A call that went out and failed before
-// its answer was read is `unknown`: OpenRouter may have acted on it. Either
-// way the failure is answered here, and the caller reports an `unknown` one.
+// the URL, or the outbound guard refused it before sending) is `not-sent`.
+// A call that went out and failed before its answer was read is `unknown`:
+// OpenRouter may have acted on it. Either way its `outcome` is what the
+// caller answers with, once it has settled what the call held: a refusal it
+// returns, or a failure it throws (`refuseOrFail`). The caller reports an
+// `unknown` one.
 type OpenRouterAnswer =
   | { kind: 'answered'; status: number; json: unknown; text: string }
-  | { kind: 'not-sent'; refusal: Refusal }
-  | { kind: 'unknown'; error: unknown; refusal: Refusal };
+  | { kind: 'not-sent'; outcome: Refusal | ProcedureFailure }
+  | { kind: 'unknown'; error: unknown; outcome: Refusal | ProcedureFailure };
 
 async function sendToOpenRouter(
   requester: RunRequester,
@@ -1204,10 +1185,8 @@ async function sendToOpenRouter(
     case 'no-key':
       return {
         kind: 'not-sent',
-        refusal: answeredWith(
-          requester,
+        outcome: new ProcedureFailure(
           503,
-          'Service Unavailable',
           'The realm server has no OpenRouter key for batches',
         ),
       };
@@ -1217,15 +1196,14 @@ async function sendToOpenRouter(
         log.warn(
           `Batch call stopped by the outbound guard: ${failure.message}${outboundLogContext(error, call)}`,
         );
-        let refusal = answeredWith(
+        let outcome = refusalOrFailure(
           requester,
           failure.status,
-          failure.statusText,
           failure.message,
         );
         return sent
-          ? { kind: 'unknown', error, refusal }
-          : { kind: 'not-sent', refusal };
+          ? { kind: 'unknown', error, outcome }
+          : { kind: 'not-sent', outcome };
       }
       // The caller reports it, with what it knows about the call.
       log.error(
@@ -1235,10 +1213,8 @@ async function sendToOpenRouter(
       return {
         kind: 'unknown',
         error,
-        refusal: answeredWith(
-          requester,
+        outcome: new ProcedureFailure(
           500,
-          'System Error',
           'An error occurred while calling the batch API',
         ),
       };

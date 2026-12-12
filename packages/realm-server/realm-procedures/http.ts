@@ -24,7 +24,9 @@ import {
 import { errorsDocument } from '@cardstack/runtime-common/card-operations';
 import {
   ClearFailed,
+  ProcedureFailure,
   type Executed,
+  type ProcedureFailureStatus,
 } from '@cardstack/runtime-common/realm-procedures/contract';
 import type { ChallengeWording } from '@cardstack/runtime-common/realm-procedures/http';
 import {
@@ -40,6 +42,7 @@ import {
   sendResponseForForbiddenRequest,
   sendResponseForNotFound,
   sendResponseForUnauthorizedRequest,
+  sendResponseForUnprocessableEntity,
   setContextResponse,
 } from '../middleware/index.ts';
 import { pseudonym } from '../lib/oauth-provider/events.ts';
@@ -120,6 +123,15 @@ export async function answerRefusal(
     case 'not-found':
       await sendResponseForNotFound(ctxt, message);
       return;
+    case 'conflict':
+      await sendResponseForError(ctxt, 409, 'Conflict', message);
+      return;
+    case 'unprocessable':
+      await sendResponseForUnprocessableEntity(ctxt, message);
+      return;
+    case 'too-early':
+      await sendResponseForError(ctxt, 425, 'Too Early', message);
+      return;
     case 'operation-refused':
       await setContextResponse(
         ctxt,
@@ -143,6 +155,29 @@ export async function answerRefusal(
       throw new Error(`unknown refusal reason ${JSON.stringify(unknown)}`);
     }
   }
+}
+
+// The reason phrase each status a procedure fails with is answered with.
+const FAILURE_STATUS_TEXT: Record<ProcedureFailureStatus, string> = {
+  500: 'System Error',
+  502: 'Bad Gateway',
+  503: 'Service Unavailable',
+  504: 'Gateway Timeout',
+};
+
+// The answer for a failure the work threw (ADR 055 §1.3): its status, and
+// its message as the server's usual error body. The work reported it where
+// it decided it, so it isn't reported again.
+export async function answerFailure(
+  ctxt: Koa.Context,
+  failure: ProcedureFailure,
+): Promise<void> {
+  await sendResponseForError(
+    ctxt,
+    failure.status,
+    FAILURE_STATUS_TEXT[failure.status],
+    failure.message,
+  );
 }
 
 // The resource's challenge, which an OAuth refusal needs: a route that can
@@ -179,12 +214,12 @@ export interface ServeCodec<I, O, R extends Requester> {
     result: O,
     clearance: ServerClearance<R>,
   ): Promise<void>;
-  // How a failure in the work (a Matrix server or a database that can't be
-  // read) is answered, 503, and logged: the caller only by pseudonym, the
-  // error only in Sentry (ADR 011, ADR 054). A route whose failures Koa
-  // answers 500 leaves it out, and its failures to clear escape the same
-  // way, so the route answers every failure as it did before it moved
-  // (ADR 055 §1.5).
+  // How a failure in the work that it didn't word as a `ProcedureFailure`
+  // (a Matrix server or a database that can't be read) is answered, 503,
+  // and logged: the caller only by pseudonym, the error only in Sentry (ADR
+  // 011, ADR 054). A route whose failures Koa answers 500 leaves it out, and
+  // its failures to clear escape the same way, so the route answers every
+  // failure as it did before it moved (ADR 055 §1.5).
   failure?: { answer: string; log: string };
 }
 
@@ -265,7 +300,8 @@ function targetRefusal(
 // this reads the target, runs the procedure through `execute`,
 // which clears the call and decodes the input after, and answers the result
 // or the refusal through the one mapper. A throw from Clear is answered as
-// a check that didn't run; a throw from the work as the route's own
+// a check that didn't run; a `ProcedureFailure` the work throws with its own
+// status and words; any other throw from the work as the route's own
 // failure. The handler carries the `cleared` guard tag, with what Clear
 // admits by, so the refusal matrix lists the route by its posture.
 //
@@ -333,6 +369,10 @@ export function serve<
     } catch (e: unknown) {
       if (e instanceof ClearFailed) {
         await couldNotClear(codec.failure ? e : e.cause);
+        return;
+      }
+      if (e instanceof ProcedureFailure) {
+        await answerFailure(ctxt, e);
         return;
       }
       if (!codec.failure) {

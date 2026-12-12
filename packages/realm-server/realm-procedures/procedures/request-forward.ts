@@ -4,7 +4,10 @@ import type {
   RunRequester,
   UserRequester,
 } from '@cardstack/runtime-common/realm-procedures/requester';
-import { defineProcedure } from '@cardstack/runtime-common/realm-procedures/contract';
+import {
+  defineProcedure,
+  ProcedureFailure,
+} from '@cardstack/runtime-common/realm-procedures/contract';
 import { AllowedProxyDestinations } from '../../lib/allowed-proxy-destinations.ts';
 import type { AnswerSink } from '../../lib/answer-sink.ts';
 import {
@@ -41,7 +44,12 @@ import {
 import type { ServerClearance } from '../clearance.ts';
 import type { ServerDescriptor, ServerProcedure } from '../procedure.ts';
 import type { RealmServerDeps } from '../server.ts';
-import { answeredWith, forbidden, invalidInput } from '../work-refusals.ts';
+import {
+  forbidden,
+  invalidInput,
+  refuseOrFail,
+  refusalOrFailure,
+} from '../work-refusals.ts';
 
 const log = logger('request-forward');
 
@@ -232,9 +240,9 @@ async function requestForwardRun(
   // The upstream's status, once it has answered.
   let upstreamStatus: number | undefined;
 
-  // A refusal found once the call is under way, answered after the call
-  // has settled.
-  let refusal: Refusal | undefined;
+  // A refusal or a failure found once the call is under way, answered
+  // after the billable call has let go of what it held.
+  let stopped: Refusal | ProcedureFailure | undefined;
 
   try {
     // 1. Parse request body
@@ -371,11 +379,8 @@ async function requestForwardRun(
         body: typeof finalBody === 'string' ? finalBody : undefined,
       });
       if (!admission.ok) {
-        return answeredWith(
-          requester,
-          admission.status,
-          STATUS_TEXT[admission.status],
-          admission.message,
+        return refuseOrFail(
+          refusalOrFailure(requester, admission.status, admission.message),
         );
       }
       runForward = admission.admitted;
@@ -419,7 +424,7 @@ async function requestForwardRun(
         },
       },
       async (errorMessage) => {
-        refusal = forbidden(requester, errorMessage);
+        stopped = forbidden(requester, errorMessage);
       },
       async () => {
         if (json.stream) {
@@ -452,10 +457,9 @@ async function requestForwardRun(
           // credits refused never counts against the run's cap.
           let counted = await runForward.countCall();
           if (!counted.ok) {
-            refusal = answeredWith(
+            stopped = refusalOrFailure(
               requester,
               counted.status,
-              STATUS_TEXT[counted.status],
               counted.message,
             );
             return undefined;
@@ -485,8 +489,11 @@ async function requestForwardRun(
         });
       },
     );
-    return refusal;
+    return stopped && refuseOrFail(stopped);
   } catch (error) {
+    if (error instanceof ProcedureFailure) {
+      throw error;
+    }
     scrubError(error, scrubber);
     if (isClientDisconnectError(error, clientGone)) {
       // Cancelling on purpose is not a fault: there is no one left to
@@ -502,11 +509,8 @@ async function requestForwardRun(
       log.warn(
         `Request forward stopped by the outbound guard: ${failure.message}${outboundLogContext(error, call)}`,
       );
-      return answeredWith(
-        requester,
-        failure.status,
-        failure.statusText,
-        failure.message,
+      return refuseOrFail(
+        refusalOrFailure(requester, failure.status, failure.message),
       );
     }
     log.error(
@@ -514,10 +518,8 @@ async function requestForwardRun(
       error,
     );
     Sentry.captureException(error);
-    return answeredWith(
-      requester,
+    throw new ProcedureFailure(
       500,
-      'System Error',
       'An error occurred while processing the request',
     );
   } finally {
@@ -554,13 +556,6 @@ async function requestForwardRun(
     }
   }
 }
-
-const STATUS_TEXT = {
-  401: 'Unauthorized',
-  403: 'Forbidden',
-  422: 'Unprocessable Content',
-  503: 'Service Unavailable',
-} as const;
 
 // The token counts a provider's answer reports, as OpenRouter's `usage`
 // gives them (`prompt_tokens`, `completion_tokens`), when it gives them.

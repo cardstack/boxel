@@ -20,8 +20,10 @@ import type { RealmServerDeps } from './server.ts';
 //
 // Its work reads no credential, seeks no clearance, builds no response and
 // throws no refusal: a refusal is returned as a value (ADR 055 §1.3). What
-// fails rather than refuses (the Matrix server or the database can't be
-// read) throws, and the adapter words it as the route does.
+// fails rather than refuses throws: a `ProcedureFailure` where the work
+// words the failure for its caller, with its status, and anything else (the
+// Matrix server or the database can't be read) the adapter words as the
+// route does.
 //
 // `C` is who the procedure's posture admits (`ServerPosture.callers`), so its
 // clearance names the requester Clear guarantees (`AdmittedRequester`).

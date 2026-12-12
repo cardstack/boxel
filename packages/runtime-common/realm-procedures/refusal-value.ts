@@ -30,10 +30,11 @@ export type RefusalKind = (typeof REFUSAL_KINDS)[number];
 // refusals the realm's permission check makes; the next seven are the OAuth
 // admission's refusals in the order they are checked (lookup, route map,
 // scope, ceiling, assume-user); then a target that is malformed or not there;
-// then the three that end a call for want of something the realm needs, not
-// for want of permission: its index, and the anonymous budget; then the two a
-// search makes of the query it was sent. A reason is
-// always the decision's own: what the caller is shown of it is Disclose's
+// then the three a procedure's work refuses of what the call asked; then the
+// three that end a call for want of something the realm needs, not for want
+// of permission: its index, and the anonymous budget; then the two a search
+// makes of the query it was sent. A reason is always the decision's own:
+// what the caller is shown of it is Disclose's
 // (`Refusal.shown`).
 export type RefusalReason =
   // A credential the realm cannot accept, or none where one is needed.
@@ -73,6 +74,18 @@ export type RefusalReason =
   // directory the realm doesn't hold. Answered 404 by each server's own
   // wording; `id` names what wasn't found, where the answer carries it.
   | { code: 'not-found'; id?: string }
+  // What the call asked conflicts with what is already there: a run that
+  // has submitted all the batches it may, or whose last batch no pass has
+  // read. Answered 409.
+  | { code: 'conflict' }
+  // What the call asked is well formed but can't be done as asked: a batch
+  // whose cost can't be estimated, a request over a run's caps. Answered
+  // 422.
+  | { code: 'unprocessable' }
+  // What the call asked for isn't ready yet, and asking again later may
+  // find it: a batch still being answered before its deadline. Answered
+  // 425.
+  | { code: 'too-early' }
   // The realm's index is not available, so nothing it would answer from it
   // can be answered.
   | { code: 'index-unavailable' }
@@ -108,6 +121,9 @@ export const REFUSAL_REASON_CODES = [
   'assume-user',
   'invalid-input',
   'not-found',
+  'conflict',
+  'unprocessable',
+  'too-early',
   'index-unavailable',
   'rate-limited',
   'count-unavailable',
