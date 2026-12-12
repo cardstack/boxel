@@ -618,6 +618,19 @@ module('Integration | searchable search doc', function (hooks) {
               meta: adoptsFrom('parity', 'FancyAuthor'),
             },
           },
+          'ParityArticle/metadata.json': {
+            data: {
+              type: 'card',
+              attributes: {
+                title: 'Metadata',
+                cardInfo: {
+                  alternativeNames: ['Alias'],
+                  metrics: { score: 0 },
+                },
+              },
+              meta: adoptsFrom('parity', 'ParityArticle'),
+            },
+          },
           'ParityArticle/pa1.json': {
             data: {
               type: 'card',
@@ -759,16 +772,14 @@ module('Integration | searchable search doc', function (hooks) {
     return await searchDocFromFields(instance);
   }
 
-  // The search doc the indexer persisted, minus the synthetic keys `_cardType`
-  // and `_title` (which the prerender meta route appends, not the generator).
-  // The prerender meta route generates the rest via `searchDocFromFields`; the
-  // parity check below confirms it matches a direct `searchDocFromFields` call.
+  // Compare generated fields separately from the synthetic metadata
+  // appended by the prerender meta route.
   async function indexedSearchDoc(id: string) {
     let entry = await realm.realmIndexQueryEngine.instance(new URL(id));
     if (!entry || entry.type === 'instance-error') {
       return undefined;
     }
-    let { _cardType, _title, ...rest } =
+    let { _cardType, _title, _fieldTypes, ...rest } =
       (entry as IndexedInstance).searchDoc ?? {};
     return rest;
   }
@@ -1318,6 +1329,27 @@ module('Integration | searchable search doc', function (hooks) {
   // ===========================================================================
   // the indexer is authoritatively searchable-driven
   // ===========================================================================
+
+  test('the indexer records a contained field’s type chain', async function (assert) {
+    let entry = await realm.realmIndexQueryEngine.instance(
+      new URL('ArticleContainsLead/cl1', testRealmURL),
+    );
+    let types = (entry as IndexedInstance).searchDoc?._fieldTypes as
+      | Record<string, string[]>
+      | undefined;
+    assert.ok(
+      types?.crew?.[0]?.endsWith('/Crew'),
+      'Crew is the most specific field type',
+    );
+  });
+
+  test('authored search metadata retains aliases and zero scores', async function (assert) {
+    let doc = await indexedSearchDoc(
+      new URL('ParityArticle/metadata', testRealmURL).href,
+    );
+    assert.deepEqual(doc?.cardInfo?.alternativeNames, ['Alias']);
+    assert.strictEqual(doc?.cardInfo?.metrics?.score, 0);
+  });
 
   // The prerender meta route generates the search doc via `searchDocFromFields`,
   // so the doc the indexer persists is the searchable-driven output for a card

@@ -83,6 +83,11 @@ function diffValue(
 
   if (isObject(lv) && isObject(gv)) {
     let keys = new Set([...Object.keys(lv), ...Object.keys(gv)]);
+    // The meta route adds schema information after the field walk. This
+    // server-only metadata is separate from client-addressable synthetic keys.
+    if (path === '') {
+      keys.delete('_fieldTypes');
+    }
     for (let syntheticKey of SYNTHETIC_SEARCH_DOC_KEYS) {
       keys.delete(syntheticKey);
     }

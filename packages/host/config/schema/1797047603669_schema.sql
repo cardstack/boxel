@@ -9,7 +9,7 @@
    window_seconds INTEGER NOT NULL,
    count INTEGER NOT NULL,
    expires_at NOT NULL,
-   PRIMARY KEY ( realm_url, grant_id, client_ip, window_start, window_seconds ) 
+   PRIMARY KEY ( realm_url, grant_id, client_ip, window_start, window_seconds )
 );
 
  CREATE TABLE IF NOT EXISTS bot_commands (
@@ -18,14 +18,15 @@
    command TEXT NOT NULL,
    command_filter BLOB NOT NULL,
    created_at NOT NULL,
-   PRIMARY KEY ( id ) 
+   realms BLOB,
+   PRIMARY KEY ( id )
 );
 
  CREATE TABLE IF NOT EXISTS bot_registrations (
    id NOT NULL,
    username TEXT NOT NULL,
    created_at NOT NULL,
-   PRIMARY KEY ( id ) 
+   PRIMARY KEY ( id )
 );
 
  CREATE TABLE IF NOT EXISTS boxel_index (
@@ -51,7 +52,7 @@
    host_shell_generation INTEGER,
    source_content_hash TEXT,
    relationship_deps BLOB,
-   PRIMARY KEY ( url, realm_url, type ) 
+   PRIMARY KEY ( url, realm_url, type )
 );
 
  CREATE TABLE IF NOT EXISTS boxel_index_pending (
@@ -65,21 +66,27 @@
    error_doc BLOB,
    deps BLOB DEFAULT '[]',
    types BLOB,
+   isolated_html TEXT,
    indexed_at,
    is_deleted BOOLEAN,
    last_modified,
+   embedded_html BLOB,
+   atom_html TEXT,
+   fitted_html BLOB,
    display_names BLOB,
    resource_created_at,
    icon_html TEXT,
+   head_html TEXT,
    has_error BOOLEAN DEFAULT false NOT NULL,
    last_known_good_deps BLOB,
+   markdown TEXT,
    diagnostics BLOB,
    host_shell_generation INTEGER,
    source_content_hash TEXT,
    job_id INTEGER,
    staging_id TEXT NOT NULL,
    relationship_deps BLOB,
-   PRIMARY KEY ( realm_url, staging_id, url, type ) 
+   PRIMARY KEY ( realm_url, staging_id, url, type )
 );
 
  CREATE TABLE IF NOT EXISTS incoming_webhooks (
@@ -95,7 +102,7 @@
    signing_secret_tag,
    signing_secret_key_id TEXT,
    signing_secret_created_at,
-   PRIMARY KEY ( id ) 
+   PRIMARY KEY ( id )
 );
 
  CREATE TABLE IF NOT EXISTS media_cache_ledger (
@@ -114,7 +121,7 @@
    height INTEGER,
    diagnostics BLOB,
    rendered_as TEXT DEFAULT '' NOT NULL,
-   PRIMARY KEY ( realm_url, source_url, capture_spec_hash, source_generation, rendered_as ) 
+   PRIMARY KEY ( realm_url, source_url, capture_spec_hash, source_generation, rendered_as )
 );
 
  CREATE TABLE IF NOT EXISTS module_transpile_cache (
@@ -125,7 +132,7 @@
    dependency_keys BLOB,
    generation DEFAULT 0 NOT NULL,
    created_at,
-   PRIMARY KEY ( realm_url, canonical_path ) 
+   PRIMARY KEY ( realm_url, canonical_path )
 );
 
  CREATE TABLE IF NOT EXISTS modules (
@@ -140,7 +147,7 @@
    file_alias TEXT,
    url_hash TEXT GENERATED ALWAYS AS (url) STORED NOT NULL,
    diagnostics BLOB,
-   PRIMARY KEY ( url, cache_scope, auth_user_id ) 
+   PRIMARY KEY ( url, cache_scope, auth_user_id )
 );
 
  CREATE TABLE IF NOT EXISTS prerendered_html (
@@ -162,7 +169,9 @@
    rendered_at,
    diagnostics BLOB,
    captures BLOB,
-   PRIMARY KEY ( url, realm_url, type ) 
+   rendered_against_url TEXT,
+   markdown_tsv,
+   PRIMARY KEY ( url, realm_url, type )
 );
 
  CREATE TABLE IF NOT EXISTS prerendered_html_pending (
@@ -183,10 +192,12 @@
    error_doc BLOB,
    rendered_at,
    diagnostics BLOB,
-   captures BLOB,
    job_id INTEGER,
    staging_id TEXT NOT NULL,
-   PRIMARY KEY ( realm_url, staging_id, url, type ) 
+   captures BLOB,
+   rendered_against_url TEXT,
+   markdown_tsv,
+   PRIMARY KEY ( realm_url, staging_id, url, type )
 );
 
  CREATE TABLE IF NOT EXISTS rate_limit_buckets (
@@ -194,7 +205,7 @@
    tokens NOT NULL,
    refilled_at NOT NULL,
    expires_at NOT NULL,
-   PRIMARY KEY ( bucket_key ) 
+   PRIMARY KEY ( bucket_key )
 );
 
  CREATE TABLE IF NOT EXISTS rate_limit_budgets (
@@ -203,7 +214,7 @@
    period_start NOT NULL,
    count NOT NULL,
    expires_at NOT NULL,
-   PRIMARY KEY ( budget_key, period, period_start ) 
+   PRIMARY KEY ( budget_key, period, period_start )
 );
 
  CREATE TABLE IF NOT EXISTS realm_file_meta (
@@ -212,14 +223,14 @@
    created_at INTEGER NOT NULL,
    content_hash TEXT,
    content_size INTEGER,
-   PRIMARY KEY ( realm_url, file_path ) 
+   PRIMARY KEY ( realm_url, file_path )
 );
 
  CREATE TABLE IF NOT EXISTS realm_generations (
    realm_url TEXT NOT NULL,
    current_generation INTEGER NOT NULL,
    loader_epoch TEXT DEFAULT '0' NOT NULL,
-   PRIMARY KEY ( realm_url ) 
+   PRIMARY KEY ( realm_url )
 );
 
  CREATE TABLE IF NOT EXISTS realm_index_commits (
@@ -232,7 +243,7 @@
    render_only_urls BLOB,
    full_realm BOOLEAN DEFAULT false NOT NULL,
    committed_at NOT NULL,
-   PRIMARY KEY ( realm_url, generation ) 
+   PRIMARY KEY ( realm_url, generation )
 );
 
  CREATE TABLE IF NOT EXISTS realm_meta (
@@ -240,7 +251,7 @@
    generation INTEGER NOT NULL,
    value BLOB NOT NULL,
    indexed_at,
-   PRIMARY KEY ( realm_url, generation ) 
+   PRIMARY KEY ( realm_url, generation )
 );
 
  CREATE TABLE IF NOT EXISTS realm_metadata (
@@ -250,7 +261,7 @@
    created_at DEFAULT CURRENT_TIMESTAMP NOT NULL,
    updated_at DEFAULT CURRENT_TIMESTAMP NOT NULL,
    archived_at,
-   PRIMARY KEY ( url ) 
+   PRIMARY KEY ( url )
 );
 
  CREATE TABLE IF NOT EXISTS realm_registry (
@@ -264,7 +275,7 @@
    pinned BOOLEAN DEFAULT false NOT NULL,
    created_at DEFAULT CURRENT_TIMESTAMP NOT NULL,
    updated_at DEFAULT CURRENT_TIMESTAMP NOT NULL,
-   PRIMARY KEY ( id ) 
+   PRIMARY KEY ( id )
 );
 
  CREATE TABLE IF NOT EXISTS realm_type_generations (
@@ -272,7 +283,7 @@
    type_key TEXT NOT NULL,
    index_generation INTEGER DEFAULT 0 NOT NULL,
    html_generation INTEGER DEFAULT 0 NOT NULL,
-   PRIMARY KEY ( realm_url, type_key ) 
+   PRIMARY KEY ( realm_url, type_key )
 );
 
  CREATE TABLE IF NOT EXISTS realm_user_permissions (
@@ -281,7 +292,7 @@
    read BOOLEAN NOT NULL,
    write BOOLEAN NOT NULL,
    realm_owner BOOLEAN DEFAULT false NOT NULL,
-   PRIMARY KEY ( realm_url, username ) 
+   PRIMARY KEY ( realm_url, username )
 );
 
  CREATE TABLE IF NOT EXISTS scoped_css (
@@ -289,7 +300,7 @@
    hash TEXT NOT NULL,
    css TEXT NOT NULL,
    last_interned_at NOT NULL,
-   PRIMARY KEY ( realm_url, hash ) 
+   PRIMARY KEY ( realm_url, hash )
 );
 
  CREATE TABLE IF NOT EXISTS unlisted_realm_paths (
@@ -299,7 +310,7 @@
    owner_user_id TEXT NOT NULL,
    created_at DEFAULT CURRENT_TIMESTAMP NOT NULL,
    updated_at DEFAULT CURRENT_TIMESTAMP NOT NULL,
-   PRIMARY KEY ( id ) 
+   PRIMARY KEY ( id )
 );
 
  CREATE TABLE IF NOT EXISTS webhook_commands (
@@ -309,5 +320,6 @@
    command_filter BLOB,
    created_at NOT NULL,
    updated_at NOT NULL,
-   PRIMARY KEY ( id ) 
+   realms BLOB,
+   PRIMARY KEY ( id )
 );
