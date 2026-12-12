@@ -3806,7 +3806,7 @@ export interface ClearanceObserver {
 // whether it carries a run token, the in-process search it was handed, the
 // facts of the route it chose, and what anonymous admission reads of it. A
 // call through `/mcp` has no request: `#clearMcpCall` supplies a label naming
-// the operation and the route facts its posture generates, and nothing else.
+// the operation, the route facts its posture generates, and no run token.
 interface HttpCallFacts {
   label: DecisionEntry;
   // The call carries a run token, which is admitted as the run or refused.
@@ -3820,8 +3820,9 @@ interface HttpCallFacts {
   // reserved path; which one answers is known once the run is admitted.
   runRoute?: RouteFacts;
   // What anonymous admission reads of the request: whether it carries
-  // credentials, and the address and client class the realm server set. An
-  // `/mcp` call has none: it is an OAuth caller's, never anonymous.
+  // credentials, the address and client class the realm server set, and
+  // what its events name the request by. An `/mcp` call has none: it is an
+  // OAuth caller's, never anonymous.
   anonymous?: AnonymousSource;
 }
 
@@ -3911,8 +3912,9 @@ const SCOPED_CSS_SERVE = {
 // alone (`#chooseRoute`): the route's descriptor, which names the level the
 // call asks for, and what the choice is, for reading the route's facts
 // (`#routeFactsOf`) and, once Clear has cleared the call, binding it to the
-// request (`#dispatchFor`), which is what reads the request's context. `route` and
-// `described` are what `Realm.routeFor` reports (see `RouteFacts`).
+// request (`#dispatchFor`), which is what reads the request's context.
+// `route` and `described` are what `Realm.routeFor` reports (see
+// `RouteFacts`).
 type RouteChoice = { descriptor: RouteDescriptor } & (
   | { kind: 'capture' }
   | { kind: 'stylesheet'; described: typeof SCOPED_CSS_SERVE }
@@ -11856,10 +11858,8 @@ export class Realm {
   // Clears an HTTP call with the realm's Clear, and hands back what the
   // pipeline reads: the outcome, the level, the context it filled, and for a
   // cleared call the dispatch that answers it.
-  async #clearHttpCall(
-    requester: Requester,
-    { request, localPath, choice, facts, state }: HttpCall,
-  ): Promise<Cleared> {
+  async #clearHttpCall(requester: Requester, http: HttpCall): Promise<Cleared> {
+    let { request, choice, facts, state } = http;
     let level = choice.descriptor.level;
     let outcome = await clearRealmCall(
       requester,
@@ -11875,13 +11875,7 @@ export class Realm {
     }
     return {
       outcome,
-      dispatch: this.#dispatchFor(
-        choice,
-        state.route!,
-        request,
-        localPath,
-        requestContext,
-      ),
+      dispatch: this.#dispatchFor(http, state.route!, requestContext),
       level,
       requestContext,
     };
@@ -11939,8 +11933,8 @@ export class Realm {
   // What the realm's Clear (`clearRealmCall`) reads of this realm for one
   // call, from the facts the side that clears it read. `http` says whether
   // the call came over HTTP, whose OAuth route map the caller meets. `state`
-  // is where Clear leaves the context and dispatch the call gets, for that
-  // side.
+  // is where Clear leaves the context it opened and the facts of the route it
+  // judged the call by, for that side.
   #clearHost(
     via: HttpCallFacts,
     { http, state }: { http: boolean; state: ClearState },
@@ -12266,17 +12260,12 @@ export class Realm {
   // handler reads, and for an automation run's write to a reserved path, the
   // answer the run gets.
   #dispatchFor(
-    choice: RouteChoice,
+    { request, localPath, choice, facts }: HttpCall,
     route: RouteFacts,
-    request: Request,
-    localPath: LocalPath,
     requestContext: RequestContext,
   ): RequestDispatch {
     let reservedWrite = reservedWriteOf(choice);
-    if (
-      reservedWrite !== undefined &&
-      route.name === RUN_RESERVED_PATH_REFUSAL.name
-    ) {
+    if (reservedWrite !== undefined && route === facts.runRoute) {
       let detail = reservedWrite;
       return {
         ...route,

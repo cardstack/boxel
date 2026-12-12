@@ -226,9 +226,10 @@ export interface AnonymousAdmissionEnvironment {
   actingUser: ActingUserResolver;
 }
 
-// What anonymous admission reads of a request that authenticated nobody: the
+// What anonymous admission reads of a request that authenticated nobody. The
 // realm's HTTP side reads it off the request before Clear, so Clear admits
-// such a caller from values (ADR 056 §1.1).
+// such a caller from values (ADR 056 §1.1); a handler that admits or counts
+// one later reads it off the request then.
 export interface AnonymousSource {
   // The request carries an `Authorization` header, so it is not a request
   // that authenticated nobody, whether or not the credential verified.
@@ -241,7 +242,7 @@ export interface AnonymousSource {
   infra: boolean;
   // How the realm's `anonymous-request` events name the request: its method
   // and path, and the correlation id it was logged under.
-  route: string;
+  loggedRoute: string;
   correlationId: string | null;
 }
 
@@ -250,7 +251,7 @@ export function anonymousSourceOf(request: Request): AnonymousSource {
     authorization: request.headers.has('Authorization'),
     clientIP: request.headers.get(CLIENT_IP_HEADER),
     infra: request.headers.get(CLIENT_CLASS_HEADER) === INFRA_CLIENT_CLASS,
-    route: `${request.method} ${new URL(request.url).pathname}`,
+    loggedRoute: `${request.method} ${new URL(request.url).pathname}`,
     correlationId: request.headers.get(X_BOXEL_LOGGING_CORRELATION_ID_HEADER),
   };
 }
@@ -703,7 +704,7 @@ export class AnonymousAdmission {
         kind: 'anonymous-request',
         realmURL: this.#env.realmURL,
         operation: caller.operation,
-        route: source.route,
+        route: source.loggedRoute,
         clientIP: caller.clientIP,
         ...(caller.rateLimitKey ? { rateLimitKey: caller.rateLimitKey } : {}),
         correlationId: source.correlationId,

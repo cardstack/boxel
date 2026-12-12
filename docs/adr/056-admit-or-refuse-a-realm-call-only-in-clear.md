@@ -40,7 +40,9 @@ credential or a `Request`. What only an HTTP call has, the HTTP side reads
 into values before Clear (`HttpCallFacts`) and hands to Clear through its
 host, never through the call. The route that answers reaches Clear as its
 facts (`RouteFacts`), and its handler is bound to the request only once Clear
-has cleared the call. What Clear leaves (the context it opened, the route it
+has cleared the call; what anonymous admission reads of the request (whether
+it carries credentials, the client's address and class) reaches Clear as an
+`AnonymousSource`. What Clear leaves (the context it opened, the route it
 judged the call by) is held by the side that cleared the call.
 
 Each transport identifies its caller before Clear and does nothing else: HTTP
