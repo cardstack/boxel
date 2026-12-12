@@ -28,6 +28,7 @@ import {
 } from '@cardstack/runtime-common/definition-not-ready';
 import { DefinitionNotReadyError } from '@cardstack/runtime-common/search-bounds';
 import { sendResponseForSystemError } from '../middleware/index.ts';
+import { isRefusal } from '@cardstack/runtime-common/realm-procedures/refusal';
 
 // How a write that gave up waiting for its write locks is answered over HTTP.
 // The adapter raises `WriteLockTimeoutError`; every surface a write reaches the
@@ -96,11 +97,17 @@ module(basename(import.meta.filename), function () {
     async function answer(thrown: unknown): Promise<Response> {
       let router = new Router(new URL(REALM));
       let request = new Request(`${REALM}thing`, { method: 'POST' });
-      return await router.handle(request, requestContext(), {
+      let answered = await router.handle(request, requestContext(), {
         handler: async () => {
           throw thrown;
         },
       } as unknown as Parameters<Router['handle']>[2]);
+      if (isRefusal(answered)) {
+        throw new Error(
+          `expected a response, got the refusal ${answered.reason.code}`,
+        );
+      }
+      return answered;
     }
 
     test('answers a write-lock timeout as 503 with Retry-After', async function (assert) {

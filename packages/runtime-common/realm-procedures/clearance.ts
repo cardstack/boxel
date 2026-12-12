@@ -300,6 +300,16 @@ export function contextRefusal(
   };
 }
 
+// The archived seal as the refusal it is: final, whoever the caller is, at
+// any level. A route returns it where the realm would otherwise run what a
+// caller its policy admitted asked for.
+export function sealRefusal(
+  context: RequestContext,
+  seal: ArchivedRealmError,
+): Refusal {
+  return contextRefusal(context, 'final', { code: 'archived' }, seal.message);
+}
+
 // The requester an OAuth caller is, whether the realm admitted the caller
 // (and recorded it on the request context) or refused it after the lookup:
 // the user via its token or a tab's, with the client, and the limits the
