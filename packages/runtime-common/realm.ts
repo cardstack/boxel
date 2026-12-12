@@ -669,6 +669,7 @@ import { httpResponseFor } from './realm-procedures/http.ts';
 import {
   ClearFailed,
   executeProcedure,
+  type ClearCall,
   type Executed,
 } from './realm-procedures/contract.ts';
 import {
@@ -1319,7 +1320,8 @@ function decisionError(
   }
 }
 
-// Why verifying a credential failed, from the error the verifier threw.
+// How the decision's log lines name a call over HTTP: its method, its URL
+// with any token masked, and the media type it accepts.
 function decisionEntryOf(request: Request): DecisionEntry {
   return {
     method: request.method,
@@ -3795,8 +3797,10 @@ export interface ClearanceObserver {
 // in-process search it was handed, and the steps that still read its
 // request, bound to it by the pipeline (`#httpCall`): the run's admission,
 // the route's dispatch, and anonymous admission by address. A call through
-// `/mcp` has none of these. Narrowing the bound steps to values is a known
-// gap (ADR 056 remediation).
+// `/mcp` has no request, so `#clearMcpCall` supplies stand-ins: a label
+// naming the operation, a run admission that never runs, and a dispatch that
+// is never handled. Narrowing the bound steps to values is a known gap (ADR
+// 056 remediation).
 interface HttpCallFacts {
   label: DecisionEntry;
   // The call carries a run token, which is admitted as the run or refused.
@@ -24022,12 +24026,27 @@ export class Realm {
             input: () => codec.input(request),
             transport: 'http',
           },
-          () => this.#clearHost(facts, { http: true, state }),
+          // The realm's Clear over the facts read of the request. An
+          // admitted OAuth caller's token leaves the request as soon as
+          // Clear has decided, before the input is decoded or the work runs,
+          // as on every other route.
+          async (cleared, judgedBy, target, transport) => {
+            try {
+              return await clearRealmCall(
+                cleared,
+                judgedBy,
+                target,
+                transport,
+                this.#clearHost(facts, { http: true, state }),
+              );
+            } finally {
+              if (state.context) {
+                this.#withoutOAuthToken(request, state.context);
+              }
+            }
+          },
         );
       } catch (e) {
-        if (state.context) {
-          this.#withoutOAuthToken(request, state.context);
-        }
         // Clear's own failure goes up as it would from the pipeline, so the
         // error logged is the one Clear met.
         if (e instanceof ClearFailed) {
@@ -24045,7 +24064,6 @@ export class Realm {
         return this.#httpRefusal(refusal, state.context!);
       }
       let requestContext = state.context!;
-      this.#withoutOAuthToken(request, requestContext);
       // A refusal Clear decided is not charged to the caller's budget; one
       // the decode or the work returned is, as any answer the route gives.
       if (isRefusal(executed)) {
@@ -24086,27 +24104,21 @@ export class Realm {
   }
 
   // Runs a procedure for a call through `executeProcedure` (ADR 055 §1.5):
-  // the realm's Clear over the host `clearHost` builds for an HTTP call, or
-  // for an `/mcp` call the host built from the call itself; then the work,
-  // over the one host every procedure reads the realm through.
+  // the realm's Clear as `serve` runs it for an HTTP call, over the facts it
+  // read of the request, or for an `/mcp` call over a host built from the
+  // call itself; then the work, over the one host every procedure reads the
+  // realm through.
   async #execute<I, O>(
     procedure: RealmProcedure<I, O>,
     call: RealmCall<I>,
-    clearHost: (() => RealmClearHost) | undefined,
+    clear: ClearCall<Clearance, RealmDescriptor, RealmTarget> | undefined,
   ): Promise<Executed<O, Clearance>> {
     return await executeProcedure(
       procedure,
       call,
-      (requester, descriptor, target, transport) =>
-        clearHost
-          ? clearRealmCall(
-              requester,
-              descriptor,
-              target,
-              transport,
-              clearHost(),
-            )
-          : this.#clearMcpCall(requester, descriptor, target),
+      clear ??
+        ((requester, descriptor, target) =>
+          this.#clearMcpCall(requester, descriptor, target)),
       this.#procedureHost,
     );
   }
