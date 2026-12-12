@@ -94,7 +94,7 @@ export type DecisionLogLine =
   | { kind: 'warning'; message: string; error: unknown }
   | { kind: 'diagnostic'; message: string };
 
-// The error the realm raises for a refusal, by the class it throws today:
+// The error the realm raises for a refusal, by its class:
 // `AuthenticationError`, `AuthorizationError`,
 // `CoarseAuthenticationRequired` or `CoarsePermissionInsufficient`.
 export type DecisionError =
