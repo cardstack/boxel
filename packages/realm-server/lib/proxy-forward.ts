@@ -1,4 +1,4 @@
-import type Koa from 'koa';
+import type { AnswerSink } from './answer-sink.ts';
 import { logger, SupportedMimeType } from '@cardstack/runtime-common';
 import * as Sentry from '@sentry/node';
 import {
@@ -31,33 +31,6 @@ export interface StreamUsage {
   usage: { cost: number | undefined };
 }
 
-/**
- * A signal that fires when this request's client goes away before it was
- * answered — a caller enforcing its own deadline, a closed tab, a dropped
- * connection. Proxy handlers pass it into the upstream `fetch` so abandoning
- * the wait also cancels the call.
- *
- * The disconnect is observable on the response, not the request. Node
- * destroys the request stream as soon as its body has been read, so `req`
- * emits 'close' on every request — served or abandoned — and its deprecated
- * 'aborted' event never fires once the body has arrived in full. `res` closes
- * with `writableEnded` still false only when the socket went away before the
- * response was finished, which is exactly the case worth cancelling.
- */
-export function clientDisconnectSignal(ctxt: Koa.Context): AbortSignal {
-  let controller = new AbortController();
-  ctxt.res.once('close', () => {
-    // A reset the server made itself (see `resetResponse`) is not the client
-    // leaving.
-    if (!ctxt.res.writableEnded && !ctxt.state[SERVER_RESET]) {
-      controller.abort(
-        new Error('Client disconnected before the response was finished'),
-      );
-    }
-  });
-  return controller.signal;
-}
-
 // How long a forward waits on a client that has stopped reading its response
 // before giving up on it.
 const DEFAULT_CLIENT_STALL_MS = 30_000;
@@ -71,19 +44,6 @@ export function configureClientStall(ms: number): void {
 
 export function resetClientStall(): void {
   clientStallMs = DEFAULT_CLIENT_STALL_MS;
-}
-
-// The `ctxt.state` key `resetResponse` sets.
-const SERVER_RESET = 'serverResetResponse';
-
-// Resets a response whose body has started, so the client sees it fail rather
-// than end. The reset carries an error: over HTTP/2, a reset without one ends
-// the stream as a normal close, and the client would take the partial body as
-// whole. It is marked as the server's own so `clientDisconnectSignal` does
-// not report it as the client leaving.
-function resetResponse(ctxt: Koa.Context, error: Error): void {
-  ctxt.state[SERVER_RESET] = true;
-  ctxt.res.destroy(error);
 }
 
 /**
@@ -289,13 +249,11 @@ const MAX_BILLING_FIELD_BYTES = 64 * 1024;
  * reset and it counts as gone.
  */
 export async function forwardJsonResponse(
-  ctxt: Koa.Context,
+  sink: AnswerSink,
   externalResponse: Response,
-  {
-    chargesForUsage,
-    signal,
-  }: { chargesForUsage: boolean; signal: AbortSignal },
+  { chargesForUsage }: { chargesForUsage: boolean },
 ): Promise<StreamUsage | undefined> {
+  let signal = sink.gone;
   const reader = externalResponse.body?.getReader();
   if (!reader) {
     throw new SyntaxError('The upstream response has no body');
@@ -324,7 +282,7 @@ export async function forwardJsonResponse(
     }
     // A bare string, number or literal: small in practice, and the one shape
     // whose validity needs the whole document, so it is read whole.
-    return await forwardJsonScalar(ctxt, externalResponse, reader, held);
+    return await forwardJsonScalar(sink, externalResponse, reader, held);
   }
 
   let scanner = new TopLevelJsonFieldScanner(
@@ -341,27 +299,12 @@ export async function forwardJsonResponse(
     );
   }
 
-  // The body is written straight to the socket. An explicit null body tells
-  // Koa there is nothing more to send, so once the handler returns — after
-  // the call's cost is recorded — Koa only ends the response. A client that
-  // sees its response complete can therefore rely on the charge and the
-  // in-flight slot having been settled.
-  ctxt.body = null;
-  ctxt.status = externalResponse.status;
-  ctxt.message = externalResponse.statusText;
-  ctxt.set('Content-Type', SupportedMimeType.JSON);
-  if (ctxt.req.httpVersionMajor < 2) {
-    // Koa's null body removes Transfer-Encoding, which turns Node's HTTP/1.1
-    // response into one delimited by the connection closing, where a cut
-    // looks like a normal end. Chunked framing keeps a cut detectable.
-    // HTTP/2 frames the body itself and forbids the header.
-    ctxt.set('Transfer-Encoding', 'chunked');
-  }
-  let res = ctxt.res;
-  // Set once the server gives up on the client itself. An HTTP/2 response
-  // has no `destroyed` to say so.
-  let abandoned = false;
-  let clientGone = () => signal.aborted || res.destroyed || abandoned;
+  // The body is written to the sink as it arrives, and the answer ends only
+  // once the call's cost is recorded (`AnswerSink.head`).
+  sink.head(externalResponse.status, externalResponse.statusText, {
+    'Content-Type': SupportedMimeType.JSON,
+  });
+  let clientGone = () => sink.closed;
   // An uncharged body has no reason to be read once its client is gone, so
   // the client leaving cancels it, even while a read is waiting on the
   // upstream.
@@ -383,12 +326,11 @@ export async function forwardJsonResponse(
     if (clientGone()) {
       return;
     }
-    if ((await writeChunk(res, chunk, signal, stallMs)) === 'stalled') {
+    if ((await sink.write(chunk, stallMs)) === 'stalled') {
       log.warn(
         `Client stopped reading a forwarded response for ${stallMs}ms; resetting it`,
       );
-      abandoned = true;
-      resetResponse(ctxt, new Error('The client stopped reading the response'));
+      sink.reset(new Error('The client stopped reading the response'));
     }
   };
 
@@ -413,8 +355,7 @@ export async function forwardJsonResponse(
     if (clientGone() && !chargesForUsage) {
       return undefined;
     }
-    resetResponse(
-      ctxt,
+    sink.reset(
       error instanceof Error ? error : new Error('The upstream body failed'),
     );
     let generation = chargedGeneration(scanner, chargesForUsage);
@@ -436,8 +377,7 @@ export async function forwardJsonResponse(
   }
   scanner.finish();
   if (scanner.error) {
-    resetResponse(
-      ctxt,
+    sink.reset(
       new Error(
         `The upstream body was not a complete document: ${scanner.error}`,
       ),
@@ -479,7 +419,7 @@ function chargedGeneration(
 }
 
 async function forwardJsonScalar(
-  ctxt: Koa.Context,
+  sink: AnswerSink,
   externalResponse: Response,
   reader: ReadableStreamDefaultReader<Uint8Array>,
   held: Uint8Array[],
@@ -498,44 +438,14 @@ async function forwardJsonScalar(
   text += decoder.decode();
   // Throws the SyntaxError a body that is not JSON is refused with.
   let parsed = JSON.parse(text);
-  ctxt.status = externalResponse.status;
-  ctxt.message = externalResponse.statusText;
-  ctxt.set('Content-Type', SupportedMimeType.JSON);
-  ctxt.body = JSON.stringify(parsed);
+  sink.send(
+    externalResponse.status,
+    externalResponse.statusText,
+    { 'Content-Type': SupportedMimeType.JSON },
+    JSON.stringify(parsed),
+  );
   // A scalar carries no billing fields.
   return undefined;
-}
-
-// Writes one chunk to the client, waiting out backpressure for at most
-// `stallMs`. Returns early, without writing, once the client has gone, and
-// returns 'stalled' when the client took no more of the response in that
-// time.
-async function writeChunk(
-  res: Koa.Context['res'],
-  chunk: Uint8Array,
-  signal: AbortSignal,
-  stallMs: number,
-): Promise<'written' | 'stalled'> {
-  if (signal.aborted || res.destroyed) {
-    return 'written';
-  }
-  if (res.write(chunk)) {
-    return 'written';
-  }
-  return await new Promise<'written' | 'stalled'>((resolve) => {
-    let finish = (outcome: 'written' | 'stalled') => {
-      clearTimeout(timer);
-      res.off('drain', done);
-      res.off('close', done);
-      signal.removeEventListener('abort', done);
-      resolve(outcome);
-    };
-    let done = () => finish('written');
-    let timer = setTimeout(() => finish('stalled'), stallMs);
-    res.once('drain', done);
-    res.once('close', done);
-    signal.addEventListener('abort', done, { once: true });
-  });
 }
 
 /**
@@ -553,7 +463,7 @@ async function writeChunk(
  * short never reaches `[DONE]`, so nothing is charged for it.
  */
 export async function handleStreamingRequest(
-  ctxt: Koa.Context,
+  sink: AnswerSink,
   url: string,
   method: string,
   headers: Record<string, string>,
@@ -576,8 +486,13 @@ export async function handleStreamingRequest(
   // refused partway can still be charged for the generation that began.
   let generationId: string | undefined;
   let costInUsd: number | undefined;
+  // Each event is queued as it comes: a stream's events are small, and the
+  // upstream's pace bounds them.
+  let emit = (text: string) => void sink.write(text);
   try {
-    setupSSEHeaders(ctxt);
+    // The head is set but not sent: the first event sends it, so a failed
+    // upstream can still change the status.
+    sink.head(200, 'OK', SSE_HEADERS);
 
     const externalResponse = await outboundFetch({
       url,
@@ -597,16 +512,20 @@ export async function handleStreamingRequest(
       log.error(
         `Streaming request failed: ${externalResponse.status} - ${errorData}`,
       );
-      ctxt.status = externalResponse.status;
-      ctxt.res.write(`data: ${JSON.stringify({ error: errorData })}\n\n`);
-      ctxt.res.write('data: [DONE]\n\n');
+      sink.head(
+        externalResponse.status,
+        externalResponse.statusText,
+        SSE_HEADERS,
+      );
+      emit(`data: ${JSON.stringify({ error: errorData })}\n\n`);
+      emit('data: [DONE]\n\n');
       return undefined;
     }
 
     // First write commits headers + status to the wire, so do this
     // only after the upstream-OK check above has had a chance to
     // override the status.
-    ctxt.res.write(': connected\n\n');
+    emit(': connected\n\n');
 
     const reader = externalResponse.body?.getReader();
     if (!reader) throw new Error('No readable stream available');
@@ -617,7 +536,7 @@ export async function handleStreamingRequest(
       reader,
       async (data) => {
         if (data === '[DONE]') {
-          ctxt.res.write(`data: [DONE]\n\n`);
+          emit(`data: [DONE]\n\n`);
           if (
             generationId != null ||
             (typeof costInUsd === 'number' &&
@@ -648,13 +567,13 @@ export async function handleStreamingRequest(
           );
         }
 
-        ctxt.res.write(`data: ${data}\n\n`);
+        emit(`data: ${data}\n\n`);
         return;
       },
       () => {
         const now = Date.now();
         if (now - lastPing > KEEP_ALIVE_INTERVAL_MS) {
-          ctxt.res.write(': ping\n\n');
+          emit(': ping\n\n');
           lastPing = now;
         }
       },
@@ -676,11 +595,11 @@ export async function handleStreamingRequest(
       log.warn(
         `Streaming request stopped by the outbound guard: ${failure.message}${outboundLogContext(error, sendContext(credential.name, url))}`,
       );
-      if (!ctxt.res.headersSent) {
-        ctxt.status = failure.status;
+      if (!sink.headSent) {
+        sink.head(failure.status, failure.statusText, SSE_HEADERS);
       }
-      ctxt.res.write(`data: ${JSON.stringify({ error: failure.message })}\n\n`);
-      ctxt.res.write('data: [DONE]\n\n');
+      emit(`data: ${JSON.stringify({ error: failure.message })}\n\n`);
+      emit('data: [DONE]\n\n');
       // A stream that passes the size cap has already delivered everything
       // up to it, so a generation that began is charged, priced by its id
       // when the usage never arrived, as the non-streamed path does.
@@ -700,30 +619,21 @@ export async function handleStreamingRequest(
       error,
     );
     Sentry.captureException(error);
-    ctxt.res.write(
-      `data: ${JSON.stringify({ error: 'Streaming error occurred' })}\n\n`,
-    );
-    ctxt.res.write('data: [DONE]\n\n');
+    emit(`data: ${JSON.stringify({ error: 'Streaming error occurred' })}\n\n`);
+    emit('data: [DONE]\n\n');
     return undefined;
   }
 }
 
-function setupSSEHeaders(ctx: Koa.Context) {
-  // Headers and status are set here but NOT flushed — `flushHeaders`
-  // commits the wire status, which would mask any later
-  // `ctx.status = upstream.status` on upstream failure. Caller flushes
-  // (implicitly, via the first `ctx.res.write`) only after confirming
-  // the upstream response was OK.
-  ctx.set('Content-Type', 'text/event-stream');
-  ctx.set('Cache-Control', 'no-cache, no-store, must-revalidate');
-  ctx.set('Connection', 'keep-alive');
-  ctx.set('Access-Control-Allow-Origin', '*');
-  ctx.set('Access-Control-Allow-Headers', 'Cache-Control');
-  ctx.set('X-Accel-Buffering', 'no'); // Disable nginx buffering
-  ctx.set('Transfer-Encoding', 'chunked');
-  ctx.body = null;
-  ctx.status = 200;
-}
+// The head of a streamed event answer.
+const SSE_HEADERS: Record<string, string> = {
+  'Content-Type': 'text/event-stream',
+  'Cache-Control': 'no-cache, no-store, must-revalidate',
+  Connection: 'keep-alive',
+  'Access-Control-Allow-Origin': '*',
+  'Access-Control-Allow-Headers': 'Cache-Control',
+  'X-Accel-Buffering': 'no', // Disable nginx buffering
+};
 
 async function proxySSE(
   reader: ReadableStreamDefaultReader<Uint8Array>,
