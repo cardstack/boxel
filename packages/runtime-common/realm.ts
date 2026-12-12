@@ -673,6 +673,7 @@ import {
   httpResponseFor,
   realmIdentityResponse,
 } from './realm-procedures/http.ts';
+import { settle } from './realm-procedures/settle.ts';
 import {
   disclose,
   disclosureOf,
@@ -11919,18 +11920,18 @@ export class Realm {
     }
     let cleared = await this.#clearHttpCall(requester, http);
     let { requestContext, level } = cleared;
+    let call = { request, context: requestContext };
     if (isRefused(cleared)) {
-      return this.#httpRefusal(cleared.outcome, requestContext);
+      return await settle(
+        call,
+        this.#httpRefusal(cleared.outcome, requestContext),
+        'unserved',
+        this.#anonymous,
+      );
     }
+    let answer: ResponseWithNodeStream | Refusal;
     try {
-      let answer = await cleared.dispatch.handle();
-      // A refusal the route returned is answered as Clear's are, and is not
-      // charged to the caller's budget: the seal is the only one a route
-      // returns, and it is returned before the route runs anything.
-      if (isRefusal(answer)) {
-        return this.#httpRefusal(answer, requestContext);
-      }
-      return await this.#anonymous.charge(request, requestContext, answer);
+      answer = await cleared.dispatch.handle();
     } catch (e) {
       // A refusal a handler threw as one of the refusal classes is answered
       // as the value it is, through the same mapper. Anything else is no
@@ -11939,8 +11940,24 @@ export class Realm {
       if (!refusal) {
         throw e;
       }
-      return httpResponseFor(refusal, { requestContext });
+      return await settle(
+        call,
+        httpResponseFor(refusal, { requestContext }),
+        'unserved',
+        this.#anonymous,
+      );
     }
+    // A refusal the route returned is answered as Clear's are: the seal is
+    // the only one a route returns, and it is returned before the route runs
+    // anything.
+    return isRefusal(answer)
+      ? await settle(
+          call,
+          this.#httpRefusal(answer, requestContext),
+          'unserved',
+          this.#anonymous,
+        )
+      : await settle(call, answer, 'answered', this.#anonymous);
   }
 
   // A refusal Clear decided, answered through the one mapper, so a
@@ -24603,15 +24620,20 @@ export class Realm {
           );
         }
         let requestContext = state.context!;
-        // A refusal Clear decided is not charged to the caller's budget, nor
-        // one the work threw, as on a route not served from a procedure; one
-        // the decode or the work returned is, as any answer the route gives.
+        let call = { request, context: requestContext };
+        // A refusal Clear decided went unserved, as did one the work threw, as
+        // on a route not served from a procedure; one the decode or the work
+        // returned was answered, as any answer the route gives.
         if (isRefusal(executed)) {
-          let response = this.#httpRefusal(executed, requestContext);
-          return this.#clearances.has(requestContext) &&
-            !this.#thrownRefusals.has(executed)
-            ? await this.#anonymous.charge(request, requestContext, response)
-            : response;
+          return await settle(
+            call,
+            this.#httpRefusal(executed, requestContext),
+            this.#clearances.has(requestContext) &&
+              !this.#thrownRefusals.has(executed)
+              ? 'answered'
+              : 'unserved',
+            this.#anonymous,
+          );
         }
         let response: Response;
         try {
@@ -24628,7 +24650,7 @@ export class Realm {
             descriptor.level,
           );
         }
-        return await this.#anonymous.charge(request, requestContext, response);
+        return await settle(call, response, 'answered', this.#anonymous);
       },
     );
     return { descriptor, handle };
@@ -24653,28 +24675,35 @@ export class Realm {
 
   // A served route's answer to an error its decode, work or encode threw
   // once Clear admitted the call. A refusal class is answered through the
-  // realm's one mapper and not charged, as one the work throws is (see
+  // realm's one mapper and went unserved, as one the work throws does (see
   // `#execute`); anything else gets the answer a route's handler gets for the
-  // same throw (`Router.answerThrown`), charged as any answer the route
-  // gives. A throw with no call Clear admitted goes on up.
+  // same throw (`Router.answerThrown`), and was answered, as any answer the
+  // route gives. A throw with no call Clear admitted goes on up.
   async #answerServedThrow(
     e: unknown,
     request: Request,
     state: ClearState,
     level: Level,
-  ): Promise<Response> {
+  ): Promise<ResponseWithNodeStream> {
     let requestContext = state.context;
     if (!requestContext || !this.#clearances.has(requestContext)) {
       throw e;
     }
-    let refusal = refusalOf(requestContext, level, e);
+    let call = { request, context: requestContext };
+    let refusal = refusalOfThrown(requestContext, level, e);
     if (refusal) {
-      return this.#httpRefusal(refusal, requestContext);
+      return await settle(
+        call,
+        this.#httpRefusal(refusal, requestContext),
+        'unserved',
+        this.#anonymous,
+      );
     }
-    return await this.#anonymous.charge(
-      request,
-      requestContext,
+    return await settle(
+      call,
       this.#router.answerThrown(e, request, requestContext),
+      'answered',
+      this.#anonymous,
     );
   }
 
