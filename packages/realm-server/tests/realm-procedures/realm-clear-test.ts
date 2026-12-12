@@ -15,6 +15,7 @@ import {
   isRefusal,
   type Refusal,
 } from '@cardstack/runtime-common/realm-procedures/refusal';
+import { disclose } from '@cardstack/runtime-common/realm-procedures/disclose';
 import type { Requester } from '@cardstack/runtime-common/realm-procedures/requester';
 import type { RouteDescriptor } from '@cardstack/runtime-common/router';
 import {
@@ -202,9 +203,13 @@ function fakeRealm(
       return answers.policyRefusal;
     },
     indexUnavailable: () =>
-      answers.indexUnavailable ? refusal('http', 'final') : undefined,
+      answers.indexUnavailable
+        ? refusal('index-unavailable', 'final')
+        : undefined,
     turnedAway: () =>
-      answers.turnedAway ? refusal('http', 'unauthenticated') : undefined,
+      answers.turnedAway
+        ? refusal('count-unavailable', 'unauthenticated')
+        : undefined,
     ask: async () => 'allowed',
     grant: () => {
       steps.push('grant');
@@ -529,7 +534,9 @@ module(`realm-procedures/${basename(import.meta.filename)}`, function () {
     });
 
     test('a non-reader’s HEAD of a coarse read-only route gets the discovery answer', async function (assert) {
-      let discovery = refusal('http', 'insufficient');
+      let discovery = disclose(refusal('forbidden', 'insufficient'), {
+        as: 'discovery',
+      });
       let realm = fakeRealm({
         method: 'HEAD',
         dispatch: dispatch({ coarseReadOnly: true }),

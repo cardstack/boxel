@@ -563,7 +563,6 @@ import {
   travelsAsWrite,
   refusalForNonReader,
   refusalSeenBy,
-  AUTHENTICATION_REQUIRED,
   type EntryPosition,
   type OperationDefinition,
   type OperationError,
@@ -654,7 +653,7 @@ import {
   refusalOf,
   requesterOf,
   runRequester,
-  wordedRefusal,
+  contextRefusal,
   type Answer,
   type Clearance,
   type Level,
@@ -665,7 +664,12 @@ import {
   type Refusal,
   type RefusalReason,
 } from './realm-procedures/refusal.ts';
-import { httpResponseFor } from './realm-procedures/http.ts';
+import {
+  authenticationRequiredResponse,
+  httpResponseFor,
+  realmIdentityResponse,
+} from './realm-procedures/http.ts';
+import { disclose } from './realm-procedures/disclose.ts';
 import {
   ClearFailed,
   executeProcedure,
@@ -5301,7 +5305,7 @@ export class Realm {
       ) {
         let discovery = async () => {
           let requestContext = await this.createRequestContext();
-          return this.realmIdentityResponse(requestContext);
+          return realmIdentityResponse(requestContext);
         };
         this.#router
           .head(
@@ -5335,7 +5339,7 @@ export class Realm {
       SupportedMimeType.CardJson,
       async () => {
         let requestContext = await this.createRequestContext();
-        return this.realmIdentityResponse(requestContext);
+        return realmIdentityResponse(requestContext);
       },
       { name: 'search.head', level: 'read', posture: {} },
     );
@@ -11989,27 +11993,32 @@ export class Realm {
         if (this.#realmIndexQueryEngine) {
           return undefined;
         }
-        let message = 'search index is not available';
-        return wordedRefusal(
+        return contextRefusal(
           requestContext,
           'final',
-          systemError({ requestContext, message }),
-          message,
+          { code: 'index-unavailable' },
+          'search index is not available',
         );
       },
       turnedAway: (requestContext) => {
         // A caller admitted without a session whose address has no budget
         // left is answered before the request runs (see
         // `AnonymousAdmission.callerFor`).
-        let turnedAway = this.#anonymous.turnedAway(requestContext);
-        return turnedAway
-          ? wordedRefusal(
-              requestContext,
-              'unauthenticated',
-              turnedAway,
-              `the caller was admitted without a session, and its address is turned away: ${requestContext.anonymousCaller?.turnedAway?.kind}`,
-            )
-          : undefined;
+        let turnedAway = requestContext.anonymousCaller?.turnedAway;
+        if (!turnedAway) {
+          return undefined;
+        }
+        return contextRefusal(
+          requestContext,
+          'unauthenticated',
+          turnedAway.kind === 'rate-limited'
+            ? {
+                code: 'rate-limited',
+                retryAfterSeconds: turnedAway.retryAfterSeconds,
+              }
+            : { code: 'count-unavailable' },
+          `the caller was admitted without a session, and its address is turned away: ${turnedAway.kind}`,
+        );
       },
       ask: (requestContext, level) => this.#ask(requestContext, level),
       grant: (requestContext, clearance) => {
@@ -12335,7 +12344,7 @@ export class Realm {
           if (read !== 'allowed') {
             let { coarse } = read;
             if (!coarse) {
-              return this.realmIdentityResponse(requestContext);
+              return realmIdentityResponse(requestContext);
             }
             requestContext.coarseAllowed = false;
             requestContext.coarseRefusal = coarse;
@@ -12346,7 +12355,7 @@ export class Realm {
                 { anonymous: ANONYMOUS_BYTES_READ },
               ))
             ) {
-              return this.realmIdentityResponse(requestContext);
+              return realmIdentityResponse(requestContext);
             }
             let turnedAway = this.#anonymous.turnedAway(requestContext);
             if (turnedAway) {
@@ -12533,16 +12542,16 @@ export class Realm {
   // the ACL's.
   //
   // - A request that authenticated nobody, on a route that consumes the ACL's
-  //   outcome, is told to authenticate in the form the route's own refusals
-  //   take: an `actor-required` error. It gets the same answer for a path
-  //   that names a card and one that names nothing.
+  //   outcome, is shown as told to authenticate in the form the route's own
+  //   refusals take: an `actor-required` error. It gets the same answer for a
+  //   path that names a card and one that names nothing.
   // - A caller the ACL does not let read the realm, on a coarse-read-only
-  //   route, is told nothing is there. That is what such a caller is told of
-  //   a card no grant admits, and of a card that does not exist, so the
-  //   routes no grant reaches say no more than the ones a grant might.
+  //   route, is shown as told nothing is there. That is what such a caller is
+  //   told of a card no grant admits, and of a card that does not exist, so
+  //   the routes no grant reaches say no more than the ones a grant might.
   //
-  // The answer is the ACL's refusal, with the kind it has at this level,
-  // carried as the response the policy words it with.
+  // The answer is the ACL's refusal, with the kind and reason it has at this
+  // level, masked by Disclose.
   async #refusalUnderPolicy(
     // The URL the call names, which a not-found answer names.
     url: string,
@@ -12566,37 +12575,17 @@ export class Realm {
     ) {
       return undefined;
     }
-    return wordedRefusal(
-      requestContext,
-      coarseRefusalKindOf(refusal, requiredPermission),
-      unauthenticated
-        ? this.#authenticationRequired(requestContext)
-        : responseWithError(
-            new CardError(`Could not find ${url}`, { status: 404, id: url }),
-            requestContext,
-          ),
-      refusal.message,
+    return disclose(
+      contextRefusal(
+        requestContext,
+        coarseRefusalKindOf(refusal, requiredPermission),
+        unauthenticated
+          ? { code: 'authentication-required' }
+          : { code: 'forbidden' },
+        refusal.message,
+      ),
+      unauthenticated ? { as: 'sign-in' } : { as: 'not-found', id: url },
     );
-  }
-
-  // What a realm with a policy tells a request that authenticated nobody and
-  // that nothing admitted: to authenticate. A caller the policy admitted
-  // without a session is told the same wherever no grant admits what it asked
-  // for, including a target that isn't there, so the answer is the same for a
-  // path that names a card and one that names nothing, and the same as for a
-  // caller no grant admitted at all.
-  #authenticationRequired(requestContext: RequestContext): Response {
-    return createResponse({
-      body: JSON.stringify(errorsDocument(AUTHENTICATION_REQUIRED), null, 2),
-      init: {
-        status: 401,
-        headers: {
-          'content-type': SupportedMimeType.JSONAPI,
-          'X-Boxel-Realm-Url': requestContext.realm.url,
-        },
-      },
-      requestContext,
-    });
   }
 
   // A `HEAD` passes the realm's permission check whoever sends it, so on a
@@ -12606,8 +12595,8 @@ export class Realm {
   // may not read is, so the route says nothing about the path. That answer
   // carries the realm-identity headers, which are all a client discovering
   // the realm before it holds credentials reads. The refusal is the read
-  // question's, with its kind, carried as that answer. Clear asks it before
-  // it has granted a clearance, so it asks the realm directly, as the
+  // question's, with its kind and reason, shown as that answer. Clear asks it
+  // before it has granted a clearance, so it asks the realm directly, as the
   // clearance's `ask` would.
   async #headForNonReader(
     requestContext: RequestContext,
@@ -12616,11 +12605,14 @@ export class Realm {
     if (read === 'allowed') {
       return undefined;
     }
-    return wordedRefusal(
-      requestContext,
-      read.refused,
-      this.realmIdentityResponse(requestContext),
-      read.refusal.message,
+    return disclose(
+      contextRefusal(
+        requestContext,
+        read.refused,
+        read.refusal.reason,
+        read.refusal.message,
+      ),
+      { as: 'discovery' },
     );
   }
 
@@ -12637,10 +12629,10 @@ export class Realm {
   // at whichever check did. Built at each, the stack would name the check.
   #bytesNotThere(request: Request, requestContext: RequestContext): Response {
     if (request.method === 'HEAD') {
-      return this.realmIdentityResponse(requestContext);
+      return realmIdentityResponse(requestContext);
     }
     return requestContext.anonymousCaller
-      ? this.#authenticationRequired(requestContext)
+      ? authenticationRequiredResponse(requestContext)
       : notFound(request, requestContext);
   }
 
@@ -22349,7 +22341,7 @@ export class Realm {
     // A caller who isn't signed in gets the answers every such request gets,
     // with their codes: told to authenticate, or told when to try again.
     if (error.code === 'actor-required') {
-      return this.#authenticationRequired(requestContext);
+      return authenticationRequiredResponse(requestContext);
     }
     if (
       error.code === 'rate-limited' ||
@@ -22659,7 +22651,7 @@ export class Realm {
           read.coarse ?? null,
         ))
       ) {
-        return this.realmIdentityResponse(requestContext);
+        return realmIdentityResponse(requestContext);
       }
       let turnedAway = this.#anonymous.turnedAway(requestContext);
       if (turnedAway) {
@@ -22741,7 +22733,7 @@ export class Realm {
           coarseDeclined.coarseDeclined &&
           refusalForNonReader(e.error).code === 'target-not-found'
         ) {
-          return this.realmIdentityResponse(requestContext);
+          return realmIdentityResponse(requestContext);
         }
         return await this.#respondToCardJsonOutcome(
           cardJsonAssemblyFromFailure(e),
@@ -22849,13 +22841,6 @@ export class Realm {
     } finally {
       this.#logRequestPerformance(request, start);
     }
-  }
-
-  // The realm-identity answer: the headers `createResponse` stamps on every
-  // response and nothing else. It is what a discovery probe reads, and what a
-  // `HEAD` falls back to whenever it is not answering a read.
-  private realmIdentityResponse(requestContext: RequestContext): Response {
-    return createResponse({ init: { status: 200 }, requestContext });
   }
 
   // Asks again for a call Clear admitted, through the clearance Clear granted
@@ -23255,7 +23240,7 @@ export class Realm {
         ? { [CARD_DOCUMENT_CACHE_HEADER]: cacheOutcome }
         : {};
       if (assembly.kind === 'not-found' && requestContext.anonymousCaller) {
-        return this.#authenticationRequired(requestContext);
+        return authenticationRequiredResponse(requestContext);
       }
       if (assembly.kind !== 'document') {
         let response = await this.#respondToCardJsonOutcome(
@@ -24336,7 +24321,7 @@ export class Realm {
       // caller who isn't signed in, so one is told to authenticate before the
       // declaration is read.
       if (requestContext.anonymousCaller) {
-        return this.#authenticationRequired(requestContext);
+        return authenticationRequiredResponse(requestContext);
       }
       if (
         this.#coarseDeclined(requestContext) === 'all' &&

@@ -9,6 +9,7 @@ import {
   type Refusal,
   type RefusalReason,
 } from '@cardstack/runtime-common/realm-procedures/refusal';
+import { disclose } from '@cardstack/runtime-common/realm-procedures/disclose';
 import type { UserRequester } from '@cardstack/runtime-common/realm-procedures/requester';
 import type { PgAdapter } from '@cardstack/postgres';
 import type { OAuthCaller } from '@cardstack/runtime-common/oauth-route-admission';
@@ -322,8 +323,8 @@ module(basename(import.meta.filename), function (hooks) {
   });
 
   // The one mapping every call the access serves names its refusals by:
-  // each reason the procedures can give, and each status the realm's routes
-  // answer a caller with, to the connector's code.
+  // each reason the procedures can give, and each mask Disclose puts on one,
+  // to the connector's code.
   test('names every procedure refusal by the connector’s code', function (assert) {
     let expected: Record<RefusalReason['code'], RealmRefusalCode> = {
       'authentication-required': 'authentication-required',
@@ -339,14 +340,16 @@ module(basename(import.meta.filename), function (hooks) {
       'ceiling-exceeded': 'ceiling-exceeded',
       'invalid-input': 'invalid-input',
       'not-found': 'not-found',
-      http: 'unavailable',
+      'index-unavailable': 'unavailable',
+      'rate-limited': 'rate-limited',
+      'count-unavailable': 'unavailable',
     };
     for (let code of REFUSAL_REASON_CODES) {
       let reason = (
-        code === 'http'
-          ? { code, response: new Response(null, { status: 500 }) }
-          : code === 'insufficient-scope' || code === 'ceiling-exceeded'
-            ? { code, scope: ['boxel:write'] }
+        code === 'insufficient-scope' || code === 'ceiling-exceeded'
+          ? { code, scope: ['boxel:write'] }
+          : code === 'rate-limited'
+            ? { code, retryAfterSeconds: 5 }
             : { code }
       ) as RefusalReason;
       assert.strictEqual(
@@ -355,33 +358,37 @@ module(basename(import.meta.filename), function (hooks) {
         code,
       );
     }
-    let byStatus: Record<number, RealmRefusalCode> = {
-      400: 'invalid-input',
-      401: 'authentication-required',
-      403: 'forbidden',
-      404: 'not-found',
-      409: 'version-conflict',
-      412: 'version-conflict',
-      413: 'invalid-input',
-      415: 'invalid-input',
-      422: 'invalid-input',
-      429: 'rate-limited',
-      500: 'unavailable',
-      502: 'unavailable',
-    };
-    for (let [status, code] of Object.entries(byStatus)) {
-      let response = new Response(null, { status: Number(status) });
-      assert.strictEqual(
-        connectorRefusal(refusalWith({ code: 'http', response })).refused,
-        code,
-        `HTTP ${status}`,
-      );
-    }
     assert.strictEqual(
       connectorRefusal(refusalWith({ code: 'archived' })).message,
       'the realm is archived',
       'the message is the procedure’s',
     );
+  });
+
+  // A masked refusal tells the connector what it tells a route's caller,
+  // and no more: not the reason or the message of the decision it masks.
+  test('names a refusal Disclose masked by its mask, in its words', function (assert) {
+    let hidden = 'http://realm.test/private/hidden.json';
+    for (let reason of [
+      { code: 'forbidden' },
+      { code: 'authentication-required' },
+    ] as RefusalReason[]) {
+      assert.deepEqual(
+        connectorRefusal(
+          disclose(refusalWith(reason), { as: 'not-found', id: hidden }),
+        ),
+        { refused: 'not-found', message: `Could not find ${hidden}` },
+        `${reason.code} shown as not-found`,
+      );
+      assert.deepEqual(
+        connectorRefusal(disclose(refusalWith(reason), { as: 'sign-in' })),
+        {
+          refused: 'authentication-required',
+          message: 'Missing Authorization header',
+        },
+        `${reason.code} shown as sign-in`,
+      );
+    }
   });
 
   test('every /mcp token holding the tool’s scope has a ceiling', function (assert) {
