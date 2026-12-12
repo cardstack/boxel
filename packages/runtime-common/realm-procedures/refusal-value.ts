@@ -26,10 +26,13 @@ export type RefusalKind = (typeof REFUSAL_KINDS)[number];
 // Why a call was refused, as a code precise enough that the HTTP response
 // the realm gives for it can be built from it alone (`http.ts`), and that an
 // in-process caller can act on without parsing HTTP. The first four are the
-// refusals the realm's pipeline raises as classes (`router.ts`); the next
-// seven are the OAuth admission's refusals in the order they are checked
-// (lookup, route map, scope, ceiling, assume-user); the last is the HTTP
-// escape hatch.
+// refusals the realm's permission check makes; the next seven are the OAuth
+// admission's refusals in the order they are checked (lookup, route map,
+// scope, ceiling, assume-user); then a target that is malformed or not there;
+// then the three that end a call for want of something the realm needs, not
+// for want of permission: its index, and the anonymous budget. A reason is
+// always the decision's own: what the caller is shown of it is Disclose's
+// (`Refusal.shown`).
 export type RefusalReason =
   // A credential the realm cannot accept, or none where one is needed.
   | { code: 'authentication-required' }
@@ -68,11 +71,16 @@ export type RefusalReason =
   // directory the realm doesn't hold. Answered 404 by each server's own
   // wording; `id` names what wasn't found, where the answer carries it.
   | { code: 'not-found'; id?: string }
-  // A refusal the realm words as a response rather than as a value (the
-  // policy-worded not-found and sign-in answers, a non-reader's `HEAD`, the
-  // index being unavailable, and the anonymous budget), carried as that
-  // response, which the mapper passes through (ADR 055 §1.3, ADR 056 §1.2).
-  | { code: 'http'; response: Response };
+  // The realm's index is not available, so nothing it would answer from it
+  // can be answered.
+  | { code: 'index-unavailable' }
+  // A caller the realm admitted without a session whose address has used up
+  // the realm's anonymous budget for now. `retryAfterSeconds` is when it may
+  // try again.
+  | { code: 'rate-limited'; retryAfterSeconds: number }
+  // A caller the realm admitted without a session whose budget could not be
+  // read, so the call was not counted and not run.
+  | { code: 'count-unavailable' };
 
 export type RefusalReasonCode = RefusalReason['code'];
 
@@ -90,7 +98,9 @@ export const REFUSAL_REASON_CODES = [
   'assume-user',
   'invalid-input',
   'not-found',
-  'http',
+  'index-unavailable',
+  'rate-limited',
+  'count-unavailable',
 ] as const satisfies readonly RefusalReasonCode[];
 
 // Every code of the union is listed above: a code added to `RefusalReason`
@@ -103,6 +113,32 @@ const everyReasonCodeListed: [UnlistedReasonCode] extends [never]
   ? true
   : never = true;
 void everyReasonCodeListed;
+
+// What a refusal is shown to its caller as, where that is not its reason:
+// the mask Disclose puts on it (`disclose.ts`), so the caller learns no more
+// than the realm tells anyone the same mask covers. The refusal keeps its
+// reason and kind, which logs and in-process readers read.
+// - `not-found`: told `id` is not there, as of a card no grant admits and of
+//   one that does not exist.
+// - `sign-in`: told to authenticate, in the form a route's own refusals take
+//   in a realm with a policy (an `actor-required` error).
+// - `discovery`: a `HEAD` given the realm-identity answer, which says nothing
+//   about the path.
+export type ShownAs =
+  | { as: 'not-found'; id: string }
+  | { as: 'sign-in' }
+  | { as: 'discovery' };
+
+export const SHOWN_AS = [
+  'not-found',
+  'sign-in',
+  'discovery',
+] as const satisfies readonly ShownAs['as'][];
+
+type UnlistedShownAs = Exclude<ShownAs['as'], (typeof SHOWN_AS)[number]>;
+const everyShownAsListed: [UnlistedShownAs] extends [never] ? true : never =
+  true;
+void everyShownAsListed;
 
 // A refusal as a value. It keeps the requester it refused and the user the
 // call acted as, so the policy can judge that user by who they are, and so a
@@ -118,6 +154,8 @@ export interface Refusal {
   // the bearer. Unset when the call authenticated nobody.
   effectiveUser?: string;
   message: string;
+  // What the caller is shown in place of the reason, set only by Disclose.
+  shown?: ShownAs;
 }
 
 // What a procedure returns: its result, or a refusal as a value (ADR 055
@@ -136,6 +174,12 @@ export function isRefusal(value: unknown): value is Refusal {
     typeof value.reason === 'object' &&
     value.reason !== null &&
     'code' in value.reason &&
-    (REFUSAL_REASON_CODES as readonly unknown[]).includes(value.reason.code)
+    (REFUSAL_REASON_CODES as readonly unknown[]).includes(value.reason.code) &&
+    (!('shown' in value) ||
+      value.shown === undefined ||
+      (typeof value.shown === 'object' &&
+        value.shown !== null &&
+        'as' in value.shown &&
+        (SHOWN_AS as readonly unknown[]).includes(value.shown.as)))
   );
 }

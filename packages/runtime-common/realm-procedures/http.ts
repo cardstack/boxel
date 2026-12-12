@@ -1,9 +1,21 @@
+import {
+  anonymousCountRefusal,
+  countRefusalResponse,
+} from '../anonymous-admission.ts';
+import { errorsDocument } from '../card-operations/envelope.ts';
+import { AUTHENTICATION_REQUIRED } from '../card-operations/types.ts';
 import { createResponse } from '../create-response.ts';
-import { CardError, badRequest, responseWithError } from '../error.ts';
+import {
+  CardError,
+  badRequest,
+  responseWithError,
+  systemError,
+} from '../error.ts';
 import type { RealmOAuthResource } from '../oauth-route-admission.ts';
 import type { RequestContext } from '../realm.ts';
 import { SupportedMimeType } from '../router.ts';
-import type { Refusal, RefusalReason } from './refusal.ts';
+import { shownMessage } from './disclose.ts';
+import type { Refusal, RefusalReason, ShownAs } from './refusal.ts';
 
 // The one mapping from a refusal to the HTTP response the realm answers it
 // with, and its inverse. The realm's pipeline answers every refusal it makes
@@ -22,17 +34,22 @@ export interface HttpMapping {
   challenge?: ChallengeWording;
 }
 
-// The response the realm gives for `refusal`, reason by reason. A refusal of
-// authentication is its message as text with the realm's identity headers; a
-// refusal of authorization is its message as text and nothing else, not even
-// the realm's headers; the archived seal and a run's direct-writer refusal
-// are JSON:API errors with a stable `code`; an OAuth refusal is a JSON
-// `{error}` with its challenge, as RFC 6750 §3 has it.
+// The response the realm gives for `refusal`: what Disclose shows it as,
+// where it masks it, and otherwise its reason. A refusal of authentication is
+// its message as text with the realm's identity headers; a refusal of
+// authorization is its message as text and nothing else, not even the
+// realm's headers; the archived seal and a run's direct-writer refusal are
+// JSON:API errors with a stable `code`; an OAuth refusal is a JSON `{error}`
+// with its challenge, as RFC 6750 §3 has it; the anonymous budget's refusals
+// are JSON:API errors that say when to try again.
 export function httpResponseFor(
   refusal: Refusal,
   { requestContext, challenge }: HttpMapping,
 ): Response {
-  let { reason, message } = refusal;
+  let { reason, message, shown } = refusal;
+  if (shown) {
+    return shownResponse(shown, requestContext);
+  }
   switch (reason.code) {
     case 'authentication-required':
       return createResponse({
@@ -128,13 +145,82 @@ export function httpResponseFor(
         }),
         requestContext,
       );
-    case 'http':
-      return reason.response;
+    case 'index-unavailable':
+      return systemError({ requestContext, message });
+    case 'rate-limited':
+      return countRefusalResponse(
+        requestContext,
+        anonymousCountRefusal({
+          kind: 'rate-limited',
+          retryAfterSeconds: reason.retryAfterSeconds,
+        }),
+      );
+    case 'count-unavailable':
+      return countRefusalResponse(
+        requestContext,
+        anonymousCountRefusal({ kind: 'unavailable' }),
+      );
     default: {
       let unknown: never = reason;
       throw new Error(`unknown refusal reason ${JSON.stringify(unknown)}`);
     }
   }
+}
+
+// The response a refusal Disclose masked is given (see `disclose.ts`).
+function shownResponse(
+  shown: ShownAs,
+  requestContext: RequestContext,
+): Response {
+  switch (shown.as) {
+    case 'not-found':
+      return responseWithError(
+        new CardError(shownMessage(shown)!, {
+          status: 404,
+          id: shown.id,
+        }),
+        requestContext,
+      );
+    case 'sign-in':
+      return authenticationRequiredResponse(requestContext);
+    case 'discovery':
+      return realmIdentityResponse(requestContext);
+    default: {
+      let unknown: never = shown;
+      throw new Error(`unknown refusal mask ${JSON.stringify(unknown)}`);
+    }
+  }
+}
+
+// What a realm with a policy tells a call that authenticated nobody and that
+// nothing admitted: to authenticate, in the form the route's own refusals
+// take (an `actor-required` error). A caller the policy admitted without a
+// session is told the same wherever no grant admits what it asked for,
+// including a target that isn't there, so the answer is the same for a path
+// that names a card and one that names nothing.
+export function authenticationRequiredResponse(
+  requestContext: RequestContext,
+): Response {
+  return createResponse({
+    body: JSON.stringify(errorsDocument(AUTHENTICATION_REQUIRED), null, 2),
+    init: {
+      status: 401,
+      headers: {
+        'content-type': SupportedMimeType.JSONAPI,
+        'X-Boxel-Realm-Url': requestContext.realm.url,
+      },
+    },
+    requestContext,
+  });
+}
+
+// The realm-identity answer: the headers `createResponse` stamps on every
+// response and nothing else. It is what a discovery probe reads, and what a
+// `HEAD` falls back to whenever it is not answering a read.
+export function realmIdentityResponse(
+  requestContext: RequestContext,
+): Response {
+  return createResponse({ init: { status: 200 }, requestContext });
 }
 
 // The resource's challenge, which an OAuth refusal the resource words needs.
@@ -174,6 +260,7 @@ function oauthRefusal(
 export interface WordedRefusal {
   reason: RefusalReason;
   message?: string;
+  shown?: ShownAs;
 }
 
 // The inverse of `httpResponseFor`, for tests: the refusal a response words,
@@ -182,10 +269,11 @@ export interface WordedRefusal {
 // `invalid_token` is `token-refused` (the route map and assume-user refusals
 // are worded the same), and a 403 `insufficient_scope` is
 // `insufficient-scope` (the ceiling's is worded the same, with its own scope
-// list). Never the escape hatch, whose response is anyone's, and never a
-// `400` or a `404`: those are worded as the route words a malformed or
-// missing target, which the mapper gives the same bytes but cannot tell from
-// a route's own answer.
+// list). The sign-in mask reads as the authentication refusal it masks. Never
+// a `400`, a `404`, a `500` or a `200`: those are worded as the route words a
+// malformed or missing target, a failure, or the realm-identity answer, which
+// the mapper gives the same bytes for (the not-found and discovery masks, the
+// index being unavailable) but cannot tell from a route's own answer.
 export async function refusalFromHttpResponse(
   response: Response,
 ): Promise<WordedRefusal | undefined> {
@@ -215,17 +303,43 @@ export async function refusalFromHttpResponse(
     return undefined;
   }
   if (contentType.startsWith(SupportedMimeType.JSONAPI)) {
-    if (response.status !== 403) {
-      return undefined;
-    }
     let parsed = parseJSON(body) as
-      | { errors?: { code?: unknown; detail?: unknown }[] }
+      | {
+          errors?: {
+            code?: unknown;
+            detail?: unknown;
+            meta?: { retryAfterSeconds?: unknown };
+          }[];
+        }
       | undefined;
     let error = parsed?.errors?.[0];
     if (!error || parsed?.errors?.length !== 1) {
       return undefined;
     }
     let message = typeof error.detail === 'string' ? error.detail : undefined;
+    if (
+      response.status === 401 &&
+      error.code === AUTHENTICATION_REQUIRED.code
+    ) {
+      return {
+        reason: { code: 'authentication-required' },
+        shown: { as: 'sign-in' },
+      };
+    }
+    let retryAfterSeconds = error.meta?.retryAfterSeconds;
+    if (
+      response.status === 429 &&
+      error.code === 'rate-limited' &&
+      typeof retryAfterSeconds === 'number'
+    ) {
+      return { reason: { code: 'rate-limited', retryAfterSeconds } };
+    }
+    if (response.status === 503 && error.code === 'rate-limit-unavailable') {
+      return { reason: { code: 'count-unavailable' } };
+    }
+    if (response.status !== 403) {
+      return undefined;
+    }
     if (
       error.code === 'archived' &&
       response.headers.get('x-boxel-realm-archived') === 'true'

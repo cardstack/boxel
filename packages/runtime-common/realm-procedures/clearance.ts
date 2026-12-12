@@ -29,6 +29,7 @@ import {
   refusalKindOf,
   type Refusal,
   type RefusalKind,
+  type RefusalReason,
 } from './refusal.ts';
 import {
   withoutCredential,
@@ -279,23 +280,20 @@ export function requesterOf(context: RequestContext): Requester {
   return { kind: 'unidentified' };
 }
 
-// A refusal the realm words as a finished response rather than as a reason
-// of its own (the policy-worded not-found and sign-in answers, a
-// non-reader's `HEAD`, the anonymous budget, the index being unavailable),
-// carried through the `http` escape hatch (ADR 055 §1.3, ADR 056 §1.2)
-// with the kind the decision had and the caller it was about, so an
-// in-process reader learns as much of it as the realm knows, and the mapper
-// answers the response unchanged.
-export function wordedRefusal(
+// A refusal a check decides about the caller the request context records,
+// with the kind the decision had: the requester and the user the context
+// says the call acted as, so an in-process reader learns as much of it as the
+// realm knows (ADR 056 §1.2).
+export function contextRefusal(
   context: RequestContext,
   kind: RefusalKind,
-  response: Response,
+  reason: RefusalReason,
   message: string,
 ): Refusal {
   return {
     refusal: true,
     kind,
-    reason: { code: 'http', response },
+    reason,
     requester: requesterOf(context),
     ...(context.authenticatedUser
       ? { effectiveUser: context.authenticatedUser }

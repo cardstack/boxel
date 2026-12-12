@@ -18,6 +18,7 @@ import {
   type ProcedureRun,
 } from '@cardstack/runtime-common/realm-procedures/contract';
 import { isRefusal } from '@cardstack/runtime-common/realm-procedures/refusal';
+import { disclose } from '@cardstack/runtime-common/realm-procedures/disclose';
 import type {
   Requester,
   UserRequester,
@@ -976,15 +977,31 @@ module(`realm-procedures/${basename(import.meta.filename)}`, function (hooks) {
       assert.deepEqual(tooLarge.body, { error: 'invalid_request' });
     });
 
-    test('a refusal worded as a response is answered with it', async function (assert) {
-      let response = await answered(
-        refusalWith({
-          code: 'http',
-          response: new Response('gone', { status: 410 }),
-        }),
-      );
-      assert.strictEqual(response.status, 410);
-      assert.strictEqual(response.text, 'gone');
+    test('a refusal only a realm makes is a wiring fault here', async function (assert) {
+      let thrown: string[] = [];
+      let koa = new Koa();
+      koa.use(async (ctxt) => {
+        for (let refusal of [
+          refusalWith({ code: 'index-unavailable' }),
+          refusalWith({ code: 'rate-limited', retryAfterSeconds: 5 }),
+          refusalWith({ code: 'count-unavailable' }),
+          disclose(refusalWith({ code: 'forbidden' }), { as: 'discovery' }),
+        ]) {
+          try {
+            await answerRefusal(ctxt, refusal);
+          } catch (e: any) {
+            thrown.push(e.message);
+          }
+        }
+        ctxt.status = 500;
+      });
+      await supertest(koa.callback()).get('/');
+      assert.deepEqual(thrown, [
+        'the realm server has no answer for a refusal of reason index-unavailable',
+        'the realm server has no answer for a refusal of reason rate-limited',
+        'the realm server has no answer for a refusal of reason count-unavailable',
+        'the realm server has no answer for a refusal shown as discovery',
+      ]);
     });
 
     test('an OAuth refusal with no challenge to word it is a wiring fault', async function (assert) {
