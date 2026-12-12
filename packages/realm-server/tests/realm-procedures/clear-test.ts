@@ -789,16 +789,7 @@ module(`realm-procedures/${basename(import.meta.filename)}`, function (hooks) {
 
     test('a throw while clearing is answered 503 as a check that didn’t run, and logs the caller only by pseudonym', async function (assert) {
       // A database that can't be read, behind the realm's permission step.
-      let unreadable = new Proxy(
-        {},
-        {
-          get() {
-            return () => {
-              throw new Error('the database is down');
-            };
-          },
-        },
-      ) as unknown as PgAdapter;
+      let unreadable = unreadableDb();
       let d = descriptor('read', 'realm');
       let user = person('a');
       let response: supertest.Response;
@@ -813,6 +804,34 @@ module(`realm-procedures/${basename(import.meta.filename)}`, function (hooks) {
           }),
           { ...clearedDepsFor(db, SERVER), dbAdapter: unreadable },
         ).get('/');
+      });
+      assert.strictEqual(response!.status, 503, response!.text);
+      assert.deepEqual(response!.body, {
+        errors: ['This request could not be checked. Try again.'],
+      });
+      assert.deepEqual(
+        lines
+          .filter((line) => line.level === 'error')
+          .map((line) => line.message),
+        [
+          `could not clear ${d.name} for user ${pseudonym(user)}; the error is in Sentry`,
+        ],
+      );
+    });
+
+    test('a throw while reading the target is answered 503 as Clear’s own', async function (assert) {
+      // `realm_registry` can't be read while the realm the call names is
+      // looked up, before Clear's own steps run.
+      let d = descriptor('read', 'realm');
+      let user = person('a');
+      let response: supertest.Response;
+      let lines = await logLinesDuring(['realm-server'], async () => {
+        response = await app(
+          d,
+          session(user),
+          realmTarget((ctxt) => ctxt.query.realm),
+          { ...clearedDepsFor(db, SERVER), dbAdapter: unreadableDb() },
+        ).get(`/?realm=${encodeURIComponent(`${SERVER}unreadable/`)}`);
       });
       assert.strictEqual(response!.status, 503, response!.text);
       assert.deepEqual(response!.body, {
@@ -984,3 +1003,17 @@ module(`realm-procedures/${basename(import.meta.filename)}`, function (hooks) {
     });
   });
 });
+
+// A database every query to which throws.
+function unreadableDb(): PgAdapter {
+  return new Proxy(
+    {},
+    {
+      get() {
+        return () => {
+          throw new Error('the database is down');
+        };
+      },
+    },
+  ) as unknown as PgAdapter;
+}

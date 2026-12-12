@@ -218,8 +218,8 @@ function targetRefusal(
 // which clears the call and decodes the input after, and answers the result
 // or the refusal through the one mapper. A throw from Clear is answered as
 // a check that didn't run; a throw from the work as the route's own
-// failure. The handler is tagged as `cleared` is, with what Clear admits by,
-// so the refusal matrix lists the route by its posture.
+// failure. The handler carries the `cleared` guard tag, with what Clear
+// admits by, so the refusal matrix lists the route by its posture.
 //
 // `server` is the realm server's deps (`RealmServerDeps`), or in a test at
 // least what Clear reads, the OAuth resource's challenge and what the
@@ -239,7 +239,33 @@ export function serve<
     // Read first: a route wired without the middleware that identifies its
     // caller has a wiring fault, and throws as one.
     let requester = requesterOfRequest(ctxt);
-    let target = await codec.target(ctxt, server);
+    // The caller only by pseudonym, and the error only in Sentry (ADR 011,
+    // ADR 054).
+    let caller =
+      requester.kind === 'user'
+        ? `user ${pseudonym(requester.bearer)}`
+        : `a ${requester.kind} caller`;
+    // Reading the target is part of clearing the call: a throw there (a
+    // `realm_registry` that can't be read) is answered as Clear's own.
+    let couldNotClear = async (cause: unknown) => {
+      log.error(
+        `could not clear ${procedure.descriptor.name} for ${caller}; the error is in Sentry`,
+      );
+      Sentry.captureException(cause);
+      await sendResponseForError(
+        ctxt,
+        503,
+        'Service Unavailable',
+        'This request could not be checked. Try again.',
+      );
+    };
+    let target: Target | Refusal;
+    try {
+      target = await codec.target(ctxt, server);
+    } catch (e: unknown) {
+      await couldNotClear(e);
+      return;
+    }
     if (isRefusal(target)) {
       await answerRefusal(ctxt, target, challenge);
       return;
@@ -253,21 +279,8 @@ export function serve<
         transport: 'http',
       });
     } catch (e: unknown) {
-      let caller =
-        requester.kind === 'user'
-          ? `user ${pseudonym(requester.bearer)}`
-          : `a ${requester.kind} caller`;
       if (e instanceof ClearFailed) {
-        log.error(
-          `could not clear ${procedure.descriptor.name} for ${caller}; the error is in Sentry`,
-        );
-        Sentry.captureException(e.cause);
-        await sendResponseForError(
-          ctxt,
-          503,
-          'Service Unavailable',
-          'This request could not be checked. Try again.',
-        );
+        await couldNotClear(e.cause);
         return;
       }
       log.error(
@@ -289,9 +302,9 @@ export function serve<
     await codec.encode(ctxt, executed.result, executed.clearance);
   };
   // What Clear admits by: the descriptor's level, target and posture, and
-  // whether the route admits OAuth callers; as `cleared` tags its guard, so
-  // a route reads the same whichever adapter serves it. The procedure's
-  // name is left out, so two procedures cleared alike share a posture.
+  // whether the route admits OAuth callers, under the `cleared` guard tag
+  // the refusal matrix reads. The procedure's name is left out, so two
+  // procedures cleared alike share a posture.
   let { descriptor } = procedure;
   return tagGuard(handler, {
     guard: 'cleared',
