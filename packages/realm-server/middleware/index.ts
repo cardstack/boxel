@@ -43,6 +43,7 @@ import {
   requesterFromSessionClaim,
 } from '../realm-procedures/requester.ts';
 import { getPublicInstanceId, INSTANCE_ID_HEADER } from '../lib/instance-id.ts';
+import { withQueryPlanTracking } from '../lib/query-plan-context.ts';
 import {
   verifyOperatorToken,
   type OperatorScope,
@@ -314,7 +315,7 @@ function loggableRequestHeaders(
   return withCredentialHeadersMasked(headers);
 }
 
-export function httpLogging(ctxt: Koa.Context, next: Koa.Next) {
+export async function httpLogging(ctxt: Koa.Context, next: Koa.Next) {
   let logger = getLogger('realm:requests');
   // Stamp `[job: J.R]` onto the request log lines when the upstream
   // caller (typically the worker indexing pipeline) supplied an
@@ -350,7 +351,15 @@ export function httpLogging(ctxt: Koa.Context, next: Koa.Next) {
     );
     logger.debug(JSON.stringify(loggableRequestHeaders(ctxt)));
   });
-  return next();
+  // Even the presence of a plan can distinguish a refused named query
+  // from an allowed query that matched nothing.
+  if (process.env.BOXEL_QUERY_PLAN_HEADER !== 'true') {
+    return next();
+  }
+  let { header } = await withQueryPlanTracking(() => next());
+  if (header && !ctxt.res.headersSent) {
+    ctxt.set('X-Boxel-Query-Plan', header);
+  }
 }
 
 // Where `searchAdmission` leaves the release for the slot it granted, so a

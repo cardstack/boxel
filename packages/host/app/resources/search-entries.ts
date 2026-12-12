@@ -11,7 +11,7 @@ import { tracked } from '@glimmer/tracking';
 import { didCancel, restartableTask } from 'ember-concurrency';
 import { Resource } from 'ember-modify-based-class-resource';
 
-import { isEqual } from 'lodash-es';
+import { cloneDeep, isEqual } from 'lodash-es';
 import { TrackedArray } from 'tracked-built-ins';
 
 import {
@@ -407,7 +407,7 @@ export class SearchEntriesResource extends Resource<Args> {
 
     // Snapshot, don't alias: a caller that mutates a long-lived query object
     // in place would otherwise be compared against itself and never re-run.
-    this.#previousQuery = structuredClone(query);
+    this.#previousQuery = cloneDeep(query);
     this.#previousRealms = realms;
     if (queryChanged) {
       this.#typeGate.forget();
