@@ -22,7 +22,7 @@
 // call's draft, which the clearance is minted from.
 
 import type { RequestContext, RequestDispatch } from '../realm.ts';
-import { ArchivedRealmError, AuthorizationError } from '../router.ts';
+import { ArchivedRealmError } from '../router.ts';
 import type { DecisionEntry } from './access-decision.ts';
 import {
   clearanceFrom,
@@ -33,7 +33,7 @@ import {
 } from './clearance.ts';
 import type { Level, Transport } from './contract.ts';
 import type { RealmDescriptor, RealmTarget } from './procedure.ts';
-import type { Refusal } from './refusal.ts';
+import { declined, isRefusal, type Refusal } from './refusal.ts';
 import type { CaptureRequester, Requester } from './requester.ts';
 
 // What a realm's Clear reads of the realm, for one call. Each step that
@@ -61,7 +61,7 @@ export interface RealmClearHost {
     requester: Requester,
     context: RequestContext,
     level: Level,
-  ): Promise<NonNullable<RequestContext['automationRun']>>;
+  ): Promise<NonNullable<RequestContext['automationRun']> | Refusal>;
   // The dispatch that answers the call, bound once its run is admitted.
   bind(context: RequestContext): RequestDispatch;
   admitOAuthCaller(
@@ -75,11 +75,13 @@ export interface RealmClearHost {
     capture: CaptureRequester,
     context: RequestContext,
   ): Promise<string | undefined>;
+  // Records the ACL's verdict, or answers the refusal of a credential the
+  // realm cannot accept.
   recordCoarsePermission(
     context: RequestContext,
     level: Level,
     dispatch: RequestDispatch,
-  ): Promise<void>;
+  ): Promise<Refusal | undefined>;
   isSealed(dispatch: RequestDispatch): Promise<boolean>;
   headForNonReader(context: RequestContext): Promise<Refusal | undefined>;
   admitsDespiteCoarseRefusal(
@@ -128,9 +130,11 @@ export async function clearRealmCall(
   let capturedAs: string | undefined;
   try {
     if (automation) {
-      host.record(context, {
-        automationRun: await host.admitRun(requester, context, level),
-      });
+      let admitted = await host.admitRun(requester, context, level);
+      if (isRefusal(admitted)) {
+        return admitted;
+      }
+      host.record(context, { automationRun: admitted });
     }
     // Bind: the dispatch that answers, which reads the context the run
     // admission filled.
@@ -157,9 +161,14 @@ export async function clearRealmCall(
       );
       // Refused before the permission check records whom the run acts as,
       // so the refusal carries the run and that person itself.
-      throw new AuthorizationError(
-        "An automation run's writes are staged until the run commits them together, and this route doesn't stage its write",
-        { requester: runRequester(run), effectiveUser: run.actsAs },
+      return refusalOf(
+        context,
+        level,
+        declined(
+          'authorization',
+          "An automation run's writes are staged until the run commits them together, and this route doesn't stage its write",
+          { requester: runRequester(run), effectiveUser: run.actsAs },
+        ),
       );
     }
     if (!isLocal) {
@@ -181,7 +190,14 @@ export async function clearRealmCall(
           coarseAllowed: true,
         });
       } else {
-        await host.recordCoarsePermission(context, level, dispatch);
+        let refused = await host.recordCoarsePermission(
+          context,
+          level,
+          dispatch,
+        );
+        if (refused) {
+          return refused;
+        }
       }
       // An archived realm is sealed for everyone, owner included: once a
       // caller is authorized, every external content request is
@@ -219,7 +235,11 @@ export async function clearRealmCall(
             return discovery;
           }
         }
-        throw new ArchivedRealmError(`Realm ${host.realmURL} is archived`);
+        return refusalOf(
+          context,
+          level,
+          declined('archived', `Realm ${host.realmURL} is archived`),
+        );
       }
     }
     // The terminal assertion: nothing reaches a handler with the ACL's
@@ -242,11 +262,14 @@ export async function clearRealmCall(
         if (answer) {
           return answer;
         }
-        throw (
+        return refusalOf(
+          context,
+          level,
           context.coarseRefusal ??
-          new AuthorizationError(
-            'Insufficient permissions to perform this action',
-          )
+            declined(
+              'authorization',
+              'Insufficient permissions to perform this action',
+            ),
         );
       }
       // An admitted caller meets the archived seal where the realm would run
@@ -257,11 +280,11 @@ export async function clearRealmCall(
       // seals the caller here, as does a caller the ACL lets read the realm,
       // who can learn it is archived from any read.
       if (await host.isSealed(dispatch)) {
-        let seal = new ArchivedRealmError(`Realm ${host.realmURL} is archived`);
+        let message = `Realm ${host.realmURL} is archived`;
         if (!dispatch.appliesArchivedSeal || context.coarseReadAllowed) {
-          throw seal;
+          return refusalOf(context, level, declined('archived', message));
         }
-        host.record(context, { archivedSeal: seal });
+        host.record(context, { archivedSeal: new ArchivedRealmError(message) });
       }
     }
     if (!isLocal && label.method === 'HEAD' && dispatch.coarseReadOnly) {
@@ -288,15 +311,6 @@ export async function clearRealmCall(
     });
     host.grant(context, clearance);
     return clearance;
-  } catch (e) {
-    // A refusal a check threw as one of the refusal classes is the value it
-    // is, naming the caller the decision was about. Anything else is no
-    // refusal and goes on up.
-    let refusal = refusalOf(context, level, e);
-    if (!refusal) {
-      throw e;
-    }
-    return refusal;
   } finally {
     host.close(context);
   }

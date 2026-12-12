@@ -12,11 +12,7 @@ import {
 } from '@cardstack/runtime-common';
 import { CLIENT_IP_HEADER } from '@cardstack/runtime-common/anonymous-access';
 import { carriesRunToken } from '@cardstack/runtime-common/run-token';
-import {
-  AuthorizationError,
-  CoarseAuthenticationRequired,
-  type CoarseRefusal,
-} from '@cardstack/runtime-common/router';
+import { AuthorizationError } from '@cardstack/runtime-common/router';
 import { defineProcedure } from '@cardstack/runtime-common/realm-procedures/contract';
 import type {
   RealmProcedure,
@@ -30,6 +26,7 @@ import type {
   Level,
 } from '@cardstack/runtime-common/realm-procedures/clearance';
 import type {
+  AclDeclined,
   Refusal,
   RefusalKind,
   RefusalReasonCode,
@@ -1480,11 +1477,11 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function (hooks) {
 
     // Which of the ACL's two refusals an answer carries for the policy and
     // anonymous admission to judge, if any.
-    function coarseLabel(coarse: CoarseRefusal | undefined) {
+    function coarseLabel(coarse: AclDeclined | undefined) {
       if (!coarse) {
         return undefined;
       }
-      return coarse instanceof CoarseAuthenticationRequired
+      return coarse.declined === 'acl-unauthenticated'
         ? 'unauthenticated'
         : 'insufficient';
     }

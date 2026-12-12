@@ -3,7 +3,7 @@ import type { RealmPermissions } from '../index.ts';
 import type { Realm, RequestContext } from '../realm.ts';
 import { badRequest, notFound, systemError } from '../error.ts';
 import { rri } from '../realm-identifiers.ts';
-import { refusalOf } from '../realm-procedures/clearance.ts';
+import { refusalOf, refusalOfThrown } from '../realm-procedures/clearance.ts';
 import {
   httpResponseFor,
   refusalFromHttpResponse,
@@ -11,6 +11,7 @@ import {
 } from '../realm-procedures/http.ts';
 import {
   REFUSAL_REASON_CODES,
+  declined,
   reasonOfThrown,
   type Refusal,
   type RefusalReason,
@@ -615,10 +616,10 @@ const tests = Object.freeze({
       assert.strictEqual(reasonOfThrown('no'), undefined);
     },
 
-  'a thrown refusal becomes the value the context describes': async (
+  'a thrown refusal class becomes the value the context describes': async (
     assert,
   ) => {
-    let refused = refusalOf(
+    let refused = refusalOfThrown(
       context({ authenticatedUser: READER }),
       'write',
       new CoarsePermissionInsufficient(
@@ -633,14 +634,14 @@ const tests = Object.freeze({
       effectiveUser: READER,
       message: 'Insufficient permissions to perform this action',
     });
-    let sealed = refusalOf(
+    let sealed = refusalOfThrown(
       context({ authenticatedUser: WRITER }),
       'read',
       new ArchivedRealmError(`Realm ${REALM} is archived`),
     );
     assert.strictEqual(sealed?.kind, 'final');
     assert.deepEqual(sealed?.reason, { code: 'archived' });
-    let nobody = refusalOf(
+    let nobody = refusalOfThrown(
       context({ anonymous: true }),
       'read',
       new CoarseAuthenticationRequired('Missing Authorization header'),
@@ -653,7 +654,7 @@ const tests = Object.freeze({
       message: 'Missing Authorization header',
     });
     assert.strictEqual(
-      refusalOf(context(), 'read', new Error('boom')),
+      refusalOfThrown(context(), 'read', new Error('boom')),
       undefined,
       'an error that is no refusal is not one',
     );
@@ -664,7 +665,7 @@ const tests = Object.freeze({
       let expired = refusalOf(
         context(),
         'read',
-        new AuthenticationError('Token expired'),
+        declined('authentication', 'Token expired'),
       );
       assert.deepEqual(expired, {
         refusal: true,
@@ -676,7 +677,7 @@ const tests = Object.freeze({
       let readOnly = refusalOf(
         context({ authenticatedUser: READER }),
         'write',
-        new AuthorizationError('Delegated sessions are read-only'),
+        declined('authorization', 'Delegated sessions are read-only'),
       );
       assert.deepEqual(readOnly, {
         refusal: true,
@@ -698,7 +699,8 @@ const tests = Object.freeze({
       let refused = refusalOf(
         context({ authenticatedUser: WRITER }),
         'administer',
-        new CoarsePermissionInsufficient(
+        declined(
+          'acl-insufficient',
           'Insufficient permissions to perform this action',
         ),
       );
@@ -713,7 +715,7 @@ const tests = Object.freeze({
     let refused = refusalOf(
       context(),
       'write',
-      new RunActsAsNoDirectWriter('the run may not continue'),
+      declined('not-a-direct-writer', 'the run may not continue'),
     );
     assert.strictEqual(refused?.kind, 'final');
     assert.deepEqual(refused?.reason, { code: 'not-a-direct-writer' });
@@ -724,7 +726,7 @@ const tests = Object.freeze({
     assert,
   ) => {
     // The pipeline records a run on the context only once it is admitted, so
-    // a refusal thrown while admitting it carries the run itself.
+    // a refusal made while admitting it carries the run itself.
     let run = {
       kind: 'run' as const,
       bearer: WRITER,
@@ -737,7 +739,7 @@ const tests = Object.freeze({
     let ended = refusalOf(
       context(),
       'write',
-      new RunActsAsNoDirectWriter('the run may not continue', {
+      declined('not-a-direct-writer', 'the run may not continue', {
         requester: run,
         effectiveUser: WRITER,
       }),
@@ -756,7 +758,7 @@ const tests = Object.freeze({
     let notRunning = refusalOf(
       context(),
       'read',
-      new AuthenticationError('The automation run is not running', {
+      declined('authentication', 'The automation run is not running', {
         requester: { ...run, run: fromToken },
         effectiveUser: WRITER,
       }),
@@ -768,7 +770,7 @@ const tests = Object.freeze({
     let elsewhere = refusalOf(
       context({ authenticatedUser: READER }),
       'write',
-      new AuthorizationError('An automation run may only read this realm', {
+      declined('authorization', 'An automation run may only read this realm', {
         requester: run,
         effectiveUser: WRITER,
       }),

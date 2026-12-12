@@ -622,7 +622,6 @@ import { TRANSPILE_VERSION, transpileJS } from './transpile.ts';
 import { recordModuleCompile } from './module-compile-stats.ts';
 import type {
   AnonymousRouteOptions,
-  CoarseRefusal,
   Method,
   RefusedIdentity,
   RegisteredRoute,
@@ -636,14 +635,9 @@ import type {
 import {
   AuthenticationError,
   AuthenticationErrorMessages,
-  AuthorizationError,
-  CoarseAuthenticationRequired,
-  CoarsePermissionInsufficient,
   Router,
-  RunActsAsNoDirectWriter,
   routeFlagsOf,
   SupportedMimeType,
-  isCoarseRefusal,
   routedPath,
 } from './router.ts';
 import {
@@ -651,6 +645,7 @@ import {
   type ClearanceDraft,
   oauthRequester,
   refusalOf,
+  refusalOfThrown,
   requesterOf,
   runRequester,
   contextRefusal,
@@ -659,8 +654,14 @@ import {
   type Level,
 } from './realm-procedures/clearance.ts';
 import {
-  coarseRefusalKindOf,
+  declined,
+  isAclDeclined,
   isRefusal,
+  kindOfDeclined,
+  reasonOfDeclined,
+  type AclDeclined,
+  type Declined,
+  type DeclinedAs,
   type Refusal,
   type RefusalReason,
 } from './realm-procedures/refusal.ts';
@@ -1306,23 +1307,13 @@ function runRefusedIdentity(
   };
 }
 
-// The error the realm raises for a refusal the access decision made, as its
-// callers catch it.
-function decisionError(
-  error: DecisionError,
-  message: string,
-): AuthenticationError | AuthorizationError {
-  switch (error) {
-    case 'authentication':
-      return new AuthenticationError(message);
-    case 'authorization':
-      return new AuthorizationError(message);
-    case 'coarse-authentication-required':
-      return new CoarseAuthenticationRequired(message);
-    case 'coarse-permission-insufficient':
-      return new CoarsePermissionInsufficient(message);
-  }
-}
+// The decline each refusal the access decision makes is.
+const DECLINED_AS: Record<DecisionError, DeclinedAs> = {
+  authentication: 'authentication',
+  authorization: 'authorization',
+  'coarse-authentication-required': 'acl-unauthenticated',
+  'coarse-permission-insufficient': 'acl-insufficient',
+};
 
 // How the decision's log lines name a call over HTTP: its method, its URL
 // with any token masked, and the media type it accepts.
@@ -1758,11 +1749,11 @@ function namesGrantableBytes(localPath: LocalPath): boolean {
 // Whether the realm ACL's `refusal` was of a verified user's permission,
 // rather than of a request that authenticated nobody.
 function refusesVerifiedUser(
-  refusal: unknown,
+  refusal: AclDeclined | undefined,
   requestContext: RequestContext,
 ): boolean {
   return (
-    refusal instanceof CoarsePermissionInsufficient &&
+    refusal?.declined === 'acl-insufficient' &&
     Boolean(requestContext.authenticatedUser)
   );
 }
@@ -3690,7 +3681,7 @@ export type RequestContext = {
   // reach, which the ACL admits from anyone, records the refusal its re-ask
   // at `read` got here as well (see `#grantableBytesDispatch`).
   coarseAllowed?: boolean;
-  coarseRefusal?: CoarseRefusal;
+  coarseRefusal?: AclDeclined;
   // For a request the ACL declined for writing, whether it would have allowed
   // the same caller to read. A batch that writes can also read, and those
   // reads are still the ACL's to answer.
@@ -3810,12 +3801,12 @@ interface HttpCallFacts {
   // The call carries a run token, which is admitted as the run or refused.
   automation: boolean;
   search?: InProcessRequestOptions['search'];
-  // Admits a run-token call as its run, or throws its refusal.
+  // Admits a run-token call as its run, or declines it.
   admitRun(
     requester: Requester,
     context: RequestContext,
     level: Level,
-  ): Promise<AutomationRunCall>;
+  ): Promise<AutomationRunCall | Declined>;
   // The dispatch that answers the call, bound once its run is admitted.
   bind(context: RequestContext): RequestDispatch;
   // Whether the realm's policy, or its anonymous admission of the request's
@@ -10385,7 +10376,7 @@ export class Realm {
     let writeCaller =
       !policyJudgesWrite &&
       !requestContext.anonymousCaller &&
-      write.coarse instanceof CoarseAuthenticationRequired &&
+      write.coarse?.declined === 'acl-unauthenticated' &&
       !requestContext.authenticatedUser
         ? await this.#anonymous.callerFor(request, ANONYMOUS_WRITE_CHECK)
         : undefined;
@@ -11783,7 +11774,7 @@ export class Realm {
       // A refusal a handler threw as one of the refusal classes is answered
       // as the value it is, through the same mapper. Anything else is no
       // refusal and goes on up.
-      let refusal = refusalOf(requestContext, level, e);
+      let refusal = refusalOfThrown(requestContext, level, e);
       if (!refusal) {
         throw e;
       }
@@ -11962,8 +11953,12 @@ export class Realm {
       },
       record: (requestContext, facts) => this.#record(requestContext, facts),
       draft: (requestContext) => this.#drafts.get(requestContext) ?? {},
-      admitRun: (requester, requestContext, level) =>
-        via.admitRun(requester, requestContext, level),
+      admitRun: async (requester, requestContext, level) => {
+        let admitted = await via.admitRun(requester, requestContext, level);
+        return 'declined' in admitted
+          ? refusalOf(requestContext, level, admitted)
+          : admitted;
+      },
       bind: (requestContext) => {
         let dispatch = via.bind(requestContext);
         state.dispatch = dispatch;
@@ -12387,33 +12382,46 @@ export class Realm {
   // credential the realm cannot accept is still refused here. `dispatch` is
   // what will answer the request, which decides whether it needs credentials
   // at all.
+  // Records the ACL's verdict on the call at `requiredPermission`. The ACL's
+  // own decline is recorded, for the policy or anonymous admission to judge;
+  // any other decline (a credential the realm cannot accept) is the call's
+  // refusal, returned at once.
   async #recordCoarsePermission(
     requestContext: RequestContext,
     requiredPermission: RequiredPermission,
     dispatch: RequestDispatch,
-  ): Promise<void> {
-    try {
-      let { requester, entry } = this.#identifiedFor(requestContext);
-      await this.#decide(requester, requiredPermission, requestContext, {
+  ): Promise<Refusal | undefined> {
+    let { requester, entry } = this.#identifiedFor(requestContext);
+    let decline = await this.#decide(
+      requester,
+      requiredPermission,
+      requestContext,
+      {
         entry,
         answersWithoutCredentials: dispatch.answersWithoutCredentials,
-      });
+      },
+    );
+    if (!decline) {
       this.#record(requestContext, { coarseAllowed: true });
-    } catch (e) {
-      if (!isCoarseRefusal(e)) {
-        throw e;
-      }
-      this.#record(requestContext, { coarseAllowed: false, coarseRefusal: e });
-      if (
-        requiredPermission === 'write' &&
-        (await this.#policyJudges(e, requestContext))
-      ) {
-        this.#record(requestContext, {
-          coarseReadAllowed:
-            (await this.#ask(requestContext, 'read')) === 'allowed',
-        });
-      }
+      return undefined;
     }
+    if (!isAclDeclined(decline)) {
+      return refusalOf(requestContext, requiredPermission, decline);
+    }
+    this.#record(requestContext, {
+      coarseAllowed: false,
+      coarseRefusal: decline,
+    });
+    if (
+      requiredPermission === 'write' &&
+      (await this.#policyJudges(decline, requestContext))
+    ) {
+      this.#record(requestContext, {
+        coarseReadAllowed:
+          (await this.#ask(requestContext, 'read')) === 'allowed',
+      });
+    }
+    return undefined;
   }
 
   // Whether a request the realm ACL refused is admitted anyway by a route
@@ -12478,10 +12486,10 @@ export class Realm {
     request: Request,
     requestContext: RequestContext,
     dispatch: AnonymousDispatch,
-    refusal: unknown = requestContext.coarseRefusal,
+    refusal: AclDeclined | null | undefined = requestContext.coarseRefusal,
   ): Promise<boolean> {
     if (
-      !(refusal instanceof CoarseAuthenticationRequired) ||
+      refusal?.declined !== 'acl-unauthenticated' ||
       requestContext.authenticatedUser
     ) {
       return false;
@@ -12526,7 +12534,7 @@ export class Realm {
   // with `refusal`: the realm names a policy, and the refusal was of a verified
   // user's permission rather than of a request that authenticated nobody.
   async #policyJudges(
-    refusal: unknown,
+    refusal: AclDeclined | undefined,
     requestContext: RequestContext,
   ): Promise<boolean> {
     if (!refusesVerifiedUser(refusal, requestContext)) {
@@ -12561,10 +12569,10 @@ export class Realm {
   ): Promise<Refusal | undefined> {
     let refusal = requestContext.coarseRefusal;
     let unauthenticated =
-      refusal instanceof CoarseAuthenticationRequired &&
+      refusal?.declined === 'acl-unauthenticated' &&
       dispatch.consumesCoarseOutcome;
     let unreadable =
-      refusal instanceof CoarsePermissionInsufficient &&
+      refusal?.declined === 'acl-insufficient' &&
       dispatch.coarseReadOnly === true &&
       requiredPermission === 'read';
     if (
@@ -12578,10 +12586,8 @@ export class Realm {
     return disclose(
       contextRefusal(
         requestContext,
-        coarseRefusalKindOf(refusal, requiredPermission),
-        unauthenticated
-          ? { code: 'authentication-required' }
-          : { code: 'forbidden' },
+        kindOfDeclined(refusal, requiredPermission),
+        reasonOfDeclined(refusal),
         refusal.message,
       ),
       unauthenticated ? { as: 'sign-in' } : { as: 'not-found', id: url },
@@ -15338,7 +15344,7 @@ export class Realm {
       probe?: boolean;
       answersWithoutCredentials?: boolean;
     },
-  ) {
+  ): Promise<Declined | undefined> {
     // A refusal the caller asked for rather than ran into is not a failed
     // request, and logging every unauthenticated discovery probe as one buries
     // the refusals that are.
@@ -15349,25 +15355,23 @@ export class Realm {
     };
     let oauthCaller = requestContext.oauthCaller;
     if (oauthCaller) {
-      await this.#checkOAuthCallerPermission(
+      return await this.#checkOAuthCallerPermission(
         entry,
         requestContext,
         oauthCaller,
         requiredPermission,
         warnRefusal,
       );
-      return;
     }
     let run = requestContext.automationRun;
     if (run) {
-      await this.#checkRunPermission(
+      return await this.#checkRunPermission(
         entry,
         requestContext,
         run,
         requiredPermission,
         warnRefusal,
       );
-      return;
     }
     let decision = await decideAccess(
       requester,
@@ -15387,21 +15391,23 @@ export class Realm {
     }
     this.#record(requestContext, decision.record);
     if (decision.outcome === 'allowed') {
-      return;
+      return undefined;
     }
     if (decision.outcome === 'failed') {
       throw decision.error;
     }
-    let e = decisionError(decision.error, decision.message);
     // A refusal made before the context records whom it refused names the
     // session Identify verified, as the requester it refused (ADR 056 §1.2).
-    if (!requestContext.authenticatedUser && requester.kind === 'user') {
-      e.refused = {
-        requester: withoutCredential(requester),
-        effectiveUser: requester.bearer,
-      };
-    }
-    throw e;
+    return declined(
+      DECLINED_AS[decision.error],
+      decision.message,
+      !requestContext.authenticatedUser && requester.kind === 'user'
+        ? {
+            requester: withoutCredential(requester),
+            effectiveUser: requester.bearer,
+          }
+        : undefined,
+    );
   }
 
   // What the access decision looks up of this realm (`decideAccess`).
@@ -15462,7 +15468,7 @@ export class Realm {
     request: Request,
     entry: DecisionEntry,
     requiredPermission: RequiredPermission,
-  ): Promise<AutomationRunCall> {
+  ): Promise<AutomationRunCall | Declined> {
     let described = entry.call;
     // Whom a refusal refuses: nobody until the token decodes, then the run
     // it names, and its automation card once the run's row is read. The
@@ -15471,9 +15477,9 @@ export class Realm {
     let refuse = (
       why: string,
       message: string = AuthenticationErrorMessages.TokenInvalid,
-    ): never => {
+    ): Declined => {
       this.#log.warn(`run-token call ${described} refused: ${why}`);
-      throw new AuthenticationError(message, refused);
+      return declined('authentication', message, refused);
     };
     if (requester.kind !== 'run' || !requester.token) {
       let failure =
@@ -15543,7 +15549,8 @@ export class Realm {
       this.#log.warn(
         `run-token call ${described} refused: run ${context.runId} may only read ${this.url}`,
       );
-      throw new AuthorizationError(
+      return declined(
+        'authorization',
         'An automation run may only read this realm',
         refused,
       );
@@ -15557,7 +15564,8 @@ export class Realm {
       this.#log.warn(
         `run-token call ${described} refused: run ${context.runId} attempted to administer ${this.url}`,
       );
-      throw new AuthorizationError(
+      return declined(
+        'authorization',
         'An automation run may not administer a realm',
         refused,
       );
@@ -15631,7 +15639,8 @@ export class Realm {
       ) {
         void this.reportRunChange(context.runId);
       }
-      throw new RunActsAsNoDirectWriter(
+      return declined(
+        'not-a-direct-writer',
         "The person this run acts as is not a direct writer of the automation's workspace, so the run may not continue",
         refused,
       );
@@ -15644,7 +15653,8 @@ export class Realm {
       this.#log.warn(
         `run-token call ${described} refused: ${context.actsAs}, whom run ${context.runId} acts as, is not a direct writer of ${this.url}, which the automation ${writable ? 'writes' : 'reads'}`,
       );
-      throw new AuthorizationError(
+      return declined(
+        'authorization',
         'The person this automation run acts as is not a realm administrator of this workspace',
         refused,
       );
@@ -15669,7 +15679,8 @@ export class Realm {
       this.#log.warn(
         `run-token call ${described} refused: run ${context.runId}'s token isn't its commit token`,
       );
-      throw new AuthorizationError(
+      return declined(
+        'authorization',
         "Only Boxel commits an automation run's writes, once the run's script has finished",
         refused,
       );
@@ -15695,7 +15706,7 @@ export class Realm {
   async #admitRunCommitApply(
     request: Request,
     context: RunTokenContext,
-    refuse: (why: string, message?: string) => never,
+    refuse: (why: string, message?: string) => Declined,
     // Told the run's row once it is read, so a refusal after that names the
     // automation card too.
     identity: {
@@ -15703,7 +15714,7 @@ export class Realm {
         automationId: RealmResourceIdentifier;
       }) => RefusedIdentity;
     },
-  ): Promise<AutomationRunCall> {
+  ): Promise<AutomationRunCall | Declined> {
     let described = `${request.method} ${maskLoggedURL(request.url)}`;
     if (
       request.method !== 'POST' ||
@@ -15763,7 +15774,8 @@ export class Realm {
       this.#log.warn(
         `run-token call ${described} held: ${context.actsAs}, whom run ${context.runId} acts as, is not a direct writer of ${ownWriter ? this.url : run.realm}`,
       );
-      throw new AuthorizationError(
+      return declined(
+        'authorization',
         'The person this automation run acts as is not a realm administrator of this workspace, so the run’s commit waits',
         refused,
       );
@@ -15815,7 +15827,7 @@ export class Realm {
     run: AutomationRunCall,
     requiredPermission: RequiredPermission,
     warnRefusal: (message: string) => void,
-  ): Promise<void> {
+  ): Promise<Declined | undefined> {
     let checker = new RealmPermissionChecker(
       requestContext.permissions,
       this.#dbAdapter,
@@ -15829,11 +15841,13 @@ export class Realm {
       warnRefusal(
         `auth failed for ${entry.call} (accept: ${entry.accept}), run ${run.runId} acts as ${run.actsAs}, who lacks ${requiredPermission} permission`,
       );
-      throw new CoarsePermissionInsufficient(
+      return declined(
+        'acl-insufficient',
         'Insufficient permissions to perform this action',
       );
     }
     this.#record(requestContext, { principal: run.actsAs });
+    return undefined;
   }
 
   // OAuth admission (ADR 021 §1.3, §1.5): an OAuth caller Identify found must
@@ -16122,7 +16136,7 @@ export class Realm {
     caller: NonNullable<RequestContext['oauthCaller']>,
     requiredPermission: RequiredPermission,
     warnRefusal: (message: string) => void,
-  ): Promise<void> {
+  ): Promise<Declined | undefined> {
     let described = `${entry.call} (accept: ${entry.accept})`;
     // Every caller has applied the ceiling before asking here, at this level,
     // so this is not reached. It asserts that rather than deciding again: an
@@ -16149,11 +16163,13 @@ export class Realm {
       // The user is known; only their permission fell short. The realm's
       // policy judges such a caller by who they are, as it judges a
       // session's user, so the identity is kept with the refusal.
-      throw new CoarsePermissionInsufficient(
+      return declined(
+        'acl-insufficient',
         'Insufficient permissions to perform this action',
       );
     }
     this.#record(requestContext, { principal: caller.user });
+    return undefined;
   }
 
   // Verifies a session presented to this realm: a diagnostic session, a
@@ -22904,31 +22920,26 @@ export class Realm {
         },
       };
     }
-    try {
-      await this.#decide(identified.requester, level, requestContext, {
-        entry: identified.entry,
-        probe: true,
-      });
+    let decline = await this.#decide(
+      identified.requester,
+      level,
+      requestContext,
+      { entry: identified.entry, probe: true },
+    );
+    if (!decline) {
       return 'allowed';
-    } catch (e) {
-      let refusal =
-        e instanceof AuthenticationError || e instanceof AuthorizationError
-          ? refusalOf(requestContext, level, e)
-          : undefined;
-      if (!refusal) {
-        throw e;
-      }
-      // A final refusal goes to neither the policy nor anonymous admission,
-      // so it carries no ACL refusal for them to judge, even where the ACL
-      // made it (administration).
-      return {
-        refused: refusal.kind,
-        refusal,
-        ...(isCoarseRefusal(e) && refusal.kind !== 'final'
-          ? { coarse: e }
-          : {}),
-      };
     }
+    let refusal = refusalOf(requestContext, level, decline);
+    // A final refusal goes to neither the policy nor anonymous admission, so
+    // it carries no ACL refusal for them to judge, even where the ACL made it
+    // (administration).
+    return {
+      refused: refusal.kind,
+      refusal,
+      ...(isAclDeclined(decline) && refusal.kind !== 'final'
+        ? { coarse: decline }
+        : {}),
+    };
   }
 
   // A run's card+json read of a path it staged (ADR 027 §1.3), answered from
@@ -24132,7 +24143,11 @@ export class Realm {
       if (e instanceof ClearFailed || !state.context) {
         throw e;
       }
-      let refusal = refusalOf(state.context, procedure.descriptor.level, e);
+      let refusal = refusalOfThrown(
+        state.context,
+        procedure.descriptor.level,
+        e,
+      );
       if (!refusal) {
         throw e;
       }

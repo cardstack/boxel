@@ -8,14 +8,7 @@ import type { RealmPermissions } from '../index.ts';
 import { ensureTrailingSlash } from '../paths.ts';
 import type { AutomationRunCall, RequestContext } from '../realm.ts';
 import type { RealmResourceIdentifier } from '../realm-identifiers.ts';
-import {
-  AuthenticationError,
-  AuthorizationError,
-  CoarseAuthenticationRequired,
-  isCoarseRefusal,
-  type ArchivedRealmError,
-  type CoarseRefusal,
-} from '../router.ts';
+import type { ArchivedRealmError } from '../router.ts';
 import {
   mint,
   type BaseClearance,
@@ -24,9 +17,12 @@ import {
   type Transport,
 } from './contract.ts';
 import {
-  coarseRefusalKindOf,
-  reasonOfThrown,
-  refusalKindOf,
+  declinedOfThrown,
+  isAclDeclined,
+  kindOfDeclined,
+  reasonOfDeclined,
+  type AclDeclined,
+  type Declined,
   type Refusal,
   type RefusalKind,
   type RefusalReason,
@@ -53,7 +49,7 @@ export type CoarseVerdict =
   | {
       declined: 'all' | 'writes';
       kind: RefusalKind;
-      refusal: CoarseRefusal;
+      refusal: AclDeclined;
     };
 
 // The part of a policy gate's invocation that clearance decides. A procedure
@@ -76,7 +72,7 @@ export type GateInputs = Pick<
 // accept, administration) has none.
 export type Answer =
   | 'allowed'
-  | { refused: RefusalKind; refusal: Refusal; coarse?: CoarseRefusal };
+  | { refused: RefusalKind; refusal: Refusal; coarse?: AclDeclined };
 
 // What clearance grants a call: who is calling, at what level, what the ACL
 // decided, the realm's permission rows, and what the procedure needs to run
@@ -149,38 +145,40 @@ export function contextOf(facts: ClearanceDraft, context: RequestContext) {
 // Tell them apart with `isRefusal`.
 export type Outcome = ClearOutcome<Clearance>;
 
-// The refusal a request context describes, for a refusal the realm's
-// pipeline threw as a class while judging a call at `level`: the thrown
-// class's kind and reason, with the requester and effective user the context
-// recorded, so the value names the caller the decision was about (rule E).
-// Undefined for an error that is no refusal, which the caller rethrows.
+// The refusal a check's decline is, for a call judged at `level`: the
+// decline's kind and reason, with the requester and effective user the
+// context records, so the value names the caller the decision was about
+// (rule E). A decline made before the context learned whom it was refusing
+// names them itself (`RefusedIdentity`).
 export function refusalOf(
   context: RequestContext,
   level: Level,
-  error: unknown,
-): Refusal | undefined {
-  let kind = refusalKindOf(error, level);
-  let reason = reasonOfThrown(error);
-  if (kind === undefined || reason === undefined) {
-    return undefined;
-  }
-  // A refusal thrown before the context learned whom it was refusing says so
-  // itself (`RefusedIdentity`); otherwise the context does.
-  let refused =
-    error instanceof AuthenticationError || error instanceof AuthorizationError
-      ? error.refused
-      : undefined;
+  decline: Declined,
+): Refusal {
+  let { refused } = decline;
   let effectiveUser = refused
     ? refused.effectiveUser
     : context.authenticatedUser;
   return {
     refusal: true,
-    kind,
-    reason,
+    kind: kindOfDeclined(decline, level),
+    reason: reasonOfDeclined(decline),
     requester: refused ? refused.requester : requesterOf(context),
     ...(effectiveUser ? { effectiveUser } : {}),
-    message: (error as Error).message,
+    message: decline.message,
   };
+}
+
+// The refusal a refusal class thrown while judging a call at `level` is
+// (`declinedOfThrown`). Undefined for an error that is no refusal, which the
+// caller rethrows.
+export function refusalOfThrown(
+  context: RequestContext,
+  level: Level,
+  error: unknown,
+): Refusal | undefined {
+  let decline = declinedOfThrown(error);
+  return decline ? refusalOf(context, level, decline) : undefined;
 }
 
 // The requester a run-token call is, from what the realm knows of the run:
@@ -272,7 +270,7 @@ export function requesterOf(context: RequestContext): Requester {
   if (
     context.anonymous ||
     context.anonymousCaller ||
-    context.coarseRefusal instanceof CoarseAuthenticationRequired
+    context.coarseRefusal?.declined === 'acl-unauthenticated'
   ) {
     let address = context.anonymousCaller?.clientIP;
     return { kind: 'anonymous', ...(address ? { address } : {}) };
@@ -419,14 +417,14 @@ function coarseVerdictOf(context: ClearanceDraft, level: Level): CoarseVerdict {
       'a request context the ACL declined carries no coarse refusal',
     );
   }
-  if (!isCoarseRefusal(refusal)) {
+  if (!isAclDeclined(refusal)) {
     throw new Error(
-      `a coarse refusal is one of the ACL's own decisions, not ${(refusal as object).constructor?.name ?? typeof refusal}`,
+      `a coarse refusal is one of the ACL's own decisions, not ${(refusal as Declined).declined}`,
     );
   }
   return {
     declined: context.coarseReadAllowed ? 'writes' : 'all',
-    kind: coarseRefusalKindOf(refusal, level),
+    kind: kindOfDeclined(refusal, level),
     refusal,
   };
 }
