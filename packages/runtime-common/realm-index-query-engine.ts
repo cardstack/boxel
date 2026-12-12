@@ -1,4 +1,8 @@
 import { isScopedCSSRequest, scopedCSSServingHref } from './scoped-css.ts';
+import type {
+  LogQueryPayload,
+  LogQueryResult,
+} from './query-engine/log-query-pg.ts';
 import { cloneDeep } from 'lodash-es';
 import {
   SupportedMimeType,
@@ -427,6 +431,13 @@ export class RealmIndexQueryEngine {
   // result's own native type (`types[0]`) is in play; an explicit predicate
   // opens the full adoption-chain universe. The applied htmlQuery is echoed
   // once as `meta.htmlQuery` whenever the html branch is in play.
+  async searchLogEntries(payload: LogQueryPayload): Promise<LogQueryResult> {
+    return await this.#indexQueryEngine.searchLogEntries(
+      this.realmURL,
+      payload,
+    );
+  }
+
   async searchEntries(
     searchEntryQuery: SearchEntryQuery,
     opts?: Options,
@@ -755,18 +766,78 @@ export class RealmIndexQueryEngine {
           iconId,
           generation,
           matchRelevance,
+          explain: (row as { _explain?: unknown })._explain,
         }),
       );
     }
 
-    let metaWithEcho: EntryCollectionDocument['meta'] = fieldset.html
-      ? { ...meta, htmlQuery }
-      : meta;
-    return await this.assembleSearchEntryDoc(
+    let wireFacets:
+      | Record<
+          string,
+          {
+            value: string | number | boolean | null;
+            count: number;
+            label?: string;
+          }[]
+        >
+      | undefined;
+    let wireFacetStats: Record<string, unknown> | undefined;
+    if (Array.isArray(meta.facets) && meta.facets.length > 0) {
+      wireFacets = {};
+      for (let f of meta.facets) {
+        wireFacets[f.by] = f.buckets;
+        if (f.stats) {
+          wireFacetStats ??= {};
+          wireFacetStats[f.by] = f.stats;
+        }
+      }
+    }
+    let reqPage = query.page;
+    let hasMore: boolean | undefined;
+    if (reqPage && Number(reqPage.size) > 0 && meta.page?.total != null) {
+      let size = Number(reqPage.size);
+      let offset = Number(reqPage.number ?? 0) * size;
+      hasMore = offset + data.length < meta.page.total;
+    }
+    let metaWithEcho: EntryCollectionDocument['meta'] = {
+      ...meta,
+      page: {
+        ...meta.page,
+        // Empty results share their wire shape with a denied named query.
+        ...(hasMore ? { hasMore } : {}),
+      },
+      ...(wireFacets ? { facets: wireFacets as any } : {}),
+      ...(wireFacetStats ? { facetStats: wireFacetStats as any } : {}),
+      ...(fieldset.html ? { htmlQuery } : {}),
+    };
+    let doc = await this.assembleSearchEntryDoc(
       { data, meta: metaWithEcho },
       { htmlResources, cssById, iconById, itemResources, fullItemRoots },
       opts,
     );
+    if (searchEntryQuery.select && searchEntryQuery.select.length > 0) {
+      let selectPaths = searchEntryQuery.select;
+      let readPath = (
+        obj: Record<string, unknown> | null | undefined,
+        path: string,
+      ) => {
+        if (!obj) return undefined;
+        let cur: unknown = obj;
+        for (let seg of path.split('.')) {
+          if (cur == null || typeof cur !== 'object') return undefined;
+          cur = (cur as Record<string, unknown>)[seg];
+        }
+        return cur;
+      };
+      (doc as EntryCollectionDocument & { rows?: unknown[][] }).rows =
+        results.map((r) => {
+          let src =
+            (r.search_doc as Record<string, unknown> | null | undefined) ??
+            (r.pristine_doc?.attributes as Record<string, unknown> | undefined);
+          return [r.url, ...selectPaths.map((p) => readPath(src, p))];
+        });
+    }
+    return doc;
   }
 
   // The single-instance counterpart of `searchEntries`: one entry sourced by

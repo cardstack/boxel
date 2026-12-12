@@ -2323,6 +2323,8 @@ export type {
 export * from './code-ref.ts';
 export * from './command-parsing-utils.ts';
 export * from './serializers/index.ts';
+export * from './vector-space.ts';
+export * from './vector-sidecar.ts';
 export * from './host-routing-validation.ts';
 export * from './host-routes.ts';
 export * from './host-route-resolver.ts';
@@ -2910,3 +2912,8 @@ export * from './automation-run-telemetry.ts';
 export * from './ai-batches.ts';
 export * from './automation-files.ts';
 export * from './automation-storage-charge.ts';
+export * from './query-engine/query-plan-guard.ts';
+export {
+  executeFederatedCardMetaFacetsPostgres,
+  isCardMetaFacetKey,
+} from './query-engine/facets-card-meta.ts';
