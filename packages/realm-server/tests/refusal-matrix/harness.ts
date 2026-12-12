@@ -389,7 +389,7 @@ function bearer(token: string): Presented {
   return { headers: { Authorization: `Bearer ${token}` }, query: {} };
 }
 
-function realmSession(
+export function realmSession(
   target: Realm,
   user: string,
   permissions: readonly string[],

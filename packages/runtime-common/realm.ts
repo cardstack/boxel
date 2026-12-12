@@ -694,9 +694,14 @@ import type {
 } from './realm-procedures/procedure.ts';
 import {
   listDirectory,
+  listDirectoryFor,
   type DirectoryListing,
   type ListDirectoryInput,
 } from './realm-procedures/procedures/list-directory.ts';
+import {
+  PERMISSIONS_PATH,
+  PERMISSIONS_PATH_READ,
+} from './realm-procedures/permissions-path.ts';
 import {
   decideAccess,
   type AccessDecisionHost,
@@ -2954,9 +2959,6 @@ function writeSizeType(
     : 'file';
 }
 
-// The path the realm's permissions routes answer at (see `#chooseRoute`).
-const PERMISSIONS_PATH = '_permissions';
-
 // Why a path is not a caller's to write to, or undefined when it is. Every
 // reservation answers here so every surface that chooses a write destination —
 // a direct write, an `/_atomic` operation, a batch entry — refuses the same
@@ -3994,11 +3996,7 @@ const PERMISSIONS_PATH_CATCH_ALL: Record<EntryMode, RouteDescriptor> = {
     level: 'administer',
     posture: ACL_ONLY,
   },
-  get: {
-    name: 'permissions-path.read',
-    level: 'administer',
-    posture: ACL_ONLY,
-  },
+  get: PERMISSIONS_PATH_READ,
   write: {
     name: 'permissions-path.write',
     level: 'administer',
@@ -5280,7 +5278,9 @@ export class Realm {
       .get(
         '.*/',
         SupportedMimeType.DirectoryListing,
-        this.serve(listDirectory, directoryListingCodec),
+        this.serve(listDirectory, directoryListingCodec, (target) =>
+          listDirectoryFor(this.paths, target),
+        ),
       );
 
     // Realm discovery: a `HEAD` on any path, in any `Accept` bucket without a
@@ -24012,9 +24012,17 @@ export class Realm {
   // work, goes through the realm's one mapper. The handler the router holds
   // for it is never run: `internalHandle` answers a served route before it
   // binds a dispatch's handler.
+  //
+  // Where the level depends on what the call names, `procedureFor` chooses
+  // the procedure from the target the codec read (ADR 055 §1.2). The one it
+  // chooses must carry the descriptor the pipeline chose the route under, so
+  // the route and the procedure ask Clear for the same level; a mismatch is
+  // a bug, and fails the request rather than clear it under another level.
   serve<I, O>(
     procedure: RealmProcedure<I, O>,
     codec: RealmCodec<I, O>,
+    procedureFor: (target: RealmTarget) => RealmProcedure<I, O> = () =>
+      procedure,
   ): ServedRoute {
     let { descriptor } = procedure;
     let handle = async (): Promise<Response> => {
@@ -24022,68 +24030,78 @@ export class Realm {
         `${descriptor.name} is served through executeProcedure, not a dispatch`,
       );
     };
-    this.#served.set(handle, async (requester, { request, facts, state }) => {
-      let executed: Executed<O, Clearance>;
-      try {
-        executed = await this.#execute(
-          procedure,
-          {
-            requester,
-            target: codec.target(request),
-            input: () => codec.input(request),
-            transport: 'http',
-          },
-          state,
-          // The realm's Clear over the facts read of the request. An
-          // admitted OAuth caller's token leaves the request as soon as
-          // Clear has decided, before the input is decoded or the work runs,
-          // as on every other route.
-          async (cleared, judgedBy, target, transport) => {
-            try {
-              return await clearRealmCall(
-                cleared,
-                judgedBy,
-                target,
-                transport,
-                this.#clearHost(facts, { http: true, state }),
-              );
-            } finally {
-              if (state.context) {
-                this.#withoutOAuthToken(request, state.context);
-              }
-            }
-          },
-        );
-      } catch (e) {
-        // Clear's own failure goes up as it would from the pipeline, so the
-        // error logged is the one Clear met. Anything else is no refusal and
-        // goes on up.
-        if (e instanceof ClearFailed) {
-          throw e.cause;
+    this.#served.set(
+      handle,
+      async (requester, { request, choice, facts, state }) => {
+        let target = codec.target(request);
+        let chosen = procedureFor(target);
+        if (chosen.descriptor !== choice.descriptor) {
+          throw new Error(
+            `${choice.descriptor.name} was chosen for ${request.url}, but ${descriptor.name} serves it as ${chosen.descriptor.name}`,
+          );
         }
-        throw e;
-      }
-      let requestContext = state.context!;
-      // A refusal Clear decided is not charged to the caller's budget, nor
-      // one the work threw, as on a route not served from a procedure; one
-      // the decode or the work returned is, as any answer the route gives.
-      if (isRefusal(executed)) {
-        let response = this.#httpRefusal(executed, requestContext);
-        return this.#clearances.has(requestContext) &&
-          !this.#thrownRefusals.has(executed)
-          ? await this.#anonymous.charge(request, requestContext, response)
-          : response;
-      }
-      return await this.#anonymous.charge(
-        request,
-        requestContext,
-        await codec.encode(executed.result, {
+        let executed: Executed<O, Clearance>;
+        try {
+          executed = await this.#execute(
+            chosen,
+            {
+              requester,
+              target,
+              input: () => codec.input(request),
+              transport: 'http',
+            },
+            state,
+            // The realm's Clear over the facts read of the request. An
+            // admitted OAuth caller's token leaves the request as soon as
+            // Clear has decided, before the input is decoded or the work runs,
+            // as on every other route.
+            async (cleared, judgedBy, target, transport) => {
+              try {
+                return await clearRealmCall(
+                  cleared,
+                  judgedBy,
+                  target,
+                  transport,
+                  this.#clearHost(facts, { http: true, state }),
+                );
+              } finally {
+                if (state.context) {
+                  this.#withoutOAuthToken(request, state.context);
+                }
+              }
+            },
+          );
+        } catch (e) {
+          // Clear's own failure goes up as it would from the pipeline, so the
+          // error logged is the one Clear met. Anything else is no refusal and
+          // goes on up.
+          if (e instanceof ClearFailed) {
+            throw e.cause;
+          }
+          throw e;
+        }
+        let requestContext = state.context!;
+        // A refusal Clear decided is not charged to the caller's budget, nor
+        // one the work threw, as on a route not served from a procedure; one
+        // the decode or the work returned is, as any answer the route gives.
+        if (isRefusal(executed)) {
+          let response = this.#httpRefusal(executed, requestContext);
+          return this.#clearances.has(requestContext) &&
+            !this.#thrownRefusals.has(executed)
+            ? await this.#anonymous.charge(request, requestContext, response)
+            : response;
+        }
+        return await this.#anonymous.charge(
           request,
           requestContext,
-          clearance: executed.clearance,
-        }),
-      );
-    });
+          await codec.encode(executed.result, {
+            request,
+            requestContext,
+            clearance: executed.clearance,
+          }),
+        );
+      },
+    );
     return { descriptor, handle };
   }
 
