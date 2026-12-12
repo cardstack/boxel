@@ -38,9 +38,12 @@ it names and nothing else) and the transport. An OAuth token's resource
 scopes, which set its ceiling, are the requester's. Clear MUST NOT read a
 credential or a `Request`. What only an HTTP call has, the HTTP side reads
 into values before Clear (`HttpCallFacts`) and hands to Clear through its
-host, never through the call; what Clear leaves (the context it opened, the
-dispatch it bound) is held by the side that cleared the call. Some steps still
-read the request; that is a known gap (remediation).
+host, never through the call. The route that answers reaches Clear as its
+facts (`RouteFacts`), and its handler is bound to the request only once Clear
+has cleared the call; what anonymous admission reads of the request (whether
+it carries credentials, the client's address and class) reaches Clear as an
+`AnonymousSource`. What Clear leaves (the context it opened, the route it
+judged the call by) is held by the side that cleared the call.
 
 Each transport identifies its caller before Clear and does nothing else: HTTP
 with the builders in `realm-procedures/requester.ts`, `/mcp` in its

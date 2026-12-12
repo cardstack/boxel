@@ -15,13 +15,13 @@
 // 056 §1.2).
 //
 // The realm builds the host for one call (`Realm.#clearHost`): over HTTP,
-// from the facts its pipeline read of the request, having chosen the route
-// the request names, with the steps that still read the request bound to
-// it; through `/mcp`, from the operation's descriptor and the URL its input
+// from the facts its pipeline read of the request, among them the facts of
+// the route the request names and what anonymous admission reads of it;
+// through `/mcp`, from the operation's descriptor and the URL its input
 // names. What a step learns about the caller it records on the
 // call's draft, which the clearance is minted from.
 
-import type { RequestContext, RequestDispatch } from '../realm.ts';
+import type { RequestContext, RouteFacts } from '../realm.ts';
 import { ArchivedRealmError, AuthorizationError } from '../router.ts';
 import type { DecisionEntry } from './access-decision.ts';
 import {
@@ -36,9 +36,9 @@ import type { RealmDescriptor, RealmTarget } from './procedure.ts';
 import type { Refusal } from './refusal.ts';
 import type { CaptureRequester, Requester } from './requester.ts';
 
-// What a realm's Clear reads of the realm, for one call. Each step that
-// reads the call's request is bound to it by the HTTP side that builds the
-// host, so Clear reads values alone.
+// What a realm's Clear reads of the realm, for one call. What a step needs
+// of an HTTP call's request, the HTTP side that builds the host reads into
+// values before Clear, so Clear reads values alone.
 export interface RealmClearHost {
   // How the call's log lines name it.
   label: DecisionEntry;
@@ -56,18 +56,20 @@ export interface RealmClearHost {
   // request context the routes read.
   record(context: RequestContext, facts: ClearanceDraft): void;
   draft(context: RequestContext): ClearanceDraft;
-  // Admits a run-token call as its run, or throws its refusal.
+  // Admits a run-token call to `url` as its run, or throws its refusal.
   admitRun(
     requester: Requester,
+    url: string,
     context: RequestContext,
     level: Level,
   ): Promise<NonNullable<RequestContext['automationRun']>>;
-  // The dispatch that answers the call, bound once its run is admitted.
-  bind(context: RequestContext): RequestDispatch;
+  // The facts of the route that answers the call, which depend on whether
+  // its run, once admitted, writes here.
+  route(context: RequestContext): RouteFacts;
   admitOAuthCaller(
     requester: Requester,
     context: RequestContext,
-    dispatch: RequestDispatch,
+    dispatch: RouteFacts,
     level: Level,
   ): Refusal | undefined;
   // The user a capture-URL token names, where it authorizes this call.
@@ -78,17 +80,17 @@ export interface RealmClearHost {
   recordCoarsePermission(
     context: RequestContext,
     level: Level,
-    dispatch: RequestDispatch,
+    dispatch: RouteFacts,
   ): Promise<void>;
-  isSealed(dispatch: RequestDispatch): Promise<boolean>;
+  isSealed(dispatch: RouteFacts): Promise<boolean>;
   headForNonReader(context: RequestContext): Promise<Refusal | undefined>;
   admitsDespiteCoarseRefusal(
     context: RequestContext,
-    dispatch: RequestDispatch,
+    dispatch: RouteFacts,
   ): Promise<boolean>;
   refusalUnderPolicy(
     url: string,
-    dispatch: RequestDispatch,
+    dispatch: RouteFacts,
     level: Level,
     context: RequestContext,
   ): Promise<Refusal | undefined>;
@@ -129,12 +131,17 @@ export async function clearRealmCall(
   try {
     if (automation) {
       host.record(context, {
-        automationRun: await host.admitRun(requester, context, level),
+        automationRun: await host.admitRun(
+          requester,
+          target.url,
+          context,
+          level,
+        ),
       });
     }
-    // Bind: the dispatch that answers, which reads the context the run
-    // admission filled.
-    let dispatch = host.bind(context);
+    // The route that answers, which reads the context the run admission
+    // filled.
+    let dispatch = host.route(context);
     if (!isLocal && !automation) {
       let oauthRefusal = host.admitOAuthCaller(
         requester,
@@ -199,7 +206,7 @@ export async function clearRealmCall(
       // (so health checks don't read an archived realm as down) and
       // `_session` (so authentication still works). A call passes by the
       // dispatch that answers it, not by its path (see
-      // `RequestDispatch.operationalEndpoint`), and a bare health probe that
+      // `RouteFacts.operationalEndpoint`), and a bare health probe that
       // sends no `Accept` header passes too. The archive-management endpoints
       // live on the realm SERVER router and never reach this boundary, so
       // they stay reachable.
