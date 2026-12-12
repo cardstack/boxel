@@ -56,7 +56,7 @@ export interface RealmClearHost {
   // request context the routes read.
   record(context: RequestContext, facts: ClearanceDraft): void;
   draft(context: RequestContext): ClearanceDraft;
-  // Admits a run-token call as its run, or throws its refusal.
+  // Admits a run-token call as its run, or answers its refusal.
   admitRun(
     requester: Requester,
     context: RequestContext,

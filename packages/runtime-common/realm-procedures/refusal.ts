@@ -101,9 +101,9 @@ export function kindOfDeclined(value: Declined, level: Level): RefusalKind {
   }
 }
 
-// The decline a refusal class raised describes, for code that still throws
-// one: the realm server's own checks, and work that throws despite ADR 055
-// §1.3, which the procedure boundary answers as the refusal it is. The two
+// The decline a thrown refusal class describes: the realm server's own checks
+// throw them, and work that throws one despite ADR 055 §1.3 is answered as the
+// refusal it is. The two
 // coarse classes are the ACL's own declines; the subclass is read before its
 // parent. Undefined for anything that is not a refusal.
 export function declinedOfThrown(error: unknown): Declined | undefined {

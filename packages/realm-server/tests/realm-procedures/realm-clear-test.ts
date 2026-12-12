@@ -568,6 +568,10 @@ module(`realm-procedures/${basename(import.meta.filename)}`, function () {
         fakeRealm({ indexUnavailable: true }).host,
       );
       assert.true(isRefusal(unavailable), 'no index');
+      if (isRefusal(unavailable)) {
+        assert.strictEqual(unavailable.kind, 'final');
+        assert.deepEqual(unavailable.reason, { code: 'index-unavailable' });
+      }
       let turnedAway = await clearRealmCall(
         ANONYMOUS,
         READ,
@@ -578,6 +582,7 @@ module(`realm-procedures/${basename(import.meta.filename)}`, function () {
       assert.true(isRefusal(turnedAway), 'turned away');
       if (isRefusal(turnedAway)) {
         assert.strictEqual(turnedAway.kind, 'unauthenticated');
+        assert.deepEqual(turnedAway.reason, { code: 'count-unavailable' });
       }
     });
 

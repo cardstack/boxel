@@ -79,9 +79,9 @@ the call acts as is the requester's bearer, except under assume-user, which
 only a realm honours. Clear MUST NOT return an HTTP response. A refusal MUST
 name the requester it refused and the user the call acted as, and SHOULD have
 a reason of its own. A refusal MUST NOT carry a response; what a refusal is
-shown as is set only by Disclose (§1.7). A refusal's kind (`unauthenticated`, `insufficient`,
-`final`) records the decision the check made, which the mapper and the
-refusal matrix read.
+shown as is set only by Disclose (§1.7). A refusal's kind
+(`unauthenticated`, `insufficient`, `final`) records the decision the check
+made, which the mapper and the refusal matrix read.
 
 ### 1.3. Nothing after Clear decides again
 
@@ -172,6 +172,16 @@ that serves them, and none asks a realm's policy, so its clearance stops at
 the coarse decision. It has no object whose private state the checks read,
 so a free function with a host is the plain shape.
 
+A realm sometimes tells a caller less than it decided: a policy's not-found
+for a card the caller may not read, a sign-in prompt, a non-reader's `HEAD`.
+Built as finished responses, those answers hid the decision from the logs,
+the refusal matrix and `/mcp`, which each had to guess it back from a status.
+Kept as the decision with a mask on it, every reader sees the truth and every
+transport words the same mask. What a response says about the realm, and the
+charge made once a call has run, had the same problem in other places, read
+from rows and identity wherever a response was built; one step each gives
+them one owner.
+
 ## 3. Considered options
 
 - **A free function over a host the transport builds for each call
@@ -201,6 +211,11 @@ so a free function with a host is the plain shape.
 - **For a call about one realm, ask that realm's own Clear.** Rejected: it
   mounts every realm a call names, and an archived realm must be administered
   without being served.
+- **A refusal that shows less than it decided gets a reason of its own (a
+  `not-found` or `sign-in` reason).** Rejected: the reason would then name
+  what the caller is told, not what the check decided, and the logs, the
+  matrix and `/mcp` would lose the decision again.
+- **The true refusal with a mask set by Disclose (chosen).**
 
 ## 4. Remediation
 
