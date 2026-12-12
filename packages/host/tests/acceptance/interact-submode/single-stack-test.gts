@@ -957,7 +957,9 @@ module('Acceptance | interact submode | single stack tests', function (hooks) {
       await click(`${fadhlan} [data-test-close-button]`);
       await waitUntil(() => !find(fadhlan));
 
-      assert.dom(gridItem).isFocused('focus is back on the grid item');
+      assert
+        .dom(`${gridItem} [role="button"]`)
+        .isFocused('focus is back on the grid item');
     });
 
     test('closing a card whose opener has left the page focuses the card now on top', async function (assert) {
