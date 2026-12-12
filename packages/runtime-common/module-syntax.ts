@@ -22,6 +22,7 @@ import {
   contentTagPreprocessor,
   loadContentTag,
 } from './content-tag-loader.ts';
+import { lowerSchemaBlocksForRuntime } from './schema-compiler/lower.ts';
 
 import {
   baseCardRef,
@@ -423,6 +424,7 @@ export function gjsToPlaceholderJS(
   src: string,
   params?: { placeholder?: string },
 ): string {
+  src = lowerSchemaBlocksForRuntime(src);
   let placeholder = params?.placeholder ?? 'templatePlaceholder';
   let output = [];
   let offset = 0;
