@@ -460,9 +460,9 @@ module(basename(import.meta.filename), function () {
     });
 
     test('a stored-bytes read of an underscore-prefixed file reaches it', async function (assert) {
-      // Only the specific registered `_` endpoints are realm endpoints. A file
-      // stored under such a name is one `upsertCardSource` writes and the byte
-      // routes serve, so a read of its bytes must not report it missing.
+      // No write route stores a file under an `_`-prefixed name (ADR 058), but
+      // one stored before the reservation is one the byte routes serve, so a
+      // read of its bytes must not report it missing.
       await testRealm.write('_notes.md', '# notes');
 
       let result = await runOperation(

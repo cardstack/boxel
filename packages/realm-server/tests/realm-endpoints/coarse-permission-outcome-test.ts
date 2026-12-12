@@ -735,7 +735,7 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function () {
         ],
         [
           at('DELETE', '_permissions', { Accept: 'text/plain' }),
-          'permissions-path.write',
+          'permissions-path.refuse',
           'administer',
           'a removal at the permissions path',
         ],
@@ -1130,17 +1130,10 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function () {
     });
 
     test('a request for an operational endpoint’s path that the router hands to another route needs that route’s credentials, whatever its Content-Type', async function (assert) {
-      // Something for the card+source read of `_readiness-check` to find.
-      let stored = await request
-        .post('/_readiness-check')
-        .set('Accept', SupportedMimeType.CardSource)
-        .set('Content-Type', 'text/plain')
-        .set(
-          'Authorization',
-          `Bearer ${createJWT(testRealm, 'owner', ['read', 'write', 'realm-owner'])}`,
-        )
-        .send('stored at the probe path');
-      assert.strictEqual(stored.status, 204, 'the owner stores the file');
+      // Something for the card+source read of `_readiness-check` to find. No
+      // write route stores a file there (ADR 058), so it stands for a file
+      // stored before the reservation.
+      await testRealm.write('_readiness-check', 'stored at the probe path');
 
       // Every other route the router can hand an endpoint's path to: one
       // registered for the endpoint's method whose path, which the router
@@ -1411,18 +1404,20 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function () {
         existsSync(join(testRealmPath, '_permissions')),
         "a reader's removal leaves the file",
       );
+      // Nothing in the endpoint namespace is removed (ADR 058), the
+      // administrator's removal included.
       let removal = await request
         .delete('/_permissions')
         .set('Accept', SupportedMimeType.CardSource)
         .set('Authorization', auth('owner'));
       assert.strictEqual(
         removal.status,
-        204,
+        400,
         'owner DELETE card+source: status',
       );
-      assert.false(
+      assert.true(
         existsSync(join(testRealmPath, '_permissions')),
-        "an administrator's removal removes the file",
+        "an administrator's removal leaves the file",
       );
     });
 

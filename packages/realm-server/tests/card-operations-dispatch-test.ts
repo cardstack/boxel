@@ -1660,10 +1660,10 @@ module(basename(import.meta.filename), function () {
           content: new Uint8Array([137, 80, 78, 71]),
           contentType: 'image/png',
         },
-        // An `_`-prefixed name. Only the specific registered `_` endpoints are
-        // realm endpoints; a file stored under such a name is one the byte
-        // routes serve, so a read of its bytes has to reach it rather than
-        // reporting it missing.
+        // An `_`-prefixed name. No write route stores one (ADR 058), but a
+        // file stored before the reservation is one the byte routes serve, so
+        // a read of its bytes has to reach it rather than reporting it
+        // missing.
         {
           path: '_notes.md',
           content: '# notes',
