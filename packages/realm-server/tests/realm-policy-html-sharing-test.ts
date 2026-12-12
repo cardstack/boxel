@@ -13,7 +13,21 @@ import type {
   QueuePublisher,
   QueueRunner,
   Realm,
+  VirtualNetwork,
 } from '@cardstack/runtime-common';
+import { randomUUID } from 'node:crypto';
+import { isRealmRefusal } from '@cardstack/mcp-server/src/realm-access';
+import type { OAuthCaller } from '@cardstack/runtime-common/oauth-route-admission';
+import { inProcessRealmAccess } from '../lib/mcp-realm-access.ts';
+import {
+  buildRegistry,
+  MCP_RESOURCE_PATH,
+  oauthIssuer,
+  type OAuthResource,
+} from '../lib/oauth-provider/registry.ts';
+import { resourcePath } from '../lib/oauth-provider/resource.ts';
+import { requesterFromOAuthCaller } from '../realm-procedures/requester.ts';
+import { inProcessHostFor } from './helpers/workspace-list.ts';
 import type { PgAdapter } from '@cardstack/postgres';
 import { resetCatalogRealms } from '../handlers/handle-fetch-catalog-realms.ts';
 import type { RealmHttpServer as Server } from '../server.ts';
@@ -21,6 +35,7 @@ import {
   closeServer,
   createJWT,
   createVirtualNetwork,
+  makeTestReconciler,
   matrixURL,
   realmConfigCardJSON,
   realmSecretSeed,
@@ -32,7 +47,6 @@ import { settlePrerenderHtmlJobs } from './helpers/indexing.ts';
 import { createJWT as createRealmServerJWT } from '../utils/jwt.ts';
 import { randomBytes } from 'node:crypto';
 import { sha256Hex } from '../lib/oauth-provider/objects.ts';
-import { oauthIssuer } from '../lib/oauth-provider/registry.ts';
 import {
   testOAuthProviderConfig,
   testOAuthSecureOriginURL,
@@ -252,6 +266,8 @@ module(basename(import.meta.filename), function (hooks) {
   let request: SuperTest<Test>;
   let server: Server;
   let db: PgAdapter;
+  let virtualNetwork: VirtualNetwork;
+  let realmsRootPath: string;
 
   setupCatalogTestSubset(hooks);
 
@@ -265,9 +281,11 @@ module(basename(import.meta.filename), function (hooks) {
     runner: QueueRunner;
   }) {
     db = dbAdapter;
+    virtualNetwork = createVirtualNetwork();
+    realmsRootPath = join(dirSync().name, 'realm_server_1');
     let result = await runTestRealmServerWithRealms({
-      virtualNetwork: createVirtualNetwork(),
-      realmsRootPath: join(dirSync().name, 'realm_server_1'),
+      virtualNetwork,
+      realmsRootPath,
       realms: [
         {
           realmURL: new URL(EDUCATION),
@@ -769,6 +787,63 @@ module(basename(import.meta.filename), function (hooks) {
           `${label}: the embedded markup the query withholds is withheld`,
         );
       }
+    });
+  });
+
+  module('through /mcp', function () {
+    // The connector's search runs the route's procedure in process, for the
+    // caller the `/mcp` controller verified, which is an OAuth caller and so
+    // never a render: a named query's unshareable formats are withheld from
+    // it, and it is answered the document the route answers the same user.
+    test('a connector caller is withheld what the query withholds, and answered as the route answers its user', async function (assert) {
+      let origin = new URL(EDUCATION).origin;
+      let mcp = buildRegistry(origin).find(
+        (resource) => resourcePath(resource) === MCP_RESOURCE_PATH,
+      ) as OAuthResource;
+      let oauthCaller: OAuthCaller = {
+        user: ADMIN,
+        userId: randomUUID(),
+        grantId: 'unused',
+        clientId: 'boxel-cli',
+        scopes: ['boxel:read'],
+        grantCreatedAt: Math.floor(Date.now() / 1000),
+      };
+      let mounted = [education, org, notices];
+      let access = inProcessRealmAccess(
+        inProcessHostFor(db, origin, async () => undefined, {
+          realms: mounted,
+          reconciler: makeTestReconciler(db, mounted),
+          realmsRootPath,
+          virtualNetwork,
+        }),
+      );
+      let { realms: _realms, ...query } = named('listPrivate', 'embedded');
+      let connector = await access.searchEntries(
+        { query, realms: [EDUCATION] },
+        {
+          scopes: oauthCaller.scopes,
+          oauthCaller,
+          requester: requesterFromOAuthCaller(oauthCaller, mcp),
+        },
+      );
+      assert.false(isRealmRefusal(connector), JSON.stringify(connector));
+      let served = markup(connector as unknown as EntryBody);
+      assert.true(served.has(ALGEBRA), 'the row is served');
+      assert.false(
+        (served.get(ALGEBRA) ?? '').includes('Ada, Ben'),
+        'the embedded markup the query withholds is withheld',
+      );
+
+      let token = await oauthAccessToken(ADMIN);
+      let route = await request
+        .post('/_federated-search')
+        .set('Accept', SupportedMimeType.CardJson)
+        .set('Content-Type', 'application/json')
+        .set('X-HTTP-Method-Override', 'QUERY')
+        .set('Authorization', `Bearer ${token}`)
+        .send(named('listPrivate', 'embedded'));
+      assert.strictEqual(route.status, 200, route.text);
+      assert.deepEqual(connector, route.body, 'the route’s document');
     });
   });
 
