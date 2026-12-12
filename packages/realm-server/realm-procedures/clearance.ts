@@ -14,7 +14,7 @@ import type {
 } from '@cardstack/runtime-common/realm-procedures/contract';
 import type { Requester } from '@cardstack/runtime-common/realm-procedures/requester';
 import type { SecureSessionClient } from '../lib/secure-session.ts';
-import type { RealmsClearance } from './authorize-realms.ts';
+import type { AnonymousPending, RealmsClearance } from './authorize-realms.ts';
 
 // A realm as `realm_registry` records it: the row a target reader found when
 // it resolved the realm the call names, so a procedure reads it from the
@@ -40,8 +40,12 @@ export type TargetKind = Target['kind'];
 // permission rows and what the caller may do there, as the ACL grants it
 // (the caller's own row, `*`, and `users` for a user with an account); and
 // whether the realm is archived, which Clear refuses only where the route
-// asks it to. A `realms` subject is what `authorizeRealms` grants for the
-// realms a call names.
+// asks it to. A `realms` subject is what `clearRealms` grants for the realms
+// a call names: which it reads, which it reaches only through their policy,
+// and which serve it nothing; or, for a caller who presented no credential
+// on a route that carries the realms it can't read, the realms still to be
+// asked whether their policy admits it, which the work asks
+// (`admitAnonymousCallers`), since Clear asks no realm's policy.
 export type Subject =
   | { kind: 'caller' }
   | { kind: 'server' }
@@ -53,7 +57,8 @@ export type Subject =
       actions: RealmAction[];
       archived?: true;
     }
-  | ({ kind: 'realms' } & Omit<RealmsClearance, 'requester'>);
+  | ({ kind: 'realms' } & Omit<RealmsClearance, 'requester'>)
+  | ({ kind: 'realms' } & Omit<AnonymousPending, 'requester'>);
 
 // What Clear grants a realm-server call: who is calling, at what level, and
 // what it decided about the target, plus the live secure session where the
