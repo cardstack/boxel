@@ -33,16 +33,12 @@ import {
   isRefusal,
   type Refusal,
 } from '@cardstack/runtime-common/realm-procedures/refusal';
-import type {
-  ReachableRealm,
-  Realm,
-  RealmPaths,
-} from '@cardstack/runtime-common';
+import type { ReachableRealm, Realm } from '@cardstack/runtime-common';
 import type {
   RealmProcedure,
   RealmTarget,
 } from '@cardstack/runtime-common/realm-procedures/procedure';
-import { listDirectoryFor } from '@cardstack/runtime-common/realm-procedures/procedures/list-directory';
+import { listDirectory } from '@cardstack/runtime-common/realm-procedures/procedures/list-directory';
 import { MCP_CHANNEL, type RealmServerMcpCaller } from './mcp-telemetry.ts';
 import { pseudonym } from './oauth-provider/events.ts';
 import type { ClearHost } from '../realm-procedures/clear.ts';
@@ -76,7 +72,7 @@ export function inProcessRealmAccess(
     // so the tool and the route give one answer for one user (ADR 057
     // §1.1).
     listDirectory: (input, caller) =>
-      runInRealm(host, input.url, listDirectoryFor, caller, {
+      runInRealm(host, input.url, listDirectory, caller, {
         // The route answers this 404.
         notFound: (url) => `there is no directory at ${url}`,
         failure: {
@@ -114,7 +110,6 @@ export function inProcessRealmAccess(
 // Runs a realm procedure for a call that names a URL: the one place a call
 // the realm serves is reshaped for the connector (ADR 057 §1.1). The URL is
 // held to a realm this server serves, and named as that realm names itself;
-// `procedureFor` chooses the procedure from it, as the route chooses, and
 // the realm's `execute` clears the call with the realm's own Clear, as the
 // route's is cleared, for the requester the `/mcp` controller built. Its
 // refusal is mapped to the connector's code, a result that isn't there is
@@ -125,10 +120,7 @@ export function inProcessRealmAccess(
 async function runInRealm<O>(
   host: InProcessRealmAccessHost,
   named: string,
-  procedureFor: (
-    paths: RealmPaths,
-    target: RealmTarget,
-  ) => RealmProcedure<RealmTarget, O | undefined>,
+  procedure: RealmProcedure<RealmTarget, O | undefined>,
   caller: RealmServerMcpCaller,
   {
     notFound,
@@ -163,7 +155,7 @@ async function runInRealm<O>(
       };
     }
     let target = { url: inRealm.href };
-    let executed = await realm.execute(procedureFor(realm.paths, target), {
+    let executed = await realm.execute(procedure, {
       requester,
       target,
       input: async () => target,

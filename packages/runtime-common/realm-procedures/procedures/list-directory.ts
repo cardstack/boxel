@@ -25,19 +25,14 @@ import type {
   FileMeta,
   ResourceObjectWithId,
 } from '../../index.ts';
-import { join, type LocalPath, type RealmPaths } from '../../paths.ts';
+import { join, type LocalPath } from '../../paths.ts';
 import type { Kind } from '../../realm.ts';
 import type { Clearance } from '../clearance.ts';
 import { defineProcedure } from '../contract.ts';
-import {
-  PERMISSIONS_PATH,
-  PERMISSIONS_PATH_READ,
-} from '../permissions-path.ts';
 import type {
   RealmDescriptor,
   RealmProcedure,
   RealmProcedureHost,
-  RealmTarget,
 } from '../procedure.ts';
 
 export interface ListDirectoryInput {
@@ -75,28 +70,6 @@ export const listDirectory: RealmProcedure<
   DirectoryListing | undefined,
   Reads
 > = defineProcedure(LIST_DIRECTORY, list);
-
-// The same listing of the permissions path, which asks for administer as
-// every request to that path does (ADR 055 §1.2: a level that depends on what
-// the call names is a second procedure value).
-export const listPermissionsPathDirectory: RealmProcedure<
-  ListDirectoryInput,
-  DirectoryListing | undefined,
-  Reads
-> = defineProcedure(PERMISSIONS_PATH_READ, list);
-
-// Which listing a call runs, from the directory it names. Every transport
-// chooses through this, so a directory asks Clear for one level whichever way
-// the call comes in.
-export function listDirectoryFor(
-  paths: RealmPaths,
-  target: RealmTarget,
-): typeof listDirectory {
-  let url = new URL(target.url);
-  return paths.inRealm(url) && paths.local(url) === PERMISSIONS_PATH
-    ? listPermissionsPathDirectory
-    : listDirectory;
-}
 
 async function list(
   { url: directory }: ListDirectoryInput,
