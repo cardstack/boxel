@@ -1,3 +1,4 @@
+/* global console, process */
 // Materializes local copies of `.gts` files for the 4 OrbStack demo realms
 // (keeping all data directories / `.json` / images symlinked read-only) and
 // codemods `@field` declarations into `<schema>...</schema>` blocks, then
@@ -8,9 +9,17 @@ import path from 'node:path';
 import { transpileJS } from '../packages/runtime-common/transpile.ts';
 
 const SOURCE_ROOT =
-  '/Users/chris/Projects/boxel-query-gaps/packages/realm-server/realms/studio-orb-cached';
+  process.env.STUDIO_ORB_SOURCE_ROOT ||
+  path.resolve(
+    import.meta.dirname,
+    '../packages/realm-server/realms/studio-orb-cached',
+  );
 const TARGET_ROOT =
-  '/Users/chris/.gemini/antigravity/worktrees/boxel/schema-bxl-indexer-poc/packages/realm-server/realms/schema-orb-demo';
+  process.env.SCHEMA_ORB_DEMO_ROOT ||
+  path.resolve(
+    import.meta.dirname,
+    '../packages/realm-server/realms/schema-orb-demo',
+  );
 
 const REALMS = [
   { src: 'developer/chorus', dst: 'developer/chorus' },

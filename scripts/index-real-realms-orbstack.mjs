@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+/* global console, process, Buffer, URL, performance */
 // Zero-Chromium BXL & Static-Schema Indexer for the 4 real sample realms
 // (OnTube, Objectiv, Updraft, Chorus) into local OrbStack Postgres (`boxel-pg`).
 //
@@ -23,7 +24,11 @@ const REALM_ORIGIN = (
   process.env.REALM_ORIGIN || 'http://localhost:4201'
 ).replace(/\/$/, '');
 const SRC_ROOT =
-  '/Users/chris/Projects/boxel-query-gaps/packages/realm-server/realms/studio-orb-cached';
+  process.env.STUDIO_ORB_SOURCE_ROOT ||
+  path.resolve(
+    import.meta.dirname,
+    '../packages/realm-server/realms/studio-orb-cached',
+  );
 
 const REALMS = [
   { rel: 'developer/ontube', dir: path.join(SRC_ROOT, 'developer/ontube') },
@@ -222,7 +227,7 @@ function resolveRelUrl(selfLink, cardUrl) {
 
 function safeJson(val) {
   return JSON.stringify(val, (_k, v) =>
-    typeof v === 'string' ? v.toWellFormed().replace(/\u0000/g, '') : v,
+    typeof v === 'string' ? v.toWellFormed().replaceAll('\u0000', '') : v,
   );
 }
 

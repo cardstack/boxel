@@ -1,3 +1,4 @@
+/* global console, process, URL */
 import fs from 'node:fs';
 import path from 'node:path';
 import { createRequire } from 'node:module';
@@ -5,7 +6,11 @@ const require = createRequire(import.meta.url);
 const pg = require('../packages/realm-server/node_modules/pg');
 
 const REALMS_ROOT =
-  '/Users/chris/.gemini/antigravity/worktrees/boxel/schema-bxl-indexer-poc/packages/realm-server/realms/schema-orb-demo';
+  process.env.SCHEMA_ORB_DEMO_ROOT ||
+  path.resolve(
+    import.meta.dirname,
+    '../packages/realm-server/realms/schema-orb-demo',
+  );
 const REALMS = [
   { rel: 'user/objectiv', realmUrl: 'https://localhost:4201/user/objectiv/' },
   {
@@ -25,7 +30,7 @@ const REALMS = [
 function sanitizeJson(obj) {
   return JSON.parse(
     JSON.stringify(obj, (_k, v) =>
-      typeof v === 'string' ? v.toWellFormed().replace(/\u0000/g, '') : v,
+      typeof v === 'string' ? v.toWellFormed().replaceAll('\u0000', '') : v,
     ),
   );
 }
@@ -124,7 +129,7 @@ async function main() {
         );
       }
       if (d.relationships && typeof d.relationships === 'object') {
-        for (const [k, rel] of Object.entries(d.relationships)) {
+        for (const [, rel] of Object.entries(d.relationships)) {
           if (
             rel &&
             typeof rel === 'object' &&

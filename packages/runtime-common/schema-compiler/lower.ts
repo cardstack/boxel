@@ -318,7 +318,7 @@ function parseFieldStatement(stmt: string): LoweredField | null {
 
 function parseOpStatement(stmt: string): LoweredOp | null {
   let m = stmt.match(
-    /^op\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*\(([^)]*)\)(?:\s*:\s*[^\{a]+?)?(?:\s+as\s+([A-Za-z_$][A-Za-z0-9_$]*))?\s*\{([\s\S]*)\}\s*$/,
+    /^op\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*\(([^)]*)\)(?:\s*:\s*[^{a]+?)?(?:\s+as\s+([A-Za-z_$][A-Za-z0-9_$]*))?\s*\{([\s\S]*)\}\s*$/,
   );
   if (!m) return null;
   let name = m[1];

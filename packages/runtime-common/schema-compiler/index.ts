@@ -9,7 +9,6 @@
 import { createHash } from 'node:crypto';
 import {
   assertValidBxlProfile,
-  compileReadableSyntax,
   parseBxlAst,
   prepareNativeJq,
   type PreparedNativeJq,

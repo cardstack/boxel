@@ -1,3 +1,4 @@
+/* global console, process, setTimeout, window, document, Event, KeyboardEvent */
 // Automated headless-Chrome UI & JS-error smoke test suite for the 4 `<schema>`
 // demo realms (Chorus, OnTube, Objectiv / Objet, Updraft) + Code Mode.
 //
@@ -10,8 +11,7 @@ import { createRequire } from 'node:module';
 const require = createRequire(import.meta.url);
 const puppeteer = require('../packages/realm-server/node_modules/puppeteer');
 
-const CHROME_PATH =
-  '/Users/chris/.cache/puppeteer/chrome/mac_arm-157.0.8103.50/chrome-mac-arm64/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing';
+const CHROME_PATH = process.env.PUPPETEER_EXECUTABLE_PATH || undefined;
 
 const IGNORED_ERROR_PATTERNS = [
   /@cardstack\/catalog\/SystemCard\/default/,
@@ -74,7 +74,7 @@ async function signIn(page) {
 
 async function runSuite() {
   const browser = await puppeteer.launch({
-    executablePath: CHROME_PATH,
+    ...(CHROME_PATH ? { executablePath: CHROME_PATH } : {}),
     headless: 'new',
     args: [
       '--no-sandbox',
@@ -86,9 +86,6 @@ async function runSuite() {
   await page.setViewport({ width: 1440, height: 900 });
 
   let errors = [];
-  const resetErrors = () => {
-    errors = [];
-  };
 
   page.on('pageerror', (err) => {
     const msg = `PAGEERROR: ${err?.message || String(err)}`;

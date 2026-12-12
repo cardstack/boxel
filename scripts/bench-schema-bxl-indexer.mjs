@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+/* global console, process, performance */
 // End-to-end benchmark of the `<schema>` + BXL Zero-Chromium Indexer on real
 // OrbStack PostgreSQL (`boxel-pg`, isolated DB `boxel_schema_bxl_bench`, with
 // ALL Query 2.2 migrations + LOGGED `boxel_index` + `card_meta` +
