@@ -50,8 +50,21 @@ import { resolveRealmNetwork } from './resolve-realm-identifier.ts';
 import { describeFetchError } from './describe-fetch-error.ts';
 import { describeInsufficientScope } from './oauth-refusals.ts';
 import { ensureTrailingSlash } from '@cardstack/runtime-common/paths';
+import {
+  findRealmRevision,
+  readRealmHistory,
+  type AtRevisionAnswer,
+  type HistoryAnswer,
+  type HistoryCallResult,
+  type ReadHistoryOptions,
+} from './realm-history.ts';
+import { readAtRevision as coreReadAtRevision } from '../commands/realm/show.ts';
 
 export type {
+  AtRevisionAnswer,
+  HistoryAnswer,
+  HistoryCallResult,
+  ReadHistoryOptions,
   ReadResult,
   ListFilesResult,
   ReadTranspiledResult,
@@ -480,6 +493,43 @@ export class BoxelCLIClient {
         error: err instanceof Error ? err.message : String(err),
       };
     }
+  }
+
+  /**
+   * List the revisions that changed `path` in a realm (a file, a directory
+   * ending in `/`, or `/` for the whole realm), newest first, with the writes
+   * not yet recorded. Needs write access to the realm, or a policy grant.
+   */
+  async readHistory(
+    realmUrl: string,
+    path = '/',
+    options: Omit<ReadHistoryOptions, 'profileManager'> = {},
+  ): Promise<HistoryCallResult<HistoryAnswer>> {
+    return readRealmHistory(realmUrl, path, {
+      ...options,
+      profileManager: this.pm,
+    });
+  }
+
+  /**
+   * A file's content (UTF-8 text, or base64 when `binary`), or a directory's
+   * listing, as it was at `revision`.
+   */
+  async readAtRevision(
+    realmUrl: string,
+    revision: string,
+    path: string,
+  ): Promise<HistoryCallResult<AtRevisionAnswer>> {
+    return coreReadAtRevision(realmUrl, revision, path, {
+      profileManager: this.pm,
+    });
+  }
+
+  /**
+   * One revision of a realm, with its diffs, by its id or an abbreviation.
+   */
+  async findRevision(realmUrl: string, revision: string) {
+    return findRealmRevision(realmUrl, revision, { profileManager: this.pm });
   }
 
   /**

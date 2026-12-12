@@ -29,6 +29,7 @@ export default defineConfig({
   resolve: {
     alias: {
       '#realm-server': resolve(import.meta.dirname, '../realm-server'),
+      '#realm-historian': resolve(import.meta.dirname, '../realm-historian'),
     },
   },
   test: {
