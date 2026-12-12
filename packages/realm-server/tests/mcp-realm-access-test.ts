@@ -134,7 +134,7 @@ module(basename(import.meta.filename), function (hooks) {
 
   let harness: RealmAccessHarness<RealmServerMcpCaller> = {
     access: () => inProcessRealmAccess(mcpHost(db)),
-    served: ['listDirectory'],
+    served: ['listDirectory', 'searchCards', 'searchEntries'],
     async userWith(seeds: readonly WorkspaceSeed[], { readOnly = false } = {}) {
       let user = await registerListUser('mcp-access');
       // The `users` row admits only a user with a Boxel account here.
@@ -143,6 +143,14 @@ module(basename(import.meta.filename), function (hooks) {
         let name = new URL(url).pathname.split('/').filter(Boolean).pop()!;
         let base = url.slice(0, url.length - `${name}/`.length - 1);
         let { grant, archive } = realmsOf(db, base);
+        // A search names only a realm this server is registered as.
+        await query(db, [
+          `INSERT INTO realm_registry (url, kind, disk_id, owner_username) VALUES (`,
+          param(url),
+          `, 'source', `,
+          param(`test/${uuidv4()}`),
+          `, 'test-owner') ON CONFLICT (url) DO NOTHING`,
+        ]);
         await grant(
           name,
           permission === 'write'
