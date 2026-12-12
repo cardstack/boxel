@@ -752,6 +752,27 @@ module(`realm-procedures/${basename(import.meta.filename)}`, function (hooks) {
       assert.strictEqual(refusal.message, 'Token invalid');
     });
 
+    test('a delegated session reads the realm it is bound to, and is refused, never scoped, where its user no longer reads it', async function (assert) {
+      let user = person('a');
+      let own = await realmURL({ [user]: ['read'] });
+      let delegated = (boundRealm: string) =>
+        session(user, { via: 'delegated', limits: { boundRealm } });
+      let clearance = await cleared_(delegated(own), carry, {
+        kind: 'realms',
+        realms: [own],
+      });
+      assert.deepEqual(realmsSubject(clearance).readable, [own]);
+
+      let revoked = await realmURL({});
+      let refusal = await refused(delegated(revoked), carry, {
+        kind: 'realms',
+        realms: [revoked],
+      });
+      assert.strictEqual(refusal.kind, 'final');
+      assert.deepEqual(refusal.reason, { code: 'authentication-required' });
+      assert.strictEqual(refusal.effectiveUser, user);
+    });
+
     test('an OAuth caller whose scopes read nothing is refused at its ceiling; one that reads is judged as its user', async function (assert) {
       let user = person('a');
       let own = await realmURL({ [user]: ['read'] });
@@ -840,6 +861,10 @@ module(`realm-procedures/${basename(import.meta.filename)}`, function (hooks) {
             ? clearance.subject.realm
             : undefined,
       }),
+      failure: ServeCodec<Target, Answer, Requester>['failure'] | null = {
+        answer: 'The answer could not be read. Try again.',
+        log: 'read the answer',
+      },
     ) {
       // The target the codec read is what Clear judges.
       let procedure: ServerProcedure<Target, Answer, Requester, {}> =
@@ -856,12 +881,10 @@ module(`realm-procedures/${basename(import.meta.filename)}`, function (hooks) {
           encode: async (ctxt, answer) => {
             ctxt.body = answer;
           },
-          failure: {
-            answer: 'The answer could not be read. Try again.',
-            log: 'read the answer',
-          },
+          ...(failure ? { failure } : {}),
         }),
       );
+      koa.silent = true;
       return supertest(koa.callback());
     }
     type Answer = { subject?: string; realm?: string };
@@ -961,6 +984,23 @@ module(`realm-procedures/${basename(import.meta.filename)}`, function (hooks) {
           `could not clear ${d.name} for user ${pseudonym(user)}; the error is in Sentry`,
         ],
       );
+    });
+
+    test('a route with no failure wording lets a throw while clearing reach Koa, as the route’s other failures do', async function (assert) {
+      let d = descriptor('read', 'realm');
+      let response = await app(
+        d,
+        session(person('a')),
+        async () => ({
+          kind: 'realm',
+          realm: `${SERVER}unreadable/`,
+          registry: { id: uuidv4(), diskId: uuidv4(), kind: 'source' },
+        }),
+        { ...clearedDepsFor(db, SERVER), dbAdapter: unreadableDb() },
+        undefined,
+        null,
+      ).get('/');
+      assert.strictEqual(response.status, 500, response.text);
     });
 
     test('a throw while reading the target is answered 503 as Clear’s own', async function (assert) {

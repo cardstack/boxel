@@ -81,16 +81,32 @@ function memoryRealmAccess(
       }
       return { workspaces };
     },
-    searchCards: async (input) => memorySearch(store, input.realms),
-    searchEntries: async (input) => memorySearch(store, input.realms),
+    searchCards: async (input) =>
+      memorySearch(store, input.query, input.realms),
+    searchEntries: async (input) =>
+      memorySearch(store, input.query, input.realms),
   });
 }
 
 // A search, as the reference holds it: no workspace stores a card, so every
 // search answers no rows. The realms it names must each be a workspace this
 // store holds, and with none named it searches the caller's own.
+// The members a card query's filter is built from.
+const FILTER_MEMBERS = new Set([
+  'type',
+  'on',
+  'eq',
+  'contains',
+  'range',
+  'any',
+  'every',
+  'not',
+  'matches',
+]);
+
 function memorySearch(
   store: Map<string, Stored[]>,
+  query: Record<string, unknown>,
   realms: readonly string[] | undefined,
 ): JsonApiDocument | RealmRefusal {
   if (realms !== undefined) {
@@ -110,6 +126,18 @@ function memorySearch(
         message: `Realms not found: ${unknown.join(', ')}`,
       };
     }
+  }
+  let { filter } = query;
+  if (
+    filter !== undefined &&
+    (typeof filter !== 'object' ||
+      filter === null ||
+      Object.keys(filter).some((member) => !FILTER_MEMBERS.has(member)))
+  ) {
+    return {
+      refused: 'invalid-input',
+      message: 'Invalid query: unknown filter member',
+    };
   }
   return { data: [], meta: { page: { total: 0 } } };
 }

@@ -27,7 +27,8 @@
 //
 // A refusal that is only ever worded as a response (a named query's own
 // refusal, a malformed entry query) is returned as that response (the
-// `http` reason, ADR 055's remediation lists it).
+// `http` reason). That, and reading `Realm`, are this procedure's gaps
+// against ADR 055 §1.3, which its remediation lists.
 
 import {
   applyFederatedRowBudget,
@@ -98,8 +99,8 @@ import type { RealmServerDeps } from '../server.ts';
 const log = logger('realm-server:search');
 
 // What a search reads of the request it came in on, beyond its query: each
-// value a header carries today, as a value (spec §3.2, "Explicit inputs").
-// A caller in process sets none of them but the query.
+// value a header carries, as a value. A caller in process sets none of
+// them but the query.
 export interface SearchRequestFacts {
   // The search runs inside a render (`x-boxel-during-prerender`).
   duringPrerender: boolean;
@@ -154,6 +155,12 @@ export interface PreparedSearch {
   shape: SearchShapeDescriptor;
   timings: RequestTimings | undefined;
   startedAt: number;
+  // What the request said of itself, which the answer's caches and
+  // telemetry read.
+  request: Pick<
+    SearchRequestFacts,
+    'loggingCorrelationId' | 'prerenderJobId' | 'consumingRealm'
+  >;
   // Filled in by `compute`, on the path that computes a body.
   counts: {
     results: number | null;
@@ -239,11 +246,19 @@ async function searchCardsRun(
   host: Reads,
 ): Promise<PreparedSearch | Refusal> {
   let { query, realms, ...facts } = input;
-  return await searchEntriesRun(
-    { ...facts, payload: entryQueryOfCardQuery(query, realms) },
-    clearance,
-    host,
-  );
+  // A card query the entry grammar has no member for is the caller's
+  // malformed query, refused as the entry query's own malformed members are.
+  let payload: Record<string, unknown>;
+  try {
+    payload = entryQueryOfCardQuery(query, realms);
+  } catch (e: unknown) {
+    return refusalOf(
+      clearance,
+      { code: 'invalid-input' },
+      `Invalid query: ${e instanceof Error ? e.message : String(e)}`,
+    );
+  }
+  return await searchEntriesRun({ ...facts, payload }, clearance, host);
 }
 
 // Mounts each realm, or finds it already mounted, positional with `urls`; a
@@ -1129,6 +1144,11 @@ async function prepare(
     shape,
     timings,
     startedAt,
+    request: {
+      loggingCorrelationId: input.loggingCorrelationId,
+      prerenderJobId: input.prerenderJobId,
+      consumingRealm: input.consumingRealm,
+    },
     counts,
     // Cut an over-budget live search off (408) rather than run it to
     // completion; the signal stops the `loadLinks` fan-out promptly.

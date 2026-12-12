@@ -1,8 +1,7 @@
 // Anonymous admission for a federated search: whether a search could be
 // opened to a caller who isn't signed in at all, and asking the realms it
 // names whether their policy admits one. Asking a realm's policy is the
-// work's, not Clear's (ADR 056 §1.5), so the search procedure asks it, as
-// do the federated routes still admitted by `multiRealmAuthorization`.
+// work's, not Clear's (ADR 056 §1.5), so the search procedure asks it.
 
 import {
   logger,

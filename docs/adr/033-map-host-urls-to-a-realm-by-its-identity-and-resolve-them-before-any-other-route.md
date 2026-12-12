@@ -14,6 +14,7 @@ scope:
   - packages/postgres/migrations/*_add-realm-host-urls.js
   - packages/realm-server/routes.ts
   - packages/realm-server/handlers/handle-search.ts
+  - packages/realm-server/realm-procedures/procedures/search-entries.ts
   - packages/realm-server/lib/index-html-injection.ts
   - packages/runtime-common/index-runner/prerender-html-visit.ts
   - packages/runtime-common/index-writer.ts

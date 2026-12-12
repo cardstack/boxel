@@ -299,8 +299,10 @@ async function identify(
   }
 
   // The request is identified once, as the requester its verified
-  // credential names, and then cleared for the realms it names by
-  // `authorizeRealms`. This middleware verifies each credential and
+  // credential names, and then cleared for the realms it names: by the
+  // realm server's Clear for `/_federated-search`, by `authorizeRealms` in
+  // `multiRealmAuthorization` for the other federated routes. This verifies
+  // each credential and
   // answers whatever it refuses; a builder never refuses, and the clearance
   // judges only a verified credential or none.
   let requester: Requester;
