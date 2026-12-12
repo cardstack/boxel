@@ -182,9 +182,6 @@ module(basename(import.meta.filename), function (hooks) {
     });
   }
 
-  // The procedure refuses a caller whose credential can't list, and the
-  // access passes that on as the connector's code. None of these can reach
-  // the tool: see the last test.
   // A directory names a URL, which the access first looks up among the realms
   // this server serves. Nothing is mounted here, so every URL is one no
   // realm holds; the answers a realm gives are `clear-test.ts`'s ('listing a
@@ -205,6 +202,9 @@ module(basename(import.meta.filename), function (hooks) {
     assert.strictEqual(notAURL.refused, 'invalid-input');
   });
 
+  // The procedure refuses a caller whose credential can't list, and the
+  // access passes that on as the connector's code. None of these can reach
+  // the tool: see the last test.
   test("refuses a connection whose scopes read no realm at the ceiling, naming the connector's code", async function (assert) {
     let user = await registerListUser('mcp-ceiling');
     let caller = callerOf(user.userId, []);

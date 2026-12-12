@@ -60,11 +60,6 @@ export const listWorkspacesDescriptor: ServerDescriptor = {
   posture: { callers: 'user' },
 };
 
-// The procedure, as `execute` runs it for the route and for the connector
-// alike. Undefined when this server keeps no list for the user: a
-// user of another homeserver, or the Matrix admin account
-// (`readWorkspaceList`). That is not a refusal, and the route answers it
-// 404.
 // What the procedure reads the list and the permissions with: the
 // database, and the Matrix client with the admin credentials the list is
 // read under.
@@ -73,6 +68,11 @@ type Reads = Pick<
   'dbAdapter' | 'matrixClient' | 'matrixAdminUsername' | 'matrixAdminPassword'
 >;
 
+// The procedure, as `execute` runs it for the route and for the connector
+// alike. Undefined when this server keeps no list for the user: a
+// user of another homeserver, or the Matrix admin account
+// (`readWorkspaceList`). That is not a refusal, and the route answers it
+// 404.
 export const listWorkspaces: ServerProcedure<
   ListWorkspacesInput,
   WorkspaceList | undefined,

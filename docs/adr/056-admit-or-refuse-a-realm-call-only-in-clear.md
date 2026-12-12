@@ -34,7 +34,7 @@ target a call names and stops short of any realm's policy (§1.5).
 
 A realm MUST admit or refuse a call only in its Clear, `clearRealmCall`
 (`realm-procedures/clear.ts`), a free function over the realm
-(`RealmClearHost`), which the realm builds for one call (`Realm.#clear`).
+(`RealmClearHost`), which the realm builds for one call (`Realm.#clearHost`).
 Clear MUST take the caller as their transport identified them, a
 `Requester`; the descriptor of what the call runs, whose posture Clear treats
 its answer by; the call's target (`RealmTarget`), the URL it names and
