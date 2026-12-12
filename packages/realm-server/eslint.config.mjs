@@ -3,6 +3,7 @@ import { defineConfig, globalIgnores } from 'eslint/config';
 import {
   boxel,
   globals,
+  NO_COMPILATION_REQUIRED_TS_SELECTORS,
   qunitRecommended,
   rootConfig,
 } from '../../eslint/shared.mjs';
@@ -50,6 +51,20 @@ const NO_CLEARANCE_CAST = [
     message:
       'Only a server’s Clear makes a clearance (ADR 055 §1.3); a cast is not one.',
   },
+  {
+    selector:
+      'TSTypeAssertion > TSTypeReference > Identifier.typeName[name=/Clearance(View)?$/]',
+    message:
+      'Only a server’s Clear makes a clearance (ADR 055 §1.3); a cast is not one.',
+  },
+];
+
+// A block that sets `no-restricted-syntax` replaces the shared one, so it
+// keeps the shared erasable-syntax selectors beside its own.
+const CLEARANCE_SYNTAX = [
+  'error',
+  ...NO_COMPILATION_REQUIRED_TS_SELECTORS,
+  ...NO_CLEARANCE_CAST,
 ];
 
 export default defineConfig([
@@ -88,7 +103,7 @@ export default defineConfig([
         'error',
         { patterns: [...MINTERS, CLEAR_REALM_CALL, SERVER_CLEAR] },
       ],
-      'no-restricted-syntax': ['error', ...NO_CLEARANCE_CAST],
+      'no-restricted-syntax': CLEARANCE_SYNTAX,
     },
   },
   {
@@ -98,7 +113,7 @@ export default defineConfig([
         'error',
         { patterns: [...MINTERS, CLEAR_REALM_CALL] },
       ],
-      'no-restricted-syntax': ['error', ...NO_CLEARANCE_CAST],
+      'no-restricted-syntax': CLEARANCE_SYNTAX,
     },
   },
 ]);
