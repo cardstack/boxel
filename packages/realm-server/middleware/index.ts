@@ -1,6 +1,6 @@
 import http from 'http';
 import https from 'https';
-import { tagGuard } from '../lib/route-guards.ts';
+import { guardOf, tagGuard } from '../lib/route-guards.ts';
 import type {
   DBAdapter,
   ResponseWithNodeStream,
@@ -36,11 +36,16 @@ import {
   type OAuthCaller,
 } from '../lib/oauth-provider/lookup.ts';
 import { verifyOAuthTabToken } from '../lib/oauth-tab-token.ts';
+import { verifyRunToken } from '../lib/run-token.ts';
+import { runTokenOf } from '@cardstack/runtime-common/run-token';
 import { oauthTabTokenOf } from '@cardstack/runtime-common/oauth-tab-token';
 import type { Requester } from '@cardstack/runtime-common/realm-procedures/requester';
 import {
+  anonymousRequester,
   requesterFromOAuthCaller,
+  requesterFromRunToken,
   requesterFromSessionClaim,
+  unidentifiedRequester,
 } from '../realm-procedures/requester.ts';
 import { getPublicInstanceId, INSTANCE_ID_HEADER } from '../lib/instance-id.ts';
 import {
@@ -950,6 +955,61 @@ export function requesterOfRequest(ctxt: Koa.Context): Requester {
 export function setRequester(ctxt: Koa.Context, requester: Requester): void {
   (ctxt.state as Record<string, unknown>)[REQUESTER_STATE] = requester;
 }
+
+// Identify for a route an automation run calls: a request carrying a run
+// token is the run it names, once the token verifies under the run-token key
+// and within its expiry, which is the run's time limit. Whether the run may
+// call is Clear's to decide (`realm-procedures/clear.ts`, the run's
+// admission). A run token that doesn't verify is refused here, as a
+// credential that fails to verify is, with `invalid`. A request that carries
+// no run token is identified by `otherwise`: the session middleware, on a
+// route a user may call too, or `notARun`, on a route only a run may call.
+export function runTokenMiddleware(
+  realmSecretSeed: string,
+  {
+    invalid,
+    otherwise,
+  }: {
+    invalid: string;
+    otherwise: (ctxt: Koa.Context, next: Koa.Next) => Promise<void>;
+  },
+): (ctxt: Koa.Context, next: Koa.Next) => Promise<void> {
+  let guard = async function (ctxt: Koa.Context, next: Koa.Next) {
+    let runToken = runTokenOf(ctxt.req.headers['authorization'] ?? null);
+    if (!runToken) {
+      await otherwise(ctxt, next);
+      return;
+    }
+    let token = verifyRunToken(runToken, realmSecretSeed);
+    if (!token) {
+      await sendResponseForUnauthorizedRequest(ctxt, invalid);
+      return;
+    }
+    setRequester(ctxt, requesterFromRunToken(token));
+    await next();
+  };
+  return tagGuard(guard, {
+    guard: 'runTokenMiddleware',
+    options: { otherwise: guardOf(otherwise) },
+  });
+}
+
+// Identify for a route only a run may call, for a request that carries no
+// run token: nobody, when it carries no credential, and otherwise a caller
+// nobody verified, since no other credential admits it. Clear refuses both,
+// in the route's words.
+export const notARun = tagGuard(
+  async function (ctxt: Koa.Context, next: Koa.Next) {
+    setRequester(
+      ctxt,
+      ctxt.req.headers['authorization']
+        ? unidentifiedRequester()
+        : anonymousRequester(),
+    );
+    await next();
+  },
+  { guard: 'no run token: anonymous or unidentified' },
+);
 
 // Admits a request whose `Authorization: Bearer <token>` carries `secret`,
 // for the endpoints another service calls with a secret both sides are

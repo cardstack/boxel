@@ -28,7 +28,6 @@ import {
   type Workspace,
 } from '@cardstack/mcp-server/src/realm-access';
 import type { ProcedureHost } from '@cardstack/runtime-common/realm-procedures/contract';
-import type { UserRequester } from '@cardstack/runtime-common/realm-procedures/requester';
 import {
   isRefusal,
   type Refusal,
@@ -195,7 +194,7 @@ async function runInRealm<O>(
 // words its 503.
 async function runOnServer<I, O, H extends Partial<RealmServerDeps>>(
   host: ClearHost & NoInfer<H>,
-  procedure: ServerProcedure<I, O | undefined, UserRequester, H>,
+  procedure: ServerProcedure<I, O | undefined, 'user', H>,
   caller: RealmServerMcpCaller,
   call: { target: Target; input: I },
   {

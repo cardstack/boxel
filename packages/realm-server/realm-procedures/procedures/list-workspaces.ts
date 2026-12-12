@@ -61,12 +61,12 @@ export const LIST_WORKSPACES_FAILURE = {
   log: 'read the workspace list',
 };
 
-export const listWorkspacesDescriptor: ServerDescriptor = {
+export const listWorkspacesDescriptor = {
   name: 'listWorkspaces',
   level: 'read',
   target: 'caller',
   posture: { callers: 'user' },
-};
+} as const satisfies ServerDescriptor<'user'>;
 
 // What the procedure reads the list and the permissions with: the
 // database, and the Matrix client with the admin credentials the list is
@@ -84,7 +84,7 @@ type Reads = Pick<
 export const listWorkspaces: ServerProcedure<
   ListWorkspacesInput,
   WorkspaceList | undefined,
-  UserRequester,
+  'user',
   Reads
 > = defineProcedure(listWorkspacesDescriptor, listWorkspacesRun);
 

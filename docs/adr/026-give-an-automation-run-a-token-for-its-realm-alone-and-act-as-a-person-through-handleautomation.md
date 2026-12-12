@@ -6,6 +6,7 @@ scope:
   - packages/runtime-common/**/*run-token*
   - packages/realm-server/**/*run-token*
   - packages/realm-server/handlers/handle-ai-batches.ts
+  - packages/realm-server/realm-procedures/procedures/ai-batches.ts
   - packages/runtime-common/**/*run-overlay*
   - packages/realm-server/**/*run-overlay*
   - packages/realm-server/lib/key-bindings.ts
@@ -15,6 +16,7 @@ scope:
   - packages/runtime-common/tasks/run-automation.ts
   - packages/runtime-common/automations.ts
   - packages/realm-server/handlers/handle-request-forward.ts
+  - packages/realm-server/realm-procedures/procedures/request-forward.ts
   - packages/realm-server/middleware/index.ts
   - packages/realm-server/middleware/multi-realm-authorization.ts
   - packages/realm-server/prerender/render-runner.ts

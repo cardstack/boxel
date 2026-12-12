@@ -12,14 +12,16 @@ import {
   type Executed,
 } from '@cardstack/runtime-common/realm-procedures/contract';
 import type { ChallengeWording } from '@cardstack/runtime-common/realm-procedures/http';
-import type {
-  Requester,
-  UserRequester,
-} from '@cardstack/runtime-common/realm-procedures/requester';
+import type { ReportRunChange } from '@cardstack/runtime-common';
 import type { CreateRoutesArgs } from '../routes.ts';
 import { clear, type ClearHost } from './clear.ts';
 import type { ServerClearance } from './clearance.ts';
-import type { ServerCall, ServerProcedure } from './procedure.ts';
+import type {
+  AdmittedRequester,
+  ServerCall,
+  ServerCallers,
+  ServerProcedure,
+} from './procedure.ts';
 
 // What the realm server's procedures and its Clear read of it, built once
 // for its routes (`createRoutes`) and once for `/mcp`'s in-process access.
@@ -35,28 +37,32 @@ export type RealmServerDeps = CreateRoutesArgs & {
     scopes: readonly OAuthScope[];
     challenge: ChallengeWording;
   };
+  // Told when a call changes an automation run: Clear stopping a run whose
+  // person is no longer a direct writer, or a run's call ending it at a cap.
+  reportRunChange?: ReportRunChange;
 };
 
 // Runs a realm-server procedure for a call: cleared by the realm server's
 // Clear over `server`, run over `server` as the procedure's host. `server`
 // holds at least what Clear reads and what the procedure declares; the
-// routes and `/mcp` hand the whole `RealmServerDeps`. `R` is the requester
-// the procedure's posture admits, which Clear guarantees.
+// routes and `/mcp` hand the whole `RealmServerDeps`. `C` is who the
+// procedure's posture admits, so the clearance names the requester Clear
+// guarantees.
 export async function execute<
   I,
   O,
-  R extends Requester = UserRequester,
+  C extends ServerCallers = 'user',
   H extends Partial<RealmServerDeps> = RealmServerDeps,
 >(
   server: ClearHost & NoInfer<H>,
-  procedure: ServerProcedure<I, O, R, H>,
+  procedure: ServerProcedure<I, O, C, H>,
   call: ServerCall<I>,
-): Promise<Executed<O, ServerClearance<R>>> {
+): Promise<Executed<O, ServerClearance<AdmittedRequester<C>>>> {
   return await executeProcedure(
     procedure,
     call,
     (requester, descriptor, target, transport) =>
-      clear<R>(requester, descriptor, target, transport, server),
+      clear(requester, descriptor, target, transport, server),
     server,
   );
 }

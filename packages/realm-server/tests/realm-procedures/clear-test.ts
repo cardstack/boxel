@@ -6,12 +6,21 @@ import Koa from 'koa';
 import supertest from 'supertest';
 import { v4 as uuidv4 } from 'uuid';
 import {
+  createAutomationRun,
+  finishAutomationRun,
+  getAutomationRun,
   getOrCreateUser,
   insertPermissions,
   param,
   query,
+  revokeUserSessions,
+  ri,
+  rri,
+  startAutomationRunAttempt,
+  type AutomationRun,
   type RealmPermissions,
 } from '@cardstack/runtime-common';
+import type { RunTokenContext } from '@cardstack/runtime-common/run-token';
 import {
   defineProcedure,
   mint,
@@ -20,6 +29,7 @@ import {
 import { isRefusal } from '@cardstack/runtime-common/realm-procedures/refusal';
 import type {
   Requester,
+  RunRequester,
   UserRequester,
 } from '@cardstack/runtime-common/realm-procedures/requester';
 import type { PgAdapter } from '@cardstack/postgres';
@@ -29,6 +39,7 @@ import type {
   Target,
 } from '../../realm-procedures/clearance.ts';
 import type {
+  ServerCallers,
   ServerDescriptor,
   ServerPosture,
   ServerProcedure,
@@ -41,6 +52,7 @@ import {
   type ServeCodec,
 } from '../../realm-procedures/http.ts';
 import { setRequester } from '../../middleware/index.ts';
+import { requesterFromRunToken } from '../../realm-procedures/requester.ts';
 import { setupDB } from '../helpers/index.ts';
 import { clearedDepsFor } from '../helpers/workspace-list.ts';
 import { logLinesDuring } from '../helpers/log-capture.ts';
@@ -62,12 +74,19 @@ const ISSUED_AT = 1_700_000_000;
 const OTHER_REALM = `${SERVER}someone/other/`;
 const BOXEL_API = boxelApiResource(buildRegistry(SERVER), SERVER);
 
+// A descriptor for a route open to users, unless the posture says who else
+// it admits.
 function descriptor(
   level: ServerDescriptor['level'],
   target: ServerDescriptor['target'],
-  posture: ServerPosture = {},
+  posture: Partial<ServerPosture> = {},
 ): ServerDescriptor {
-  return { name: `test-${level}-${target}`, level, target, posture };
+  return {
+    name: `test-${level}-${target}`,
+    level,
+    target,
+    posture: { callers: 'user', ...posture },
+  };
 }
 
 function session(user: string, more: Partial<UserRequester> = {}): Requester {
@@ -122,13 +141,7 @@ module(`realm-procedures/${basename(import.meta.filename)}`, function (hooks) {
     d: ServerDescriptor,
     target: Target = { kind: 'caller' },
   ) {
-    return clear<Requester>(
-      requester,
-      d,
-      target,
-      'http',
-      clearedDepsFor(db, SERVER),
-    );
+    return clear(requester, d, target, 'http', clearedDepsFor(db, SERVER));
   }
 
   async function cleared_(
@@ -400,6 +413,273 @@ module(`realm-procedures/${basename(import.meta.filename)}`, function (hooks) {
     });
   });
 
+  module('2, for a run: its admission', function () {
+    const RUN_REALM = `${SERVER}someone/automations/`;
+
+    // A run of an automation in `RUN_REALM` that attempt 1 has started,
+    // acting as `actsAs`, who is a direct writer there unless `writer` is
+    // false.
+    async function runningRun(
+      actsAs: string,
+      { writer = true }: { writer?: boolean } = {},
+    ): Promise<AutomationRun> {
+      await insertPermissions(db, new URL(RUN_REALM), {
+        [actsAs]: writer ? ['read', 'write'] : ['read'],
+      });
+      let pending = await createAutomationRun(db, {
+        automationId: rri(`${RUN_REALM}Automation/nightly`),
+        realm: ri(RUN_REALM),
+        trigger: 'daily',
+        slot: new Date().toISOString(),
+        actsAs,
+        dryRun: false,
+      });
+      let started = await startAutomationRunAttempt(db, pending.id, 1);
+      if (started.kind !== 'run') {
+        throw new Error(`expected the attempt to run, got ${started.kind}`);
+      }
+      return started.run;
+    }
+
+    // The requester a verified token for `run`'s attempt is, minted a minute
+    // ago, naming `actsAs`.
+    function runToken(
+      run: AutomationRun,
+      { actsAs = run.actsAs, attempt = 1 } = {},
+    ): RunRequester {
+      let now = Math.floor(Date.now() / 1000);
+      let token: RunTokenContext = {
+        runId: run.id,
+        attempt,
+        actsAs,
+        realm: RUN_REALM,
+        readRealms: [],
+        grantedRealms: [],
+        writeRealms: [],
+        writesCap: 10,
+        applyOnly: false,
+        commit: false,
+        iat: now - 60,
+        exp: now + 600,
+      };
+      return requesterFromRunToken(token);
+    }
+
+    const RUN_ROUTE = descriptor('write', 'caller', { callers: 'run' });
+
+    test('a running run is cleared as the person it acts as, with its row', async function (assert) {
+      let actsAs = person('runner');
+      let run = await runningRun(actsAs);
+      let clearance = await cleared_(runToken(run), RUN_ROUTE);
+      assert.strictEqual(clearance.requester.kind, 'run');
+      assert.strictEqual(clearance.effectiveUser, actsAs);
+      assert.deepEqual(clearance.subject, { kind: 'caller' });
+      assert.strictEqual(clearance.admittedRun?.row.id, run.id);
+      assert.strictEqual(clearance.admittedRun?.attempt, 1);
+      assert.strictEqual(
+        clearance.requester.kind === 'run'
+          ? clearance.requester.run.automationId
+          : undefined,
+        run.automationId,
+        "the requester names the run's automation, which its row gave",
+      );
+    });
+
+    test('who may call: a run route refuses everyone but a run, and a user route refuses a run', async function (assert) {
+      let run = await runningRun(person('runner'));
+      let worded = descriptor('write', 'caller', {
+        callers: 'run',
+        messages: {
+          anonymous: 'A call needs a run token',
+          notACaller: 'Only a run may call',
+        },
+      });
+      let anonymous = await refused({ kind: 'anonymous' }, worded);
+      assert.strictEqual(anonymous.kind, 'unauthenticated');
+      assert.deepEqual(anonymous.reason, { code: 'authentication-required' });
+      assert.strictEqual(anonymous.message, 'A call needs a run token');
+      for (let requester of [
+        session(person('owner')),
+        { kind: 'unidentified' } as Requester,
+      ]) {
+        let other = await refused(requester, worded);
+        assert.strictEqual(other.kind, 'final');
+        assert.deepEqual(other.reason, { code: 'forbidden' });
+        assert.strictEqual(other.message, 'Only a run may call');
+      }
+      let unworded = await refused({ kind: 'unidentified' }, RUN_ROUTE);
+      assert.strictEqual(unworded.message, 'a token is required');
+
+      let onUserRoute = await refused(
+        runToken(run),
+        descriptor('write', 'caller'),
+      );
+      assert.deepEqual(onUserRoute.reason, {
+        code: 'authentication-required',
+      });
+    });
+
+    test('a route for users or runs admits both', async function (assert) {
+      let run = await runningRun(person('runner'));
+      let d = descriptor('write', 'caller', { callers: 'user-or-run' });
+      assert.strictEqual(
+        (await cleared_(runToken(run), d)).requester.kind,
+        'run',
+      );
+      assert.strictEqual(
+        (await cleared_(session(person('owner')), d)).requester.kind,
+        'user',
+      );
+    });
+
+    test('a run is cleared only for a call about its caller', async function (assert) {
+      let run = await runningRun(person('runner'));
+      await assert.rejects(
+        clearFor(
+          runToken(run),
+          descriptor('read', 'realm', { callers: 'user-or-run' }),
+          {
+            kind: 'realm',
+            realm: RUN_REALM,
+            registry: { id: '1', diskId: 'd', kind: 'user' },
+          },
+        ),
+        /admits a run, which is cleared only for a call about its caller/,
+      );
+    });
+
+    test("a route that admits a run can't also ask for a user's session", async function (assert) {
+      let run = await runningRun(person('runner'));
+      for (let posture of [
+        { requiresSecureSession: true as const },
+        { ownSessionOnly: true as const },
+      ]) {
+        await assert.rejects(
+          clearFor(
+            runToken(run),
+            descriptor('write', 'caller', {
+              callers: 'user-or-run',
+              ...posture,
+            }),
+          ),
+          /has no secure session and no session of its own/,
+        );
+      }
+    });
+
+    test('a run whose person’s sessions were revoked after its token was minted is refused, in the route’s words', async function (assert) {
+      let actsAs = person('runner');
+      let run = await runningRun(actsAs);
+      await revokeUserSessions(db, actsAs);
+      let refusal = await refused(runToken(run), RUN_ROUTE);
+      assert.strictEqual(refusal.kind, 'unauthenticated');
+      assert.deepEqual(refusal.reason, { code: 'authentication-required' });
+      assert.strictEqual(refusal.message, 'Session revoked');
+      let worded = await refused(
+        runToken(run),
+        descriptor('write', 'caller', {
+          callers: 'run',
+          messages: { run: { revoked: 'The run token has been revoked' } },
+        }),
+      );
+      assert.strictEqual(worded.message, 'The run token has been revoked');
+    });
+
+    test('a run its row refuses is refused 401, or 403 where the route words it so, naming its automation', async function (assert) {
+      let actsAs = person('runner');
+      let finished = await runningRun(actsAs);
+      await finishAutomationRun(db, finished.id, 1, { state: 'complete' });
+      let superseded = await runningRun(actsAs);
+      await startAutomationRunAttempt(db, superseded.id, 2);
+      let missing = { ...finished, id: randomUUID() };
+
+      let refusal = await refused(runToken(finished), RUN_ROUTE);
+      assert.strictEqual(refusal.kind, 'unauthenticated');
+      assert.strictEqual(refusal.message, 'The automation run is not running');
+      assert.strictEqual(
+        refusal.requester.kind === 'run'
+          ? refusal.requester.run.automationId
+          : undefined,
+        finished.automationId,
+      );
+      assert.strictEqual(refusal.effectiveUser, actsAs);
+
+      let worded = descriptor('write', 'caller', {
+        callers: 'run',
+        messages: {
+          run: {
+            notRunning: {
+              message: (why, state) =>
+                `refused: ${why}${state ? `, ${state}` : ''}`,
+              forbidden: true,
+            },
+          },
+        },
+      });
+      let messages = [];
+      for (let run of [finished, superseded, missing]) {
+        let r = await refused(runToken(run), worded);
+        assert.deepEqual(r.reason, { code: 'forbidden' });
+        messages.push(r.message);
+      }
+      assert.deepEqual(messages, [
+        'refused: not-running, complete',
+        'refused: superseded, running',
+        'refused: missing',
+      ]);
+    });
+
+    test('a token naming another person than the run’s row is refused', async function (assert) {
+      let run = await runningRun(person('runner'));
+      let refusal = await refused(
+        runToken(run, { actsAs: person('impostor') }),
+        RUN_ROUTE,
+      );
+      assert.deepEqual(refusal.reason, { code: 'authentication-required' });
+      assert.strictEqual(refusal.message, 'Token invalid');
+    });
+
+    test('a run whose person is no longer a direct writer is refused, and stopped, and its change reported', async function (assert) {
+      let run = await runningRun(person('runner'), { writer: false });
+      let reported: string[] = [];
+      let outcome = await clear(
+        runToken(run),
+        RUN_ROUTE,
+        { kind: 'caller' },
+        'http',
+        {
+          ...clearedDepsFor(db, SERVER),
+          reportRunChange: async (id) => {
+            reported.push(id);
+          },
+        },
+      );
+      if (!isRefusal(outcome)) {
+        throw new Error('expected a refusal');
+      }
+      assert.strictEqual(outcome.kind, 'final');
+      assert.deepEqual(outcome.reason, { code: 'not-a-direct-writer' });
+      assert.strictEqual(
+        outcome.message,
+        "The person this run acts as is not a direct writer of the automation's workspace, so the run has stopped",
+      );
+      assert.notStrictEqual(
+        (await getAutomationRun(db, run.id))?.state,
+        'running',
+        'the run no longer runs',
+      );
+      assert.deepEqual(reported, [run.id]);
+    });
+
+    test('a run requester built without its token is refused', async function (assert) {
+      let run = await runningRun(person('runner'));
+      let { token: _token, ...bare } = runToken(run);
+      let refusal = await refused(bare, RUN_ROUTE);
+      assert.deepEqual(refusal.reason, { code: 'authentication-required' });
+      assert.strictEqual(refusal.message, 'Token invalid');
+    });
+  });
+
   module('3. a secure session', function () {
     test('a route that needs one admits a live secure session, and records it', async function (assert) {
       let user = person('a');
@@ -520,6 +800,18 @@ module(`realm-procedures/${basename(import.meta.filename)}`, function (hooks) {
         descriptor('write', 'caller'),
       );
       assert.ok(true);
+    });
+
+    test('a call that reaches no realm holds an OAuth caller to no ceiling', async function (assert) {
+      let user = person('a');
+      let spender = oauth(user, ['boxel:spend-credit']);
+      let refusal = await refused(spender, descriptor('write', 'caller'));
+      assert.strictEqual(refusal.reason.code, 'ceiling-exceeded');
+      let clearance = await cleared_(
+        spender,
+        descriptor('write', 'caller', { reachesNoRealm: true }),
+      );
+      assert.strictEqual(clearance.effectiveUser, user);
     });
   });
 
@@ -704,7 +996,7 @@ module(`realm-procedures/${basename(import.meta.filename)}`, function (hooks) {
       }),
     ) {
       // The target the codec read is what Clear judges.
-      let procedure: ServerProcedure<Target, Answer, Requester, {}> =
+      let procedure: ServerProcedure<Target, Answer, ServerCallers, {}> =
         defineProcedure(d, run);
       let koa = new Koa();
       koa.use(async (ctxt, next) => {
