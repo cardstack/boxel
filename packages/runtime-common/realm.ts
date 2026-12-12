@@ -17,11 +17,13 @@ import {
   ANONYMOUS_STYLESHEET,
   ANONYMOUS_WRITE_CHECK,
   AnonymousAdmission,
+  anonymousSourceOf,
   countRefusalResponse,
   servedAnonymous,
   type AnonymousCaller,
   type AnonymousCount,
   type AnonymousDispatch,
+  type AnonymousSource,
 } from './anonymous-admission.ts';
 import {
   DBAnonymousRateLimiter,
@@ -3800,14 +3802,13 @@ export interface ClearanceObserver {
 }
 
 // What the realm's HTTP side reads of a request for Clear beyond its
-// target: how its log lines name it, whether it carries a run token, the
-// in-process search it was handed, the facts of the route it chose, and the
-// steps that still read its request, bound to it by the pipeline
-// (`#httpCall`): the run's admission and anonymous admission by address. A
-// call through `/mcp` has no request, so `#clearMcpCall` supplies a label
-// naming the operation, the route facts its posture generates, and a run
-// admission that never runs. Narrowing the bound steps to values is a known
-// gap (ADR 056 remediation).
+// target (`#httpCall`): how its log lines name it, whether it carries a run
+// token, the in-process search it was handed, the facts of the route it
+// chose, what anonymous admission reads of it, and the run's admission, the
+// one step still bound to the request. A call through `/mcp` has no request,
+// so `#clearMcpCall` supplies a label naming the operation, the route facts
+// its posture generates, and a run admission that never runs. Narrowing the
+// run's admission to values is a known gap (ADR 056 remediation).
 interface HttpCallFacts {
   label: DecisionEntry;
   // The call carries a run token, which is admitted as the run or refused.
@@ -3826,12 +3827,10 @@ interface HttpCallFacts {
   // its commit refuses it (see `#runFileRefusal`). Set only for a write to a
   // reserved path; which one answers is known once the run is admitted.
   runRoute?: RouteFacts;
-  // Whether the realm's policy, or its anonymous admission of the request's
-  // address, admits a caller the ACL declined, to what the route runs.
-  admitsDespiteCoarseRefusal(
-    context: RequestContext,
-    dispatch: RouteFacts,
-  ): Promise<boolean>;
+  // What anonymous admission reads of the request: whether it carries
+  // credentials, and the address and client class the realm server set. An
+  // `/mcp` call has none: it is an OAuth caller's, never anonymous.
+  anonymous?: AnonymousSource;
 }
 
 // Where Clear leaves the context it opened for a call and the facts of the
@@ -4065,7 +4064,6 @@ const UNROUTED: Record<EntryMode, RouteDescriptor> = {
 };
 
 type CoarseAdmission = (
-  request: Request,
   requestContext: RequestContext,
 ) => boolean | Promise<boolean>;
 
@@ -10413,7 +10411,10 @@ export class Realm {
       !requestContext.anonymousCaller &&
       write.coarse instanceof CoarseAuthenticationRequired &&
       !requestContext.authenticatedUser
-        ? await this.#anonymous.callerFor(request, ANONYMOUS_WRITE_CHECK)
+        ? await this.#anonymous.callerFor(
+            anonymousSourceOf(request),
+            ANONYMOUS_WRITE_CHECK,
+          )
         : undefined;
     if (policyJudgesWrite || requestContext.anonymousCaller || writeCaller) {
       // The realm asks whether a caller it declined a write could read the
@@ -11857,8 +11858,7 @@ export class Realm {
           this.#admitRunCall(requester, request, label, level),
         route: this.#routeFactsOf(choice, localPath),
         ...(runRoute ? { runRoute } : {}),
-        admitsDespiteCoarseRefusal: (context, dispatch) =>
-          this.#admitsDespiteCoarseRefusal(request, context, dispatch),
+        anonymous: anonymousSourceOf(request),
       },
       state: {},
     };
@@ -11944,9 +11944,6 @@ export class Realm {
             name: descriptor.name,
             ...routeFlagsOf(descriptor.posture),
           },
-          // An `/mcp` call is an OAuth caller's, never anonymous.
-          admitsDespiteCoarseRefusal: (context, dispatch) =>
-            this.#admitsDespiteCoarseRefusal(undefined, context, dispatch),
         },
         { http: false, state },
       ),
@@ -12023,7 +12020,11 @@ export class Realm {
       headForNonReader: (requestContext) =>
         this.#headForNonReader(requestContext),
       admitsDespiteCoarseRefusal: (requestContext, dispatch) =>
-        via.admitsDespiteCoarseRefusal(requestContext, dispatch),
+        this.#admitsDespiteCoarseRefusal(
+          via.anonymous,
+          requestContext,
+          dispatch,
+        ),
       refusalUnderPolicy: (url, dispatch, level, requestContext) =>
         this.#refusalUnderPolicy(url, dispatch, level, requestContext),
       indexUnavailable: (requestContext) => {
@@ -12406,9 +12407,13 @@ export class Realm {
           requestContext.coarseAllowed = false;
           requestContext.coarseRefusal = coarse;
           if (
-            !(await this.#admitsDespiteCoarseRefusal(request, requestContext, {
-              anonymous: ANONYMOUS_BYTES_READ,
-            }))
+            !(await this.#admitsDespiteCoarseRefusal(
+              anonymousSourceOf(request),
+              requestContext,
+              {
+                anonymous: ANONYMOUS_BYTES_READ,
+              },
+            ))
           ) {
             return this.realmIdentityResponse(requestContext);
           }
@@ -12500,14 +12505,15 @@ export class Realm {
   //   authenticated nobody is told to authenticate, whatever its path names
   //   and whatever the policy holds.
   //
-  // `request` is an HTTP call's; an `/mcp` call has none, and is never anonymous.
+  // `source` is what anonymous admission reads of an HTTP call's request; an
+  // `/mcp` call has none, and is never anonymous.
   async #admitsDespiteCoarseRefusal(
-    request: Request | undefined,
+    source: AnonymousSource | undefined,
     requestContext: RequestContext,
     dispatch: Pick<RouteFacts, 'anonymous' | 'admitsVerifiedNonReaders'>,
   ): Promise<boolean> {
-    if (this.#testOnlyCoarseAdmission && request) {
-      return await this.#testOnlyCoarseAdmission(request, requestContext);
+    if (this.#testOnlyCoarseAdmission && source) {
+      return await this.#testOnlyCoarseAdmission(requestContext);
     }
     if (
       dispatch.admitsVerifiedNonReaders &&
@@ -12520,8 +12526,8 @@ export class Realm {
     ) {
       return true;
     }
-    return dispatch.anonymous && request
-      ? await this.#admitsAnonymous(request, requestContext, dispatch.anonymous)
+    return dispatch.anonymous && source
+      ? await this.#admitsAnonymous(source, requestContext, dispatch.anonymous)
       : false;
   }
 
@@ -12529,7 +12535,7 @@ export class Realm {
   // that its ACL refused for want of credentials, to what its route would run
   // (see `AnonymousAdmission.callerFor`).
   async #admitsAnonymous(
-    request: Request,
+    source: AnonymousSource,
     requestContext: RequestContext,
     dispatch: AnonymousDispatch,
     refusal: unknown = requestContext.coarseRefusal,
@@ -12540,7 +12546,7 @@ export class Realm {
     ) {
       return false;
     }
-    let caller = await this.#anonymous.callerFor(request, dispatch);
+    let caller = await this.#anonymous.callerFor(source, dispatch);
     if (!caller) {
       return false;
     }
@@ -12558,7 +12564,10 @@ export class Realm {
   async admitAnonymousSearch(
     request: Request,
   ): Promise<AnonymousCaller | undefined> {
-    return await this.#anonymous.callerFor(request, ANONYMOUS_SEARCH);
+    return await this.#anonymous.callerFor(
+      anonymousSourceOf(request),
+      ANONYMOUS_SEARCH,
+    );
   }
 
   // Counts one search of this realm by a caller `admitAnonymousSearch`
@@ -22714,7 +22723,7 @@ export class Realm {
       if (
         !(await this.#policyJudges(read.coarse, requestContext)) &&
         !(await this.#admitsAnonymous(
-          request,
+          anonymousSourceOf(request),
           requestContext,
           ANONYMOUS_CARD_READ,
           // The ACL's refusal, or none: `undefined` would read the

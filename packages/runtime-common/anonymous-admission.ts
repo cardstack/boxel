@@ -226,6 +226,35 @@ export interface AnonymousAdmissionEnvironment {
   actingUser: ActingUserResolver;
 }
 
+// What anonymous admission reads of a request that authenticated nobody: the
+// realm's HTTP side reads it off the request before Clear, so Clear admits
+// such a caller from values (ADR 056 §1.1).
+export interface AnonymousSource {
+  // The request carries an `Authorization` header, so it is not a request
+  // that authenticated nobody, whether or not the credential verified.
+  authorization: boolean;
+  // The caller's address as the realm server set it (`CLIENT_IP_HEADER`),
+  // unparsed. Null where the server could not work it out.
+  clientIP: string | null;
+  // The request comes from the platform's own infrastructure
+  // (`CLIENT_CLASS_HEADER`), which is never blocked or counted.
+  infra: boolean;
+  // How the realm's `anonymous-request` events name the request: its method
+  // and path, and the correlation id it was logged under.
+  route: string;
+  correlationId: string | null;
+}
+
+export function anonymousSourceOf(request: Request): AnonymousSource {
+  return {
+    authorization: request.headers.has('Authorization'),
+    clientIP: request.headers.get(CLIENT_IP_HEADER),
+    infra: request.headers.get(CLIENT_CLASS_HEADER) === INFRA_CLIENT_CLASS,
+    route: `${request.method} ${new URL(request.url).pathname}`,
+    correlationId: request.headers.get(X_BOXEL_LOGGING_CORRELATION_ID_HEADER),
+  };
+}
+
 export class AnonymousAdmission {
   #env: AnonymousAdmissionEnvironment;
 
@@ -244,18 +273,15 @@ export class AnonymousAdmission {
   // nothing to such callers records nothing.
   //
   // The address is read only from the headers the realm server sets (see
-  // `CLIENT_IP_HEADER`). A request without one, which is a request whose
-  // address the server could not work out, is refused as a blocked one,
-  // unless it is from the platform's own infrastructure, which is never
-  // blocked.
+  // `CLIENT_IP_HEADER`), which `source` carries. A request without one, which
+  // is a request whose address the server could not work out, is refused as
+  // a blocked one, unless it is from the platform's own infrastructure, which
+  // is never blocked.
   async callerFor(
-    request: Request,
+    source: AnonymousSource,
     dispatch: AnonymousDispatch,
   ): Promise<AnonymousCaller | undefined> {
-    if (
-      request.headers.has('Authorization') ||
-      !(await this.#env.hasPolicy())
-    ) {
+    if (source.authorization || !(await this.#env.hasPolicy())) {
       return undefined;
     }
     let opened = await this.#env.openedOperations();
@@ -285,14 +311,13 @@ export class AnonymousAdmission {
           ? inWriteLane(grant)
           : wanted.includes(grant.operation),
     );
-    let ipText = request.headers.get(CLIENT_IP_HEADER);
-    let address = ipText ? parseIP(ipText) : undefined;
+    let address = source.clientIP ? parseIP(source.clientIP) : undefined;
     let identity: CallerIdentity = {
       operation,
       clientIP: address ? formatIP(address) : null,
       rateLimitKey: address ? rateLimitKey(address) : undefined,
     };
-    let infra = request.headers.get(CLIENT_CLASS_HEADER) === INFRA_CLIENT_CLASS;
+    let { infra } = source;
     // Each grant's blocklist and limit are settled for the request before
     // anything about its target is, so what they answer is the address's,
     // never the target's.
@@ -335,7 +360,7 @@ export class AnonymousAdmission {
       });
     }
     if (grants.length === 0) {
-      this.#record(request, identity, {
+      this.#record(source, identity, {
         outcome: 'blocked',
         blockReason,
         ...(candidates[0] ? { grant: candidates[0].path } : {}),
@@ -345,7 +370,7 @@ export class AnonymousAdmission {
     let budget =
       infra || dispatch.counted === 'never'
         ? undefined
-        : await this.#checkBudget(request, identity, grants);
+        : await this.#checkBudget(source, identity, grants);
     let spent = budget && 'spent' in budget ? budget.spent : new Set<string>();
     return {
       ...identity,
@@ -453,7 +478,7 @@ export class AnonymousAdmission {
     if (!caller.served) {
       if (response.status === 401 || request.method === 'HEAD') {
         let failures = caller.request.failures;
-        this.#record(request, caller, {
+        this.#record(anonymousSourceOf(request), caller, {
           outcome: 'refused',
           ...(failures.length > 0 ? { actingUserFailures: [...failures] } : {}),
         });
@@ -512,9 +537,10 @@ export class AnonymousAdmission {
     cost: number,
     detail: Pick<AnonymousRequestEvent, 'actingUsers'> = {},
   ): Promise<AnonymousCount> {
+    let source = anonymousSourceOf(request);
     let grant = caller.request.charged!;
     if (caller.infra) {
-      this.#record(request, caller, {
+      this.#record(source, caller, {
         outcome: 'infra',
         grant: grant.path,
         ...detail,
@@ -531,12 +557,12 @@ export class AnonymousAdmission {
         cost,
       });
     } catch (e: unknown) {
-      this.#recordCountFailure(request, caller, e);
+      this.#recordCountFailure(source, caller, e);
       return { kind: 'unavailable' };
     }
     let costDetail = cost > 1 ? { cost } : {};
     if (outcome.admitted) {
-      this.#record(request, caller, {
+      this.#record(source, caller, {
         outcome: 'admitted',
         grant: grant.path,
         limit: { ...grant.limit },
@@ -546,7 +572,7 @@ export class AnonymousAdmission {
       });
       return { kind: 'counted' };
     }
-    this.#record(request, caller, {
+    this.#record(source, caller, {
       outcome: 'rate-limited',
       grant: grant.path,
       limit: { ...grant.limit },
@@ -572,7 +598,7 @@ export class AnonymousAdmission {
   // over the limit rather than as one no grant admits (see
   // `AnonymousRequest.admitting`).
   async #checkBudget(
-    request: Request,
+    source: AnonymousSource,
     caller: CallerIdentity,
     grants: readonly AdmittingGrant[],
   ): Promise<
@@ -591,7 +617,7 @@ export class AnonymousAdmission {
           limit: grant.limit,
         });
       } catch (e: unknown) {
-        this.#recordCountFailure(request, caller, e);
+        this.#recordCountFailure(source, caller, e);
         return { turnedAway: { kind: 'unavailable' } };
       }
       if (!outcome.admitted) {
@@ -606,7 +632,7 @@ export class AnonymousAdmission {
       return { spent };
     }
     let first = grants[0];
-    this.#record(request, caller, {
+    this.#record(source, caller, {
       outcome: 'rate-limited',
       grant: first.path,
       limit: { ...first.limit },
@@ -621,7 +647,7 @@ export class AnonymousAdmission {
   }
 
   #recordCountFailure(
-    request: Request,
+    source: AnonymousSource,
     caller: CallerIdentity,
     e: unknown,
   ): void {
@@ -630,7 +656,7 @@ export class AnonymousAdmission {
         e instanceof Error ? e.message : String(e)
       }`,
     );
-    this.#record(request, caller, { outcome: 'unavailable' });
+    this.#record(source, caller, { outcome: 'unavailable' });
   }
 
   // The answer to a request whose caller's address has used up the realm's
@@ -657,7 +683,7 @@ export class AnonymousAdmission {
   }
 
   #record(
-    request: Request,
+    source: AnonymousSource,
     caller: CallerIdentity,
     detail: Pick<
       AnonymousRequestEvent,
@@ -677,12 +703,10 @@ export class AnonymousAdmission {
         kind: 'anonymous-request',
         realmURL: this.#env.realmURL,
         operation: caller.operation,
-        route: `${request.method} ${new URL(request.url).pathname}`,
+        route: source.route,
         clientIP: caller.clientIP,
         ...(caller.rateLimitKey ? { rateLimitKey: caller.rateLimitKey } : {}),
-        correlationId: request.headers.get(
-          X_BOXEL_LOGGING_CORRELATION_ID_HEADER,
-        ),
+        correlationId: source.correlationId,
         ...detail,
       }),
     );

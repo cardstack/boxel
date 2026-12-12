@@ -16,9 +16,10 @@
 //
 // The realm builds the host for one call (`Realm.#clearHost`): over HTTP,
 // from the facts its pipeline read of the request, among them the facts of
-// the route the request names, with the steps that still read the request
-// bound to it; through `/mcp`, from the operation's descriptor and the URL
-// its input names. What a step learns about the caller it records on the
+// the route the request names and what anonymous admission reads of it,
+// with the run's admission, which still reads the request, bound to it;
+// through `/mcp`, from the operation's descriptor and the URL its input
+// names. What a step learns about the caller it records on the
 // call's draft, which the clearance is minted from.
 
 import type { RequestContext, RouteFacts } from '../realm.ts';
