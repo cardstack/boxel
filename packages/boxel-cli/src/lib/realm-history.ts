@@ -2,6 +2,7 @@ import { ensureTrailingSlash } from '@cardstack/runtime-common/paths';
 import { SupportedMimeType } from '@cardstack/runtime-common/supported-mime-type';
 import type { ProfileManager } from './profile-manager.ts';
 import { resolveRealmAuthenticator } from './auth-resolver.ts';
+import type { RealmIdentifier } from '@cardstack/runtime-common/realm-identifiers';
 import { resolveRealmIdentifier } from './resolve-realm-identifier.ts';
 import type { RealmAuthenticator } from './realm-authenticator.ts';
 
@@ -126,7 +127,7 @@ export interface ReadHistoryOptions extends HistoryRequestOptions {
  * (the default) for the whole realm.
  */
 export async function readRealmHistory(
-  realmUrl: string,
+  realmUrl: RealmIdentifier,
   path = '/',
   options: ReadHistoryOptions = {},
 ): Promise<HistoryCallResult<HistoryAnswer>> {
@@ -148,7 +149,7 @@ export async function readRealmHistory(
  * directory is named with a trailing `/`; `/` is the realm's root.
  */
 export async function readRealmAtRevision(
-  realmUrl: string,
+  realmUrl: RealmIdentifier,
   revision: string,
   path: string,
   options: HistoryRequestOptions & {
@@ -173,7 +174,7 @@ const RANGE_BYTES = 4 * 1024 * 1024;
  * answered `too-large` for.
  */
 export async function readRealmFileBytesAtRevision(
-  realmUrl: string,
+  realmUrl: RealmIdentifier,
   revision: string,
   path: string,
   size: number,
@@ -225,7 +226,7 @@ const SEARCH_PAGE = 500;
  * realm's history is read from the newest revision back until it is found.
  */
 export async function findRealmRevision(
-  realmUrl: string,
+  realmUrl: RealmIdentifier,
   revision: string,
   options: HistoryRequestOptions = {},
 ): Promise<
@@ -370,7 +371,7 @@ export type RevertAnswer =
  * Writes nothing.
  */
 export async function dryRunRealmRevert(
-  realmUrl: string,
+  realmUrl: RealmIdentifier,
   revision: string,
   path = '/',
   options: HistoryRequestOptions = {},
@@ -391,7 +392,7 @@ export async function dryRunRealmRevert(
  * unless `force` is set.
  */
 export async function revertRealmPath(
-  realmUrl: string,
+  realmUrl: RealmIdentifier,
   revision: string,
   path = '/',
   options: HistoryRequestOptions &
@@ -414,7 +415,7 @@ export async function revertRealmPath(
 
 // Invokes one history operation on a path in the realm.
 async function invokeHistoryOperation<T>(
-  realmUrl: string,
+  realmUrl: RealmIdentifier,
   name: 'readHistory' | 'readAtRevision' | 'dryRunRevert' | 'revertHistory',
   path: string,
   data: Record<string, unknown>,

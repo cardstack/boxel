@@ -1,5 +1,6 @@
 import * as fs from 'fs';
 import type { Command } from 'commander';
+import type { RealmIdentifier } from '@cardstack/runtime-common/realm-identifiers';
 import {
   CheckpointManager,
   type Checkpoint,
@@ -524,7 +525,8 @@ export async function resolveHistoryTarget(
   path: string | undefined,
   realm: string | undefined,
 ): Promise<
-  { ok: true; realm: string; path: string } | { ok: false; error: string }
+  | { ok: true; realm: RealmIdentifier; path: string }
+  | { ok: false; error: string }
 > {
   if (path && isPrefixForm(path)) {
     if (realm) {
@@ -547,7 +549,7 @@ export async function resolveHistoryTarget(
     }
     return {
       ok: true,
-      realm: ownRealm,
+      realm: ownRealm as RealmIdentifier,
       path: resolved.network.pathBelowNamespace(path) || '/',
     };
   }
@@ -558,7 +560,7 @@ export async function resolveHistoryTarget(
         '--realm is required unless [path] is a full @cardstack/ identifier',
     };
   }
-  return { ok: true, realm, path: path || '/' };
+  return { ok: true, realm: realm as RealmIdentifier, path: path || '/' };
 }
 
 function quoteArg(arg: string): string {

@@ -1,6 +1,7 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import type { Command } from 'commander';
+import type { RealmIdentifier } from '@cardstack/runtime-common/realm-identifiers';
 import {
   dryRunRealmRevert,
   revertRealmPath,
@@ -27,6 +28,7 @@ import { listFiles } from '../file/list.ts';
 import { resolveRealmIdentifier } from '../../lib/resolve-realm-identifier.ts';
 import { colorDiffLine, resolveHistoryTarget } from './history.ts';
 import { pull } from './pull.ts';
+import { reconcileSkillsMirror } from '../../lib/claude-skills-mirror.ts';
 import { skipLocalCheckpointsDeprecationNotice } from '../../lib/local-checkpoints-deprecation.ts';
 
 // `boxel realm revert <revision> [path]`: restores a file, a directory or the
@@ -294,14 +296,14 @@ export function registerRevertCommand(realm: Command): void {
 }
 
 async function revertAction(
-  realmUrl: string,
+  realmUrl: RealmIdentifier,
   revision: string,
   targetPath: string,
   opts: RevertCliOptions,
 ): Promise<void> {
   let resolvedRealm = await resolveRealmIdentifier(realmUrl);
   if (!resolvedRealm.ok) bailout(resolvedRealm.error);
-  realmUrl = resolvedRealm.url;
+  realmUrl = resolvedRealm.url as RealmIdentifier;
   let checkout =
     opts.pull === false || opts.json
       ? undefined
@@ -425,4 +427,10 @@ async function revertAction(
   console.log(
     `${FG_GREEN}✓${RESET} Pulled into ${checkout}${removed.length > 0 ? `, and removed the ${removed.length} file${removed.length === 1 ? '' : 's'} the revert deleted` : ''}.`,
   );
+  // The pull mirrored the checkout's skills into .claude/skills/ while the
+  // files the revert deleted were still there, so a deleted skill would stay
+  // on offer until the next pull.
+  if (removed.length > 0) {
+    await reconcileSkillsMirror({ realmUrl, localDir: checkout });
+  }
 }

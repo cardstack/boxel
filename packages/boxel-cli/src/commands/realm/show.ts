@@ -1,5 +1,6 @@
 import * as fs from 'fs';
 import type { Command } from 'commander';
+import type { RealmIdentifier } from '@cardstack/runtime-common/realm-identifiers';
 import {
   findRealmRevision,
   readRealmAtRevision,
@@ -20,7 +21,7 @@ const REVISION_PATTERN = /^[0-9a-f]{4,40}$/i;
  * `Cards/` both list the directory.
  */
 export async function readAtRevision(
-  realmUrl: string,
+  realmUrl: RealmIdentifier,
   revision: string,
   path: string,
   options: HistoryRequestOptions = {},
@@ -113,7 +114,7 @@ export function registerShowCommand(realm: Command): void {
 }
 
 async function showRevision(
-  realmUrl: string,
+  realmUrl: RealmIdentifier,
   revision: string,
   opts: ShowCliOptions,
 ): Promise<void> {
@@ -159,7 +160,7 @@ async function showRevision(
 }
 
 async function showPath(
-  realmUrl: string,
+  realmUrl: RealmIdentifier,
   revision: string,
   path: string,
   opts: ShowCliOptions,

@@ -355,4 +355,38 @@ describe('realm revert', () => {
     await history.recorded();
     expect((await revisions()).length).toBe(before + 1);
   });
+
+  it('takes a skill the revert deleted out of .claude/skills', async () => {
+    await writeRecorded([['skills/notes.md', '# Notes\n']]);
+    let [target] = await revisions();
+    await writeRecorded([
+      [
+        'skills/packing/SKILL.md',
+        '---\nname: packing\ndescription: Lists what to pack.\nboxel:\n  kind: skill\n---\n\nPack light.\n',
+      ],
+    ]);
+
+    let checkout = scratchDir();
+    let pulled = await boxel(['realm', 'pull', realmURL, checkout]);
+    expect(pulled.ok, pulled.stderr).toBe(true);
+    let mirrored = path.join(checkout, '.claude', 'skills', 'test-packing');
+    expect(fs.existsSync(mirrored)).toBe(true);
+
+    let reverted = await boxel([
+      'realm',
+      'revert',
+      target.id,
+      'skills/',
+      '--realm',
+      realmURL,
+      '--yes',
+      '--local-dir',
+      checkout,
+    ]);
+    expect(reverted.ok, reverted.stderr).toBe(true);
+    expect(fs.existsSync(path.join(checkout, 'skills/packing/SKILL.md'))).toBe(
+      false,
+    );
+    expect(fs.existsSync(mirrored)).toBe(false);
+  });
 });
