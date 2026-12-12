@@ -547,6 +547,7 @@ export default class CardChooserModal extends Component<Signature> {
             ? new URL(selectedItem.relativeTo)
             : undefined,
           new URL(selectedItem.realmURL),
+          selectedItem.localDir,
         );
         if (newCardId) {
           cardIds.push(newCardId.replace(/\.json$/, ''));
@@ -590,6 +591,7 @@ export default class CardChooserModal extends Component<Signature> {
       ref: CodeRef,
       relativeTo: URL | undefined /* this should be the spec ID */,
       realmURL: URL | undefined,
+      localDir: string | undefined,
     ) => {
       if (!this.state) {
         return;
@@ -603,6 +605,7 @@ export default class CardChooserModal extends Component<Signature> {
           {
             isLinkedCard: true,
             realmURL,
+            ...(localDir ? { localDir } : {}),
           },
         );
       } else {
