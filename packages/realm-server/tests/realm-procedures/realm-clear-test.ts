@@ -96,6 +96,8 @@ function refusal(reason: Refusal['reason']['code'], kind = 'final'): Refusal {
 interface Fake {
   host: RealmClearHost;
   steps: string[];
+  // The URLs Clear asked run admission about.
+  admittedRunsAt: string[];
   // The requester Clear opened the call with.
   opened: Requester[];
   context: () => RequestContext;
@@ -120,6 +122,7 @@ function fakeRealm(
   } = {},
 ): Fake {
   let steps: string[] = [];
+  let admittedRunsAt: string[] = [];
   let opened: Requester[] = [];
   let context: RequestContext | undefined;
   let draft: ClearanceDraft = {};
@@ -149,8 +152,9 @@ function fakeRealm(
       Object.assign(ctx, facts);
     },
     draft: () => draft,
-    admitRun: async (requester) => {
+    admitRun: async (requester, url) => {
       steps.push('admitRun');
+      admittedRunsAt.push(url);
       return {
         runId: 'run-1',
         attempt: 1,
@@ -211,6 +215,7 @@ function fakeRealm(
   return {
     host,
     steps,
+    admittedRunsAt,
     opened,
     context: () => {
       if (!context) {
@@ -329,6 +334,11 @@ module(`realm-procedures/${basename(import.meta.filename)}`, function () {
         'route',
         'recordCoarsePermission',
       ]);
+      assert.deepEqual(
+        realm.admittedRunsAt,
+        [URL_IN_REALM],
+        'the run is admitted for the URL the call names',
+      );
     });
 
     test('a run’s write to a route that doesn’t stage it is refused, naming the run', async function (assert) {

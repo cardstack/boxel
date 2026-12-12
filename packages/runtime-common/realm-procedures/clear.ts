@@ -16,8 +16,7 @@
 //
 // The realm builds the host for one call (`Realm.#clearHost`): over HTTP,
 // from the facts its pipeline read of the request, among them the facts of
-// the route the request names and what anonymous admission reads of it,
-// with the run's admission, which still reads the request, bound to it;
+// the route the request names and what anonymous admission reads of it;
 // through `/mcp`, from the operation's descriptor and the URL its input
 // names. What a step learns about the caller it records on the
 // call's draft, which the clearance is minted from.
@@ -37,9 +36,9 @@ import type { RealmDescriptor, RealmTarget } from './procedure.ts';
 import type { Refusal } from './refusal.ts';
 import type { CaptureRequester, Requester } from './requester.ts';
 
-// What a realm's Clear reads of the realm, for one call. Each step that
-// reads the call's request is bound to it by the HTTP side that builds the
-// host, so Clear reads values alone.
+// What a realm's Clear reads of the realm, for one call. What a step needs
+// of an HTTP call's request, the HTTP side that builds the host reads into
+// values before Clear, so Clear reads values alone.
 export interface RealmClearHost {
   // How the call's log lines name it.
   label: DecisionEntry;
@@ -57,9 +56,10 @@ export interface RealmClearHost {
   // request context the routes read.
   record(context: RequestContext, facts: ClearanceDraft): void;
   draft(context: RequestContext): ClearanceDraft;
-  // Admits a run-token call as its run, or throws its refusal.
+  // Admits a run-token call to `url` as its run, or throws its refusal.
   admitRun(
     requester: Requester,
+    url: string,
     context: RequestContext,
     level: Level,
   ): Promise<NonNullable<RequestContext['automationRun']>>;
@@ -131,7 +131,12 @@ export async function clearRealmCall(
   try {
     if (automation) {
       host.record(context, {
-        automationRun: await host.admitRun(requester, context, level),
+        automationRun: await host.admitRun(
+          requester,
+          target.url,
+          context,
+          level,
+        ),
       });
     }
     // The route that answers, which reads the context the run admission

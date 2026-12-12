@@ -41,8 +41,7 @@ into values before Clear (`HttpCallFacts`) and hands to Clear through its
 host, never through the call. The route that answers reaches Clear as its
 facts (`RouteFacts`), and its handler is bound to the request only once Clear
 has cleared the call. What Clear leaves (the context it opened, the route it
-judged the call by) is held by the side that cleared the call. Some steps still
-read the request; that is a known gap (remediation).
+judged the call by) is held by the side that cleared the call.
 
 Each transport identifies its caller before Clear and does nothing else: HTTP
 with the builders in `realm-procedures/requester.ts`, `/mcp` in its

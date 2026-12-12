@@ -3802,24 +3802,16 @@ export interface ClearanceObserver {
 }
 
 // What the realm's HTTP side reads of a request for Clear beyond its
-// target (`#httpCall`): how its log lines name it, whether it carries a run
-// token, the in-process search it was handed, the facts of the route it
-// chose, what anonymous admission reads of it, and the run's admission, the
-// one step still bound to the request. A call through `/mcp` has no request,
-// so `#clearMcpCall` supplies a label naming the operation, the route facts
-// its posture generates, and a run admission that never runs. Narrowing the
-// run's admission to values is a known gap (ADR 056 remediation).
+// target (`#httpCall`), as values (ADR 056 §1.1): how its log lines name it,
+// whether it carries a run token, the in-process search it was handed, the
+// facts of the route it chose, and what anonymous admission reads of it. A
+// call through `/mcp` has no request: `#clearMcpCall` supplies a label naming
+// the operation and the route facts its posture generates, and nothing else.
 interface HttpCallFacts {
   label: DecisionEntry;
   // The call carries a run token, which is admitted as the run or refused.
   automation: boolean;
   search?: InProcessRequestOptions['search'];
-  // Admits a run-token call as its run, or throws its refusal.
-  admitRun(
-    requester: Requester,
-    context: RequestContext,
-    level: Level,
-  ): Promise<AutomationRunCall>;
   // The facts of the route that answers the call.
   route: RouteFacts;
   // Those of the route that answers in its place when the call is an
@@ -11833,8 +11825,7 @@ export class Realm {
   // What the HTTP side reads of a request before Clear: the route the
   // request names, chosen from its method, path and media type alone, so the
   // level is the route's own (ADR 055 §1.2) and is known before the run is
-  // admitted, which needs it; and the facts it reads for Clear, whose steps
-  // that still read the request are bound to it.
+  // admitted, which needs it; and the facts it reads for Clear, as values.
   #httpCall(
     request: Request,
     {
@@ -11854,8 +11845,6 @@ export class Realm {
         label,
         automation,
         ...(search ? { search } : {}),
-        admitRun: (requester, _context, level) =>
-          this.#admitRunCall(requester, request, label, level),
         route: this.#routeFactsOf(choice, localPath),
         ...(runRoute ? { runRoute } : {}),
         anonymous: anonymousSourceOf(request),
@@ -11934,9 +11923,6 @@ export class Realm {
             accept: null,
           },
           automation: false,
-          admitRun: async () => {
-            throw new Error('a run was admitted for a call with no run token');
-          },
           // An `/mcp` call runs the operation's procedure, not a route: its
           // facts are the flags the operation's posture generates, for
           // Clear's steps to read.
@@ -11993,8 +11979,8 @@ export class Realm {
       },
       record: (requestContext, facts) => this.#record(requestContext, facts),
       draft: (requestContext) => this.#drafts.get(requestContext) ?? {},
-      admitRun: (requester, requestContext, level) =>
-        via.admitRun(requester, requestContext, level),
+      admitRun: (requester, url, _requestContext, level) =>
+        this.#admitRunCall(requester, url, via.label, level),
       route: (requestContext) => {
         let route =
           via.runRoute && this.#runOverlay(requestContext)
@@ -15539,7 +15525,7 @@ export class Realm {
   // stops the script.
   async #admitRunCall(
     requester: Requester,
-    request: Request,
+    url: string,
     entry: DecisionEntry,
     requiredPermission: RequiredPermission,
   ): Promise<AutomationRunCall> {
@@ -15587,7 +15573,7 @@ export class Realm {
           AuthenticationErrorMessages.SessionRevoked,
         );
       }
-      return await this.#admitRunCommitApply(request, context, refuse, {
+      return await this.#admitRunCommitApply(url, entry, context, refuse, {
         withRow: (run) => (refused = runRefusedIdentity(context, run)),
       });
     }
@@ -15735,9 +15721,9 @@ export class Realm {
     // the worker's commit token, which the tab never holds, and that token
     // reaches nothing else. Both come after every check above, so a token
     // those refuse is refused the same way at every route.
-    let localPath = this.paths.local(new URL(request.url));
+    let localPath = this.paths.local(new URL(url));
     let atCommit =
-      request.method === 'POST' &&
+      entry.method === 'POST' &&
       (localPath === RUN_COMMIT_PATH.slice(1) ||
         localPath === RUN_COMMIT_CHECK_PATH.slice(1));
     if (context.commit && !atCommit) {
@@ -15773,7 +15759,8 @@ export class Realm {
   // this one. A realm that refuses holds its part of the commit until a
   // later request finds the identity a direct writer again.
   async #admitRunCommitApply(
-    request: Request,
+    url: string,
+    entry: DecisionEntry,
     context: RunTokenContext,
     refuse: (why: string, message?: string) => never,
     // Told the run's row once it is read, so a refusal after that names the
@@ -15784,10 +15771,10 @@ export class Realm {
       }) => RefusedIdentity;
     },
   ): Promise<AutomationRunCall> {
-    let described = `${request.method} ${maskLoggedURL(request.url)}`;
+    let described = entry.call;
     if (
-      request.method !== 'POST' ||
-      this.paths.local(new URL(request.url)) !== RUN_COMMIT_PATH.slice(1)
+      entry.method !== 'POST' ||
+      this.paths.local(new URL(url)) !== RUN_COMMIT_PATH.slice(1)
     ) {
       return refuse(
         `run ${context.runId}'s apply token reaches only ${RUN_COMMIT_PATH}`,
