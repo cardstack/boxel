@@ -13,8 +13,8 @@ import type {
 // how it writes its answer, around the procedures
 // (`realm-procedures/procedures/ai-batches.ts`), which `serve` runs once the
 // realm server's Clear admits the run. Each names only its caller. A submit
-// hands the work its body's text, which the work reads where the route always
-// did; a status read hands it the batch the URL names.
+// hands the work its body's text, which the work parses after the checks
+// that need no body; a status read hands it the batch the URL names.
 
 // How a batch call whose work fails outright is answered and logged.
 const BATCH_FAILURE = {

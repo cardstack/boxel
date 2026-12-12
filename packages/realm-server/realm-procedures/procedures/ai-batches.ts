@@ -174,8 +174,8 @@ export type AIBatchHost = Pick<
 
 // Who may call: only an automation run, as the person it acts as, admitted
 // by the realm server's Clear (`clear.ts`), which reads the run's row on
-// every call. Each route keeps the words it answered its refusals with when
-// it checked the run token itself.
+// every call. A refusal is worded for a batch call, and a run Clear finds
+// not running is refused 403, not 401: its token is good, its run is over.
 const BATCH_POSTURE = {
   callers: 'run',
   messages: {
@@ -224,8 +224,8 @@ export const readRunJournalDescriptor = {
   posture: BATCH_POSTURE,
 } as const satisfies ServerDescriptor<'run'>;
 
-// A submit's input: the request body's text, which the work reads where the
-// route always did, after the checks that need no body.
+// A submit's input: the request body's text, which the work parses only
+// after the checks that need no body, so those refuse first.
 export interface SubmitAIBatchInput {
   body: string;
 }
@@ -982,7 +982,7 @@ async function batchCaller(
 ): Promise<
   { run: AutomationRun; automation: AutomationRow; attempt: number } | Refusal
 > {
-  let admitted = clearance.run;
+  let admitted = clearance.admittedRun;
   if (!admitted) {
     throw new Error('a run is cleared with the run Clear admitted');
   }

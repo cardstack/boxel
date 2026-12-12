@@ -73,8 +73,9 @@ export interface ServerClearance<
 > extends BaseClearance<R> {
   subject: Subject;
   secureSession?: { id: string; client: SecureSessionClient };
-  // The run Clear admitted, set exactly when the requester is a run.
-  run?: AdmittedRun;
+  // The run Clear admitted, set exactly when the requester is a run. Named
+  // apart from the realm's `Clearance.run`, which is a different shape.
+  admittedRun?: AdmittedRun;
 }
 
 // An automation run as Clear admitted it: its row, read for the call, which

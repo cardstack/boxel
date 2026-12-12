@@ -474,8 +474,15 @@ module(`realm-procedures/${basename(import.meta.filename)}`, function (hooks) {
       assert.strictEqual(clearance.requester.kind, 'run');
       assert.strictEqual(clearance.effectiveUser, actsAs);
       assert.deepEqual(clearance.subject, { kind: 'caller' });
-      assert.strictEqual(clearance.run?.row.id, run.id);
-      assert.strictEqual(clearance.run?.attempt, 1);
+      assert.strictEqual(clearance.admittedRun?.row.id, run.id);
+      assert.strictEqual(clearance.admittedRun?.attempt, 1);
+      assert.strictEqual(
+        clearance.requester.kind === 'run'
+          ? clearance.requester.run.automationId
+          : undefined,
+        run.automationId,
+        "the requester names the run's automation, which its row gave",
+      );
     });
 
     test('who may call: a run route refuses everyone but a run, and a user route refuses a run', async function (assert) {
@@ -539,6 +546,25 @@ module(`realm-procedures/${basename(import.meta.filename)}`, function (hooks) {
         ),
         /admits a run, which is cleared only for a call about its caller/,
       );
+    });
+
+    test("a route that admits a run can't also ask for a user's session", async function (assert) {
+      let run = await runningRun(person('runner'));
+      for (let posture of [
+        { requiresSecureSession: true as const },
+        { ownSessionOnly: true as const },
+      ]) {
+        await assert.rejects(
+          clearFor(
+            runToken(run),
+            descriptor('write', 'caller', {
+              callers: 'user-or-run',
+              ...posture,
+            }),
+          ),
+          /has no secure session and no session of its own/,
+        );
+      }
     });
 
     test('a run whose person’s sessions were revoked after its token was minted is refused, in the route’s words', async function (assert) {

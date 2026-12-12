@@ -142,10 +142,19 @@ export async function clear<C extends ServerCallers>(
     );
   }
 
-  if (admitsRuns(posture.callers) && target.kind !== 'caller') {
-    throw new Error(
-      `${descriptor.name} admits a run, which is cleared only for a call about its caller`,
-    );
+  if (admitsRuns(posture.callers)) {
+    if (target.kind !== 'caller') {
+      throw new Error(
+        `${descriptor.name} admits a run, which is cleared only for a call about its caller`,
+      );
+    }
+    // A run goes from its admission straight to its clearance, so a posture
+    // that admits one can't also ask for what only a user's session has.
+    if (posture.requiresSecureSession || posture.ownSessionOnly) {
+      throw new Error(
+        `${descriptor.name} admits a run, which has no secure session and no session of its own`,
+      );
+    }
   }
 
   // 1. Who may call.
@@ -155,17 +164,18 @@ export async function clear<C extends ServerCallers>(
 
   // 2, for a run: its admission, after which it is cleared.
   if (caller.kind === 'run') {
-    let run = await admitRun(caller, posture, host);
-    if (isRefusal(run)) {
-      return run;
+    let admittedRun = await admitRun(caller, posture, host);
+    if (isRefusal(admittedRun)) {
+      return admittedRun;
     }
     return mint<ServerClearance<AdmittedRequester<C>>>({
-      requester,
+      // The run's requester, naming its automation, which its row gave.
+      requester: withAutomation(requester, admittedRun.row.automationId),
       effectiveUser: caller.bearer,
       level,
       transport,
       subject: { kind: 'caller' },
-      run,
+      admittedRun,
     });
   }
   let user = caller.kind === 'user' ? caller.bearer : undefined;
@@ -304,6 +314,19 @@ function callerRefusal(requester: Requester, posture: ServerPosture): Refusal {
   );
 }
 
+// A run's requester naming the automation its row gives; any other
+// requester as it is.
+function withAutomation<R extends Requester>(
+  requester: R,
+  automationId: string,
+): R {
+  if (requester.kind !== 'run') {
+    return requester;
+  }
+  let run = (requester as RunRequester).run;
+  return { ...requester, run: { ...run, automationId } };
+}
+
 // A run's admission: what its token says, checked against what is true now.
 // The person the run acts as must have kept their sessions since the token
 // was minted; the run's row must say the run is running, owned by the
@@ -350,11 +373,8 @@ async function admitRun(
     );
   }
   // Once the row is read, a refusal names the run's automation too.
-  let named: RunRequester = call.run
-    ? {
-        ...requester,
-        run: { ...requester.run, automationId: call.run.automationId },
-      }
+  let named = call.run
+    ? withAutomation(requester, call.run.automationId)
     : requester;
   if (!call.ok) {
     refused(

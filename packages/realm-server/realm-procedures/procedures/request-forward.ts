@@ -361,9 +361,9 @@ async function requestForwardRun(
     // Billed to the person calling, or the person the run acts as: the
     // requester's bearer either way.
     let matrixUserId = requester.bearer;
-    if (clearance.run) {
+    if (clearance.admittedRun) {
       let admission = await admitRunForward(host, {
-        run: clearance.run,
+        run: clearance.admittedRun,
         url: json.url,
         method: json.method,
         stream: Boolean(json.stream),

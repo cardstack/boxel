@@ -298,7 +298,7 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function (hooks) {
     probe: Probe,
     extraHeaders: Record<string, string> = {},
   ): Promise<Cleared> {
-    let { request, headers } = requestFor(
+    let { request, headers } = await requestFor(
       kind,
       credential,
       probe,
@@ -311,17 +311,17 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function (hooks) {
   }
 
   // `probe` as `credential` presents it to the `kind` realm.
-  function requestFor(
+  async function requestFor(
     kind: RealmKind,
     credential: Credential,
     probe: Probe,
     extraHeaders: Record<string, string> = {},
-  ): { request: Request; headers: Record<string, string> } {
+  ): Promise<{ request: Request; headers: Record<string, string> }> {
     let target = started.realms[kind];
     let url = new URL(`${target.url}${probe.path.slice(1)}`);
     let body =
       typeof probe.body === 'function' ? probe.body(target.url) : probe.body;
-    let presented = credential.present?.(target, { url, body }) ?? {
+    let presented = (await credential.present?.(target, { url, body })) ?? {
       headers: {},
       query: {},
     };
@@ -1906,7 +1906,7 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function (hooks) {
         });
         let status: number | undefined;
         try {
-          let { request } = requestFor('private', reader, probe);
+          let { request } = await requestFor('private', reader, probe);
           status = (await target.handle(request))?.status;
         } finally {
           unobserve();

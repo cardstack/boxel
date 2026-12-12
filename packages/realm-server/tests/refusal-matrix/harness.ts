@@ -382,7 +382,7 @@ export interface Credential {
   present?: (
     target: Realm,
     request: { url: URL; body: string | undefined },
-  ) => Presented;
+  ) => Presented | Promise<Presented>;
 }
 
 function bearer(token: string): Presented {
@@ -454,10 +454,10 @@ function realmServerSession(
 
 // The run tokens an automation's run carries, one set for each realm.
 //
-// One state is left out: a run that acts as someone who may no longer write
-// the realm directly. The first request it sends ends the run and reports
-// that in the background, so the next cell that sent it would get another
-// refusal, and the report could log while a later cell is being recorded.
+// A run that acts as someone who may no longer write the realm directly is
+// not among them: the first request it sends ends the run, so a token for it
+// is minted for each cell that sends one (`MintedTokens.runActingAsRealmUser`),
+// and no cell's answer depends on another cell having stopped its run.
 interface RunTokens {
   // A run in this realm.
   own: string;
@@ -465,8 +465,6 @@ interface RunTokens {
   readsThisRealm: string;
   // A run in another realm that names no access to this one.
   otherRealm: string;
-  // A run that acts as the realm's own user.
-  actsAsRealmUser: string;
   // A run that acts as someone whose sessions were revoked after it started.
   actsAsRevoked: string;
   // A run that has finished.
@@ -482,6 +480,9 @@ export interface MintedTokens {
     { grantId: string }
   >;
   runTokens: Record<RealmKind, RunTokens>;
+  // A fresh run in the realm of `kind`, acting as the realm's own user, who
+  // is not a direct writer of it; its token is added to `secrets`.
+  runActingAsRealmUser(kind: RealmKind): Promise<string>;
   revokedRealmSessions: Record<RealmKind, string>;
   revokedServerSession: string;
   // Every token and grant id above, which the answers name only by
@@ -550,7 +551,6 @@ export async function mintTokens(started: MatrixServer): Promise<MintedTokens> {
         await run(siblingOf(kind), WRITER, { readRealms: [realms[kind].url] })
       ).token,
       otherRealm: (await run(siblingOf(kind), WRITER)).token,
-      actsAsRealmUser: (await run(kind, testRealmServerMatrixUserId)).token,
       actsAsRevoked: (await run(kind, REVOKED)).token,
       finished: finished.token,
     };
@@ -581,6 +581,8 @@ export async function mintTokens(started: MatrixServer): Promise<MintedTokens> {
     oauth,
     tabGrant,
     runTokens,
+    runActingAsRealmUser: async (kind) =>
+      (await run(kind, testRealmServerMatrixUserId)).token,
     revokedRealmSessions,
     revokedServerSession,
   };
@@ -857,7 +859,8 @@ export function credentials(tokens: MintedTokens): Credential[] {
     },
     {
       label: "automation run token: acts as the realm's own user",
-      present: runToken('actsAsRealmUser'),
+      present: async (target) =>
+        bearer(await tokens.runActingAsRealmUser(kindOf(target))),
     },
     {
       label: 'automation run token: acts as a revoked user',
@@ -1113,7 +1116,7 @@ export async function sendCell(
   let { credential, probe, target } = sent;
   let url = urlFor(sent);
   let body = bodyFor(sent);
-  let presented = credential.present?.(target, { url, body }) ?? {
+  let presented = (await credential.present?.(target, { url, body })) ?? {
     headers: {},
     query: {},
   };
