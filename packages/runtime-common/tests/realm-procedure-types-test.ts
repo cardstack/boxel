@@ -15,7 +15,10 @@ import {
 import { mint } from '../realm-procedures/contract.ts';
 import {
   isRefusal,
-  refusalKindOf,
+  declined,
+  declinedOfThrown,
+  kindOfDeclined,
+  type AclDeclined,
   type Refusal,
 } from '../realm-procedures/refusal.ts';
 import type {
@@ -29,6 +32,13 @@ import {
   CoarseAuthenticationRequired,
   CoarsePermissionInsufficient,
 } from '../router.ts';
+
+// The kind a thrown refusal class is refused with at `level`, as the
+// procedure boundary reads one; undefined for anything that is no refusal.
+function kindOfThrown(error: unknown, level: Level) {
+  let decline = declinedOfThrown(error);
+  return decline ? kindOfDeclined(decline, level) : undefined;
+}
 
 const WRITER = '@writer-user:example.test';
 const READER = '@reader-user:example.test';
@@ -481,7 +491,8 @@ const tests = Object.freeze({
     let requester = requesterOf(
       context({
         coarseAllowed: false,
-        coarseRefusal: new CoarseAuthenticationRequired(
+        coarseRefusal: declined(
+          'acl-unauthenticated',
           'Missing Authorization header',
         ),
       }),
@@ -496,7 +507,8 @@ const tests = Object.freeze({
       let requester = requesterOf(
         context({
           coarseAllowed: false,
-          coarseRefusal: new CoarseAuthenticationRequired(
+          coarseRefusal: declined(
+            'acl-unauthenticated',
             'Missing Authorization header',
           ),
           coarseReadAllowed: false,
@@ -531,11 +543,11 @@ const tests = Object.freeze({
     });
   },
 
-  // refusalKindOf
+  // The kind of a thrown refusal class (`declinedOfThrown`, `kindOfDeclined`)
 
   'the ACL refusing nobody is unauthenticated': async (assert) => {
     assert.strictEqual(
-      refusalKindOf(
+      kindOfThrown(
         new CoarseAuthenticationRequired('Missing Authorization header'),
         'read',
       ),
@@ -545,7 +557,7 @@ const tests = Object.freeze({
 
   'the ACL refusing a known user is insufficient': async (assert) => {
     assert.strictEqual(
-      refusalKindOf(
+      kindOfThrown(
         new CoarsePermissionInsufficient(
           'Insufficient permissions to perform this action',
         ),
@@ -557,7 +569,7 @@ const tests = Object.freeze({
 
   'the ACL refusing administration is final, whoever asked': async (assert) => {
     assert.strictEqual(
-      refusalKindOf(
+      kindOfThrown(
         new CoarsePermissionInsufficient(
           'Insufficient permissions to perform this action',
         ),
@@ -566,7 +578,7 @@ const tests = Object.freeze({
       'final',
     );
     assert.strictEqual(
-      refusalKindOf(
+      kindOfThrown(
         new CoarseAuthenticationRequired('Missing Authorization header'),
         'administer',
       ),
@@ -576,22 +588,22 @@ const tests = Object.freeze({
 
   'a credential the realm cannot accept is final': async (assert) => {
     assert.strictEqual(
-      refusalKindOf(new AuthenticationError('Token invalid'), 'read'),
+      kindOfThrown(new AuthenticationError('Token invalid'), 'read'),
       'final',
     );
     assert.strictEqual(
-      refusalKindOf(new AuthenticationError('Session revoked'), 'read'),
+      kindOfThrown(new AuthenticationError('Session revoked'), 'read'),
       'final',
     );
     assert.strictEqual(
-      refusalKindOf(
+      kindOfThrown(
         new AuthorizationError('This OAuth token does not allow this action'),
         'write',
       ),
       'final',
     );
     assert.strictEqual(
-      refusalKindOf(
+      kindOfThrown(
         new AuthorizationError('Delegated sessions are read-only'),
         'write',
       ),
@@ -601,15 +613,15 @@ const tests = Object.freeze({
 
   'the archived seal is final': async (assert) => {
     assert.strictEqual(
-      refusalKindOf(new ArchivedRealmError('Realm is archived'), 'write'),
+      kindOfThrown(new ArchivedRealmError('Realm is archived'), 'write'),
       'final',
     );
   },
 
   'an error that is no refusal has no kind': async (assert) => {
-    assert.strictEqual(refusalKindOf(new Error('boom'), 'read'), undefined);
-    assert.strictEqual(refusalKindOf(undefined, 'read'), undefined);
-    assert.strictEqual(refusalKindOf('Token invalid', 'read'), undefined);
+    assert.strictEqual(kindOfThrown(new Error('boom'), 'read'), undefined);
+    assert.strictEqual(kindOfThrown(undefined, 'read'), undefined);
+    assert.strictEqual(kindOfThrown('Token invalid', 'read'), undefined);
   },
 
   // Refusal values
@@ -622,7 +634,8 @@ const tests = Object.freeze({
         authenticatedUser: READER,
         principal: READER,
         coarseAllowed: false,
-        coarseRefusal: new CoarsePermissionInsufficient(
+        coarseRefusal: declined(
+          'acl-insufficient',
           'Insufficient permissions to perform this action',
         ),
         coarseReadAllowed: true,
@@ -742,7 +755,8 @@ const tests = Object.freeze({
   'a call the ACL declined for nobody is declined for everything': async (
     assert,
   ) => {
-    let refusal = new CoarseAuthenticationRequired(
+    let refusal = declined(
+      'acl-unauthenticated',
       'Missing Authorization header',
     );
     let clearance = cleared(
@@ -769,7 +783,8 @@ const tests = Object.freeze({
   'a reader the ACL declined for writing is declined for writes only': async (
     assert,
   ) => {
-    let refusal = new CoarsePermissionInsufficient(
+    let refusal = declined(
+      'acl-insufficient',
       'Insufficient permissions to perform this action',
     );
     let clearance = cleared(
@@ -795,7 +810,8 @@ const tests = Object.freeze({
   },
 
   'a declined administer call is final, whoever asked': async (assert) => {
-    let insufficient = new CoarsePermissionInsufficient(
+    let insufficient = declined(
+      'acl-insufficient',
       'Insufficient permissions to perform this action',
     );
     let writer = cleared(
@@ -813,7 +829,8 @@ const tests = Object.freeze({
       refusal: insufficient,
     });
     assert.strictEqual(writer.level, 'administer');
-    let unauthenticated = new CoarseAuthenticationRequired(
+    let unauthenticated = declined(
+      'acl-unauthenticated',
       'Missing Authorization header',
     );
     let nobody = cleared(
@@ -852,7 +869,7 @@ const tests = Object.freeze({
         anonymous: true,
         anonymousCaller: caller,
         coarseAllowed: false,
-        coarseRefusal: new CoarseAuthenticationRequired('Missing'),
+        coarseRefusal: declined('acl-unauthenticated', 'Missing'),
         archivedSeal: seal,
       },
       'read',
@@ -902,14 +919,15 @@ const tests = Object.freeze({
         cleared(
           {
             coarseAllowed: false,
-            coarseRefusal: new AuthenticationError(
+            coarseRefusal: declined(
+              'authentication',
               'Token invalid',
-            ) as CoarseAuthenticationRequired,
+            ) as unknown as AclDeclined,
           },
           'read',
           { kind: 'anonymous' },
         ),
-      /one of the ACL's own decisions, not AuthenticationError/,
+      /one of the ACL's own decisions, not authentication/,
     );
   },
 
@@ -1004,7 +1022,7 @@ const tests = Object.freeze({
         {
           anonymousCaller: caller,
           coarseAllowed: false,
-          coarseRefusal: new CoarseAuthenticationRequired('Missing'),
+          coarseRefusal: declined('acl-unauthenticated', 'Missing'),
         },
         'read',
         { kind: 'unidentified' },
