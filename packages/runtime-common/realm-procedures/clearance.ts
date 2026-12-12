@@ -136,8 +136,9 @@ export type ClearanceDraft = Partial<
 >;
 
 // Writes what Clear learned about a call's caller onto its request context,
-// for the routes that read the context rather than a clearance. The context
-// is filled from the draft, never the reverse.
+// for the routes that read the context rather than a clearance, and decides
+// the context's disclosure again from what it now records. The context is
+// filled from the draft, never the reverse.
 export function contextOf(facts: ClearanceDraft, context: RequestContext) {
   Object.assign(context, facts);
   context.disclosure = disclosureOf(context);

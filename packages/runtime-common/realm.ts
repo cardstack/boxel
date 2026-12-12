@@ -8688,8 +8688,9 @@ export class Realm {
 
   // A refusal of an atomic request, in the JSON:API errors document the route
   // answers every refusal with, as a caller the realm ACL declined may be
-  // told it (see `#refusalSeenBy`). Anything that is not an operation's
-  // refusal, the archived realm's seal among them, is the router's to answer.
+  // told it (see `#refusalSeenBy`). The archived realm's seal is the refusal
+  // it is, for the pipeline to word; anything else that is not an
+  // operation's refusal goes on up.
   #atomicRefusal(
     err: unknown,
     requestContext: RequestContext,
@@ -12419,16 +12420,12 @@ export class Realm {
     };
   }
 
-  // The realm ACL's decision on an external request, recorded on the request
-  // context. The decision is the one `#decide` makes; an ACL refusal
-  // is kept to be answered after routing (see `clearRealmCall`), while a
-  // credential the realm cannot accept is still refused here. `dispatch` is
-  // what will answer the request, which decides whether it needs credentials
-  // at all.
-  // Records the ACL's verdict on the call at `requiredPermission`. The ACL's
-  // own decline is recorded, for the policy or anonymous admission to judge;
-  // any other decline (a credential the realm cannot accept) is the call's
-  // refusal, returned at once.
+  // Records the ACL's verdict on the call at `requiredPermission`, the one
+  // `#decide` makes. The ACL's own decline is recorded, for the policy or
+  // anonymous admission to judge after routing (see `clearRealmCall`); any
+  // other decline (a credential the realm cannot accept) is the call's
+  // refusal, returned at once. `dispatch` is what will answer the request,
+  // which decides whether it needs credentials at all.
   async #recordCoarsePermission(
     requestContext: RequestContext,
     requiredPermission: RequiredPermission,
@@ -15041,7 +15038,7 @@ export class Realm {
     // policy grant admitted are this caller's alone, whatever the realm's
     // permissions say.
     let cacheVisibility =
-      requestContext.permissions['*']?.includes('read') &&
+      requestContext.disclosure.publicReadable &&
       this.#coarseDeclined(requestContext) === 'none'
         ? 'public'
         : 'private';
@@ -15363,7 +15360,7 @@ export class Realm {
   // OAuth caller and an automation run are judged by the realm's own steps
   // for them; every other requester by `decideAccess`, whose answer this
   // applies: it logs the decision's lines, records who the caller is on the
-  // request context, as the routes read it, and throws the refusal's error.
+  // request context, as the routes read it, and returns the decline.
   // Nothing here reads a request or a credential, so a re-ask judges the
   // caller again without verifying anything again.
   //
@@ -22564,7 +22561,7 @@ export class Realm {
     // strict that intermediaries can't serve stale-while-revalidate
     // even briefly. With `max-age=0` the browser always asks, the
     // ETag short-circuit returns 304 cheaply when nothing changed.
-    let cacheVisibility = requestContext.permissions['*']?.includes('read')
+    let cacheVisibility = requestContext.disclosure.publicReadable
       ? 'public'
       : 'private';
     return `${cacheVisibility}, max-age=0, must-revalidate`;
@@ -23068,7 +23065,7 @@ export class Realm {
   private async getCard(
     request: Request,
     requestContext: RequestContext,
-  ): Promise<Response> {
+  ): Promise<Response | Refusal> {
     // Read-your-writes: wait (scoped, bounded) on the requester's own
     // in-flight incremental indexing before reading the card from the
     // index. See drainRequestersOwnIndexing.
@@ -23288,16 +23285,25 @@ export class Realm {
         );
       let assembly: CardJsonAssembly;
       let cacheOutcome: CardDocumentCacheOutcome | undefined;
-      if (documentCache && peekEtag && !assembles) {
-        ({ assembly, outcome: cacheOutcome } =
-          await documentCache.getOrPopulate({
-            url: url.href,
-            etag: peekEtag,
-            skipQueryBackedExpansion,
-            populate: assemble,
-          }));
-      } else {
-        assembly = await assemble();
+      try {
+        if (documentCache && peekEtag && !assembles) {
+          ({ assembly, outcome: cacheOutcome } =
+            await documentCache.getOrPopulate({
+              url: url.href,
+              etag: peekEtag,
+              skipQueryBackedExpansion,
+              populate: assemble,
+            }));
+        } else {
+          assembly = await assemble();
+        }
+      } catch (e) {
+        // The policy gate seals an archived realm against a caller it admits
+        // to the read; the seal is the refusal it is.
+        if (e instanceof ArchivedRealmError) {
+          return sealRefusal(requestContext, e);
+        }
+        throw e;
       }
       // Every outcome reports how the cache served it, not just the ones
       // that produced a body: a joined 404 still says the request shared
