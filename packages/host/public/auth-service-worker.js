@@ -7,10 +7,12 @@
 // Tokens are synced from the main thread via postMessage. If a request hits
 // a known realm host but no token has been synced yet (SW activation race,
 // localStorage write happening just before the SW message round-trip lands,
-// etc.), the SW asks the controlling page for a token via MessageChannel and
-// retries once before falling through. A page that syncs no tokens, because
-// it holds them in memory, can answer that ask with a token for that request
-// only, which the SW doesn't keep.
+// etc.), the SW asks the controlling page for a token via MessageChannel. It
+// sends the request without a token at the same time, and answers with that
+// response as soon as it succeeds, so a request that needs no token never
+// waits on the page. A page that syncs no tokens, because it holds them in
+// memory, can answer that ask with a token for that request only, which the
+// SW doesn't keep.
 //
 // The SW also absorbs 503 + Retry-After answers from the realm's
 // `_capture/` route, re-fetching at the server's suggested pace within a
@@ -106,11 +108,12 @@ function captureRetryDelayMs(response) {
 // `pending × avgCaptureMs` with a coarse stand-in average when there is no
 // history, so the estimate can far overshoot the real wait — one retry at
 // the deadline is worth more than an immediate visible error. A 503
-// arriving once the window is closed is returned as-is.
-async function fetchCaptureAbsorbing503s(buildRequest) {
+// arriving once the window is closed is returned as-is. An aborted `signal`
+// ends the loop at its next fetch.
+async function fetchCaptureAbsorbing503s(buildRequest, signal) {
   let deadline = Date.now() + CAPTURE_RETRY_BUDGET_MS;
   for (;;) {
-    let response = await fetch(buildRequest());
+    let response = await fetch(buildRequest(), signal ? { signal } : undefined);
     let delayMs = captureRetryDelayMs(response);
     if (delayMs === undefined) {
       return response;
@@ -353,33 +356,74 @@ self.addEventListener('fetch', (event) => {
   if (realmHosts.size > 0 && !realmHosts.has(requestOrigin)) {
     return;
   }
+  // A page, script or stylesheet is never one the worker authorizes: the
+  // realm serves the host's page for a card URL without a token, and scripts
+  // and stylesheets come from the host's assets. On a published site those
+  // load before the app does, while nothing on the page can answer the ask.
+  if (
+    request.mode === 'navigate' ||
+    request.destination === 'script' ||
+    request.destination === 'style'
+  ) {
+    return;
+  }
 
-  event.respondWith(
-    (async () => {
-      let token = await requestTokenFromClient(url, event.clientId);
-      if (token) {
-        if (isCaptureRoute(request)) {
-          // Unlike the matched-token branch, `?? token` is load-bearing
-          // here: the client's reply lands in the map keyed by its own
-          // realmURL, which may not prefix this request's URL, so the map
-          // lookup can miss forever while the token stays valid.
-          return fetchCaptureAbsorbing503s(() =>
-            buildRealmRequest(request, lookupToken(url) ?? token),
-          );
-        }
-        return fetch(buildRealmRequest(request, token));
-      }
-      // Tokenless capture requests to a known realm origin (a public
-      // realm the page holds no session for) still get 503 absorption. The
-      // request is rebuilt as cors so the status is readable cross-origin.
-      if (isCaptureRoute(request) && realmHosts.has(requestOrigin)) {
-        return fetchCaptureAbsorbing503s(() =>
-          buildRealmRequest(request, lookupToken(url)),
-        );
-      }
-      // No token available; preserve existing behavior (let it pass through
-      // and 401, rather than synthesizing a response).
-      return fetch(request);
-    })(),
-  );
+  event.respondWith(fetchOnMiss(request, requestOrigin, event.clientId));
 });
+
+// A request with no token in the map: it goes out without one at once while
+// the page is asked for a token, and a success answers the page without
+// waiting on the ask. Before the app has booted, and for a visitor who isn't
+// signed in, the page has no token to give, so waiting on it would only delay
+// every image. Any other answer (a 401 or 403 among them, a network error, or
+// an opaque answer to a cross-origin `no-cors` request, whose status can't be
+// read) waits for the page, since a token may change it. When the page gives
+// a token, the request goes again with it, and a tokenless capture loop still
+// waiting out a 503 stops.
+async function fetchOnMiss(request, requestOrigin, clientId) {
+  let url = request.url;
+  let tokenless = new AbortController();
+  // Tokenless capture requests to a known realm origin (a public realm the
+  // page holds no session for) still get 503 absorption. The request is
+  // rebuilt as cors so the status is readable cross-origin. Any other request
+  // goes out as the page made it.
+  let withoutToken =
+    isCaptureRoute(request) && realmHosts.has(requestOrigin)
+      ? fetchCaptureAbsorbing503s(
+          () => buildRealmRequest(request, lookupToken(url)),
+          tokenless.signal,
+        )
+      : fetch(request);
+  let succeeded = withoutToken.then(
+    (response) =>
+      response.ok && response.type !== 'opaque'
+        ? { response }
+        : new Promise(() => {}),
+    () => new Promise(() => {}),
+  );
+  let asked = requestTokenFromClient(url, clientId).then((token) => ({
+    token,
+  }));
+  let first = await Promise.race([succeeded, asked]);
+  if (first.response) {
+    return first.response;
+  }
+  let { token } = first;
+  if (!token) {
+    // No token available; answer with the tokenless response, a 401
+    // included, rather than synthesizing one.
+    return withoutToken;
+  }
+  tokenless.abort();
+  withoutToken.catch(() => {});
+  if (isCaptureRoute(request)) {
+    // Unlike the matched-token branch, `?? token` is load-bearing here: the
+    // client's reply lands in the map keyed by its own realmURL, which may
+    // not prefix this request's URL, so the map lookup can miss forever while
+    // the token stays valid.
+    return fetchCaptureAbsorbing503s(() =>
+      buildRealmRequest(request, lookupToken(url) ?? token),
+    );
+  }
+  return fetch(buildRealmRequest(request, token));
+}

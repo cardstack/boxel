@@ -2468,6 +2468,33 @@ function buildEtag(
   return variant ? `${baseStr}:${variant}` : baseStr;
 }
 
+// A stored file's validator, written as RFC 9110 §8.8.3 writes an entity tag:
+// in double quotes. A client or cache that sends it back the way the protocol
+// writes it then matches it.
+function quotedEtag(etag: string | undefined): string | undefined {
+  return etag == null ? undefined : `"${etag}"`;
+}
+
+// Whether `If-None-Match` names a stored file's quoted `etag`. The same tag
+// sent without quotes also matches, so a client that stored it that way still
+// revalidates to a 304.
+function storedFileValidatorMatches(
+  headerValue: string,
+  etag: string,
+): boolean {
+  return (
+    ifNoneMatchMatches(headerValue, etag) || `"${headerValue.trim()}"` === etag
+  );
+}
+
+// Whether `If-Range` names a stored file's quoted `etag`. The comparison is
+// strong (RFC 9110 §13.1.5), so a weak validator never matches. As for
+// `If-None-Match`, a validator issued without quotes still matches.
+function storedFileIfRangeMatches(headerValue: string, etag: string): boolean {
+  let value = headerValue.trim();
+  return value === etag || `"${value}"` === etag;
+}
+
 // Card+JSON ETag = `"<indexed_at>-<realmInfoHash>[-<renderChannelFingerprint>]:card"`.
 // The value is wrapped in double quotes to satisfy RFC 9110 §8.8.3 — CDNs and
 // browsers don't re-quote inbound validators and an unquoted token
@@ -14967,22 +14994,31 @@ export class Realm {
       this.#coarseDeclined(requestContext) === 'none'
         ? 'public'
         : 'private';
-    // Serve realm-hosted images (e.g. realm icons and backgrounds) with an
-    // explicit Cache-Control so browsers don't fall back to Last-Modified
-    // heuristics. must-revalidate + ETag keeps updates responsive while
-    // avoiding repeated revalidation within a browsing session.
+    // Realm-hosted images (realm icons and backgrounds, a published site's
+    // photos) carry an explicit Cache-Control so browsers don't fall back to
+    // Last-Modified heuristics. A world-readable image is fresh for a minute
+    // and then painted from the browser's cache while it revalidates in the
+    // background, so reloading a page never holds its images on a round trip;
+    // an edit shows on the load after the one that revalidates. An image only
+    // some readers may see revalidates before it is shown once it is a minute
+    // old, so a reader whose access ends doesn't keep seeing it.
     let cacheControl = contentType?.startsWith('image/')
-      ? `${cacheVisibility}, max-age=60, must-revalidate`
+      ? cacheVisibility === 'public'
+        ? 'public, max-age=60, stale-while-revalidate=86400'
+        : `${cacheVisibility}, max-age=60, must-revalidate`
       : `${cacheVisibility}, max-age=0`;
-    let etag = buildEtag(
-      totalEtagBase(
-        options?.etagBase,
-        ref.lastModifiedMs ?? ref.lastModified,
-      ) ?? ref.lastModified,
-      options?.etagVariant,
+    let etag = quotedEtag(
+      buildEtag(
+        totalEtagBase(
+          options?.etagBase,
+          ref.lastModifiedMs ?? ref.lastModified,
+        ) ?? ref.lastModified,
+        options?.etagVariant,
+      ),
     );
     let lastModified = formatRFC7231(ref.lastModified * 1000);
-    if (etag && request.headers.get('if-none-match') === etag) {
+    let ifNoneMatch = request.headers.get('if-none-match');
+    if (etag && ifNoneMatch && storedFileValidatorMatches(ifNoneMatch, etag)) {
       return createResponse({
         body: null,
         init: {
@@ -15038,7 +15074,10 @@ export class Realm {
       // longer matches means the client's byte offsets refer to a different
       // representation, so the full body is the correct answer.
       let ifRange = request.headers.get('if-range');
-      if (rangeHeader && (!ifRange || (etag && ifRange === etag))) {
+      if (
+        rangeHeader &&
+        (!ifRange || (etag && storedFileIfRangeMatches(ifRange, etag)))
+      ) {
         let resolution = resolveRangeHeader(rangeHeader, totalSize!);
         if (resolution.kind === 'unsatisfiable') {
           return createResponse({
