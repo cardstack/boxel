@@ -61,9 +61,8 @@ new check MUST be added inside Clear, at its place in that order, and MUST NOT
 be added to a route or an entry point. Two refusals carry out a decision Clear
 made at a point only the route knows, and are not admission checks: the seal
 Clear defers to a route (`Clearance.seal`), and the anonymous budget counted
-once the call's cost is known or settled once it has run
-(`AnonymousAdmission.charge`), which MAY replace the answer when the budget is
-spent.
+once the call's cost is known or settled once it has run (Settle, §1.7),
+which MAY replace the answer when the budget is spent.
 
 ### 1.2. A value, never a response
 
@@ -79,9 +78,8 @@ Clear resolved about it, not one rebuilt from a request context. The user
 the call acts as is the requester's bearer, except under assume-user, which
 only a realm honours. Clear MUST NOT return an HTTP response. A refusal MUST
 name the requester it refused and the user the call acted as, and SHOULD have
-a reason of its own. A check that still words its refusal as a response MUST
-carry it inside a `Refusal` whose reason is `http` (`wordedRefusal`), with
-the decision's kind. A refusal's kind (`unauthenticated`, `insufficient`,
+a reason of its own. A refusal MUST NOT carry a response; what a refusal is
+shown as is set only by Disclose (§1.7). A refusal's kind (`unauthenticated`, `insufficient`,
 `final`) records the decision the check made, which the mapper and the
 refusal matrix read.
 
@@ -136,6 +134,21 @@ learns on the call's draft (`ClearanceDraft`), and the clearance MUST be
 minted from that draft. The request context a route not yet served from a
 procedure reads MUST be filled from what Clear recorded (`contextOf`), never
 the draft from the context.
+
+### 1.7. Disclose and Settle
+
+Where a realm tells a caller less than the refusal it decided, the refusal
+MUST keep its kind and reason, and only Disclose (`disclose`,
+`realm-procedures/disclose.ts`) MAY set what it is shown as (`Refusal.shown`).
+Every transport MUST word a masked refusal by its mask, so no transport tells
+a caller more than another. What a response says about the realm (its URL,
+whether it is publicly readable, whether error stacks are withheld) MUST be
+read from the call's disclosure (`RequestContext.disclosure`), which
+`disclosureOf` decides from the realm and what Clear recorded; a response MUST
+NOT read the permission rows or the caller's identity for it. Whether a call
+is charged against the anonymous budget once it has run MUST be decided only
+by Settle (`settle`, `realm-procedures/settle.ts`), once per call: a call the
+work answered is charged, and one nothing served is not.
 
 ## 2. Rationale
 
