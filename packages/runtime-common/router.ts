@@ -364,6 +364,13 @@ export interface RouteOptions {
   // stages the write in the run's overlay, or refuses what it can't stage.
   // A run's write to a route without it is refused before the route runs.
   takesRunWrites?: true;
+  // The route writes or removes what is stored at the path the request
+  // names, or beneath it, whatever that path is: a catch-all rather than an
+  // endpoint. A write or removal such a route takes at a reserved path is
+  // refused before the route runs; a route without it answers requests to its
+  // own path, which is what lets the realm's `_` endpoints answer inside the
+  // namespace the realm reserves (ADR 058 §1.3).
+  targetsRequestPath?: true;
   // What the route would run for a caller who isn't signed in, where a grant
   // could admit one: the operations any one of which the realm's policy has to
   // open to such callers (`any` for any at all, `any-write` for any write),

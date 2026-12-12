@@ -4,6 +4,7 @@ date: 2026-12-10
 scope:
   - packages/runtime-common/paths.ts
   - packages/runtime-common/realm.ts
+  - packages/runtime-common/router.ts
   - packages/runtime-common/card-operations/coordinator.ts
 ---
 
@@ -13,9 +14,8 @@ A realm's endpoints live at names starting with `_` at its root: `_search`,
 `_info`, `_atomic`, `_operations`, `_capture/` and the rest. A file stored
 under such a name is shadowed by any endpoint that takes the name later, and
 some endpoints already shadow what is stored beneath them. So the realm
-refuses every write to a path whose first segment starts with `_`, whichever
-route names it, and keeps reading and removing anything stored there before
-the reservation.
+refuses every write and every removal at a path whose first segment starts
+with `_`, whichever route names it, and no caller's file is ever there.
 
 ## 1. Decision
 
@@ -27,28 +27,33 @@ to the realm's root, starts with `_`. `isEndpointNamespacePath` in
 A `_` segment deeper in a path, such as `notes/_drafts/`, is not in the
 namespace.
 
-### 1.2. Writes are refused on every surface
+### 1.2. Writes and removals are refused on every surface
 
-Every surface that stores a caller's bytes or cards in a realm MUST refuse a
-write or a create to a path in the namespace before anything is stored. That
-covers the card+json create and update, the card+source and binary writes,
-`/_atomic`, `/_operations` (including a create's `boxel:creationPath` and its
-side-loads) and an automation run's writes. Each surface MUST read the
-reservation through `reservedWriteDestination` in `realm.ts` or
-`assertWritesAllowed` in `card-operations/coordinator.ts`, which already hold
-the realm's other write reservations, rather than with a check of its own.
+Every surface that stores or removes a caller's bytes or cards in a realm
+MUST refuse a write, a create or a removal at a path in the namespace before
+anything changes. That covers the card+json create, update and delete, the
+card+source and binary writes and the card+source removal, `/_atomic`,
+`/_operations` (including a create's `boxel:creationPath`, its side-loads and
+a delete) and an automation run's writes and removals. Each surface MUST read
+the reservation from `isEndpointNamespacePath`, through
+`reservedWriteDestination` or `reservedRemoval` in `realm.ts`, or
+`assertWritesAllowed` or `assertRemovalsAllowed` in
+`card-operations/coordinator.ts`, rather than with a check of its own.
 
 ### 1.3. Endpoints keep their own paths
 
 A route the realm registers at a `_` path is an endpoint, and MUST still
-answer writes sent to it. The reservation MUST apply only where a catch-all
-route would otherwise store the request's body at a `_` path.
+answer requests sent to it. A route that writes or removes what is stored at
+the path its request names MUST declare `targetsRequestPath` (`RouteOptions`
+in `router.ts`). The route chooser MUST refuse a write or removal at a
+reserved path that such a route, or no route, would take, and MUST NOT decide
+it from how a route's path is spelled.
 
-### 1.4. Reads and removals stay open
+### 1.4. Reads are not refused for the namespace
 
-Reads and removals of a path in the namespace MUST NOT be refused for being
-in it. They are how a file stored before the reservation is found and
-removed.
+A read of a path in the namespace MUST NOT be refused for being in it. An
+endpoint answers it where one claims the path, and otherwise there is nothing
+stored there to read.
 
 ## 2. Rationale
 
@@ -66,13 +71,15 @@ the capture serve answers every GET under `_capture/`. The realm reserved
 that prefix, `_permissions` and partial-write names one at a time. A file at
 any other `_` name would go dark the day an endpoint takes the name, and
 reserving the whole namespace means adding an endpoint never needs a check
-for files in the way.
+for files in the way. Since no write puts a file there, nothing in the
+namespace is the realm's to remove either, and a history revert has no `_`
+file to restore.
 
 ## 3. Considered options
 
-- **Reserve the whole namespace for writes (chosen).** One rule for every
-  surface, in the place the realm's other reservations already live, and new
-  endpoints can take any `_` name.
+- **Reserve the whole namespace for writes and removals (chosen).** One rule
+  for every surface, in the place the realm's other reservations already
+  live, and new endpoints can take any `_` name.
 - **Refuse only card creates.** Matches the card+json `PATCH`, but leaves the
   byte routes and `/_atomic` storing files an endpoint can shadow, so the
   same collision stays possible through another route.
@@ -82,15 +89,17 @@ for files in the way.
 - **Reserve each endpoint's name as it is added.** What the realm did for
   `_capture/` and `_permissions`. Each new endpoint then has to find files
   already stored at its name, and the realm has no answer for them.
-- **Refuse reads and removals too.** Would strand anything stored before the
-  reservation, with no way to find or remove it.
+- **Keep removals open.** Only matters for a file stored in the namespace,
+  and no route stores one.
 
 ## 4. Sources
 
-- `packages/runtime-common/realm.ts`: `reservedWriteDestination`, the route
-  chooser's `reserved-path` choice, the `/_atomic` precheck.
+- `packages/runtime-common/realm.ts`: `reservedWriteDestination`,
+  `reservedRemoval`, the route chooser's `reserved-path` choice, the
+  `/_atomic` precheck, `#runRemovalRefusal`.
 - `packages/runtime-common/card-operations/coordinator.ts`:
-  `assertWritesAllowed`.
+  `assertWritesAllowed`, `assertRemovalsAllowed`.
+- `packages/runtime-common/router.ts`: `RouteOptions.targetsRequestPath`.
 - Commit 27193c0b8c removed the stored-bytes read's `_` refusal to match the
   byte routes.
 

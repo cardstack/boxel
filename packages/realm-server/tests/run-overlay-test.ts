@@ -2476,6 +2476,26 @@ export class Friend extends CardDef {
     assert.deepEqual(await overlayRows(run.id), []);
   });
 
+  test('a run may neither write nor remove in the endpoint namespace', async function (assert) {
+    // No route stores a file there (ADR 058); one is written directly so the
+    // removal has something it would otherwise remove.
+    await realm.write('_legacy.txt', 'not the run’s to remove');
+    let { token, run } = await createAutomationRunToken(
+      dbAdapter,
+      realm,
+      OWNER,
+    );
+    let written = await writeText(token, '_legacy.txt', 'nope');
+    assert.strictEqual(written.status, 403, written.text);
+    let removed = await remove(token, '_legacy.txt', SOURCE);
+    assert.strictEqual(removed.status, 403, removed.text);
+    assert.strictEqual(
+      JSON.parse(removed.text).errors[0].code,
+      'forbidden-path',
+    );
+    assert.deepEqual(await removalRows(run.id), [], 'nothing is staged');
+  });
+
   test('a file refused for its path and its size is refused for its path, as the commit refuses it', async function (assert) {
     let { token, run } = await createAutomationRunToken(
       dbAdapter,

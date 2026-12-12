@@ -735,7 +735,7 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function () {
         ],
         [
           at('DELETE', '_permissions', { Accept: 'text/plain' }),
-          'permissions-path.write',
+          'permissions-path.refuse',
           'administer',
           'a removal at the permissions path',
         ],
@@ -1404,18 +1404,20 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function () {
         existsSync(join(testRealmPath, '_permissions')),
         "a reader's removal leaves the file",
       );
+      // Nothing in the endpoint namespace is removed (ADR 058), the
+      // administrator's removal included.
       let removal = await request
         .delete('/_permissions')
         .set('Accept', SupportedMimeType.CardSource)
         .set('Authorization', auth('owner'));
       assert.strictEqual(
         removal.status,
-        204,
+        400,
         'owner DELETE card+source: status',
       );
-      assert.false(
+      assert.true(
         existsSync(join(testRealmPath, '_permissions')),
-        "an administrator's removal removes the file",
+        "an administrator's removal leaves the file",
       );
     });
 

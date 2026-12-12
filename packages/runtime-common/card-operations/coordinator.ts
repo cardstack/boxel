@@ -1905,10 +1905,9 @@ function cardSourcePathOf(
 // — read from `isCaptureServingPath`, `isPartialWritePath` and
 // `isEndpointNamespacePath`, which state them once for all three. A create's
 // card, a side-load and a creation path are all refused here, as each lands
-// at a path it writes. Removals are not covered, deliberately: they are
-// the recovery path for anything already stored under either name, which is
-// why the other two admit them as well. A core that answers reserved writes
-// in its own terms (`BatchCore.reservedWriteRefusal`) gives the refusal.
+// at a path it writes. Removals are held only to the endpoint namespace (see
+// `assertRemovalsAllowed`). A core that answers reserved writes in its own
+// terms (`BatchCore.reservedWriteRefusal`) gives the refusal.
 function assertWritesAllowed(
   core: BatchCore,
   staged: StagedChange[],
@@ -2007,6 +2006,26 @@ async function assertRemovalsAllowed(
 ): Promise<void> {
   for (let [index, change] of staged.entries()) {
     for (let path of change.deletes) {
+      // Nothing is removed from the realm's endpoint namespace, as nothing is
+      // written there (ADR 058).
+      if (isEndpointNamespacePath(path)) {
+        throw atEntry(
+          core.reservedWriteRefusal?.(
+            path,
+            `names starting with "_" at the realm's root are reserved for ` +
+              `its endpoints`,
+          ) ??
+            new OperationFailure({
+              status: 422,
+              code: 'invalid-params',
+              title: 'Reserved path',
+              detail:
+                `cannot remove "${path}": names starting with "_" at the ` +
+                `realm's root are reserved for its endpoints`,
+            }),
+          positions[index],
+        );
+      }
       if (await core.isIgnored(paths.fileURL(path))) {
         throw atEntry(
           new OperationFailure({

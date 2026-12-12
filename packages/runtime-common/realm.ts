@@ -2965,8 +2965,9 @@ const PERMISSIONS_PATH = '_permissions';
 // Why a path is not a caller's to write to, or undefined when it is. Every
 // reservation answers here so every surface that chooses a write destination —
 // a direct write, an `/_atomic` operation, a batch entry — refuses the same
-// set. Removals stay admitted everywhere: they are the recovery path for
-// anything already stored under a reserved name.
+// set. A removal is held to the endpoint namespace alone (`reservedRemoval`),
+// except an automation run's, which is held to all of them (see
+// `#runRemovalRefusal`).
 function reservedWriteDestination(localPath: LocalPath): string | undefined {
   if (isCaptureServingPath(localPath)) {
     return (
@@ -2986,13 +2987,16 @@ function reservedWriteDestination(localPath: LocalPath): string | undefined {
       `cannot be written to`
     );
   }
-  if (isEndpointNamespacePath(localPath)) {
-    return (
-      `names starting with '_' at the realm's root are reserved for its ` +
-      `endpoints and cannot be written to`
-    );
-  }
-  return undefined;
+  return reservedRemoval(localPath);
+}
+
+// Why a path is not a caller's to remove, or undefined when it is: the
+// realm's endpoint namespace, where nothing is written or removed (ADR 058).
+function reservedRemoval(localPath: LocalPath): string | undefined {
+  return isEndpointNamespacePath(localPath)
+    ? `names starting with '_' at the realm's root are reserved for its ` +
+        `endpoints, and nothing is written or removed there`
+    : undefined;
 }
 
 function computeContentSize(content: string | Uint8Array): number {
@@ -3911,10 +3915,10 @@ const RUN_RESERVED_PATH_REFUSAL: RouteDescriptor = {
 };
 // A request to the permissions path that the permissions routes don't
 // answer: it asks for administer whatever it is, as those routes do, and
-// only the ACL admits a caller to it. A `GET`, a `HEAD`, a `DELETE` or any
-// other method reaches the route that claims it, or the file serve, so an
-// administrator can read or remove a file stored there before the path was
-// reserved; a creation write is refused.
+// only the ACL admits a caller to it. A `GET`, a `HEAD` or any other method
+// that changes nothing reaches the route that claims it, or the file serve; a
+// write or a removal is refused, since the path is in the endpoint namespace
+// (ADR 058).
 const PERMISSIONS_PATH_CATCH_ALL: Record<EntryMode, RouteDescriptor> = {
   head: {
     name: 'permissions-path.head',
@@ -5076,6 +5080,7 @@ export class Realm {
             ...APPLIES_ARCHIVED_SEAL,
             anonymous: ANONYMOUS_CARD_CREATE,
             takesRunWrites: true,
+            targetsRequestPath: true,
           },
         },
       )
@@ -5119,6 +5124,7 @@ export class Realm {
             ...APPLIES_ARCHIVED_SEAL,
             anonymous: ANONYMOUS_CARD_UPDATE,
             takesRunWrites: true,
+            targetsRequestPath: true,
           },
         },
       )
@@ -5133,6 +5139,7 @@ export class Realm {
             ...APPLIES_ARCHIVED_SEAL,
             anonymous: ANONYMOUS_CARD_DELETE,
             takesRunWrites: true,
+            targetsRequestPath: true,
           },
         },
       )
@@ -5147,7 +5154,11 @@ export class Realm {
         {
           name: 'source.write',
           level: 'write',
-          posture: { ...APPLIES_ARCHIVED_SEAL, takesRunWrites: true },
+          posture: {
+            ...APPLIES_ARCHIVED_SEAL,
+            takesRunWrites: true,
+            targetsRequestPath: true,
+          },
         },
       )
       // The octet-stream spelling of the card+source write: the same one-file
@@ -5159,7 +5170,11 @@ export class Realm {
         {
           name: 'binary.write',
           level: 'write',
-          posture: { ...APPLIES_ARCHIVED_SEAL, takesRunWrites: true },
+          posture: {
+            ...APPLIES_ARCHIVED_SEAL,
+            takesRunWrites: true,
+            targetsRequestPath: true,
+          },
         },
       )
       .get('/.*', SupportedMimeType.FileMeta, this.getFileMeta.bind(this), {
@@ -5186,7 +5201,11 @@ export class Realm {
         {
           name: 'source.delete',
           level: 'write',
-          posture: { ...APPLIES_ARCHIVED_SEAL, takesRunWrites: true },
+          posture: {
+            ...APPLIES_ARCHIVED_SEAL,
+            takesRunWrites: true,
+            targetsRequestPath: true,
+          },
         },
       )
       .get(
@@ -12014,13 +12033,15 @@ export class Realm {
         described: SCOPED_CSS_SERVE,
       };
     }
-    // A creation write to a reserved path is refused, whichever route the
-    // request names: as a bad request, or for an automation run as the run's
-    // commit refuses it (see `#bindRoute`, which knows whether the request
-    // is a run's).
+    // A creation write to a reserved path, or a removal in the endpoint
+    // namespace, is refused, whichever route the request names: as a bad
+    // request, or for an automation run as the run's commit refuses it (see
+    // `#bindRoute`, which knows whether the request is a run's).
     let reservedWrite = ['PUT', 'PATCH', 'POST'].includes(request.method)
       ? reservedWriteDestination(localPath)
-      : undefined;
+      : request.method === 'DELETE'
+        ? reservedRemoval(localPath)
+        : undefined;
     // The permissions path belongs to the permissions routes. Any other
     // request to it, including one a catch-all route takes for a card or a
     // file, asks for administer as they do: a creation write is refused, and
@@ -12072,12 +12093,16 @@ export class Realm {
     // enforce the same reservations for the paths they write). The capture
     // serve above claims the whole `_capture/` subtree, so a realm file stored
     // under it could never be read back, and the rest of the `_` namespace is
-    // the realm's endpoints' (ADR 058). A route registered at a `_` path is
-    // one of those endpoints, and answers its own writes; only a catch-all
-    // route would store the request's body there. DELETE stays admitted as
-    // the recovery path for anything already stored there.
+    // the realm's endpoints' (ADR 058). A route that stores at the request's
+    // path (`RouteOptions.targetsRequestPath`) is refused one; any other
+    // route matching a reserved path is an endpoint answering its own
+    // requests. A DELETE is held to the endpoint namespace alone
+    // (`reservedRemoval`).
     let matched = this.#router.lookupRoute(request);
-    if (reservedWrite && !matched?.registered.path.startsWith('/_')) {
+    if (
+      reservedWrite &&
+      (!matched || matched.descriptor.posture.targetsRequestPath)
+    ) {
       return {
         kind: 'reserved-path',
         descriptor: RESERVED_PATH_REFUSAL,
@@ -20093,9 +20118,9 @@ export class Realm {
   // refusal does not describe the byte routes: the `card+source` GET/HEAD is
   // registered on `/.*` and refuses no name, and the raw byte serve is
   // whatever `fallbackHandle` reaches when the router does not claim the
-  // request. No write stores a file in the `_` namespace (ADR 058), but one
-  // stored before the reservation is a file those routes serve, and refusing
-  // it here would make this the one read that could not reach it.
+  // request. No write stores a file in the `_` namespace (ADR 058), so a
+  // name-based refusal here would guard nothing, and would make this the one
+  // read with a name rule of its own.
   //
   // The prefixes the router or `handle` do claim are the exception in the
   // other direction: a path under one is answered by that endpoint rather than
