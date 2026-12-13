@@ -183,7 +183,7 @@ async function buildStaticTypeGraph(realmDir, realmUrl, gtsFiles) {
     return { types, displayNames, info: classInfo.get(`${modRel}#${name}`) };
   }
 
-  return { resolveTypes };
+  return { resolveTypes, classInfo };
 }
 
 function decodeSidecarValues(line) {
@@ -338,7 +338,11 @@ async function indexOneRealm(pool, { rel, dir }) {
   let vecFiles = allFiles.filter((f) => f.endsWith('.vectors.jsonl'));
 
   let tSchema0 = performance.now();
-  let { resolveTypes } = await buildStaticTypeGraph(dir, realmUrl, gtsFiles);
+  let { resolveTypes, classInfo } = await buildStaticTypeGraph(
+    dir,
+    realmUrl,
+    gtsFiles,
+  );
   let schemaMs = performance.now() - tSchema0;
 
   // Read & build card records in concurrent waves, flushing every 1000 rows
@@ -456,7 +460,7 @@ async function indexOneRealm(pool, { rel, dir }) {
     // `search_doc.<field>` so nested facet/filter paths like `brand.name` and
     // `category.name` resolve without Chromium serialization.
     let searchableLinkFields = new Set();
-    for (let info of classMap.values()) {
+    for (let info of classInfo.values()) {
       for (let f of info.compiledSchema?.fields ?? []) {
         if (f.kind === 'linksTo' && f.searchable) {
           searchableLinkFields.add(f.name);
