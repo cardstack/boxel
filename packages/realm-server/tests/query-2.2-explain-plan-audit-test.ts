@@ -4,6 +4,7 @@ import { basename } from 'path';
 import {
   IndexQueryEngine,
   VirtualNetwork,
+  parseSearchEntryQueryFromPayload,
   type PgPrimitive,
   rri,
   type CodeRef,
@@ -58,8 +59,30 @@ module(basename(import.meta.filename), function (hooks) {
             type: 'card-def',
             codeRef,
             displayName: null,
-            fields: {},
-            fieldDefs: {},
+            fields: {
+              culture: 'culture',
+              year: 'year',
+            },
+            fieldDefs: {
+              culture: {
+                type: 'contains',
+                isPrimitive: true,
+                isComputed: false,
+                fieldOrCard: {
+                  module: rri('https://cardstack.com/base/string'),
+                  name: 'default',
+                },
+              },
+              year: {
+                type: 'contains',
+                isPrimitive: true,
+                isComputed: false,
+                fieldOrCard: {
+                  module: rri('https://cardstack.com/base/number'),
+                  name: 'default',
+                },
+              },
+            },
           }),
         },
         new VirtualNetwork(),
@@ -220,5 +243,108 @@ module(basename(import.meta.filename), function (hooks) {
         `plan node count (${p.nodes.length}) stays bounded <= 60`,
       );
     }
+  });
+
+  test('deduplicates redundant types @> and in-filter values to avoid planner cliffs', async function (assert) {
+    // 1. Top-level `type` + `filter` translates to `{ on: T, every: [{ type: T }, filter] }`.
+    //    `IndexQueryEngine` must emit `types @>` only ONCE so Postgres does not
+    //    square type selectivity and abandon the `search_doc` GIN index.
+    let parsed = parseSearchEntryQueryFromPayload({
+      realms: [REALM],
+      type: TYPES.Painting,
+      filter: {
+        every: [
+          { in: { 'item.culture': ['Japan', 'Japan', 'France'] } },
+          { not: { eq: { 'item.year': 1500 } } },
+        ],
+      },
+      page: { size: 50 },
+    });
+
+    let topLevelPlans = await explainCaptured(() =>
+      engine.search(new URL(REALM), parsed.itemQuery, {}, { kind: 'dataOnly' }),
+    );
+    let mainPlan = topLevelPlans.find((p) =>
+      p.sql.includes('FROM boxel_index AS i'),
+    );
+    assert.ok(
+      mainPlan,
+      'captured boxel_index query for top-level type + filter',
+    );
+    let typesContainsCount = (
+      mainPlan!.sql.match(
+        /COALESCE\(\s*i\.types\s*,\s*'\[\]'::jsonb\)\s*@>/g,
+      ) ?? []
+    ).length;
+    assert.strictEqual(
+      typesContainsCount,
+      1,
+      'emits types @> exactly once when top-level type wraps a filter',
+    );
+    let searchDocContainsCount = (mainPlan!.sql.match(/search_doc\s*@>/g) ?? [])
+      .length;
+    assert.strictEqual(
+      searchDocContainsCount,
+      2,
+      'deduplicates repeated values in `in` filter before emitting search_doc @>',
+    );
+
+    // 2. Redundant `on` inside `any` branches inherits the outer `types @>`
+    //    without repeating it in every OR branch.
+    let anyPlans = await explainCaptured(() =>
+      engine.search(
+        new URL(REALM),
+        {
+          filter: {
+            on: TYPES.Painting,
+            any: [
+              { on: TYPES.Painting, eq: { culture: 'Japan' } },
+              { on: TYPES.Painting, eq: { culture: 'France' } },
+            ],
+          },
+          page: { size: 20 },
+        },
+        {},
+        { kind: 'dataOnly' },
+      ),
+    );
+    let anyMain = anyPlans.find((p) => p.sql.includes('FROM boxel_index AS i'));
+    assert.ok(anyMain, 'captured boxel_index query for `on` + `any`');
+    let anyTypesCount = (
+      anyMain!.sql.match(/COALESCE\(\s*i\.types\s*,\s*'\[\]'::jsonb\)\s*@>/g) ??
+      []
+    ).length;
+    assert.strictEqual(
+      anyTypesCount,
+      1,
+      'does not repeat outer `on` type condition inside `any` branches',
+    );
+
+    // 3. Duplicate `in` values exceeding 16 still deduplicate to <= 16 and
+    //    stay on the `search_doc @>` GIN fast path.
+    let dupValues = Array.from({ length: 25 }, () => 'Japan');
+    let dupInPlans = await explainCaptured(() =>
+      engine.search(
+        new URL(REALM),
+        {
+          filter: {
+            on: TYPES.Painting,
+            in: { culture: dupValues },
+          },
+          page: { size: 20 },
+        },
+        {},
+        { kind: 'dataOnly' },
+      ),
+    );
+    let dupInMain = dupInPlans.find((p) =>
+      p.sql.includes('FROM boxel_index AS i'),
+    );
+    assert.ok(dupInMain, 'captured boxel_index query for duplicate `in` list');
+    assert.strictEqual(
+      (dupInMain!.sql.match(/search_doc\s*@>/g) ?? []).length,
+      1,
+      '25 duplicate `in` values deduplicate to 1 `search_doc @>` GIN predicate',
+    );
   });
 });

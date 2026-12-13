@@ -11,9 +11,10 @@ import {
   assertValidBxlProfile,
   parseBxlAst,
   prepareNativeJq,
-  type PreparedNativeJq,
   type ReadableSchema,
 } from '@cardstack/bxl';
+
+export type PreparedNativeJq = ReturnType<typeof prepareNativeJq>;
 
 export type FieldKind =
   | 'contains'
@@ -721,7 +722,7 @@ export function compileClassSchema(
         readableSyntax: true,
         schema: readableSchema,
       });
-      assertValidBxlProfile(ast, 'derive');
+      assertValidBxlProfile(ast, { profile: 'derive' });
       let prepared = prepareNativeJq(inlined, {
         readableSyntax: true,
         schema: readableSchema,
@@ -742,7 +743,7 @@ export function compileClassSchema(
       schema: readableSchema,
     });
     // Enforce deterministic `derive` profile (bans NOW(), TODAY(), RAND())
-    assertValidBxlProfile(ast, 'derive');
+    assertValidBxlProfile(ast, { profile: 'derive' });
     let prepared = prepareNativeJq(inlined, {
       readableSyntax: true,
       schema: readableSchema,

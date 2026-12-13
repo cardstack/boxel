@@ -174,12 +174,19 @@ export function extractBivFilterPredicates(
           return false;
         }
         if (rawVals.every((v) => typeof v === 'number' && Number.isFinite(v))) {
-          out.inNum.push({ path, values: rawVals as number[] });
+          out.inNum.push({
+            path,
+            values: Array.from(new Set(rawVals as number[])),
+          });
         } else if (
           rawVals.every((v) => typeof v === 'string' || typeof v === 'boolean')
         ) {
-          let txtVals = rawVals.map((v) =>
-            typeof v === 'boolean' ? (v ? 'true' : 'false') : (v as string),
+          let txtVals = Array.from(
+            new Set(
+              rawVals.map((v) =>
+                typeof v === 'boolean' ? (v ? 'true' : 'false') : (v as string),
+              ),
+            ),
           );
           if (!txtVals.every(isExactBivText)) return false;
           out.inTxt.push({

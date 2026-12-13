@@ -2203,13 +2203,28 @@ export class IndexQueryEngine {
     realmURL: URL,
     skipRenderErrorsInMatches: boolean,
     isStagedRead = false,
+    activeTypeKeys: ReadonlySet<string> = new Set(),
+    inDisjunction = false,
   ): CardExpression {
     let typeRef = (filter as { type?: CodeRef }).type;
     let onProp = 'on' in filter ? filter.on : undefined;
     let on = onProp ?? typeRef ?? onRef;
-    let typeConditionRef = onProp ?? typeRef;
+    let rawTypeConditionRef = onProp ?? typeRef;
+    let rawTypeKey = rawTypeConditionRef
+      ? internalKeyFor(rawTypeConditionRef, undefined, this.#virtualNetwork)
+      : undefined;
+    // Duplicate `types @> [X]` predicates inside an AND cause Postgres to
+    // multiply the type selectivity by itself and severely underestimate the
+    // type-index row count, abandoning selective `search_doc` GIN indexes.
+    // Skip re-emitting a type condition already enforced by an enclosing AND.
+    let alreadyEnforced =
+      rawTypeKey !== undefined && activeTypeKeys.has(rawTypeKey);
+    let typeConditionRef = alreadyEnforced ? undefined : rawTypeConditionRef;
 
     if (typeRef && Object.keys(filter).length === 1) {
+      if (alreadyEnforced) {
+        return inDisjunction ? ['true'] : [];
+      }
       return this.typeCondition(typeRef);
     }
 
@@ -2357,20 +2372,42 @@ export class IndexQueryEngine {
         }),
       ]);
     } else if ('every' in filter) {
+      let seenInEvery = new Set(activeTypeKeys);
+      if (rawTypeKey !== undefined) {
+        seenInEvery.add(rawTypeKey);
+      }
+      let childExpressions: CardExpression[] = [];
+      for (let child of filter.every) {
+        let compiled = this.filterCondition(
+          child,
+          on,
+          polarity,
+          realmURL,
+          skipRenderErrorsInMatches,
+          isStagedRead,
+          seenInEvery,
+        );
+        if (compiled.length > 0) {
+          childExpressions.push(compiled);
+        }
+        let childTypeRef =
+          ('on' in child ? child.on : undefined) ??
+          (child as { type?: CodeRef }).type;
+        if (childTypeRef) {
+          seenInEvery.add(
+            internalKeyFor(childTypeRef, undefined, this.#virtualNetwork),
+          );
+        }
+      }
       return every([
         ...(typeConditionRef ? [this.typeCondition(typeConditionRef)] : []),
-        ...filter.every.map((i) =>
-          this.filterCondition(
-            i,
-            on,
-            polarity,
-            realmURL,
-            skipRenderErrorsInMatches,
-            isStagedRead,
-          ),
-        ),
+        ...childExpressions,
       ]);
     } else if ('any' in filter) {
+      let branchActiveTypeKeys =
+        rawTypeKey !== undefined
+          ? new Set([...activeTypeKeys, rawTypeKey])
+          : activeTypeKeys;
       return every([
         ...(typeConditionRef ? [this.typeCondition(typeConditionRef)] : []),
         any([
@@ -2382,12 +2419,17 @@ export class IndexQueryEngine {
               realmURL,
               skipRenderErrorsInMatches,
               isStagedRead,
+              branchActiveTypeKeys,
+              true,
             ),
           ),
         ]),
       ]);
     } else {
       if (isCardTypeFilter(filter)) {
+        if (alreadyEnforced) {
+          return inDisjunction ? ['true'] : [];
+        }
         return this.typeCondition(filter.type);
       }
       assertNever(filter);
@@ -2837,10 +2879,22 @@ export class IndexQueryEngine {
       // Empty set matches nothing
       return ['false'];
     }
-    let nonNullValues = this.expandReferenceFilterValues(
+    let rawNonNullValues = this.expandReferenceFilterValues(
       key,
       values.filter((v) => v !== null),
     );
+    // Deduplicate `in` values so repeated entries don't emit duplicate GIN
+    // `search_doc @>` OR-branches or push a small distinct set past the
+    // `<= 16` GIN threshold.
+    let seenValues = new Set<string>();
+    let nonNullValues: JSONTypes.Value[] = [];
+    for (let v of rawNonNullValues) {
+      let k = typeof v === 'string' ? `s:${v}` : `j:${JSON.stringify(v)}`;
+      if (!seenValues.has(k)) {
+        seenValues.add(k);
+        nonNullValues.push(v);
+      }
+    }
     let hasNull = values.some((v) => v === null);
 
     let conditions: CardExpression[] = [];
