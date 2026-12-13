@@ -222,7 +222,7 @@ export class ModuleSyntax {
       throw new Error(`the field "${fieldName}" already exists`);
     }
 
-    if (this.isSchemaModule || !/@field\b/.test(this.rawSrc)) {
+    if (this.isSchemaModule) {
       let className = card.localName ?? card.exportName;
       if (!className) {
         throw new Error(

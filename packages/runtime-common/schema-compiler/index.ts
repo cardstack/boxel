@@ -13,7 +13,7 @@ import {
   prepareNativeJq,
   type PreparedNativeJq,
   type ReadableSchema,
-} from '../../bxl/src/index.ts';
+} from '@cardstack/bxl';
 
 export type FieldKind =
   | 'contains'
