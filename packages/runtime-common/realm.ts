@@ -61,6 +61,7 @@ import {
   searchErrorHeaders,
   SearchRequestError,
 } from './search-utils.ts';
+import { InvalidQueryError } from './invalid-query-error.ts';
 import {
   applyServerSearchPageBound,
   assembledLinkResourceBudget,
@@ -143,6 +144,7 @@ import {
   type SearchEntryFieldset,
   type SearchEntryQuery,
 } from './search-entry.ts';
+import { isLogQueryPayload } from './query-engine/log-query-pg.ts';
 import {
   ri,
   rri,
@@ -24743,7 +24745,7 @@ export class Realm {
     // type that declares it, and an ad-hoc search as `query` on the type its
     // filter targets. Read before a declaration is resolved, since what it
     // resolves to is a filter and carries neither.
-    let invocation = searchInvocation(payload);
+    let invocation = searchInvocation(payload, [this.url]);
     // A declared query is answered with this realm's resolution of it, so
     // what its result holds is the realm's to decide, not the caller's filter.
     let resolvedByServer = isNamedQueryPayload(payload);
@@ -24813,6 +24815,33 @@ export class Realm {
     }
 
     try {
+      if (isLogQueryPayload(payload)) {
+        if (
+          admittingNothing ||
+          this.#coarseDeclined(requestContext) === 'all'
+        ) {
+          return createResponse({
+            body: JSON.stringify(
+              { data: [], meta: { page: { total: 0, hasMore: false } } },
+              null,
+              2,
+            ),
+            init: {
+              headers: { 'content-type': SupportedMimeType.CardJson },
+            },
+            requestContext,
+          });
+        }
+        let logResult =
+          await this.realmIndexQueryEngine.searchLogEntries(payload);
+        return createResponse({
+          body: JSON.stringify(logResult, null, 2),
+          init: {
+            headers: { 'content-type': SupportedMimeType.CardJson },
+          },
+          requestContext,
+        });
+      }
       let searchEntryQuery = parseSearchEntryQueryFromPayload(payload);
       // A run reads its own writes (ADR 027 §1.3), and a result's html is
       // made only by indexing: once the run has staged anything, the index's
@@ -25023,7 +25052,7 @@ export class Realm {
           requestContext,
         });
       }
-      if (e instanceof SearchRequestError) {
+      if (e instanceof SearchRequestError || e instanceof InvalidQueryError) {
         return createResponse({
           body: JSON.stringify(buildSearchErrorBody(e.message)),
           init: {

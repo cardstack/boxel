@@ -194,6 +194,15 @@ export function normalizeQueryDefinition({
     }
   }
 
+  if (queryAny.let) {
+    let interpolatedLet = interpolateNode(queryAny.let, 'let');
+    if (interpolatedLet === undefined) {
+      delete queryAny.let;
+    } else {
+      queryAny.let = interpolatedLet;
+    }
+  }
+
   // `realm` (singular) and `realms` (plural) are mutually exclusive in the
   // Query grammar; either may be an interpolation. Absent both, the field
   // targets the realm holding the instance.

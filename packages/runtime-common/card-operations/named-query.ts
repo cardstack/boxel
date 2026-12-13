@@ -3,6 +3,7 @@ import type { CodeRef, ResolvedCodeRef } from '../code-ref.ts';
 import { ensureTrailingSlash } from '../paths.ts';
 import { SearchRequestError } from '../search-utils.ts';
 import {
+  normalizeTypeRef,
   parseSearchEntryQueryFromPayload,
   wireFilterGrantTypes,
   type SearchEntryWireFilter,
@@ -120,6 +121,7 @@ export interface SearchInvocation {
 // anchor that is not a code ref is read as no anchor at all.
 export function searchInvocation(
   payload: unknown,
+  realms?: string[],
 ): SearchInvocation | undefined {
   if (isNamedQueryPayload(payload)) {
     let named = namedQueryInvocation(payload);
@@ -127,13 +129,39 @@ export function searchInvocation(
       ? { operation: named.operation, types: [named.on] }
       : undefined;
   }
-  let filter = isPlainRecord(payload) ? payload.filter : undefined;
-  let anchors = isPlainRecord(filter)
-    ? wireFilterGrantTypes(filter as SearchEntryWireFilter)
+  let payloadRecord = isPlainRecord(payload) ? payload : undefined;
+  let effectiveRealms =
+    realms ??
+    (payloadRecord && Array.isArray(payloadRecord.realms)
+      ? payloadRecord.realms.filter((r): r is string => typeof r === 'string')
+      : undefined);
+  let hasRootType =
+    payloadRecord !== undefined && payloadRecord.type !== undefined;
+  let rootType = hasRootType
+    ? normalizeTypeRef(payloadRecord!.type, effectiveRealms)
     : undefined;
+  if (hasRootType && !isCodeRef(rootType)) {
+    return { operation: 'query', types: [] };
+  }
+  let filter = payloadRecord?.filter;
+  let anchors = isPlainRecord(filter)
+    ? wireFilterGrantTypes(filter as SearchEntryWireFilter, {
+        hasRootType,
+        realms: effectiveRealms,
+      })
+    : undefined;
+  let validAnchors = anchors?.every((anchor) => isCodeRef(anchor))
+    ? anchors
+    : undefined;
+  if (hasRootType && isCodeRef(rootType)) {
+    return {
+      operation: 'query',
+      types: validAnchors ? [rootType, ...validAnchors] : [rootType],
+    };
+  }
   return {
     operation: 'query',
-    types: anchors?.every((anchor) => isCodeRef(anchor)) ? anchors : [],
+    types: validAnchors ?? [],
   };
 }
 

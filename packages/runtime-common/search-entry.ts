@@ -1,10 +1,14 @@
 import {
   assertQuery,
   InvalidQueryError,
+  type FacetRequest,
+  type FacetResult,
   type Filter,
   type Query,
   type Sort,
 } from './query.ts';
+import { mergeFacetResults } from './query-engine/facets-card-meta.ts';
+import { desugarWireQuery } from './query-engine/wire-desugar.ts';
 import {
   emitSearchTiming,
   fanOutRealmSearch,
@@ -100,14 +104,24 @@ export const DEFAULT_HTML_QUERY = {
   eq: { format: 'fitted' },
 } as const satisfies HtmlQuery;
 
-const SEARCH_ENTRY_QUERY_MEMBERS = [
+export const SEARCH_ENTRY_QUERY_MEMBERS = [
+  'type',
+  'types',
   'filter',
   'sort',
+  'facets',
+  'collapse',
+  'let',
+  'federation',
   'page',
   'realms',
   'fields',
   'cardUrls',
   'scope',
+  'select',
+  'explain',
+  'rerank',
+  'timeZone',
 ];
 
 // Which row kinds a search spans. Pins `boxel_index.type` directly, so it works
@@ -150,6 +164,9 @@ export interface SearchEntryQuery {
   realms?: string[];
   cardUrls?: string[];
   scope?: SearchEntryScope;
+  select?: string[];
+  explain?: boolean;
+  timeZone?: string;
   // The card types an entry must be one of to satisfy this query's filter, or
   // `undefined` when the filter admits an entry of any type — see
   // `wireFilterTypeAnchors`. Read off the wire filter, which carries the
@@ -393,32 +410,63 @@ export function htmlQueryMatches(
 // `capture` is present only on the root node: an `htmlQuery` binding in the
 // root node's `eq` is lifted into it. Anywhere else the binding is
 // unsatisfiable (a single-valued field binds once) and rejected.
+export function normalizeTypeRef(raw: unknown, realms?: string[]): unknown {
+  if (typeof raw === 'string') {
+    let hash = raw.lastIndexOf('#');
+    if (hash > 0) {
+      let mod = raw.slice(0, hash);
+      let name = raw.slice(hash + 1);
+      if (mod.startsWith('$REALM/') && realms && realms.length > 0) {
+        let base = realms[0].endsWith('/') ? realms[0] : `${realms[0]}/`;
+        mod = `${base}${mod.slice('$REALM/'.length)}`;
+      }
+      return { module: mod, name };
+    }
+  }
+  return raw;
+}
+
 function translateFilterNode(
   node: unknown,
   pointer: string,
   capture?: HtmlQueryCapture,
+  realms?: string[],
+  hasRootType = false,
 ): Record<string, unknown> {
   if (typeof node !== 'object' || node == null || Array.isArray(node)) {
     throw invalidQuery(`${pointer}: filter must be an object`);
   }
   let out: Record<string, unknown> = {};
   for (let [key, value] of Object.entries(node)) {
-    if (key === ITEM_ANCHOR) {
-      out.on = value;
+    if (key === ITEM_ANCHOR || (key === 'on' && hasRootType)) {
+      out.on = normalizeTypeRef(value, realms);
     } else if (key === 'any' || key === 'every') {
       if (!Array.isArray(value)) {
         throw invalidQuery(`${pointer}/${key}: ${key} must be an array`);
       }
       out[key] = value.map((entry, i) =>
-        translateFilterNode(entry, `${pointer}/${key}[${i}]`),
+        translateFilterNode(
+          entry,
+          `${pointer}/${key}[${i}]`,
+          undefined,
+          realms,
+          hasRootType,
+        ),
       );
     } else if (key === 'not') {
-      out.not = translateFilterNode(value, `${pointer}/not`);
+      out.not = translateFilterNode(
+        value,
+        `${pointer}/not`,
+        undefined,
+        realms,
+        hasRootType,
+      );
     } else if (FIELD_KEYED_OPERATORS.includes(key)) {
       let translated = translateFieldKeys(
         value,
         `${pointer}/${key}`,
         key === 'eq' ? capture : undefined,
+        hasRootType,
       );
       // An eq that carried only the htmlQuery binding vanishes with the lift;
       // a user-authored empty operator is preserved for assertQuery to
@@ -433,9 +481,77 @@ function translateFilterNode(
     } else if (key === 'matches') {
       // Full-text match over the whole document — no field path to address.
       out.matches = value;
+    } else if (
+      (key === 'prefix' ||
+        key === 'scope' ||
+        key === 'typos' ||
+        key === 'minSimilarity') &&
+      'matches' in node
+    ) {
+      // Query V2 shorthand modifiers on `matches` (e.g.
+      // `{ matches: "blue", prefix: true, scope: "title" }`); lowered below
+      // into a `text` filter.
+      out[key] = value;
     } else if (key === 'paths') {
       // Realm paths, not field paths, so nothing is `item.`-prefixed.
       out.paths = value;
+    } else if (key === 'type') {
+      out.type = normalizeTypeRef(value, realms);
+    } else if (key === 'within') {
+      // `within` as an object is passage search; as a string alongside
+      // `matches` (e.g. `within: 'item.segments'`) it scopes the match target.
+      if (typeof value === 'object' && value != null) {
+        out[key] = value;
+      }
+    } else if (key === 'near') {
+      if (value != null && typeof value === 'object' && !Array.isArray(value)) {
+        let nearObj = value as Record<string, unknown>;
+        if ('vector' in nearObj) {
+          out.near = nearObj;
+        } else {
+          // Field-keyed wire form: `{ near: { embedding: { to: [...], maxDistance? } } }`
+          let entries = Object.entries(nearObj);
+          if (entries.length === 1) {
+            let [rawField, spec] = entries[0];
+            let field = rawField.startsWith(ITEM_PREFIX)
+              ? rawField.slice(ITEM_PREFIX.length)
+              : rawField;
+            if (
+              spec != null &&
+              typeof spec === 'object' &&
+              !Array.isArray(spec)
+            ) {
+              let s = spec as Record<string, unknown>;
+              let vec = s.to ?? s.vector;
+              out.near = {
+                field,
+                vector: vec,
+                ...(s.maxDistance !== undefined
+                  ? { maxDistance: s.maxDistance }
+                  : {}),
+              };
+            } else {
+              out.near = nearObj;
+            }
+          } else {
+            out.near = nearObj;
+          }
+        }
+      } else {
+        out.near = value;
+      }
+    } else if (
+      key === 'expression' ||
+      key === '$bxl' ||
+      key === 'types' ||
+      key === 'includePrerelease' ||
+      key === 'hasField' ||
+      key === 'links' ||
+      key === 'text' ||
+      key === 'pattern' ||
+      key === 'logLines'
+    ) {
+      out[key] = value;
     } else if (key === HTML_QUERY) {
       throw invalidHtmlQuery(
         `${pointer}/${HTML_QUERY}: ${HTML_QUERY} is a field — bind it with eq: { "${HTML_QUERY}": … }`,
@@ -450,6 +566,30 @@ function translateFilterNode(
   }
   // A node carrying only the type anchor is the entry spelling of a pure
   // card-type filter.
+  // Upgrade `{ matches: q, prefix/scope/typos/minSimilarity }` shorthand into
+  // a `text` filter so prefix searches work on
+  // the unified retrieval operator.
+  if (
+    typeof out.matches === 'string' &&
+    ('prefix' in out ||
+      'scope' in out ||
+      'typos' in out ||
+      'minSimilarity' in out)
+  ) {
+    let textSpec: Record<string, unknown> = { query: out.matches };
+    if (out.prefix !== undefined) textSpec.prefix = out.prefix;
+    if (out.scope !== undefined) textSpec.scope = out.scope;
+    if (out.typos !== undefined) textSpec.typos = out.typos;
+    if (out.minSimilarity !== undefined)
+      textSpec.minSimilarity = out.minSimilarity;
+    delete out.matches;
+    delete out.prefix;
+    delete out.scope;
+    delete out.typos;
+    delete out.minSimilarity;
+    out.text = textSpec;
+  }
+
   let keys = Object.keys(out);
   if (keys.length === 1 && keys[0] === 'on') {
     return { type: out.on };
@@ -457,16 +597,61 @@ function translateFilterNode(
   return out;
 }
 
+const RELATIVE_DATE_RE = /^now(?:([+-])(\d+)([yMd]))?(?:\/([yMd]))?$/;
+
+function resolveRelativeDateValue(val: unknown): unknown {
+  if (typeof val !== 'string') return val;
+  let m = RELATIVE_DATE_RE.exec(val.trim());
+  if (!m) return val;
+  let now = new Date();
+  let sign = m[1] === '-' ? -1 : 1;
+  let rawAmount = m[2] ? Number(m[2]) : 0;
+  if (!Number.isFinite(rawAmount) || rawAmount > 10_000) {
+    throw invalidQuery(`relative date offset out of range: "${val}"`);
+  }
+  let amount = rawAmount * sign;
+  let unit = m[3];
+  let roundTo = m[4];
+  // Round day-of-month BEFORE shifting only when `unit` is at least as coarse
+  // as `roundTo` (e.g. `now-1M/M` on March 31 -> Feb 1), never when `unit` is
+  // finer than `roundTo` (e.g. `now-1d/M` on March 15 must stay March 1).
+  if (roundTo === 'y' && unit === 'y') {
+    now.setUTCMonth(0, 1);
+    now.setUTCHours(0, 0, 0, 0);
+  } else if (roundTo === 'M' && (unit === 'M' || unit === 'y')) {
+    now.setUTCDate(1);
+    now.setUTCHours(0, 0, 0, 0);
+  }
+  if (unit === 'y') now.setUTCFullYear(now.getUTCFullYear() + amount);
+  else if (unit === 'M') now.setUTCMonth(now.getUTCMonth() + amount);
+  else if (unit === 'd') now.setUTCDate(now.getUTCDate() + amount);
+  if (roundTo === 'y') {
+    now.setUTCMonth(0, 1);
+    now.setUTCHours(0, 0, 0, 0);
+  } else if (roundTo === 'M') {
+    now.setUTCDate(1);
+    now.setUTCHours(0, 0, 0, 0);
+  } else if (roundTo === 'd') {
+    now.setUTCHours(0, 0, 0, 0);
+  }
+  if (Number.isNaN(now.getTime())) {
+    throw invalidQuery(`invalid relative date: "${val}"`);
+  }
+  return now.toISOString().slice(0, 10);
+}
+
 function translateFieldKeys(
   value: unknown,
   pointer: string,
   capture: HtmlQueryCapture | undefined,
+  hasRootType = false,
 ): Record<string, unknown> {
   if (typeof value !== 'object' || value == null || Array.isArray(value)) {
     throw invalidQuery(
       `${pointer}: must be an object keyed by item. field paths`,
     );
   }
+  let isRange = pointer.endsWith('/range');
   let out: Record<string, unknown> = {};
   for (let [fieldPath, fieldValue] of Object.entries(value)) {
     if (fieldPath === HTML_QUERY) {
@@ -479,12 +664,35 @@ function translateFieldKeys(
       }
       continue;
     }
-    out[stripItemPrefix(fieldPath, `${pointer}/${fieldPath}`)] = fieldValue;
+    let stripped =
+      fieldPath.startsWith('_') || hasRootType
+        ? fieldPath.startsWith(ITEM_PREFIX)
+          ? fieldPath.slice(ITEM_PREFIX.length)
+          : fieldPath
+        : stripItemPrefix(fieldPath, `${pointer}/${fieldPath}`);
+    if (
+      isRange &&
+      fieldValue &&
+      typeof fieldValue === 'object' &&
+      !Array.isArray(fieldValue)
+    ) {
+      let resolvedRange: Record<string, unknown> = {};
+      for (let [op, bound] of Object.entries(fieldValue)) {
+        resolvedRange[op] = resolveRelativeDateValue(bound);
+      }
+      out[stripped] = resolvedRange;
+    } else {
+      out[stripped] = fieldValue;
+    }
   }
   return out;
 }
 
-function translateSort(value: unknown, rootAnchor: unknown): unknown[] {
+function translateSort(
+  value: unknown,
+  rootAnchor: unknown,
+  hasRootType = false,
+): unknown[] {
   if (!Array.isArray(value)) {
     throw invalidQuery(`sort: sort must be an array`);
   }
@@ -499,15 +707,62 @@ function translateSort(value: unknown, rootAnchor: unknown): unknown[] {
         if (typeof v !== 'string') {
           throw invalidQuery(`${pointer}/by: by must be a string`);
         }
-        out.by = stripItemPrefix(v, `${pointer}/by`);
+        out.by =
+          hasRootType || v in generalSortFields || v.startsWith('_')
+            ? v.startsWith(ITEM_PREFIX)
+              ? v.slice(ITEM_PREFIX.length)
+              : v
+            : stripItemPrefix(v, `${pointer}/by`);
       } else if (key === ITEM_ANCHOR) {
         out.on = v;
       } else if (key === 'direction') {
         out.direction = v;
-      } else if (key === 'on') {
-        throw invalidQuery(
-          `${pointer}: the sort type anchor is addressed as item.on`,
-        );
+      } else if (key === 'blend' && Array.isArray(v)) {
+        out.blend = v.map((sig) => {
+          if (sig && typeof sig === 'object' && !Array.isArray(sig)) {
+            let s = sig as Record<string, unknown>;
+            let by =
+              typeof s.by === 'string' && s.by.startsWith(ITEM_PREFIX)
+                ? s.by.slice(ITEM_PREFIX.length)
+                : s.by;
+            return {
+              ...s,
+              ...(by !== undefined ? { by } : {}),
+              ...(ITEM_ANCHOR in s ? { on: s[ITEM_ANCHOR] } : {}),
+            };
+          }
+          return sig;
+        });
+      } else if (
+        key === 'expression' ||
+        key === 'method' ||
+        key === 'k' ||
+        key === 'top' ||
+        key === 'compare' ||
+        key === 'near'
+      ) {
+        out[key] = v;
+      } else if (key === 'missing') {
+        if (v !== 'first' && v !== 'last') {
+          throw invalidQuery(
+            `${pointer}/missing: missing must be "first" or "last"`,
+          );
+        }
+        out.missing = v;
+      } else if (key === 'on' && hasRootType) {
+        out.on = v;
+      } else if (key === 'relevance') {
+        if (typeof v !== 'boolean') {
+          throw invalidQuery(
+            `${pointer}/relevance: relevance must be a boolean`,
+          );
+        }
+        if (v) {
+          out.by = MATCH_RELEVANCE_SORT_KEY;
+          if (out.direction === undefined) {
+            out.direction = 'desc';
+          }
+        }
       } else {
         throw invalidQuery(`${pointer}: unknown sort member "${key}"`);
       }
@@ -591,7 +846,7 @@ export function parseSearchEntryQueryFromPayload(
   ) {
     throw invalidQuery(`request body must be a JSON object`);
   }
-  let record = payload as Record<string, unknown>;
+  let record = desugarWireQuery(payload) as Record<string, unknown>;
   for (let key of Object.keys(record)) {
     if (!SEARCH_ENTRY_QUERY_MEMBERS.includes(key)) {
       throw invalidQuery(`unknown member "${key}" in entry query`);
@@ -641,15 +896,31 @@ export function parseSearchEntryQueryFromPayload(
     scope = record.scope as SearchEntryScope;
   }
 
+  let hasRootType = record.type !== undefined;
+  let rootType = hasRootType
+    ? normalizeTypeRef(record.type, realms)
+    : undefined;
   let capture: HtmlQueryCapture = {};
   let filter: Record<string, unknown> | undefined;
   if (record.filter !== undefined) {
-    filter = translateFilterNode(record.filter, 'filter', capture);
+    filter = translateFilterNode(
+      record.filter,
+      'filter',
+      capture,
+      realms,
+      hasRootType,
+    );
     // A filter that carried only the htmlQuery binding dissolves with the
     // lift — the residual query matches everything.
     if (Object.keys(filter).length === 0) {
       filter = undefined;
     }
+  }
+  if (rootType !== undefined) {
+    let typeFilter = { type: rootType };
+    filter = filter
+      ? { on: rootType, every: [typeFilter, filter] }
+      : typeFilter;
   }
   let htmlQuery: HtmlQuery;
   if (capture.htmlQuery !== undefined) {
@@ -659,13 +930,204 @@ export function parseSearchEntryQueryFromPayload(
     htmlQuery = DEFAULT_HTML_QUERY;
   }
 
-  let rootAnchor = filter?.on ?? filter?.type;
+  let rootAnchor = rootType ?? filter?.on ?? filter?.type;
   let sort =
     record.sort !== undefined
-      ? translateSort(record.sort, rootAnchor)
+      ? translateSort(record.sort, rootAnchor, hasRootType)
       : undefined;
 
   let itemQuery: Record<string, unknown> = {};
+  if (record.types !== undefined) {
+    itemQuery.types = record.types;
+    if (filter) {
+      let propagateTypes = (node: Record<string, unknown>) => {
+        if ('expression' in node || '$bxl' in node) {
+          node.types =
+            node.types && typeof node.types === 'object'
+              ? {
+                  ...(record.types as Record<string, unknown>),
+                  ...(node.types as Record<string, unknown>),
+                }
+              : record.types;
+        }
+        if (Array.isArray(node.every)) {
+          for (let c of node.every) {
+            if (c && typeof c === 'object') {
+              propagateTypes(c as Record<string, unknown>);
+            }
+          }
+        }
+        if (Array.isArray(node.any)) {
+          for (let c of node.any) {
+            if (c && typeof c === 'object') {
+              propagateTypes(c as Record<string, unknown>);
+            }
+          }
+        }
+        if (node.not && typeof node.not === 'object') {
+          propagateTypes(node.not as Record<string, unknown>);
+        }
+        for (let key of ['links', 'hasField'] as const) {
+          let sub = node[key] as Record<string, unknown> | undefined;
+          if (
+            sub &&
+            typeof sub === 'object' &&
+            sub.where &&
+            typeof sub.where === 'object'
+          ) {
+            propagateTypes(sub.where as Record<string, unknown>);
+          }
+        }
+      };
+      propagateTypes(filter);
+    }
+  }
+  if (record.facets !== undefined) {
+    if (!Array.isArray(record.facets)) {
+      throw invalidQuery(`facets must be an array`);
+    }
+    itemQuery.facets = record.facets.map((raw, idx) => {
+      if (raw == null || typeof raw !== 'object' || Array.isArray(raw)) {
+        throw invalidQuery(`facets[${idx}] must be an object`);
+      }
+      let f = raw as Record<string, unknown>;
+      let by = typeof f.by === 'string' ? f.by : '';
+      if (by.startsWith(ITEM_PREFIX)) {
+        by = by.slice(ITEM_PREFIX.length);
+      }
+      let { size, ...restFacet } = f;
+      if (Array.isArray(restFacet.ranges)) {
+        restFacet.ranges = restFacet.ranges.map((r) => {
+          if (r && typeof r === 'object' && !Array.isArray(r)) {
+            let rec = r as Record<string, unknown>;
+            return {
+              ...rec,
+              ...(rec.from !== undefined
+                ? { from: resolveRelativeDateValue(rec.from) }
+                : {}),
+              ...(rec.to !== undefined
+                ? { to: resolveRelativeDateValue(rec.to) }
+                : {}),
+            };
+          }
+          return r;
+        });
+      }
+      return {
+        ...restFacet,
+        by,
+        ...(restFacet.limit === undefined && size !== undefined
+          ? { limit: size }
+          : {}),
+        ...(ITEM_ANCHOR in f ? { on: f[ITEM_ANCHOR] } : {}),
+      } as FacetRequest;
+    });
+  }
+  if (record.collapse !== undefined) {
+    if (
+      record.collapse == null ||
+      typeof record.collapse !== 'object' ||
+      Array.isArray(record.collapse)
+    ) {
+      throw invalidQuery(`collapse must be an object`);
+    }
+    let c = record.collapse as Record<string, unknown>;
+    let by = typeof c.by === 'string' ? c.by : '';
+    if (by.startsWith(ITEM_PREFIX)) {
+      by = by.slice(ITEM_PREFIX.length);
+    }
+    let { keep, ...restCollapse } = c;
+    itemQuery.collapse = {
+      ...restCollapse,
+      by,
+      ...(restCollapse.perGroup === undefined && keep !== undefined
+        ? { perGroup: keep }
+        : {}),
+      ...(ITEM_ANCHOR in c ? { on: c[ITEM_ANCHOR] } : {}),
+    };
+  }
+  if (record.let !== undefined) {
+    if (
+      record.let == null ||
+      typeof record.let !== 'object' ||
+      Array.isArray(record.let)
+    ) {
+      throw invalidQuery(`let: let must be an object`);
+    }
+    let translatedLet: Record<string, unknown> = {};
+    for (let [name, rawBinding] of Object.entries(
+      record.let as Record<string, unknown>,
+    )) {
+      if (
+        rawBinding != null &&
+        typeof rawBinding === 'object' &&
+        !Array.isArray(rawBinding)
+      ) {
+        let b = rawBinding as Record<string, unknown>;
+        if (
+          b.from != null &&
+          typeof b.from === 'object' &&
+          !Array.isArray(b.from)
+        ) {
+          let f = b.from as Record<string, unknown>;
+          let fromCopy: Record<string, unknown> = { ...f };
+          if (f.filter !== undefined && !('log' in f) && !('logs' in f)) {
+            let normalizeLetFilter = (node: unknown): unknown => {
+              if (!node || typeof node !== 'object' || Array.isArray(node)) {
+                return node;
+              }
+              let out: Record<string, unknown> = {};
+              for (let [k, v] of Object.entries(
+                node as Record<string, unknown>,
+              )) {
+                if (k === 'on') {
+                  out[ITEM_ANCHOR] = v;
+                } else if (k === 'every' || k === 'any') {
+                  out[k] = Array.isArray(v)
+                    ? v.map((c) => normalizeLetFilter(c))
+                    : v;
+                } else if (k === 'not') {
+                  out.not = normalizeLetFilter(v);
+                } else {
+                  out[k] = v;
+                }
+              }
+              return out;
+            };
+            let subCapture: HtmlQueryCapture = {};
+            fromCopy.filter = translateFilterNode(
+              normalizeLetFilter(f.filter),
+              `let/${name}/from/filter`,
+              subCapture,
+              undefined,
+              true,
+            );
+          }
+          let letRootAnchor: ResolvedCodeRef | undefined;
+          if (
+            f.filter != null &&
+            typeof f.filter === 'object' &&
+            !Array.isArray(f.filter)
+          ) {
+            let ff = f.filter as Record<string, unknown>;
+            let rawAnchor = ff[ITEM_ANCHOR] ?? ff.on;
+            if (isResolvedCodeRef(rawAnchor as CodeRef | undefined)) {
+              letRootAnchor = rawAnchor as ResolvedCodeRef;
+            }
+          }
+          if (f.sort !== undefined && !('log' in f) && !('logs' in f)) {
+            fromCopy.sort = translateSort(f.sort, letRootAnchor, true);
+          }
+          translatedLet[name] = { ...b, from: fromCopy };
+        } else {
+          translatedLet[name] = rawBinding;
+        }
+      } else {
+        translatedLet[name] = rawBinding;
+      }
+    }
+    itemQuery.let = translatedLet;
+  }
   if (filter) {
     itemQuery.filter = filter;
   }
@@ -686,6 +1148,33 @@ export function parseSearchEntryQueryFromPayload(
 
   let fieldset = parseFieldset(record.fields);
 
+  let select: string[] | undefined;
+  if (record.select !== undefined) {
+    if (
+      !Array.isArray(record.select) ||
+      !record.select.every((s) => typeof s === 'string')
+    ) {
+      throw invalidQuery(`select: select must be an array of field paths`);
+    }
+    select = record.select.map((s) =>
+      s.startsWith(ITEM_PREFIX) ? s.slice(ITEM_PREFIX.length) : s,
+    );
+  }
+  let explain: boolean | undefined;
+  if (record.explain !== undefined) {
+    if (typeof record.explain !== 'boolean') {
+      throw invalidQuery(`explain: explain must be a boolean`);
+    }
+    explain = record.explain;
+    itemQuery.explain = explain;
+  }
+  let timeZone: string | undefined;
+  if (record.timeZone !== undefined) {
+    if (typeof record.timeZone !== 'string' || !record.timeZone.trim()) {
+      throw invalidQuery(`timeZone: timeZone must be a non-empty string`);
+    }
+    timeZone = record.timeZone;
+  }
   return {
     itemQuery: itemQuery as Query,
     htmlQuery,
@@ -693,6 +1182,9 @@ export function parseSearchEntryQueryFromPayload(
     realms,
     cardUrls,
     scope,
+    ...(select ? { select } : {}),
+    ...(explain !== undefined ? { explain } : {}),
+    ...(timeZone ? { timeZone } : {}),
     typeAnchors: wireFilterTypeAnchors(
       record.filter as SearchEntryWireFilter | undefined,
     ),
@@ -780,10 +1272,28 @@ export function policyScopedQuery(
       'a policy-scoped search needs at least one grant filter; with none, the search would run unscoped',
     );
   }
+  let scopedLet = query.itemQuery.let
+    ? Object.fromEntries(
+        Object.entries(query.itemQuery.let).map(([name, binding]) => [
+          name,
+          {
+            ...binding,
+            from: {
+              ...binding.from,
+              filter: composePolicyScopedFilter(
+                binding.from.filter,
+                grantFilters,
+              ),
+            },
+          },
+        ]),
+      )
+    : undefined;
   return {
     ...query,
     itemQuery: {
       ...query.itemQuery,
+      ...(scopedLet ? { let: scopedLet } : {}),
       filter: composePolicyScopedFilter(query.itemQuery.filter, grantFilters),
     },
   };
@@ -1090,12 +1600,21 @@ export function wireFilterTypeAnchors(
 // admit nothing of it.
 export function wireFilterGrantTypes(
   filter: SearchEntryWireFilter | undefined,
+  options?: { hasRootType?: boolean; realms?: string[] },
 ): CodeRef[] | undefined {
   if (!filter) {
     return undefined;
   }
-  let own = filter[ITEM_ANCHOR];
-  let body = grantTypesOfBody(filter);
+  let rawFilter = filter as Record<string, unknown>;
+  let rawOwn =
+    filter[ITEM_ANCHOR] ??
+    (options?.hasRootType ? rawFilter.on : undefined) ??
+    rawFilter.type;
+  let own =
+    rawOwn !== undefined
+      ? (normalizeTypeRef(rawOwn, options?.realms) as CodeRef)
+      : undefined;
+  let body = grantTypesOfBody(filter, options);
   if (own) {
     return [own, ...(body ?? [])];
   }
@@ -1104,18 +1623,19 @@ export function wireFilterGrantTypes(
 
 function grantTypesOfBody(
   filter: SearchEntryWireFilter,
+  options?: { hasRootType?: boolean; realms?: string[] },
 ): CodeRef[] | undefined {
   let member = soleShapeMember(filter);
   if (member === 'every' && filter.every?.length) {
     let types = filter.every.flatMap(
-      (branch) => wireFilterGrantTypes(branch) ?? [],
+      (branch) => wireFilterGrantTypes(branch, options) ?? [],
     );
     return types.length > 0 ? types : undefined;
   }
   if (member === 'any' && filter.any?.length) {
     let types: CodeRef[] = [];
     for (let branch of filter.any) {
-      let branchTypes = wireFilterGrantTypes(branch);
+      let branchTypes = wireFilterGrantTypes(branch, options);
       if (!branchTypes) {
         return undefined;
       }
@@ -1197,6 +1717,8 @@ export type SearchEntryWireFilter = {
   in?: Record<string, unknown>;
   range?: Record<string, unknown>;
   matches?: string;
+  within?: unknown;
+  near?: unknown;
   // Realm paths the entries are stored under (see `PathsFilter`).
   paths?: string[];
 };
@@ -1237,6 +1759,61 @@ export function wireFilterFromFilter(filter: Filter): SearchEntryWireFilter {
       out.matches = value as string;
     } else if (key === 'paths') {
       out.paths = value as string[];
+    } else if (key === 'within') {
+      // `within` as an object is passage search; as a string alongside
+      // `matches` (e.g. `within: 'item.segments'`) it scopes the match target.
+      if (typeof value === 'object' && value != null) {
+        out[key] = value;
+      }
+    } else if (key === 'near') {
+      if (value != null && typeof value === 'object' && !Array.isArray(value)) {
+        let nearObj = value as Record<string, unknown>;
+        if ('vector' in nearObj) {
+          out.near = nearObj;
+        } else {
+          // Field-keyed wire form: `{ near: { embedding: { to: [...], maxDistance? } } }`
+          let entries = Object.entries(nearObj);
+          if (entries.length === 1) {
+            let [rawField, spec] = entries[0];
+            let field = rawField.startsWith(ITEM_PREFIX)
+              ? rawField.slice(ITEM_PREFIX.length)
+              : rawField;
+            if (
+              spec != null &&
+              typeof spec === 'object' &&
+              !Array.isArray(spec)
+            ) {
+              let s = spec as Record<string, unknown>;
+              let vec = s.to ?? s.vector;
+              out.near = {
+                field,
+                vector: vec,
+                ...(s.maxDistance !== undefined
+                  ? { maxDistance: s.maxDistance }
+                  : {}),
+              };
+            } else {
+              out.near = nearObj;
+            }
+          } else {
+            out.near = nearObj;
+          }
+        }
+      } else {
+        out.near = value;
+      }
+    } else if (
+      key === 'expression' ||
+      key === '$bxl' ||
+      key === 'types' ||
+      key === 'includePrerelease' ||
+      key === 'hasField' ||
+      key === 'links' ||
+      key === 'text' ||
+      key === 'pattern' ||
+      key === 'logLines'
+    ) {
+      (out as Record<string, unknown>)[key] = value;
     } else {
       throw new Error(
         `cannot translate filter member "${key}" to the entry wire grammar`,
@@ -1259,14 +1836,31 @@ export function searchEntryWireQueryFromQuery(
     wire.filter = wireFilterFromFilter(query.filter);
   }
   if (query.sort) {
-    wire.sort = (query.sort as Sort).map((entry) => ({
-      by: `${ITEM_PREFIX}${entry.by}`,
-      ...('on' in entry && entry.on ? { [ITEM_ANCHOR]: entry.on } : {}),
-      ...(entry.direction ? { direction: entry.direction } : {}),
-    }));
+    wire.sort = (query.sort as Sort)
+      .filter(
+        (entry): entry is Extract<Sort[number], { by: string }> =>
+          'by' in entry,
+      )
+      .map((entry) => ({
+        by: `${ITEM_PREFIX}${entry.by}`,
+        ...('on' in entry && entry.on ? { [ITEM_ANCHOR]: entry.on } : {}),
+        ...(entry.direction ? { direction: entry.direction } : {}),
+      }));
   }
   if (query.page) {
     wire.page = query.page;
+  }
+  if (query.let) {
+    (wire as Record<string, unknown>).let = query.let;
+  }
+  if (query.facets) {
+    (wire as Record<string, unknown>).facets = query.facets;
+  }
+  if (query.collapse) {
+    (wire as Record<string, unknown>).collapse = query.collapse;
+  }
+  if (query.explain !== undefined) {
+    (wire as Record<string, unknown>).explain = query.explain;
   }
   if (opts?.fields) {
     wire.fields = { entry: [...opts.fields] };
@@ -1289,13 +1883,9 @@ export function searchEntryWireQueryFromQuery(
 
 export function combineSearchEntryResults(
   docs: EntryCollectionDocument[],
-  // How many realms the request asked for. A realm goes missing two ways and
-  // neither raises: it never resolves to an instance (the peer is down, the
-  // mount failed), or it resolves and its search rejects. Both leave `docs`
-  // one short, which is the only evidence here that a realm is missing — and
-  // the summed total then counts only the realms that answered. Count the
-  // asked-for realms, not the resolved ones, so the first way is caught too.
   attemptedRealmCount?: number,
+  facetRequests?: FacetRequest[],
+  page?: Query['page'],
 ): EntryCollectionDocument {
   let combined: EntryCollectionDocument = {
     data: [],
@@ -1303,10 +1893,41 @@ export function combineSearchEntryResults(
   };
   let included: EntryIncludedResource[] = [];
   let includedByIdentity = new Set<string>();
+  let perRealmFacets: FacetResult[][] = [];
 
   for (let doc of docs) {
     combined.data.push(...doc.data);
     combined.meta.page.total += doc.meta?.page?.total ?? 0;
+    if ((doc.meta?.page as { hasMore?: boolean } | undefined)?.hasMore) {
+      (combined.meta.page as { hasMore?: boolean }).hasMore = true;
+    }
+    let rawFacets = doc.meta?.facets as unknown;
+    let rawFacetStats = (
+      doc.meta as { facetStats?: Record<string, any> } | undefined
+    )?.facetStats;
+    if (Array.isArray(rawFacets) && rawFacets.length > 0) {
+      perRealmFacets.push(rawFacets as FacetResult[]);
+    } else if (rawFacets && typeof rawFacets === 'object') {
+      let entries = Object.entries(
+        rawFacets as Record<
+          string,
+          {
+            value: string | number | boolean | null;
+            count: number;
+            label?: string;
+          }[]
+        >,
+      );
+      if (entries.length > 0) {
+        perRealmFacets.push(
+          entries.map(([by, buckets]) => ({
+            by,
+            buckets,
+            ...(rawFacetStats?.[by] ? { stats: rawFacetStats[by] } : {}),
+          })),
+        );
+      }
+    }
     if (doc.meta?.realmTotals) {
       combined.meta.realmTotals = {
         ...combined.meta.realmTotals,
@@ -1355,6 +1976,54 @@ export function combineSearchEntryResults(
     combined.meta.incomplete = true;
   }
 
+  if (perRealmFacets.length > 0) {
+    let merged = mergeFacetResults(perRealmFacets, facetRequests);
+    let wireFacets: Record<
+      string,
+      {
+        value: string | number | boolean | null;
+        count: number;
+        label?: string;
+      }[]
+    > = {};
+    let wireFacetStats: Record<string, unknown> | undefined;
+    for (let f of merged) {
+      wireFacets[f.by] = f.buckets;
+      if (f.stats) {
+        wireFacetStats ??= {};
+        wireFacetStats[f.by] = f.stats;
+      }
+    }
+    combined.meta.facets = wireFacets as any;
+    if (wireFacetStats) {
+      (combined.meta as unknown as Record<string, unknown>).facetStats =
+        wireFacetStats;
+    }
+  }
+  if (docs.length > 1 && combined.data.length > 1) {
+    let hasRelevance = combined.data.some(
+      (e) =>
+        typeof (e.meta as { _matchRelevance?: unknown } | undefined)
+          ?._matchRelevance === 'number',
+    );
+    if (hasRelevance) {
+      combined.data.sort((a, b) => {
+        let ra =
+          (a.meta as { _matchRelevance?: number } | undefined)
+            ?._matchRelevance ?? -Infinity;
+        let rb =
+          (b.meta as { _matchRelevance?: number } | undefined)
+            ?._matchRelevance ?? -Infinity;
+        if (rb !== ra) return rb - ra;
+        return a.id.localeCompare(b.id);
+      });
+    }
+  }
+  // Each realm has already applied the requested window. A second slice
+  // here would discard rows from later realms on every page.
+  if (page?.session) {
+    (combined.meta.page as { session?: string }).session = page.session;
+  }
   if (included.length > 0) {
     combined.included = included;
   }
@@ -1417,7 +2086,12 @@ export async function searchEntryRealms(
   // full length therefore asks the merge to account for those too, rather than
   // letting a realm that never got as far as a search drop out of the tally
   // that decides whether the total is short.
-  let combined = combineSearchEntryResults(docs, realms.length);
+  let combined = combineSearchEntryResults(
+    docs,
+    realms.length,
+    searchEntryQuery.itemQuery.facets,
+    searchEntryQuery.itemQuery.page,
+  );
   if (timings) {
     timings.incr('results', combined.data?.length ?? 0);
   }
@@ -1461,8 +2135,11 @@ export function buildEntryResource(args: {
   // Full-text relevance for the query's `matches` terms — present only on a
   // relevance-sorted query; rides in `meta._matchRelevance`. Omitted otherwise.
   matchRelevance?: number;
+  // Per-row rank explanation when `explain: true` is requested on a blend sort.
+  explain?: unknown;
 }): EntryResource {
-  let { url, htmlIds, itemType, iconId, generation, matchRelevance } = args;
+  let { url, htmlIds, itemType, iconId, generation, matchRelevance, explain } =
+    args;
   let resource: EntryResource = {
     type: EntryResourceType,
     id: url,
@@ -1481,13 +2158,18 @@ export function buildEntryResource(args: {
       data: { type: IconResourceType, id: iconId },
     };
   }
-  if (generation !== undefined || matchRelevance !== undefined) {
+  if (
+    generation !== undefined ||
+    matchRelevance !== undefined ||
+    explain !== undefined
+  ) {
     resource.meta = {
       ...(generation !== undefined ? { generation } : {}),
       ...(matchRelevance !== undefined
         ? { _matchRelevance: matchRelevance }
         : {}),
-    };
+      ...(explain !== undefined ? { _explain: explain } : {}),
+    } as EntryResource['meta'];
   }
   return resource;
 }
