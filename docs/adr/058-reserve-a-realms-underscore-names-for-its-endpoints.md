@@ -6,6 +6,7 @@ scope:
   - packages/runtime-common/realm.ts
   - packages/runtime-common/router.ts
   - packages/runtime-common/card-operations/coordinator.ts
+  - packages/realm-server/handlers/handle-remove-endpoint-namespace-files.ts
 ---
 
 # 058. Reserve a realm's `_` names for its endpoints
@@ -15,7 +16,8 @@ A realm's endpoints live at names starting with `_` at its root: `_search`,
 under such a name is shadowed by any endpoint that takes the name later, and
 some endpoints already shadow what is stored beneath them. So the realm
 refuses every write and every removal at a path whose first segment starts
-with `_`, whichever route names it, and no caller's file is ever there.
+with `_`, whichever route names it. Files a realm stored there before the
+reservation leave only through an operator.
 
 ## 1. Decision
 
@@ -52,8 +54,18 @@ it from how a route's path is spelled.
 ### 1.4. Reads are not refused for the namespace
 
 A read of a path in the namespace MUST NOT be refused for being in it. An
-endpoint answers it where one claims the path, and otherwise there is nothing
-stored there to read.
+endpoint answers it where one claims the path, and otherwise it reads what is
+stored there.
+
+### 1.5. An operator removes what is already there
+
+Before the reservation, the card+json create, the byte writes and `/_atomic`
+stored `_` paths, so a realm can hold files in the namespace. No request
+removes them (§1.2). An operator MUST be able to list them and remove them
+through `POST /_grafana-remove-endpoint-namespace-files?realm=<realm>`,
+which lists them and removes them only with `confirm=true`. The removal MUST
+go through the realm's own removal (`Realm.removeEndpointNamespaceFiles`),
+so the index and listings drop each file as they do for any removal.
 
 ## 2. Rationale
 
@@ -71,9 +83,13 @@ the capture serve answers every GET under `_capture/`. The realm reserved
 that prefix, `_permissions` and partial-write names one at a time. A file at
 any other `_` name would go dark the day an endpoint takes the name, and
 reserving the whole namespace means adding an endpoint never needs a check
-for files in the way. Since no write puts a file there, nothing in the
-namespace is the realm's to remove either, and a history revert has no `_`
-file to restore.
+for files in the way.
+
+Removals are refused too, so a `_` path means the same thing to every caller:
+not theirs. Removing a file already there is a one-time cleanup, so it is an
+operator's to do, not every writer's. Realm history and
+its revert run on a single staging realm. A revert there can restore a `_`
+file it recorded, and the operator removes that file the same way.
 
 ## 3. Considered options
 
@@ -89,8 +105,12 @@ file to restore.
 - **Reserve each endpoint's name as it is added.** What the realm did for
   `_capture/` and `_permissions`. Each new endpoint then has to find files
   already stored at its name, and the realm has no answer for them.
-- **Keep removals open.** Only matters for a file stored in the namespace,
-  and no route stores one.
+- **Keep removals open.** Lets a realm's writers clean up what is already
+  stored, but leaves a part of the namespace that callers still change, and
+  every removal surface keeps an exception to the rule.
+- **Refuse history reverts into the namespace.** Would close the one path
+  left that can put a `_` file back, but history runs on one staging realm,
+  so the operator removal covers it without a reservation of its own.
 
 ## 4. Sources
 
@@ -100,6 +120,9 @@ file to restore.
 - `packages/runtime-common/card-operations/coordinator.ts`:
   `assertWritesAllowed`, `assertRemovalsAllowed`.
 - `packages/runtime-common/router.ts`: `RouteOptions.targetsRequestPath`.
+- `packages/runtime-common/realm.ts`: `endpointNamespaceFiles`,
+  `removeEndpointNamespaceFiles`, and
+  `packages/realm-server/handlers/handle-remove-endpoint-namespace-files.ts`.
 - Commit 27193c0b8c removed the stored-bytes read's `_` refusal to match the
   byte routes.
 

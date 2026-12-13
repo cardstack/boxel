@@ -77,6 +77,7 @@ import handleClientTelemetry from './handlers/handle-client-telemetry.ts';
 import handleQueueStatusRequest from './handlers/handle-queue-status.ts';
 import handleSkillValidation from './handlers/handle-skill-validation.ts';
 import handleReindex from './handlers/handle-reindex.ts';
+import handleRemoveEndpointNamespaceFiles from './handlers/handle-remove-endpoint-namespace-files.ts';
 import handleFullReindex from './handlers/handle-full-reindex.ts';
 import handleRemoveJob from './handlers/handle-remove-job.ts';
 import handleAddCredit from './handlers/handle-add-credit.ts';
@@ -1274,6 +1275,10 @@ export function createRoutes(args: CreateRoutesArgs) {
   registerGrafanaEndpoint(
     '/_grafana-revoke-user-sessions',
     handleRevokeUserSessions(args),
+  );
+  registerGrafanaEndpoint(
+    '/_grafana-remove-endpoint-namespace-files',
+    handleRemoveEndpointNamespaceFiles(args),
   );
   registerGrafanaEndpoint(
     '/_grafana-set-realm-catalog',

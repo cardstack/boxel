@@ -10632,6 +10632,50 @@ export class Realm {
     });
   }
 
+  // Every file stored in the realm's endpoint namespace (ADR 058). No route
+  // writes or removes there, so these are files stored before the namespace
+  // was reserved; an operator lists and removes them through
+  // `removeEndpointNamespaceFiles`.
+  async endpointNamespaceFiles(): Promise<LocalPath[]> {
+    let files: LocalPath[] = [];
+    let walk = async (directory: LocalPath) => {
+      for await (let entry of this.#adapter.readdir(directory)) {
+        let path = join(directory, entry.name);
+        if (!isEndpointNamespacePath(path)) {
+          continue;
+        }
+        if (entry.kind === 'directory') {
+          await walk(path);
+        } else {
+          files.push(path);
+        }
+      }
+    };
+    await walk('');
+    return files.sort();
+  }
+
+  // The operator's way out for files in the endpoint namespace, which no
+  // request may remove (ADR 058 §1.5): removes each one as a system change,
+  // so the index and listings drop it, then the `_` directories that held
+  // them. Answers the files it removed.
+  async removeEndpointNamespaceFiles(): Promise<LocalPath[]> {
+    let files = await this.endpointNamespaceFiles();
+    if (files.length > 0) {
+      await this.deleteAll(files);
+    }
+    let directories: LocalPath[] = [];
+    for await (let entry of this.#adapter.readdir('')) {
+      if (entry.kind === 'directory' && isEndpointNamespacePath(entry.name)) {
+        directories.push(entry.name);
+      }
+    }
+    for (let directory of directories) {
+      await this.#adapter.remove(directory);
+    }
+    return files;
+  }
+
   get realmIndexUpdater() {
     return this.#realmIndexUpdater;
   }

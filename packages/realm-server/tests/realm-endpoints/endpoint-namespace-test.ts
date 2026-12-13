@@ -4,7 +4,11 @@ import type { Test, SuperTest } from 'supertest';
 import { basename } from 'path';
 import type { LocalPath, Realm } from '@cardstack/runtime-common';
 import { SupportedMimeType } from '@cardstack/runtime-common';
-import { setupPermissionedRealmCached, createJWT } from '../helpers/index.ts';
+import {
+  setupPermissionedRealmCached,
+  createJWT,
+  grafanaSecret,
+} from '../helpers/index.ts';
 
 // The realm's `_` namespace belongs to its endpoints (ADR 058): nothing is
 // written or removed beneath a `_`-prefixed name at the realm's root,
@@ -182,6 +186,63 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function () {
         await stored('_legacy/CardDef/old.json'),
         'the file is untouched',
       );
+    });
+
+    test('an operator lists and removes the files a realm already holds in the namespace', async function (assert) {
+      // Stored the way a realm came to hold one before the namespace was
+      // reserved; a nested `_` directory is outside it and stays.
+      await testRealm.write(
+        '_legacy/CardDef/old.json',
+        JSON.stringify({ data: card('Old') }),
+      );
+      await testRealm.write('_notes.md', '# notes');
+      await testRealm.write('foo/_drafts/keep.md', '# keep');
+
+      let operatorRequest = (query: string) =>
+        request
+          .post(
+            `/_grafana-remove-endpoint-namespace-files?realm=${encodeURIComponent(testRealm.url)}${query}`,
+          )
+          .set('Authorization', `Bearer ${grafanaSecret}`);
+
+      let before = await request
+        .get('/_legacy/CardDef/old')
+        .set('Accept', SupportedMimeType.CardJson)
+        .set('Authorization', writer());
+      assert.strictEqual(before.status, 200, 'the index serves it beforehand');
+
+      let listed = await operatorRequest('');
+      assert.strictEqual(listed.status, 200, listed.text);
+      assert.deepEqual(listed.body, {
+        realm: testRealm.url,
+        removed: false,
+        files: ['_legacy/CardDef/old.json', '_notes.md'],
+      });
+      assert.true(
+        await stored('_notes.md'),
+        'listing leaves the files in place',
+      );
+
+      let removed = await operatorRequest('&confirm=true');
+      assert.strictEqual(removed.status, 200, removed.text);
+      assert.deepEqual(removed.body.files, [
+        '_legacy/CardDef/old.json',
+        '_notes.md',
+      ]);
+      assert.false(await stored('_legacy/CardDef/old.json'));
+      assert.false(await stored('_notes.md'));
+      assert.true(await stored('foo/_drafts/keep.md'));
+
+      let served = await request
+        .get('/_legacy/CardDef/old')
+        .set('Accept', SupportedMimeType.CardJson)
+        .set('Authorization', writer());
+      assert.strictEqual(served.status, 404, 'the index no longer serves it');
+
+      let unauthorized = await request.post(
+        `/_grafana-remove-endpoint-namespace-files?realm=${encodeURIComponent(testRealm.url)}&confirm=true`,
+      );
+      assert.strictEqual(unauthorized.status, 401);
     });
   });
 });
