@@ -451,6 +451,51 @@ async function indexOneRealm(pool, { rel, dir }) {
       }
     }
     await flushCards(client, cardBatch, nowMs);
+
+    // Second pass: embed searchable `linksTo` target scalar fields into
+    // `search_doc.<field>` so nested facet/filter paths like `brand.name` and
+    // `category.name` resolve without Chromium serialization.
+    let searchableLinkFields = new Set();
+    for (let info of classMap.values()) {
+      for (let f of info.compiledSchema?.fields ?? []) {
+        if (f.kind === 'linksTo' && f.searchable) {
+          searchableLinkFields.add(f.name);
+        }
+      }
+    }
+    for (let linkField of searchableLinkFields) {
+      await client.query(
+        `WITH enriched AS (
+           SELECT
+             p.url,
+             jsonb_strip_nulls(jsonb_build_object(
+               'id', t.url,
+               'name', t.search_doc->'name',
+               'title', t.search_doc->'title',
+               '_title', t.search_doc->'_title',
+               'slug', t.search_doc->'slug'
+             )) AS target_doc
+           FROM boxel_index AS p
+           JOIN boxel_index AS t
+             ON t.realm_url = p.realm_url
+             AND t.type = 'instance'
+             AND NOT t.is_deleted
+             AND t.url = (p.search_doc->$2->>'id')
+           WHERE p.realm_url = $1
+             AND p.type = 'instance'
+             AND NOT p.is_deleted
+             AND p.search_doc ? $2
+         )
+         UPDATE boxel_index AS p
+         SET search_doc = p.search_doc || jsonb_build_object($2::text, e.target_doc)
+         FROM enriched AS e
+         WHERE p.realm_url = $1
+           AND p.type = 'instance'
+           AND p.url = e.url`,
+        [realmUrl, linkField],
+      );
+    }
+
     await client.query('COMMIT');
   } catch (err) {
     await client.query('ROLLBACK');

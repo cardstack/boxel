@@ -346,5 +346,29 @@ module(basename(import.meta.filename), function (hooks) {
       1,
       '25 duplicate `in` values deduplicate to 1 `search_doc @>` GIN predicate',
     );
+
+    // 4. Bare `on` inside child filter nodes is accepted when top-level `type`
+    //    is set, and deduplicates against the outer `types @>` predicate.
+    let bareOnParsed = parseSearchEntryQueryFromPayload({
+      realms: [REALM],
+      type: TYPES.Painting,
+      filter: {
+        every: [
+          { type: TYPES.Painting },
+          { on: TYPES.Painting, range: { year: { gte: 1700 } } },
+        ],
+      },
+      page: { size: 20 },
+    });
+    let bareOnResult = await engine.search(
+      new URL(REALM),
+      bareOnParsed.itemQuery,
+      {},
+      { kind: 'dataOnly' },
+    );
+    assert.ok(
+      bareOnResult.results.length > 0,
+      'top-level `type` accepts bare `on` in child filter clauses and returns rows',
+    );
   });
 });

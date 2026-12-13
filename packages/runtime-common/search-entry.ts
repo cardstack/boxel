@@ -438,7 +438,7 @@ function translateFilterNode(
   }
   let out: Record<string, unknown> = {};
   for (let [key, value] of Object.entries(node)) {
-    if (key === ITEM_ANCHOR) {
+    if (key === ITEM_ANCHOR || (key === 'on' && hasRootType)) {
       out.on = normalizeTypeRef(value, realms);
     } else if (key === 'any' || key === 'every') {
       if (!Array.isArray(value)) {
