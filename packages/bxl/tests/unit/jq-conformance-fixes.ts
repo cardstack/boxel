@@ -113,7 +113,10 @@ deepStrictEqual(
 );
 
 // 6. gsub replaces every occurrence and exposes named captures to the
-//    replacement.
+//    replacement. It builds its result in one pass over the matches, so
+//    long text doesn't exhaust the stack, a `^` anchor matches only at the
+//    start of the input, and a replacement that emits several values
+//    yields one result per value.
 deepStrictEqual(outputs('"abc123def456ghi" | gsub("[0-9]"; "")'), [
   'abcdefghi',
 ]);
@@ -124,6 +127,17 @@ deepStrictEqual(
   ),
   ['09/2026-15'],
 );
+const sentence = 'The kids are working on fractions today. ';
+const spacedOut = sentence.replace(/ /g, ' \t  ').repeat(120);
+deepStrictEqual(
+  outputs('gsub("\\\\s+"; " ")', spacedOut),
+  [sentence.repeat(120)],
+  'gsub over ~7,400 characters with 840 matches',
+);
+deepStrictEqual(outputs('"aaa" | gsub("^a"; "")'), ['aa']);
+deepStrictEqual(outputs('"abab" | gsub("b"; "X", "Y")'), ['aXaX', 'aYaY']);
+deepStrictEqual(outputs('"ab" | gsub(""; "-")'), ['-a-b-']);
+deepStrictEqual(outputs('"abab" | sub("b"; "X")'), ['aXab']);
 
 // 7. strftime honours the `-` no-padding flag and names format errors.
 const march4 = 1741046400; // 2025-03-04T00:00:00Z

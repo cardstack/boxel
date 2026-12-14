@@ -68,6 +68,14 @@ contributed upstream:
   libm `cbrt` is not: `27|cbrt` is 3 here and 3.0000000000000004 in
   jq 1.7. The exact answer is the one a card author expects, so this is
   the rare place the fork prefers its own result to jq's.
+- `sub/3` is jq 1.8.1's definition, which `sub/2`, `gsub/2` and `gsub/3`
+  delegate to. Upstream carries jq 1.6's, which recurses once per match and
+  so exhausts the stack on a few hundred characters of prose. It also
+  re-matches the rest of the input after each match, so `^` matches again
+  (`"aaa" | gsub("^a"; "")` gave `""`), and with a replacement that emits
+  several values it yields every combination across matches, where jq
+  1.7+ yields one result per value. jq 1.8.1's builds the result in one
+  `reduce` over `match`.
 
 ## Additions (new files, no upstream equivalent)
 

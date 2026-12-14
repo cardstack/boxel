@@ -481,4 +481,26 @@ ok(
   '#9 casing mismatch produces a structured runtime warning',
 );
 
+// ─────────────────────────────────────────────────────────────────────────
+// Bug #10 — a slice keeps its base's type. jq slices strings and arrays
+// alike, so a slice must not iterate its result the way an array-only
+// form would.
+// ─────────────────────────────────────────────────────────────────────────
+
+for (const [bxl, input, expected] of [
+  ['.s | .[0:3]', { s: 'hello' }, 'hel'],
+  ['.s | .[:3]', { s: 'hello' }, 'hel'],
+  ['.s[0:3]', { s: 'hello' }, 'hel'],
+  ['.s[-2:]', { s: 'hello' }, 'lo'],
+  ['.s | .[0:3]', { s: '' }, ''],
+  ['.items[0:2]', { items: [1, 2, 3] }, [1, 2]],
+  ['.items[1:].sku', { items: [{ sku: 'a' }, { sku: 'b' }] }, ['b']],
+] as const) {
+  deepStrictEqual(
+    evaluateBxl(bxl, input).value,
+    expected,
+    `#10 ${bxl} on ${JSON.stringify(input)}`,
+  );
+}
+
 console.log('BXL compiler bug regressions: all checks passed');
