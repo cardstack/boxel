@@ -146,9 +146,8 @@ module('Acceptance | markdown embed chooser modal', function (hooks) {
     await click(`[data-test-operator-mode-stack="0"] [data-test-edit-button]`);
     await waitFor(
       `[data-test-stack-card="${noteId}"] [data-test-codemirror-editor]`,
-      { timeout: 5000 },
     );
-    await waitFor('[data-test-toolbar="add-embed"]', { timeout: 5000 });
+    await waitFor('[data-test-toolbar="add-embed"]');
 
     // Open the Add-embed popover and pick the Cards menu item.
     await click('[data-test-toolbar="add-embed"]');
@@ -212,7 +211,6 @@ module('Acceptance | markdown embed chooser modal', function (hooks) {
     await click(`[data-test-operator-mode-stack="0"] [data-test-edit-button]`);
     await waitFor(
       `[data-test-stack-card="${noteId}"] [data-test-codemirror-editor]`,
-      { timeout: 5000 },
     );
 
     // Trigger the `/card` slash completion the way a user does: type `/` at the
@@ -304,7 +302,6 @@ module('Acceptance | markdown embed chooser modal', function (hooks) {
     await click(`[data-test-operator-mode-stack="0"] [data-test-edit-button]`);
     await waitFor(
       `[data-test-stack-card="${noteId}"] [data-test-codemirror-editor]`,
-      { timeout: 5000 },
     );
 
     // Unlike the doc-start case, here the `/` follows existing text. The handler
@@ -385,9 +382,8 @@ module('Acceptance | markdown embed chooser modal', function (hooks) {
     await click(`[data-test-operator-mode-stack="0"] [data-test-edit-button]`);
     await waitFor(
       `[data-test-stack-card="${noteId}"] [data-test-codemirror-editor]`,
-      { timeout: 5000 },
     );
-    await waitFor('[data-test-toolbar="add-embed"]', { timeout: 5000 });
+    await waitFor('[data-test-toolbar="add-embed"]');
 
     await click('[data-test-toolbar="add-embed"]');
     await click('[data-test-toolbar-embed="card"]');
@@ -464,7 +460,6 @@ module('Acceptance | markdown embed chooser modal', function (hooks) {
     await click(`[data-test-operator-mode-stack="0"] [data-test-edit-button]`);
     await waitFor(
       `[data-test-stack-card="${noteId}"] [data-test-codemirror-editor]`,
-      { timeout: 5000 },
     );
 
     // Inject the directive directly into the CodeMirror view, then drop
@@ -511,7 +506,6 @@ module('Acceptance | markdown embed chooser modal', function (hooks) {
     await click(`[data-test-operator-mode-stack="0"] [data-test-edit-button]`);
     await waitFor(
       `[data-test-stack-card="${noteId}"] [data-test-codemirror-editor]`,
-      { timeout: 5000 },
     );
 
     let editorEl = document.querySelector(
@@ -551,7 +545,6 @@ module('Acceptance | markdown embed chooser modal', function (hooks) {
     await click(`[data-test-operator-mode-stack="0"] [data-test-edit-button]`);
     await waitFor(
       `[data-test-stack-card="${noteId}"] [data-test-codemirror-editor]`,
-      { timeout: 5000 },
     );
 
     let editorEl = document.querySelector(
@@ -606,7 +599,6 @@ module('Acceptance | markdown embed chooser modal', function (hooks) {
     await click(`[data-test-operator-mode-stack="0"] [data-test-edit-button]`);
     await waitFor(
       `[data-test-stack-card="${noteId}"] [data-test-codemirror-editor]`,
-      { timeout: 5000 },
     );
 
     let editorEl = document.querySelector(
