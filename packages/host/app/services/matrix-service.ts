@@ -115,6 +115,9 @@ import {
 } from '@cardstack/host/utils/local-storage-keys';
 import type { LoginHandoff } from '@cardstack/host/utils/login-token';
 
+// The login type an account switch signs in with (ADR 061).
+const HANDOFF_LOGIN_TYPE = 'ai.boxel.login.handoff';
+
 import { isSkillCard } from '../lib/file-def-manager';
 import { pickableModelIds, usedLLMsFromEvents } from '../lib/pickable-models';
 import { decideRoomInvite } from '../lib/room-invite-policy';
@@ -826,6 +829,9 @@ export default class MatrixService extends Service {
   async logout(opts?: {
     skipIndexTransition?: true;
     serverLogoutAuth?: LoginResponse;
+    // An account switch the secure origin marked as one keeps the outgoing
+    // account's secure window sessions (ADR 005 §1.6).
+    keepSecureWindows?: true;
   }) {
     // Card edits still waiting to be saved are sent while the session can
     // still authenticate them, with a bound so a slow realm can't hold up
@@ -855,9 +861,11 @@ export default class MatrixService extends Service {
       // secure windows bound to the outgoing session's Matrix device. Started
       // first, while the realm-server session is still the outgoing
       // account's; it is never awaited, so it can't delay sign-out.
-      this.realmServer.endSecureWindowSessions(
-        client?.getDeviceId() ?? undefined,
-      );
+      if (!opts?.keepSecureWindows) {
+        this.realmServer.endSecureWindowSessions(
+          client?.getDeviceId() ?? undefined,
+        );
+      }
       // Logout should synchronously move the app into a logged-out state.
       // Waiting on background Matrix flush promises first can leave the
       // authenticated shell visible for an arbitrarily long time.
@@ -990,6 +998,9 @@ export default class MatrixService extends Service {
     await this.logout({
       skipIndexTransition: true,
       serverLogoutAuth: previousAuth,
+      ...(handoff.handoff?.keepWindows
+        ? { keepSecureWindows: true as const }
+        : {}),
     });
     // logout()/clearLocalStorage leave the outgoing account's realm session
     // tokens; forget them so the incoming account mints its own on boot rather
@@ -2726,10 +2737,19 @@ export default class MatrixService extends Service {
 
   // Redeems a login token. A hand-off from the secure origin names the device
   // to sign in as, the one the secure window's session is bound to.
-  async loginWithSsoToken({ token, deviceId }: LoginHandoff) {
+  async loginWithSsoToken({ token, deviceId, handoff }: LoginHandoff) {
     let waiterToken = signInWaiter.beginAsync();
     try {
       await this.ready;
+      if (handoff && deviceId) {
+        // An account switch's hand-off token, which the homeserver's
+        // `boxel_handoff` module redeems with the realm server (ADR 061).
+        return await this.client.login(HANDOFF_LOGIN_TYPE, {
+          identifier: { type: 'm.id.user', user: handoff.userId },
+          token,
+          device_id: deviceId,
+        });
+      }
       if (deviceId) {
         return await this.client.login('m.login.token', {
           token,

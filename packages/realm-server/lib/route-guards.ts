@@ -55,8 +55,8 @@ export type HandlerCheck =
   | 'monitoring token'
   // The realm server's own secret seed, as the deploy sends it.
   | 'realm server secret seed'
-  // The homeserver's shared secret for the invite check.
-  | 'invite-check secret'
+  // The homeserver's shared secret for its Boxel modules (ADR 061 §1.4).
+  | 'Synapse module secret'
   // The ai-bot's HMAC over the request body.
   | 'ai-bot delegation signature'
   // A worker's HMAC over the request body.
