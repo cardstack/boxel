@@ -2314,6 +2314,7 @@ export type {
   RealmEventDelivery,
   FileRef,
   RealmIndexCounts,
+  RealmHostURL,
   RealmInfo,
   TokenClaims,
   RealmSession,
@@ -2403,6 +2404,7 @@ export type CreateNewCard = (
     isLinkedCard?: boolean;
     doc?: LooseSingleCardDocument;
     realmURL?: URL;
+    localDir?: LocalPath;
   },
 ) => Promise<string | undefined>;
 

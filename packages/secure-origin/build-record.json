@@ -1686,7 +1686,7 @@
       ]
     },
     "shell.css": {
-      "bytes": 146289,
+      "bytes": 146126,
       "sources": [
         {
           "package": "@cardstack/boxel-ui@0.0.0",
@@ -1794,11 +1794,11 @@
         },
         {
           "package": "@cardstack/pretui@0.0.0",
-          "module": "components/e67bd21f1d.css"
+          "module": "components/e099885184.css"
         },
         {
           "package": "@cardstack/pretui@0.0.0",
-          "module": "components/e8e8225775.css"
+          "module": "components/e67bd21f1d.css"
         },
         {
           "package": "@cardstack/pretui@0.0.0",
@@ -2318,7 +2318,7 @@
         {
           "package": "@cardstack/pretui@0.0.0",
           "module": "components/card.gts",
-          "sha256": "8c05d6f5faee8aaebd3d7ba445ce0a5d804ac25565bb67a6864d9811df825276",
+          "sha256": "34c1baebefde8bb13d6e692af6917fddb4cbfa26587c70432032d8b4d77b8075",
           "size": 5822
         },
         {
