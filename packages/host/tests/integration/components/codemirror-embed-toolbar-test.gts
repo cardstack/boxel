@@ -210,7 +210,6 @@ module('Integration | codemirror embed toolbar', function (hooks) {
     let harness = new ContentHarness();
     await renderEditorAndModal({ CodeMirrorEditor, harness });
 
-    await waitFor('[data-test-toolbar="add-embed"]');
     assert
       .dom('[data-test-toolbar="add-embed"]')
       .exists('Add embed lives in the toolbar when no directive is focused');
@@ -245,7 +244,6 @@ module('Integration | codemirror embed toolbar', function (hooks) {
     let harness = new ContentHarness();
     await renderEditorAndModal({ CodeMirrorEditor, harness });
 
-    await waitFor('[data-test-toolbar="add-embed"]');
     await click('[data-test-toolbar="add-embed"]');
     await click('[data-test-toolbar-embed="card"]');
 
@@ -283,7 +281,9 @@ module('Integration | codemirror embed toolbar', function (hooks) {
     harness.content = `:card[${mango}]`;
     await renderEditorAndModal({ CodeMirrorEditor, harness });
 
-    await waitFor('[data-test-codemirror-editor] .cm-content');
+    assert
+      .dom('[data-test-codemirror-editor] .cm-content')
+      .exists('the editor has mounted once render settles');
 
     // Drop the cursor inside the directive by dispatching against the
     // CodeMirror view. `EditorView.findFromDOM` walks up from any node
@@ -356,7 +356,9 @@ module('Integration | codemirror embed toolbar', function (hooks) {
     harness.content = content;
     await renderEditorAndModal({ CodeMirrorEditor, harness });
 
-    await waitFor('[data-test-codemirror-editor] .cm-content');
+    assert
+      .dom('[data-test-codemirror-editor] .cm-content')
+      .exists('the editor has mounted once render settles');
 
     let editor = document.querySelector(
       '[data-test-codemirror-editor] .cm-editor',
@@ -409,7 +411,9 @@ module('Integration | codemirror embed toolbar', function (hooks) {
     harness.content = `:card[${mango}]`;
     await renderEditorAndModal({ CodeMirrorEditor, harness });
 
-    await waitFor('[data-test-codemirror-editor] .cm-content');
+    assert
+      .dom('[data-test-codemirror-editor] .cm-content')
+      .exists('the editor has mounted once render settles');
     let editor = document.querySelector(
       '[data-test-codemirror-editor] .cm-editor',
     ) as HTMLElement | null;
@@ -440,7 +444,9 @@ module('Integration | codemirror embed toolbar', function (hooks) {
     harness.content = `:card[${mango}]`;
     await renderEditorAndModal({ CodeMirrorEditor, harness });
 
-    await waitFor('[data-test-codemirror-editor] .cm-content');
+    assert
+      .dom('[data-test-codemirror-editor] .cm-content')
+      .exists('the editor has mounted once render settles');
     let editor = document.querySelector(
       '[data-test-codemirror-editor] .cm-editor',
     ) as HTMLElement | null;
@@ -483,7 +489,9 @@ module('Integration | codemirror embed toolbar', function (hooks) {
     harness.content = content;
     await renderEditorAndModal({ CodeMirrorEditor, harness });
 
-    await waitFor('[data-test-codemirror-editor] .cm-content');
+    assert
+      .dom('[data-test-codemirror-editor] .cm-content')
+      .exists('the editor has mounted once render settles');
     let editor = document.querySelector(
       '[data-test-codemirror-editor] .cm-editor',
     ) as HTMLElement | null;
@@ -539,7 +547,9 @@ module('Integration | codemirror embed toolbar', function (hooks) {
       cardReferenceBaseUrl: docUrl,
     });
 
-    await waitFor('[data-test-codemirror-editor] .cm-content');
+    assert
+      .dom('[data-test-codemirror-editor] .cm-content')
+      .exists('the editor has mounted once render settles');
     let editor = document.querySelector(
       '[data-test-codemirror-editor] .cm-editor',
     ) as HTMLElement | null;
