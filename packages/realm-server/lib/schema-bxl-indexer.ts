@@ -16,6 +16,7 @@ import type { Pool, PoolClient } from 'pg';
 import {
   compileClassSchema,
   parseModuleSchema,
+  resolveClassAncestors,
   type CompiledClassSchema,
   type ParsedModuleSchema,
   type ParsedSchemaFn,
@@ -121,10 +122,9 @@ export class SchemaBxlIndexer {
 
     let schemas = new Map<string, CompiledClassSchema>();
 
+    // First pass: build per-module `fn` environments (local + ESM-imported `export fn`)
+    let fnEnvByMod = new Map<string, Map<string, ParsedSchemaFn>>();
     for (let [modId, parsed] of parsedByRel.entries()) {
-      if (parsed.classes.length === 0) continue;
-
-      // Build acyclic `fn` environment from local functions + ESM-imported `export fn`
       let fnEnv = new Map<string, ParsedSchemaFn>();
       for (let fn of parsed.functions) {
         fnEnv.set(fn.name, fn);
@@ -148,13 +148,31 @@ export class SchemaBxlIndexer {
           }
         }
       }
+      fnEnvByMod.set(modId, fnEnv);
+    }
+
+    // Second pass: compile every class with its full inherited ancestor chain
+    for (let [modId, parsed] of parsedByRel.entries()) {
+      if (parsed.classes.length === 0) continue;
+      let fnEnv = fnEnvByMod.get(modId)!;
 
       for (let cls of parsed.classes) {
+        let ancestors = resolveClassAncestors(
+          modId,
+          cls,
+          parsedByRel,
+          fnEnvByMod,
+        );
+        let ancestorHash = ancestors
+          .map(
+            (a) => `${a.mod.moduleId}#${a.cls.className}:${a.mod.schemaHash}`,
+          )
+          .join('|');
         let key = `${realmUrl}${modId}#${cls.className}`;
-        let cacheKey = `${key}:${parsed.schemaHash}:${fnEnv.size}`;
+        let cacheKey = `${key}:${parsed.schemaHash}:${ancestorHash}:${fnEnv.size}`;
         let compiled = this.classCache.get(cacheKey);
         if (!compiled) {
-          compiled = compileClassSchema(parsed, cls, fnEnv);
+          compiled = compileClassSchema(parsed, cls, fnEnv, ancestors);
           this.classCache.set(cacheKey, compiled);
         }
         schemas.set(key, compiled);

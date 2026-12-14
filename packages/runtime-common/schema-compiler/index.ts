@@ -675,22 +675,156 @@ export function inlineSchemaFunctions(
   return out;
 }
 
+export interface ClassSchemaAncestor {
+  mod: ParsedModuleSchema;
+  cls: ParsedClassSchema;
+  fnEnv?: Map<string, ParsedSchemaFn>;
+}
+
 /**
- * Compiles a `ParsedClassSchema` (plus its resolved `fn` environment from
- * local & imported `.gts` modules) into an immutable `CompiledClassSchema`
- * backed by real `@cardstack/bxl` `PreparedNativeJq` evaluators.
+ * Resolves a class's `<schema>` ancestor chain (root-most parent first, up to
+ * immediate parent) across same-module declarations and relative ESM imports.
+ * Stops cleanly at external base classes (`CardDef`, `FieldDef`, `@cardstack/base/*`).
+ */
+export function resolveClassAncestors(
+  modId: string,
+  cls: ParsedClassSchema,
+  parsedByModId: Map<string, ParsedModuleSchema>,
+  fnEnvByModId?: Map<string, Map<string, ParsedSchemaFn>>,
+): ClassSchemaAncestor[] {
+  let ancestorsReversed: ClassSchemaAncestor[] = [];
+  let visited = new Set<string>([`${modId}#${cls.className}`]);
+  let curModId = modId;
+  let curMod = parsedByModId.get(modId);
+  let curCls = cls;
+
+  while (curMod && curCls.baseClass) {
+    let baseLocal = curCls.baseClass;
+    if (
+      baseLocal === 'CardDef' ||
+      baseLocal === 'FieldDef' ||
+      baseLocal === 'FileDef' ||
+      baseLocal === 'BaseDef'
+    ) {
+      break;
+    }
+
+    let parentModId: string | undefined;
+    let parentClassName: string | undefined;
+
+    let sameModClass = curMod.classes.find((c) => c.className === baseLocal);
+    if (sameModClass) {
+      parentModId = curModId;
+      parentClassName = sameModClass.className;
+    } else {
+      let imp = curMod.imports.find((i) => i.localName === baseLocal);
+      if (imp && imp.specifier.startsWith('.')) {
+        let dir = curModId.includes('/')
+          ? curModId.slice(0, curModId.lastIndexOf('/'))
+          : '';
+        let rawParts = (dir ? `${dir}/${imp.specifier}` : imp.specifier)
+          .replace(/\.gts$/, '')
+          .split('/');
+        let normParts: string[] = [];
+        for (let part of rawParts) {
+          if (!part || part === '.') continue;
+          if (part === '..') {
+            normParts.pop();
+          } else {
+            normParts.push(part);
+          }
+        }
+        parentModId = normParts.join('/');
+        parentClassName =
+          imp.importedName === 'default' ? baseLocal : imp.importedName;
+      }
+    }
+
+    if (!parentModId || !parentClassName) break;
+
+    let parentKey = `${parentModId}#${parentClassName}`;
+    if (visited.has(parentKey)) {
+      throw new Error(
+        `Cyclic class inheritance involving "${curModId}#${curCls.className}" -> "${parentKey}"`,
+      );
+    }
+    visited.add(parentKey);
+
+    let parentMod = parsedByModId.get(parentModId);
+    if (!parentMod) break;
+    let parentCls = parentMod.classes.find(
+      (c) => c.className === parentClassName,
+    );
+    if (!parentCls) break;
+
+    ancestorsReversed.push({
+      mod: parentMod,
+      cls: parentCls,
+      fnEnv: fnEnvByModId?.get(parentModId),
+    });
+    curModId = parentModId;
+    curMod = parentMod;
+    curCls = parentCls;
+  }
+
+  return ancestorsReversed.reverse();
+}
+
+/**
+ * Compiles a `ParsedClassSchema` (plus its resolved `fn` environment and
+ * optional root-first superclass chain from local & imported `.gts` modules)
+ * into an immutable `CompiledClassSchema` backed by real `@cardstack/bxl`
+ * `PreparedNativeJq` evaluators.
  */
 export function compileClassSchema(
   mod: ParsedModuleSchema,
   cls: ParsedClassSchema,
   fnEnv: Map<string, ParsedSchemaFn>,
+  ancestors: ClassSchemaAncestor[] = [],
 ): CompiledClassSchema {
+  // Merge inherited fields, ops, and helper fn environments parent-first so
+  // subclass declarations override same-named superclass declarations (matching
+  // CardDef prototype inheritance in the browser runtime).
+  let mergedFieldsByName = new Map<string, ParsedSchemaField>();
+  let mergedOpsByName = new Map<string, ParsedSchemaOp>();
+  let effectiveFnEnv = new Map<string, ParsedSchemaFn>();
+
+  for (let anc of ancestors) {
+    if (anc.fnEnv) {
+      for (let [k, v] of anc.fnEnv.entries()) {
+        effectiveFnEnv.set(k, v);
+      }
+    } else {
+      for (let fn of anc.mod.functions) {
+        effectiveFnEnv.set(fn.name, fn);
+      }
+    }
+    for (let f of anc.cls.fields) {
+      mergedFieldsByName.set(f.name, f);
+    }
+    for (let op of anc.cls.ops) {
+      mergedOpsByName.set(op.name, op);
+    }
+  }
+  for (let [k, v] of fnEnv.entries()) {
+    effectiveFnEnv.set(k, v);
+  }
+  for (let f of cls.fields) {
+    mergedFieldsByName.set(f.name, f);
+  }
+  for (let op of cls.ops) {
+    mergedOpsByName.set(op.name, op);
+  }
+
+  let mergedFields = Array.from(mergedFieldsByName.values());
+  let mergedOps = Array.from(mergedOpsByName.values());
+
   let fieldByName = new Map<string, ParsedSchemaField>();
   let linkFields = new Set<string>();
   let linkManyFields = new Set<string>();
   let readableFields: ReadableSchema['fields'] = [];
 
-  for (let f of cls.fields) {
+  for (let f of mergedFields) {
     fieldByName.set(f.name, f);
     if (f.kind === 'linksTo') linkFields.add(f.name);
     if (f.kind === 'linksToMany') linkManyFields.add(f.name);
@@ -709,7 +843,7 @@ export function compileClassSchema(
 
   // Compile pure `=` defaults
   let defaults: CompiledDefaultField[] = [];
-  for (let f of cls.fields) {
+  for (let f of mergedFields) {
     if (f.defaultExpr === undefined) continue;
     let trimmed = f.defaultExpr.trim();
     try {
@@ -717,7 +851,7 @@ export function compileClassSchema(
       defaults.push({ name: f.name, kind: f.kind, literalValue });
     } catch {
       // Pure BXL default expression (e.g. `LOWER(SUBSTITUTE(TRIM(title), " ", "-"))`)
-      let inlined = inlineSchemaFunctions(trimmed, fnEnv);
+      let inlined = inlineSchemaFunctions(trimmed, effectiveFnEnv);
       let ast = parseBxlAst(inlined, {
         readableSyntax: true,
         schema: readableSchema,
@@ -735,9 +869,9 @@ export function compileClassSchema(
   let rawComputed: CompiledComputeField[] = [];
   let allLinkDeps = new Set<string>();
 
-  for (let f of cls.fields) {
+  for (let f of mergedFields) {
     if (!f.computeVia || f.computeParams) continue;
-    let inlined = inlineSchemaFunctions(f.computeVia, fnEnv);
+    let inlined = inlineSchemaFunctions(f.computeVia, effectiveFnEnv);
     let ast = parseBxlAst(inlined, {
       readableSyntax: true,
       schema: readableSchema,
@@ -806,12 +940,17 @@ export function compileClassSchema(
   };
   for (let c of rawComputed) visit(c);
 
-  // Combine class schemaHash with any imported `export fn` hashes
-  let fnHash = createHash('sha256')
-    .update(mod.schemaHash)
+  // Combine class schemaHash with ancestor schemaHashes and imported `export fn` hashes
+  let hash = createHash('sha256').update(mod.schemaHash);
+  for (let anc of ancestors) {
+    hash.update(
+      `|anc:${anc.mod.moduleId}#${anc.cls.className}:${anc.mod.schemaHash}`,
+    );
+  }
+  let fnHash = hash
     .update(
       JSON.stringify(
-        Array.from(fnEnv.entries())
+        Array.from(effectiveFnEnv.entries())
           .sort(([a], [b]) => a.localeCompare(b))
           .map(([k, v]) => [k, v.params, v.body]),
       ),
@@ -823,14 +962,14 @@ export function compileClassSchema(
     className: cls.className,
     baseClass: cls.baseClass,
     schemaHash: fnHash,
-    fields: cls.fields,
+    fields: mergedFields,
     fieldByName,
     linkFields,
     linkManyFields,
     defaults,
     computedFields: sorted,
     allLinkDependencies: Array.from(allLinkDeps),
-    ops: cls.ops,
+    ops: mergedOps,
   };
 }
 

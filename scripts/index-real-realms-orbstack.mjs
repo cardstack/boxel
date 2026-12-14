@@ -17,6 +17,7 @@ import {
   parseEsmImports,
   parseModuleSchema,
   compileClassSchema,
+  resolveClassAncestors,
 } from '../packages/runtime-common/schema-compiler/index.ts';
 
 const DB_NAME = process.env.PGDATABASE || 'boxel_schema_orb_demo';
@@ -126,28 +127,62 @@ async function buildStaticTypeGraph(realmDir, realmUrl, gtsFiles) {
         parentKey = `${modId}#${baseLocal}`;
       }
 
-      let compiledSchema = null;
-      if (parsedSchema) {
-        let clsSchema = parsedSchema.classes.find(
-          (c) => c.className === className,
-        );
-        if (clsSchema) {
-          let fnEnv = new Map(parsedSchema.functions.map((f) => [f.name, f]));
-          try {
-            compiledSchema = compileClassSchema(parsedSchema, clsSchema, fnEnv);
-          } catch {
-            // Keep static graph if expression references unresolved external helper
-          }
-        }
-      }
-
       classInfo.set(`${modId}#${className}`, {
         modId,
         className,
         displayName,
         parentKey,
-        compiledSchema,
+        compiledSchema: null,
       });
+    }
+  }
+
+  // Pass 2: compile `<schema>` classes with their full inherited ancestor chain
+  let fnEnvByMod = new Map();
+  for (let [modId, parsed] of parsedModules.entries()) {
+    let fnEnv = new Map(parsed.functions.map((f) => [f.name, f]));
+    for (let imp of parsed.imports) {
+      if (!imp.specifier.startsWith('.')) continue;
+      let resolvedRel = path.posix
+        .normalize(path.posix.join(path.posix.dirname(modId), imp.specifier))
+        .replace(/\.gts$/, '');
+      let targetMod = parsedModules.get(resolvedRel);
+      if (!targetMod) continue;
+      for (let fn of targetMod.functions) {
+        if (fn.exported && fn.name === imp.importedName) {
+          fnEnv.set(imp.localName, fn);
+        }
+      }
+      for (let fn of targetMod.functions) {
+        if (!fnEnv.has(fn.name)) {
+          fnEnv.set(fn.name, fn);
+        }
+      }
+    }
+    fnEnvByMod.set(modId, fnEnv);
+  }
+
+  for (let [modId, parsed] of parsedModules.entries()) {
+    let fnEnv = fnEnvByMod.get(modId);
+    for (let clsSchema of parsed.classes) {
+      let entry = classInfo.get(`${modId}#${clsSchema.className}`);
+      if (!entry) continue;
+      try {
+        let ancestors = resolveClassAncestors(
+          modId,
+          clsSchema,
+          parsedModules,
+          fnEnvByMod,
+        );
+        entry.compiledSchema = compileClassSchema(
+          parsed,
+          clsSchema,
+          fnEnv,
+          ancestors,
+        );
+      } catch {
+        // Keep static graph if expression references unresolved external helper
+      }
     }
   }
 
