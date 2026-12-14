@@ -77,10 +77,6 @@ export default class FileChooserModal extends Component<Signature> {
   @tracked fileTypeName?: string;
   @tracked acceptTypes?: string;
   @tracked initialRealmURL?: string;
-  // Survives resetState(), and is also saved to localStorage so it outlives a
-  // reload; the field keeps working when storage is blocked.
-  private lastPickedRealm?: RealmIdentifier;
-
   @service declare private realm: RealmService;
   @service declare private operatorModeStateService: OperatorModeStateService;
   @service declare private store: StoreService;
@@ -123,7 +119,7 @@ export default class FileChooserModal extends Component<Signature> {
     this.selectedFiles = [];
     // Reopen on the workspace last picked in this dialog, as long as it is
     // still known; otherwise the workspace being worked in.
-    let lastPicked = this.lastPickedRealm ?? readLastPickedRealm();
+    let lastPicked = readLastPickedRealm();
     this.initialRealmURL =
       lastPicked && Object.hasOwn(this.realm.allRealmsInfo, lastPicked)
         ? lastPicked
@@ -271,11 +267,11 @@ export default class FileChooserModal extends Component<Signature> {
 
   @action
   private handleRealmChange(realm: FileChooserRealm) {
-    this.lastPickedRealm = realm.id;
+    // Kept only in storage, so signing out (which clears storage) forgets it.
     try {
       window.localStorage.setItem(FileChooserLastRealm, realm.id);
     } catch {
-      // Storage can be blocked; the in-memory pick still lasts the session.
+      // Storage can be blocked; the dialog then opens on the current workspace.
     }
     // Stage cleared on workspace switch — the previous pick lived in a
     // different realm.

@@ -16,7 +16,10 @@ import { module, test } from 'qunit';
 
 import type FileUploadService from '@cardstack/host/services/file-upload';
 
-import { FileChooserLastRealm } from '@cardstack/host/utils/local-storage-keys';
+import {
+  FileChooserLastRealm,
+  clearLocalStorage,
+} from '@cardstack/host/utils/local-storage-keys';
 
 import { testRealmURL, visitOperatorMode } from '../helpers';
 
@@ -1050,10 +1053,27 @@ module('Acceptance | file chooser keyboard tests', function (hooks) {
         'Base Workspace',
         'reopens on the workspace last picked in the dialog',
       );
-    assert.ok(
+    let baseRealmId = Object.entries(getService('realm').allRealmsInfo).find(
+      ([, realm]) => realm.info.name === 'Base Workspace',
+    )?.[0];
+    assert.ok(baseRealmId, 'the base workspace is a known realm');
+    assert.strictEqual(
       window.localStorage.getItem(FileChooserLastRealm),
-      'the pick is saved to localStorage',
+      baseRealmId,
+      'the picked workspace id is saved to localStorage',
     );
+    await click('[data-test-choose-file-modal-cancel-button]');
+
+    // Signing out clears storage; the next open must not remember the pick.
+    clearLocalStorage(window.localStorage);
+    await click(addButton);
+    assert
+      .dom('[data-test-choose-file-modal-realm-chooser]')
+      .hasAttribute(
+        'data-test-realm-name',
+        'Test Workspace B',
+        'a cleared storage forgets the last pick',
+      );
     await click('[data-test-choose-file-modal-cancel-button]');
   });
 
