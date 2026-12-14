@@ -71,9 +71,7 @@ test('factory:go creates a target realm and bootstraps project artifacts end-to-
   let briefUrl = `http://127.0.0.1:${briefPort}/brief/sticky-note`;
 
   // Stands in for openrouter.ai, answering every call with the 401 it gives
-  // an invalid key. opencode retries a 5xx without end and its memory grows
-  // with each retry, so a call that reached the real openrouter.ai while it
-  // answered 5xx could exhaust the CI runner's memory.
+  // an invalid key, so the test never depends on the real service's answers.
   let openRouterCalls = 0;
   let openRouterServer = createServer((request, response) => {
     openRouterCalls++;
