@@ -378,7 +378,8 @@ describe('realm revert', () => {
       target.id,
       'skills/',
       '--realm',
-      realmURL,
+      // Without its trailing slash, which the mirror's key has.
+      realmURL.replace(/\/$/, ''),
       '--yes',
       '--local-dir',
       checkout,

@@ -28,6 +28,7 @@ import { listFiles } from '../file/list.ts';
 import { resolveRealmIdentifier } from '../../lib/resolve-realm-identifier.ts';
 import { colorDiffLine, resolveHistoryTarget } from './history.ts';
 import { pull } from './pull.ts';
+import { ensureTrailingSlash } from '@cardstack/runtime-common/paths';
 import { reconcileSkillsMirror } from '../../lib/claude-skills-mirror.ts';
 import { skipLocalCheckpointsDeprecationNotice } from '../../lib/local-checkpoints-deprecation.ts';
 
@@ -303,7 +304,9 @@ async function revertAction(
 ): Promise<void> {
   let resolvedRealm = await resolveRealmIdentifier(realmUrl);
   if (!resolvedRealm.ok) bailout(resolvedRealm.error);
-  realmUrl = resolvedRealm.url as RealmIdentifier;
+  // With its trailing slash, as `pull` records it: the skills mirror is keyed
+  // by that form.
+  realmUrl = ensureTrailingSlash(resolvedRealm.url) as RealmIdentifier;
   let checkout =
     opts.pull === false || opts.json
       ? undefined
