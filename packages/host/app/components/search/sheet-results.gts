@@ -252,8 +252,8 @@ export default class SheetResults extends Component<Signature> {
 
   private get allCards(): string[] {
     const urls: string[] = [];
-    // Skip error entries: result-section hides them, and Select All must only
-    // pick cards the list shows.
+    // result-section never renders error entries in a realm section, so
+    // Select All skips them here.
     for (const entry of this.args.mainResults.entries) {
       if (entry.id && !entry.isError) {
         urls.push(entry.id.replace(/\.json$/, ''));
@@ -276,9 +276,6 @@ export default class SheetResults extends Component<Signature> {
       }
     } else {
       for (const entry of this.args.recentsResults.entries) {
-        if (entry.isError) {
-          continue;
-        }
         urls.push(entry.id.replace(/\.json$/, ''));
       }
     }
