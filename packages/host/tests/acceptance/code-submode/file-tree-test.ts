@@ -19,7 +19,10 @@ import { baseRealm, baseRealmRRI } from '@cardstack/runtime-common';
 
 import type ScrollPositionService from '@cardstack/host/services/scroll-position-service';
 import WriteTextFileTool from '@cardstack/host/tools/write-text-file';
-import { ScrollPositions } from '@cardstack/host/utils/local-storage-keys';
+import {
+  CodeModePanelWidths,
+  ScrollPositions,
+} from '@cardstack/host/utils/local-storage-keys';
 
 import {
   elementIsVisible,
@@ -1065,6 +1068,42 @@ module('Acceptance | code submode | file-tree tests', function (hooks) {
       currentScrollTop,
       newScrollTop,
       'expected scroll position not to have changed when choosing a neighbouring file',
+    );
+  });
+
+  test('after a reload with the file tree collapsed, double-clicking its handle opens it at its default width', async function (assert) {
+    window.localStorage.setItem(
+      CodeModePanelWidths,
+      JSON.stringify({
+        leftPanel: 0,
+        codeEditorPanel: 50,
+        rightPanel: 50,
+        emptyCodeModePanel: 100,
+      }),
+    );
+
+    await visitOperatorMode({
+      stacks: [[{ id: `${testRealmURL}Person/1`, format: 'isolated' }]],
+      submode: 'code',
+      fileView: 'browser',
+      codePath: `${testRealmURL}Person/1.json`,
+    });
+    await waitFor('[data-test-togglable-left-panel]');
+
+    let handle = document.querySelector(
+      '[data-test-code-mode] .separator-horizontal[data-boxel-panel-resize-handle-id]',
+    ) as HTMLElement;
+    let leftPanel = handle.previousElementSibling as HTMLElement;
+    let group = leftPanel.parentElement as HTMLElement;
+    assert.strictEqual(leftPanel.offsetWidth, 0, 'file tree loads collapsed');
+
+    await triggerEvent(handle, 'dblclick');
+
+    // 14rem is ~18% of the group here; half of it would be ~50%.
+    assert.ok(
+      leftPanel.offsetWidth > group.offsetWidth * 0.1 &&
+        leftPanel.offsetWidth < group.offsetWidth * 0.25,
+      `file tree reopens near its 14rem default (${leftPanel.offsetWidth}px of ${group.offsetWidth}px), not at half`,
     );
   });
 

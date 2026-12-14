@@ -202,6 +202,10 @@ export default class CodeSubmode extends Component<Signature> {
   @tracked private cardResource: ReturnType<getCard> | undefined;
 
   private defaultPanelWidths: PanelWidths;
+  // A file tree saved as collapsed (0) loads with no size to reopen at, so a
+  // double-click on its handle would open it at half the window. Its minimum
+  // gives the group the 14rem default to reopen at.
+  private leftPanelMinSize: number | undefined;
   private defaultPanelHeights: PanelHeights;
   private updateCursorByName:
     | ((name: string, fieldName?: string) => void)
@@ -251,6 +255,9 @@ export default class CodeSubmode extends Component<Signature> {
           // would make one instance's final layout the next one's starting
           // point, with nothing but a page load to clear it.
           { ...defaultPanelWidths };
+    this.leftPanelMinSize = this.defaultPanelWidths.leftPanel
+      ? undefined
+      : defaultLeftPanelWidth;
     this.defaultPanelHeights =
       persistedDefaultPanelHeights && sum(persistedDefaultPanelHeights) <= 100
         ? persistedDefaultPanelHeights
@@ -1066,7 +1073,10 @@ export default class CodeSubmode extends Component<Signature> {
             class='columns'
             as |ResizablePanel ResizeHandle|
           >
-            <ResizablePanel @defaultSize={{this.defaultPanelWidths.leftPanel}}>
+            <ResizablePanel
+              @defaultSize={{this.defaultPanelWidths.leftPanel}}
+              @minSize={{this.leftPanelMinSize}}
+            >
               <div class='column'>
                 <ResizablePanelGroup
                   @orientation='vertical'
