@@ -1394,8 +1394,11 @@ module(basename(import.meta.filename), function () {
       await settlePrerenderHtmlJobs(testDbAdapter, realm.url, {
         afterJobId: baseline,
       });
+      baseline = await maxPrerenderHtmlJobId(testDbAdapter, realm.url);
       await realm.write('fancy-breaks.json', instance('./no-such-module'));
-      await settlePrerenderHtmlJobs(testDbAdapter, realm.url);
+      await settlePrerenderHtmlJobs(testDbAdapter, realm.url, {
+        afterJobId: baseline,
+      });
 
       let result = await realm.realmIndexQueryEngine.cardDocument(
         new URL(`${testRealm}fancy-breaks`),
