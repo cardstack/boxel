@@ -168,11 +168,43 @@ class BoxelDropdown extends Component<Signature> {
     }
   }
 
-  @action onOpen() {
+  // ember-basic-dropdown only repositions on window scroll and on scroll
+  // ancestors it finds by walking up from the trigger's parent, and that walk
+  // skips every non-positioned ancestor when the parent is absolutely
+  // positioned. A capturing listener on window sees every element's scroll
+  // (scroll doesn't bubble), so any container the trigger sits in is covered.
+  private stopRepositioning: (() => void) | null = null;
+
+  private startRepositioning(dropdown: Dropdown) {
+    this.stopRepositioning?.();
+    let onScroll = (event: Event) => {
+      let content = document.getElementById(
+        `ember-basic-dropdown-content-${dropdown.uniqueId}`,
+      );
+      // scrolling inside the menu itself doesn't move the trigger
+      if (!(event.target instanceof Node && content?.contains(event.target))) {
+        dropdown.actions.reposition();
+      }
+    };
+    window.addEventListener('scroll', onScroll, true);
+    this.stopRepositioning = () => {
+      window.removeEventListener('scroll', onScroll, true);
+      this.stopRepositioning = null;
+    };
+  }
+
+  willDestroy() {
+    super.willDestroy();
+    this.stopRepositioning?.();
+  }
+
+  @action onOpen(dropdown: Dropdown) {
     this.syncTheme();
+    this.startRepositioning(dropdown);
   }
 
   @action onClose() {
+    this.stopRepositioning?.();
     this.args.onClose?.();
   }
 

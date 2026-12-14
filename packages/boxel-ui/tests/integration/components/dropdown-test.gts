@@ -172,6 +172,53 @@ module('Integration | Component | dropdown', function (hooks) {
     );
   });
 
+  test('an open menu follows its trigger when a non-positioned scroll container scrolls, with the trigger in an absolutely positioned wrapper', async function (assert) {
+    await render(
+      <template>
+        {{! template-lint-disable no-inline-styles }}
+        <div
+          data-test-scroller
+          style='height: 10rem; overflow: auto; border: 1px solid'
+        >
+          <div style='height: 40rem'>
+            <div style='position: absolute; top: 5rem; left: 2rem'>
+              <BoxelDropdown>
+                <:trigger as |dd|>
+                  <button {{dd}} data-test-dropdown-trigger>Open</button>
+                </:trigger>
+                <:content>
+                  <div data-test-menu-content>Menu</div>
+                </:content>
+              </BoxelDropdown>
+            </div>
+          </div>
+        </div>
+      </template>,
+    );
+
+    await click('[data-test-dropdown-trigger]');
+    await waitFor('[data-test-boxel-dropdown-content]');
+
+    let gap = () =>
+      document
+        .querySelector('[data-test-boxel-dropdown-content]')!
+        .getBoundingClientRect().top -
+      document
+        .querySelector('[data-test-dropdown-trigger]')!
+        .getBoundingClientRect().bottom;
+    let before = gap();
+
+    let scroller = document.querySelector('[data-test-scroller]')!;
+    scroller.scrollTop = 40;
+    await triggerEvent(scroller, 'scroll');
+
+    assert.strictEqual(
+      Math.round(gap()),
+      Math.round(before),
+      'the menu kept its distance from the trigger after the container scrolled',
+    );
+  });
+
   test('closing after the trigger unmounts falls back to the previously focused element', async function (assert) {
     // Triggers can disappear while their dropdown is open — the operator-mode
     // overlay's is behind an {{#if}}. focus-trap throws when setReturnFocus
