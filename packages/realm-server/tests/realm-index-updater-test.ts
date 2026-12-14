@@ -467,6 +467,69 @@ module(basename(import.meta.filename), function (hooks) {
     await updater.incrementalIndexing();
   });
 
+  test('a write narrowed to its modules waits for every module pass registered after its read', async function (assert) {
+    let { queue, waiters } = makeStubQueue();
+    let { definitionPhase, runs } = makeControlledDefinitionPhase();
+    let updater = new RealmIndexUpdater({
+      realm: makeStubRealm(),
+      dbAdapter: {} as DBAdapter,
+      queue,
+      definitionPhase,
+    });
+
+    let unrelated = updater.enqueueChanges([
+      { url: new URL(`${realmURL}pet.gts`), operation: 'update' },
+    ]);
+    await settleMicrotasks();
+    runs[0].done.fulfill();
+    (await unrelated).settled.catch(() => {});
+    await updater.incrementalIndexingAffectingStaging();
+
+    // The cards the write reads were built from person.gts alone, as read
+    // with the pass over pet.gts already registered.
+    let { asOf } = updater.modulePassesPending();
+    let dependsOnModules = {
+      modules: new Set([`${realmURL}person`]),
+      asOf,
+    };
+    assert.strictEqual(
+      updater.incrementalIndexingAffectingIndexedValues({ dependsOnModules }),
+      undefined,
+      "a pass the read saw, over a module the cards don't use, holds nothing once its definitions are in force",
+    );
+
+    // A pass registered after the read can be over an import the read could
+    // not see, so it is waited for whatever module it names.
+    let later = updater.enqueueChanges([
+      { url: new URL(`${realmURL}toy.gts`), operation: 'update' },
+    ]);
+    await settleMicrotasks();
+    runs[1].done.fulfill();
+    (await later).settled.catch(() => {});
+    await updater.incrementalIndexingAffectingStaging();
+
+    let gate = updater.incrementalIndexingAffectingIndexedValues({
+      dependsOnModules,
+    });
+    assert.notStrictEqual(
+      gate,
+      undefined,
+      'the write waits for the pass registered after its read',
+    );
+
+    waiters[1].rejectFromResult(serializedWorkerError);
+    await gate;
+    assert.strictEqual(
+      updater.incrementalIndexingAffectingIndexedValues({ dependsOnModules }),
+      undefined,
+      'the gate drains once that pass settles, with the earlier unrelated pass still running',
+    );
+    assert.notStrictEqual(updater.incrementalIndexing(), undefined);
+
+    waiters[0].rejectFromResult(serializedWorkerError);
+    await updater.incrementalIndexing();
+  });
+
   test('a failed definition phase leaves the pass holding the gate until it settles', async function (assert) {
     let { queue, waiters } = makeStubQueue();
     let { definitionPhase, runs } = makeControlledDefinitionPhase();
