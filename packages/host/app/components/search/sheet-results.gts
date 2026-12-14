@@ -252,15 +252,17 @@ export default class SheetResults extends Component<Signature> {
 
   private get allCards(): string[] {
     const urls: string[] = [];
+    // Skip error entries: result-section hides them, and Select All must only
+    // pick cards the list shows.
     for (const entry of this.args.mainResults.entries) {
-      if (entry.id) {
+      if (entry.id && !entry.isError) {
         urls.push(entry.id.replace(/\.json$/, ''));
       }
     }
     for (const section of this.sections) {
       if (section.type === 'realm') {
         for (const entry of this.pagerFor(section.sid).cards) {
-          if (entry.id) {
+          if (entry.id && !entry.isError) {
             urls.push(entry.id.replace(/\.json$/, ''));
           }
         }
@@ -274,6 +276,9 @@ export default class SheetResults extends Component<Signature> {
       }
     } else {
       for (const entry of this.args.recentsResults.entries) {
+        if (entry.isError) {
+          continue;
+        }
         urls.push(entry.id.replace(/\.json$/, ''));
       }
     }
