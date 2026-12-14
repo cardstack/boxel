@@ -118,7 +118,10 @@ export default class BoxelConnectService extends Service {
         `${session.realm}_connect-session`,
         {
           method: 'DELETE',
-          headers: { Authorization: `Bearer ${session.token}` },
+          headers: {
+            Accept: 'application/json',
+            Authorization: `Bearer ${session.token}`,
+          },
         },
       );
       if (!response.ok && response.status !== 401) {
@@ -272,7 +275,10 @@ export default class BoxelConnectService extends Service {
         `${pending.realm}_connect-session`,
         {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: {
+            Accept: 'application/json',
+            'Content-Type': 'application/json',
+          },
           body: JSON.stringify({ code, nonce: pending.nonce }),
         },
       );
