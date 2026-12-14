@@ -11,6 +11,7 @@ import {
   startAutomationRunAttempt,
 } from '@cardstack/runtime-common';
 import { CLIENT_IP_HEADER } from '@cardstack/runtime-common/anonymous-access';
+import { CardError } from '@cardstack/runtime-common/error';
 import { carriesRunToken } from '@cardstack/runtime-common/run-token';
 import {
   AuthorizationError,
@@ -2147,6 +2148,49 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function (hooks) {
       assert.strictEqual(executed.reason.code, 'forbidden');
       assert.strictEqual(executed.message, 'not this directory');
       assert.strictEqual(connectorRefusal(executed).refused, 'forbidden');
+    });
+
+    // A served route that throws once Clear admitted the call is answered as
+    // a route's handler is when it throws (`Router.answerThrown`): a
+    // `CardError` as its own status, anything else as the realm's 500.
+    test('a listing whose work throws is answered as a handler that throws', async function (assert) {
+      let target = started.realms.private;
+      let seam = target as unknown as {
+        directoryEntries: (url: URL) => Promise<unknown>;
+      };
+      let list = async () =>
+        await target.handle(
+          new Request(target.url, {
+            headers: {
+              Accept: SupportedMimeType.DirectoryListing,
+              Authorization: `Bearer ${realmSession(target, OWNER, [
+                'read',
+                'write',
+                'realm-owner',
+              ])}`,
+              [CLIENT_IP_HEADER]: '127.0.0.1',
+            },
+          }),
+        );
+      try {
+        seam.directoryEntries = async () => {
+          throw new CardError('the directory is gone', { status: 410 });
+        };
+        let gone = await list();
+        assert.strictEqual(gone?.status, 410, 'a CardError keeps its status');
+
+        seam.directoryEntries = async () => {
+          throw new Error('the disk is gone');
+        };
+        let failed = await list();
+        assert.strictEqual(failed?.status, 500, 'anything else is a 500');
+        assert.true(
+          (await failed!.text()).startsWith('unexpected exception in realm'),
+          "with the realm's own wording",
+        );
+      } finally {
+        delete (seam as { directoryEntries?: unknown }).directoryEntries;
+      }
     });
   });
 
