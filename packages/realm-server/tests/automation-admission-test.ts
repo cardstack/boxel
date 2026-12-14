@@ -2513,6 +2513,29 @@ module(basename(import.meta.filename), function (hooks) {
       [1, true],
       'the tick waits out the batch’s backoff before the next pass',
     );
+
+    // A tab that answers so after its pass sent a request ran its script,
+    // and holding it would send the request again.
+    let sentOut = await pendAgain(held!);
+    let ended = await attempt(sentOut, {
+      reservationId: 9,
+      answer: async (input) => {
+        await query(dbAdapter, [
+          'UPDATE automation_runs SET pass_sent_out = true WHERE id =',
+          param(sentOut.id),
+        ]);
+        return {
+          state: 'waiting',
+          journalUnreachable: true,
+          ...(input.replayFrom ? { replayedFrom: input.replayFrom } : {}),
+        };
+      },
+    });
+    assert.deepEqual(
+      [ended.state, ended.reason],
+      ['error', 'journal-unreachable'],
+      'a pass that sent a request ends the run',
+    );
   });
 
   test('a pause leaves a waiting run as it is, and a pass that starts while its automation is paused or waiting for a key approval is held rather than ended', async function (assert) {

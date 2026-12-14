@@ -4184,8 +4184,8 @@ async function runAutomationPass(
 // most a third of the pass's time left and ten seconds. A read that never
 // succeeds throws its `BatchNotReadableYet` or `JournalNotReachable`, and the
 // run's tool tells the worker, which puts the run back to waiting for the
-// tick to try again: the batch's results must be used while OpenRouter holds
-// them.
+// tick to try again rather than ending it: the script hasn't run, and a
+// completed batch's results must be used while OpenRouter holds them.
 async function readRunJournal(
   io: AutomationRealmIO,
   signal: AbortSignal,

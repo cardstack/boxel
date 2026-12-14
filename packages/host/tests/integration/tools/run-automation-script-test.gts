@@ -40,11 +40,12 @@ import {
   MAX_TRANSFORMS_PER_RUN,
 } from '@cardstack/host/lib/realm-runner/transform-limits';
 import type { AutomationRunContext } from '@cardstack/host/lib/realm-runner/types';
-import { watchedScriptOutcome } from '@cardstack/host/tools/run-automation';
+import RunAutomationTool, {
+  watchedScriptOutcome,
+} from '@cardstack/host/tools/run-automation';
 import RunRealmCodeTool, {
   BatchNotReadableYet,
   clickRequiredCallsIn,
-  JournalNotReachable,
   runAutomationScript,
   type AutomationRealmIO,
   type AutomationRunOptions,
@@ -1877,47 +1878,72 @@ return 'done';`);
     assert.deepEqual(JSON.parse(result.scriptResult), ['bug', 'bug']);
   });
 
-  test('a later pass asks again for a journal whose read never reached the realm server, and gives up within its share of the time limit for the worker to put the run back to waiting', async function (assert) {
-    let first = batchingPass(LABELS_SCRIPT);
-    await first.done;
-    let [batch] = first.submitted;
-    let tries = 0;
-    let recovered = batchingPass(LABELS_SCRIPT, {
-      replayFrom: '2026-11-13T11:30:00.000Z',
-      read: async () => {
-        tries++;
-        if (tries < 2) {
-          throw new JournalNotReachable('Failed to fetch');
+  test('the automation tool answers waiting for a journal read that never gets an answer, and a script error once a retried read succeeds', async function (assert) {
+    let realm = getService('realm');
+    let network = getService('network');
+    let claims = btoa(
+      JSON.stringify({
+        run: { id: 'run-1' },
+        realmServerURL: 'http://journal.test/',
+      }),
+    );
+    let runToken = `header.${claims}.signature`;
+    let originalToken = realm.token;
+    realm.token = () => runToken;
+    let failures = 0;
+    let reads = 0;
+    let handler = async (request: Request) => {
+      if (request.url === 'http://journal.test/_run-journal') {
+        reads++;
+        if (reads <= failures) {
+          throw new TypeError('Failed to fetch');
         }
-        return {
-          entries: batch.journal,
-          batch: {
-            id: 'batch_1',
-            late: false,
-            state: 'completed',
-            requests: ['one', 'two'].map((ticket, index) => ({
-              customId: String(index),
-              body: bodyFor(ticket),
-              answer: chatAnswer('{"label":"bug"}'),
-            })),
-          },
-        };
-      },
-    });
-    let result = await recovered.done;
-    assert.strictEqual(tries, 2);
-    assert.deepEqual(JSON.parse(result.scriptResult), ['bug', 'bug']);
+        return new Response(JSON.stringify({ entries: [] }), { status: 200 });
+      }
+      return request.url.startsWith(`${testRealmURL}_run-`)
+        ? new Response('{}', { status: 200 })
+        : null;
+    };
+    network.virtualNetwork.mount(handler, { prepend: true });
+    let outcomeOf = async () => {
+      reads = 0;
+      let tool = new RunAutomationTool(getService('tool-service').toolContext);
+      let result = await tool.execute({
+        json: {
+          code: `throw new Error('the script failed');`,
+          realmURL: testRealmURL,
+          automation: CONTEXT,
+          secondsCap: 60,
+          endsAt: new Date(Date.now() + 60_000).toISOString(),
+          batchDeadlineMinutes: 90,
+          batching: true,
+          replayFrom: '2026-11-13T11:30:00.000Z',
+        },
+      });
+      return result.json as Record<string, unknown>;
+    };
+    try {
+      failures = 1;
+      let recovered = await outcomeOf();
+      assert.strictEqual(reads, 2, 'the dropped read is asked again');
+      assert.deepEqual(
+        [recovered.state, recovered.journalUnreachable],
+        ['error', undefined],
+        'a script that fails after the retried read ends the run',
+      );
 
-    let unreachableTries = 0;
-    let { done } = batchingPass(LABELS_SCRIPT, {
-      replayFrom: '2026-11-13T11:30:00.000Z',
-      read: async () => {
-        unreachableTries++;
-        throw new JournalNotReachable('Failed to fetch');
-      },
-    });
-    await assert.rejects(done, /Failed to fetch/);
-    assert.strictEqual(unreachableTries, 2, 'it asks once more, then gives up');
+      failures = Infinity;
+      let unreachable = await outcomeOf();
+      assert.strictEqual(reads, 2, 'it asks once more, then gives up');
+      assert.deepEqual(
+        [unreachable.state, unreachable.journalUnreachable],
+        ['waiting', true],
+        'a read that never gets an answer leaves the run waiting',
+      );
+    } finally {
+      network.virtualNetwork.unmount(handler);
+      realm.token = originalToken;
+    }
   });
 
   test('a later pass that can’t read its completed batch within its share of the time limit fails with that, for the worker to put the run back to waiting', async function (assert) {

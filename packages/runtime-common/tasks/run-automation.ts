@@ -1009,9 +1009,18 @@ async function attemptRun(
   }
   if (outcome.state === 'waiting' && outcome.journalUnreachable) {
     // The pass's tab couldn't reach the realm server for the run's journal,
-    // as a connection reset leaves it. Nothing the pass staged lands; the
-    // tick starts the pass again on the same backoff as an unreadable batch,
-    // so a failure that persists doesn't take a tab every minute.
+    // as a connection reset leaves it, so its script never ran. A pass that
+    // has sent a `callApi` call or an AI request did run its script, and
+    // isn't held, since its next pass would send it again (ADR 030 §1.6).
+    if (!(await automationRunHoldsOnRefusal(dbAdapter, runId))) {
+      return await fail(
+        JOURNAL_UNREACHABLE_REASON,
+        "The run's tab answered that it couldn't read the run's journal after its pass had sent requests, so nothing the run wrote was saved",
+      );
+    }
+    // Nothing the pass staged lands; the tick starts the pass again on the
+    // same backoff as an unreadable batch, so a failure that persists
+    // doesn't take a tab every minute.
     let [latest] = (await listAIBatchesForRun(dbAdapter, runId)).slice(-1);
     if (latest) {
       await recordAIBatchUnreadable(dbAdapter, latest.batchId);

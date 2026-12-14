@@ -135,16 +135,13 @@ export default class RunAutomationTool extends HostBaseTool<
     let runner = new RunRealmCodeTool(this.toolContext);
     let send = this.runTokenSend(runToken);
     let readRunJournal = this.runTokenJournalRead(runToken);
-    // Whether the pass's last read of its journal found the run's batch
-    // completed but unreadable, so the worker puts the run back to waiting
-    // rather than ending it.
-    let batchUnreadable = false;
-    // Whether the read found the run's batch still being answered, so the
-    // run waits on it again.
-    let batchNotDue = false;
-    // Whether the read's request never got the realm server's answer, so the
-    // run waits for the tick to try again.
-    let journalUnreachable = false;
+    // How the pass's last read of its journal failed, or undefined once a
+    // read succeeds. A read that found the run's batch completed but
+    // unreadable (`BatchNotReadableYet`) or still being answered
+    // (`BatchNotDueYet`), or that never got the realm server's answer
+    // (`JournalNotReachable`), puts the run back to waiting rather than
+    // ending it.
+    let journalReadError: unknown;
     let io: AutomationRealmIO = {
       ...runner.automationRealmIO(realmURL, {
         runToken,
@@ -157,12 +154,10 @@ export default class RunAutomationTool extends HostBaseTool<
       readRunJournal: async (signal) => {
         try {
           let read = await readRunJournal(signal);
-          batchUnreadable = false;
+          journalReadError = undefined;
           return read;
         } catch (error) {
-          batchUnreadable = error instanceof BatchNotReadableYet;
-          batchNotDue = error instanceof BatchNotDueYet;
-          journalUnreachable = error instanceof JournalNotReachable;
+          journalReadError = error;
           throw error;
         }
       },
@@ -239,15 +234,24 @@ export default class RunAutomationTool extends HostBaseTool<
         batchId: waitingOn,
         timing: outcome.timing,
       };
-    } else if (batchNotDue && outcome.state === 'error') {
+    } else if (
+      journalReadError instanceof BatchNotDueYet &&
+      outcome.state === 'error'
+    ) {
       outcome = { state: 'waiting', batchNotDue: true, timing: outcome.timing };
-    } else if (batchUnreadable && outcome.state === 'error') {
+    } else if (
+      journalReadError instanceof BatchNotReadableYet &&
+      outcome.state === 'error'
+    ) {
       outcome = {
         state: 'waiting',
         batchUnreadable: true,
         timing: outcome.timing,
       };
-    } else if (journalUnreachable && outcome.state === 'error') {
+    } else if (
+      journalReadError instanceof JournalNotReachable &&
+      outcome.state === 'error'
+    ) {
       outcome = {
         state: 'waiting',
         journalUnreachable: true,
