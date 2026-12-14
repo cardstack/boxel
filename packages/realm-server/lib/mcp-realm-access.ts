@@ -70,6 +70,15 @@ import {
 } from '../realm-procedures/procedures/search-entries.ts';
 import { execute, type RealmServerDeps } from '../realm-procedures/server.ts';
 import { realmsNotFound, unregisteredRealms } from './realm-routing.ts';
+import {
+  SEARCH_SHED_RETRY_AFTER_SECONDS,
+  withRealmsConnectionTenant,
+} from '../middleware/index.ts';
+import {
+  admitSearch,
+  beginSearchRequest,
+  getSearchAdmissionLimit,
+} from '../search-inflight.ts';
 
 // What a search reads of the realm server.
 type SearchReads = ProcedureHost<typeof searchEntries>;
@@ -259,8 +268,9 @@ async function runOnServer<I, O, H extends Partial<RealmServerDeps>>(
 }
 
 // What a search in process reads of a request: none of the headers a
-// render or an instrumented client sends, and no admission accounting,
-// which `/mcp`'s own limits stand in for.
+// render or an instrumented client sends. `runSearch` puts it through the
+// search admission gate, so its database work runs as the tenant of the
+// realms it searches, as the route's does.
 const IN_PROCESS_FACTS: SearchRequestFacts = {
   duringPrerender: false,
   jobPriority: null,
@@ -268,17 +278,20 @@ const IN_PROCESS_FACTS: SearchRequestFacts = {
   consumingRealm: null,
   requestedLinkShape: 'full',
   loggingCorrelationId: null,
-  withTenant: (_realms, work) => work(),
+  withTenant: withRealmsConnectionTenant,
 };
 
 // Runs a federated search for a call: the realms it names, or with none
 // named, every workspace the caller can read, each named as it is
 // registered and held to the realms this server holds, as the route holds
-// them; then the procedure through the realm server's `execute`, cleared by
-// its Clear for those realms, and the search it prepares, computed. Its
-// refusal is mapped to the connector's code; the time budget cutting it off
-// is `unavailable`, worded as the route's 408 is; and a search that fails
-// outright is `unavailable`, worded as `SEARCH_FAILURE`.
+// them; then, holding a slot of the search admission gate as the route's
+// search does, the procedure through the realm server's `execute`, cleared
+// by its Clear for those realms, and the search it prepares, computed as
+// the tenant of the realms it reads. Its refusal is mapped to the
+// connector's code; a search the gate sheds is `unavailable`, worded as the
+// route's 429 is; the time budget cutting it off is `unavailable`, worded as
+// the route's 408 is; and a search that fails outright is `unavailable`,
+// worded as `SEARCH_FAILURE`.
 async function runSearch<I>(
   host: InProcessRealmAccessHost,
   caller: RealmServerMcpCaller,
@@ -327,23 +340,45 @@ async function runSearch<I>(
     if (unknown.length > 0) {
       return { refused: 'not-found', message: realmsNotFound(unknown) };
     }
-    let { procedure, input } = call(realms);
-    let executed = await execute(host, procedure, {
-      requester: caller.requester,
-      target: { kind: 'realms', realms },
-      input: async () => input,
-      transport: 'mcp',
-    });
-    if (isRefusal(executed)) {
-      return connectorRefusal(executed);
+    let release = await admitSearch();
+    if (!release) {
+      return {
+        refused: 'unavailable',
+        message:
+          `the realm server is already running its maximum of ` +
+          `${getSearchAdmissionLimit()} concurrent searches; retry after ` +
+          `${SEARCH_SHED_RETRY_AFTER_SECONDS}s`,
+      };
     }
+    let searchRequest = beginSearchRequest();
     try {
-      return JSON.parse(await executed.result.compute()) as JsonApiDocument;
-    } catch (e: unknown) {
-      if (e instanceof SearchBoundError) {
-        return { refused: codeOfStatus(e.status), message: e.message };
+      let { procedure, input } = call(realms);
+      let executed = await execute(host, procedure, {
+        requester: caller.requester,
+        target: { kind: 'realms', realms },
+        input: async () => input,
+        transport: 'mcp',
+      });
+      if (isRefusal(executed)) {
+        return connectorRefusal(executed);
       }
-      throw e;
+      let prepared = executed.result;
+      searchRequest.attribute(prepared.working);
+      try {
+        return JSON.parse(
+          await withRealmsConnectionTenant(prepared.working, () =>
+            prepared.compute(),
+          ),
+        ) as JsonApiDocument;
+      } catch (e: unknown) {
+        if (e instanceof SearchBoundError) {
+          return { refused: codeOfStatus(e.status), message: e.message };
+        }
+        throw e;
+      }
+    } finally {
+      release();
+      searchRequest.end();
     }
   } catch (e: unknown) {
     reportFailure(

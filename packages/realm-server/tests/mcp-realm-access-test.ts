@@ -43,6 +43,13 @@ import {
 import { resourcePath } from '../lib/oauth-provider/resource.ts';
 import { requesterFromOAuthCaller } from '../realm-procedures/requester.ts';
 import {
+  admitSearch,
+  getSearchInFlight,
+  getSearchRequestsInFlight,
+  resetSearchAdmissionForTests,
+  setSearchAdmissionForTests,
+} from '../search-inflight.ts';
+import {
   ensureMatrixAdminUser,
   realmSecretSeed,
   setupDB,
@@ -396,6 +403,52 @@ module(basename(import.meta.filename), function (hooks) {
         },
         `${reason.code} shown as sign-in`,
       );
+    }
+  });
+
+  // A search through /mcp holds a slot of the search admission gate while
+  // it runs, as the route's search does, so with none free it is shed.
+  test('a search takes a slot under the search ceiling, and a shed is unavailable', async function (assert) {
+    let url = `${SERVER}shed-${uuidv4()}/workspace/`;
+    let caller = await harness.userWith([{ url, permission: 'read' }]);
+    let access = inProcessRealmAccess(mcpHost(db));
+    let searches = {
+      searchCards: () =>
+        access.searchCards({ query: {}, realms: [url] }, caller),
+      searchEntries: () =>
+        access.searchEntries({ query: {}, realms: [url] }, caller),
+    };
+    setSearchAdmissionForTests({ limit: 1, waitMs: 10 });
+    let held = await admitSearch();
+    try {
+      assert.ok(held, 'the test holds the only slot');
+      for (let [call, search] of Object.entries(searches)) {
+        let shed = refusalIn(await search());
+        assert.strictEqual(shed.refused, 'unavailable', `${call} is shed`);
+        assert.ok(
+          shed.message.includes('concurrent searches'),
+          `${call}'s refusal says why: ${shed.message}`,
+        );
+      }
+      held!();
+      held = null;
+      for (let [call, search] of Object.entries(searches)) {
+        let served = await search();
+        assert.notOk(isRealmRefusal(served), JSON.stringify(served));
+        assert.strictEqual(
+          getSearchInFlight(),
+          0,
+          `${call} hands its slot back`,
+        );
+        assert.strictEqual(
+          getSearchRequestsInFlight(),
+          0,
+          `${call} ends its request`,
+        );
+      }
+    } finally {
+      held?.();
+      resetSearchAdmissionForTests();
     }
   });
 

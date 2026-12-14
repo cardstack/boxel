@@ -412,7 +412,20 @@ export async function withSearchConnectionTenant<T>(
   realms: readonly string[],
   fn: () => Promise<T>,
 ): Promise<T> {
-  if (!ctxt.state[SEARCH_REQUEST] || realms.length === 0) {
+  if (!ctxt.state[SEARCH_REQUEST]) {
+    return await fn();
+  }
+  return await withRealmsConnectionTenant(realms, fn);
+}
+
+// Run a search's database work as the tenant of the realms it names, as
+// `withSearchConnectionTenant` describes, for a search the admission gate
+// admitted outside a request: one run in process.
+export async function withRealmsConnectionTenant<T>(
+  realms: readonly string[],
+  fn: () => Promise<T>,
+): Promise<T> {
+  if (realms.length === 0) {
     return await fn();
   }
   return await withConnectionTenant([...new Set(realms)].sort().join(' '), fn);
