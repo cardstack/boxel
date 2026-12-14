@@ -285,11 +285,29 @@ export async function findRealmRevision(
     };
   }
   let [{ summary, previous: newer }] = matches;
+  // The search saw only the pages up to the match, so an abbreviation is
+  // checked against the whole history the way `readAtRevision` checks it
+  // (`git rev-parse --verify`, which refuses an ambiguous one): `show` with
+  // and without a path then agree on what it names.
+  if (wanted !== summary.id) {
+    let check = await readRealmAtRevision(realmUrl, wanted, '/', options);
+    if (!check.ok) {
+      return check;
+    }
+    if (check.answer.kind === 'revision-not-found') {
+      return {
+        ok: true,
+        answer: { kind: 'ambiguous', matches: [summary.id] },
+      };
+    }
+  }
   // The revision again, with its diffs: the page that starts just after the
-  // revision listed before it.
+  // revision listed before it. The newest revision has none before it, and a
+  // revision recorded since the search would come first, so that read takes a
+  // few.
   let detail = await readRealmHistory(realmUrl, '/', {
     ...options,
-    limit: 3,
+    limit: newer ? 1 : 3,
     includeDiffs: true,
     ...(newer ? { before: newer } : {}),
   });
@@ -301,15 +319,17 @@ export async function findRealmRevision(
       ? detail.answer.revisions.find(({ id }) => id === summary.id)
       : undefined;
   let authors = detail.answer.kind === 'history' ? detail.answer.authors : {};
+  // Diffs left out of the answer: past its budget, or, when the read missed
+  // the revision, all of them.
+  let diffsTruncated =
+    !found || found.changes.some(({ diffOmitted }) => diffOmitted === 'budget');
   return {
     ok: true,
     answer: {
       kind: 'revision',
       revision: found ?? summary,
       authors,
-      ...(detail.answer.kind === 'history' && detail.answer.diffsTruncated
-        ? { diffsTruncated: true }
-        : {}),
+      ...(diffsTruncated ? { diffsTruncated: true } : {}),
     },
   };
 }
@@ -541,9 +561,14 @@ export type HistoryEntry =
   | {
       kind: 'push';
       pushId: string;
-      // The push's revisions, newest first, with any other revision recorded
-      // while the push was being written in its place among them.
+      // The push's revisions, newest first, with any other single revision
+      // recorded while the push was being written in its place among them.
       revisions: { revision: RevisionSummary; inPush: boolean }[];
+      // When this entry is not the whole push: its newer revisions are listed
+      // above (`continued`), or its older ones below, after another push's
+      // revisions, or on the next page (`continues`).
+      continued?: boolean;
+      continues?: 'below' | 'next-page';
     };
 
 const PUSH_ID_TRAILER = 'Boxel-Push-Id';
@@ -555,10 +580,17 @@ export function pushIdOf(revision: RevisionSummary): string | undefined {
 /**
  * Group a page of revisions (newest first) so that the revisions of one push
  * show as one entry. A push shows where its newest revision is, and holds the
- * revisions from that one to its oldest, other writers' among them. A push
- * with one revision on the page is listed as that revision.
+ * revisions from that one to its oldest, other writers' single revisions among
+ * them. When another push's revisions come in the middle of it, as they do
+ * when two pushes run at once, each push is listed in parts, in order. A push
+ * with one revision on the page is listed as that revision. `hasMore` says
+ * the page is not the end of the history, so a push whose last part reaches
+ * the page's end may continue on the next page.
  */
-export function groupPushes(revisions: RevisionSummary[]): HistoryEntry[] {
+export function groupPushes(
+  revisions: RevisionSummary[],
+  opts: { hasMore?: boolean } = {},
+): HistoryEntry[] {
   let lastIndex = new Map<string, number>();
   let counts = new Map<string, number>();
   revisions.forEach((revision, index) => {
@@ -568,17 +600,35 @@ export function groupPushes(revisions: RevisionSummary[]): HistoryEntry[] {
       counts.set(pushId, (counts.get(pushId) ?? 0) + 1);
     }
   });
+  let isGrouped = (pushId: string | undefined): pushId is string =>
+    Boolean(pushId) && (counts.get(pushId!) ?? 0) >= 2;
+  let listed = new Set<string>();
   let entries: HistoryEntry[] = [];
   let index = 0;
   while (index < revisions.length) {
     let revision = revisions[index];
     let pushId = pushIdOf(revision);
-    if (!pushId || (counts.get(pushId) ?? 0) < 2) {
+    if (!isGrouped(pushId)) {
       entries.push({ kind: 'revision', revision });
       index++;
       continue;
     }
-    let end = lastIndex.get(pushId)!;
+    let last = lastIndex.get(pushId)!;
+    let end = index;
+    for (let i = index + 1; i <= last; i++) {
+      let other = pushIdOf(revisions[i]);
+      if (other === pushId) {
+        end = i;
+      } else if (isGrouped(other)) {
+        break;
+      }
+    }
+    let continues: 'below' | 'next-page' | undefined =
+      end < last
+        ? 'below'
+        : end === revisions.length - 1 && opts.hasMore
+          ? 'next-page'
+          : undefined;
     entries.push({
       kind: 'push',
       pushId,
@@ -586,7 +636,10 @@ export function groupPushes(revisions: RevisionSummary[]): HistoryEntry[] {
         revision,
         inPush: pushIdOf(revision) === pushId,
       })),
+      ...(listed.has(pushId) ? { continued: true } : {}),
+      ...(continues ? { continues } : {}),
     });
+    listed.add(pushId);
     index = end + 1;
   }
   return entries;

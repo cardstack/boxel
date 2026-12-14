@@ -1,4 +1,5 @@
 import * as fs from 'fs';
+import { isUtf8 } from 'buffer';
 import type { Command } from 'commander';
 import type { RealmIdentifier } from '@cardstack/runtime-common/realm-identifiers';
 import {
@@ -128,7 +129,9 @@ async function showRevision(
   }
   if (answer.kind === 'ambiguous') {
     bailout(
-      `${revision} matches more than one revision (${answer.matches.map((id) => id.slice(0, 10)).join(', ')}). Use more of its characters.`,
+      answer.matches.length > 1
+        ? `${revision} matches more than one revision (${answer.matches.map((id) => id.slice(0, 10)).join(', ')}). Use more of its characters.`
+        : `${revision} matches more than one object in the realm's history. Use more of its characters.`,
     );
   }
   if (answer.kind !== 'revision') {
@@ -153,7 +156,7 @@ async function showRevision(
   if (answer.diffsTruncated) {
     lines.push(
       '',
-      `${DIM}Some diffs were too large for one answer; \`boxel realm show ${revision} <path>\` prints a file at this revision.${RESET}`,
+      `${DIM}Some diffs were left out of this answer; \`boxel realm show ${revision} <path>\` prints a file at this revision.${RESET}`,
     );
   }
   cliLog.output(lines.join('\n'));
@@ -201,7 +204,13 @@ async function showPath(
         answer.size,
       );
       if (!bytes.ok) bailout(bytes.error);
-      writeContent(bytes.answer, true, path, opts);
+      // Parts always come as base64, whatever the file holds.
+      writeContent(
+        bytes.answer,
+        !isUtf8(bytes.answer) || bytes.answer.includes(0),
+        path,
+        opts,
+      );
       return;
     }
     case 'content-not-kept':
