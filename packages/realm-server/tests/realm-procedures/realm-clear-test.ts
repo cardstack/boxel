@@ -176,6 +176,7 @@ function fakeRealm(
       steps.push('route');
       return answers.route ?? route();
     },
+    admitConnectSession: async () => undefined,
     admitOAuthCaller: () => {
       steps.push('admitOAuthCaller');
       return answers.oauthRefusal;

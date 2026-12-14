@@ -30,6 +30,8 @@ import { serve } from './realm-procedures/http.ts';
 import type { RealmServerDeps } from './realm-procedures/server.ts';
 import { listWorkspaces } from './realm-procedures/procedures/list-workspaces.ts';
 import { connectStatus } from './realm-procedures/procedures/connect-status.ts';
+import { connectPreview } from './realm-procedures/procedures/connect-preview.ts';
+import { connectCode } from './realm-procedures/procedures/connect-code.ts';
 import {
   handleDataKeyReseal,
   handleDataKeyStatus,
@@ -116,8 +118,8 @@ import handleRealmEventRooms from './handlers/handle-realm-event-rooms.ts';
 import handleSetRealmCatalog from './handlers/handle-set-realm-catalog.ts';
 import handleDelegateSession from './handlers/handle-delegate-session.ts';
 import {
-  handleConnectCode,
-  handleConnectPreview,
+  connectCodeCodec,
+  connectPreviewCodec,
 } from './handlers/handle-connect.ts';
 import handleWorkerRequest from './handlers/handle-worker-request.ts';
 import handleGetBoxelClaimedDomainRequest from './handlers/handle-get-boxel-claimed-domain.ts';
@@ -615,16 +617,20 @@ export function createRoutes(args: CreateRoutesArgs) {
     handleEndSecureSession(args),
   );
   // Boxel Connect (ADR 052): the secure window's consent for a site, asked
-  // with the window's own session.
+  // with the window's own session, which the realm server's Clear checks.
   router.post(
     '/_connect-preview',
     jwtMiddleware(args.realmSecretSeed, args.dbAdapter),
-    handleConnectPreview(args),
+    serve(connectPreview, server, connectPreviewCodec(args)),
   );
   router.post(
     '/_connect-code',
     jwtMiddleware(args.realmSecretSeed, args.dbAdapter),
-    handleConnectCode(args),
+    serve(
+      connectCode,
+      { ...server, rateLimitStore: new DBRateLimitStore(args.dbAdapter) },
+      connectCodeCodec(args),
+    ),
   );
   router.post(
     `${SECURE_SESSION_PATH}/login-token`,

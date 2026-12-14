@@ -344,7 +344,13 @@ module(basename(import.meta.filename), function (hooks) {
         .set('Origin', SECURE_ORIGIN)
         .set('Content-Type', 'application/json')
         .send(JSON.stringify({ site: SITE, deviceId: 'd', nonceHash: 'n' }));
-      assert.strictEqual(cli.status, 401, "not with the CLI's session");
+      assert.strictEqual(cli.status, 403, "not with the CLI's session");
+      let nobody = await request
+        .post('/_connect-code')
+        .set('Origin', SECURE_ORIGIN)
+        .set('Content-Type', 'application/json')
+        .send(JSON.stringify({ site: SITE, deviceId: 'd', nonceHash: 'n' }));
+      assert.strictEqual(nobody.status, 401, 'not with no credential');
     });
   });
 
