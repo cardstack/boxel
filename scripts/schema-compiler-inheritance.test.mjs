@@ -221,3 +221,262 @@ test('cyclic class inheritance throws a clear error', () => {
     /Cyclic class inheritance/,
   );
 });
+
+test('re-exports (named alias + wildcard), default exports, and namespace imports resolve full inheritance', () => {
+  let implMod = parseModuleSchema(
+    'lib/impl',
+    `
+    import { CardDef } from '@cardstack/base/card-api';
+    import NumberField from '@cardstack/base/number';
+    import StringField from '@cardstack/base/string';
+
+    class InternalBase extends CardDef {
+      <schema>
+        sku: contains<StringField> searchable;
+        cost: contains<NumberField> = 40;
+        doubled: contains<NumberField> computeVia cost * 2;
+      </schema>
+    }
+    export { InternalBase as ExportedBase };
+    export default InternalBase;
+  `,
+  );
+
+  let barrelMod = parseModuleSchema(
+    'lib/barrel',
+    `
+    export { ExportedBase as PublicBase } from './impl';
+    export * from './impl';
+  `,
+  );
+
+  let nsChildMod = parseModuleSchema(
+    'app/ns-child',
+    `
+    import * as lib from '../lib/barrel';
+    import NumberField from '@cardstack/base/number';
+
+    export class NsChild extends lib.PublicBase {
+      <schema>
+        cost: contains<NumberField> = 55;
+        quadrupled: contains<NumberField> computeVia doubled * 2;
+      </schema>
+    }
+  `,
+  );
+
+  let defaultChildMod = parseModuleSchema(
+    'app/default-child',
+    `
+    import BaseCard from '../lib/impl';
+    import StringField from '@cardstack/base/string';
+
+    export default class DefaultChild extends BaseCard {
+      <schema>
+        tag: contains<StringField> = "v1";
+      </schema>
+    }
+  `,
+  );
+
+  let parsedByMod = new Map([
+    ['lib/impl', implMod],
+    ['lib/barrel', barrelMod],
+    ['app/ns-child', nsChildMod],
+    ['app/default-child', defaultChildMod],
+  ]);
+
+  // 1. Namespace import through aliased barrel re-export
+  let nsAncestors = resolveClassAncestors(
+    'app/ns-child',
+    nsChildMod.classes[0],
+    parsedByMod,
+  );
+  assert.equal(nsAncestors.length, 1);
+  assert.equal(nsAncestors[0].cls.className, 'InternalBase');
+  let nsCompiled = compileClassSchema(
+    nsChildMod,
+    nsChildMod.classes[0],
+    new Map(),
+    nsAncestors,
+  );
+  let indexer = new SchemaBxlIndexer();
+  let { searchDoc } = indexer.evaluateCardDocument(
+    nsCompiled,
+    { data: { attributes: { sku: 'A-1' } } },
+    new Map(),
+  );
+  assert.equal(searchDoc.cost, 55);
+  assert.equal(searchDoc.doubled, 110);
+  assert.equal(searchDoc.quadrupled, 220);
+
+  // 2. Default import of local aliased default export
+  let defAncestors = resolveClassAncestors(
+    'app/default-child',
+    defaultChildMod.classes[0],
+    parsedByMod,
+  );
+  assert.equal(defAncestors.length, 1);
+  assert.equal(defAncestors[0].cls.className, 'InternalBase');
+  assert.equal(defaultChildMod.classes[0].exportName, 'default');
+});
+
+test('cross-realm / external module inheritance resolves via module map and custom resolver', () => {
+  let catalogMod = parseModuleSchema(
+    '@cardstack/catalog/base-item',
+    `
+    import { CardDef } from '@cardstack/base/card-api';
+    import StringField from '@cardstack/base/string';
+    export class CatalogItem extends CardDef {
+      <schema>
+        kind: contains<StringField> searchable = "catalog";
+      </schema>
+    }
+  `,
+  );
+
+  let userMod = parseModuleSchema(
+    'my-item',
+    `
+    import StringField from '@cardstack/base/string';
+    import { CatalogItem } from '@cardstack/catalog/base-item';
+    export class MyItem extends CatalogItem {
+      <schema>
+        code: contains<StringField> computeVia UPPER(kind);
+      </schema>
+    }
+  `,
+  );
+
+  let parsedByMod = new Map([
+    ['@cardstack/catalog/base-item', catalogMod],
+    ['my-item', userMod],
+  ]);
+
+  let ancestors = resolveClassAncestors(
+    'my-item',
+    userMod.classes[0],
+    parsedByMod,
+  );
+  assert.equal(ancestors.length, 1);
+  assert.equal(ancestors[0].mod.moduleId, '@cardstack/catalog/base-item');
+
+  let compiled = compileClassSchema(
+    userMod,
+    userMod.classes[0],
+    new Map(),
+    ancestors,
+  );
+  let indexer = new SchemaBxlIndexer();
+  let { searchDoc } = indexer.evaluateCardDocument(
+    compiled,
+    { data: { attributes: {} } },
+    new Map(),
+  );
+  assert.equal(searchDoc.kind, 'catalog');
+  assert.equal(searchDoc.code, 'CATALOG');
+});
+
+test('AST parsing ignores commented/template-string imports and classes, catalogs module declarations, and executes zero author JS', () => {
+  let parentMod = parseModuleSchema(
+    'safe/parent',
+    `
+    /*
+      import { Fake } from './fake';
+      export class CommentedOut extends Fake {
+        <schema> bad: contains<StringField>; </schema>
+      }
+    */
+    import { CardDef } from '@cardstack/base/card-api';
+    import NumberField from '@cardstack/base/number';
+    import StringField from '@cardstack/base/string';
+
+    process.exit(99);
+    throw new Error('PARENT TOP-LEVEL JS MUST NEVER RUN');
+
+    export function helperInJs() { return 1; }
+
+    export class RealParent extends CardDef {
+      static { throw new Error('STATIC BLOCK MUST NEVER RUN'); }
+      static snippet = \`import { Ghost } from './ghost'; export class GhostCard extends Ghost {}\`;
+
+      <schema>
+        name: contains<StringField> searchable;
+        price: contains<NumberField> = 100;
+        taxRate: contains<NumberField> = 0.1;
+        total: contains<NumberField> computeVia ROUND(price * (1 + taxRate), 2);
+      </schema>
+
+      constructor() {
+        throw new Error('CONSTRUCTOR MUST NEVER RUN');
+      }
+    }
+  `,
+  );
+
+  let childMod = parseModuleSchema(
+    'safe/child',
+    `
+    import NumberField from '@cardstack/base/number';
+    import StringField from '@cardstack/base/string';
+    import { RealParent } from './parent';
+
+    globalThis.__SCHEMA_BOMB = (() => { throw new Error('CHILD BOMB'); })();
+
+    export class RealChild extends RealParent {
+      <schema>
+        taxRate: contains<NumberField> = 0.2;
+        summary: contains<StringField> computeVia CONCAT(UPPER(name), ": $", total);
+      </schema>
+    }
+  `,
+  );
+
+  // Commented-out imports/classes must NOT appear in AST output
+  assert.equal(
+    parentMod.imports.some(
+      (i) => i.localName === 'Fake' || i.localName === 'Ghost',
+    ),
+    false,
+  );
+  assert.deepEqual(
+    parentMod.classes.map((c) => c.className),
+    ['RealParent'],
+  );
+  // Module declarations match Babel module analysis (function + class)
+  assert.ok(
+    parentMod.declarations.some(
+      (d) => d.kind === 'function' && d.exportName === 'helperInJs',
+    ),
+  );
+  assert.ok(
+    parentMod.declarations.some(
+      (d) => d.kind === 'class' && d.exportName === 'RealParent',
+    ),
+  );
+
+  let ancestors = resolveClassAncestors(
+    'safe/child',
+    childMod.classes[0],
+    new Map([
+      ['safe/parent', parentMod],
+      ['safe/child', childMod],
+    ]),
+  );
+  let compiled = compileClassSchema(
+    childMod,
+    childMod.classes[0],
+    new Map(),
+    ancestors,
+  );
+  let indexer = new SchemaBxlIndexer();
+  let { searchDoc } = indexer.evaluateCardDocument(
+    compiled,
+    { data: { attributes: { name: 'widget', price: 50 } } },
+    new Map(),
+  );
+  assert.equal(globalThis.__SCHEMA_BOMB, undefined);
+  assert.equal(searchDoc.taxRate, 0.2);
+  assert.equal(searchDoc.total, 60);
+  assert.equal(searchDoc.summary, 'WIDGET: $60');
+});

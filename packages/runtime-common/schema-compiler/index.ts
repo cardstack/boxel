@@ -7,6 +7,7 @@
 // and content-hashed independently of `<template>`, CSS, and client-only TS.
 
 import { createHash } from 'node:crypto';
+import { parse as babelParse } from '@babel/parser';
 import {
   assertValidBxlProfile,
   parseBxlAst,
@@ -27,6 +28,24 @@ export interface ParsedImport {
   localName: string;
   importedName: string;
   specifier: string;
+  isNamespace?: boolean;
+}
+
+export interface ParsedReexport {
+  /** Exported name from this module (`'*'` for `export * from '...'`). */
+  exportName: string;
+  /** Imported name in the target module (`'*'` for `export *` / `export * as ns`). */
+  importedName: string;
+  specifier: string;
+}
+
+export interface ParsedModuleDeclaration {
+  kind: 'class' | 'function' | 'reexport' | 'variable';
+  localName?: string;
+  exportName?: string;
+  superClass?: string;
+  start: number;
+  end: number;
 }
 
 export interface ParsedSchemaFn {
@@ -59,6 +78,7 @@ export interface ParsedSchemaOp {
 
 export interface ParsedClassSchema {
   className: string;
+  exportName?: string;
   baseClass: string;
   fields: ParsedSchemaField[];
   ops: ParsedSchemaOp[];
@@ -68,6 +88,10 @@ export interface ParsedClassSchema {
 export interface ParsedModuleSchema {
   moduleId: string;
   imports: ParsedImport[];
+  reexports: ParsedReexport[];
+  /** Local-name -> exported-name aliases (including `default` and `export { Local as Exported }`). */
+  localExports: Array<{ localName: string; exportName: string }>;
+  declarations: ParsedModuleDeclaration[];
   functions: ParsedSchemaFn[];
   classes: ParsedClassSchema[];
   schemaHash: string;
@@ -108,42 +132,364 @@ export interface CompiledClassSchema {
   ops: ParsedSchemaOp[];
 }
 
-const IMPORT_NAMED_RE =
-  /^\s*import\s+\{([^}]+)\}\s+from\s+['"]([^'"]+)['"]\s*;?/gm;
-const IMPORT_DEFAULT_RE =
-  /^\s*import\s+([A-Za-z_$][A-Za-z0-9_$]*)\s+from\s+['"]([^'"]+)['"]\s*;?/gm;
+interface EmbeddedTagSpan {
+  tag: 'schema' | 'template';
+  start: number;
+  end: number;
+  bodyStart: number;
+  bodyEnd: number;
+  body: string;
+}
 
-export function parseEsmImports(source: string): ParsedImport[] {
-  let out: ParsedImport[] = [];
-  for (let m of source.matchAll(IMPORT_NAMED_RE)) {
-    let spec = m[2];
-    for (let part of m[1].split(',')) {
-      let trimmed = part.trim().replace(/^type\s+/, '');
-      if (!trimmed) continue;
-      let asMatch = trimmed.match(/^(\w+)\s+as\s+(\w+)$/);
-      if (asMatch) {
-        out.push({
-          importedName: asMatch[1],
-          localName: asMatch[2],
-          specifier: spec,
-        });
-      } else {
-        out.push({
-          importedName: trimmed,
-          localName: trimmed,
-          specifier: spec,
-        });
+/**
+ * Scans `.gts` source outside JS/TS comments and string/template literals to
+ * locate `<schema>...</schema>` and `<template>...</template>` spans, and
+ * produces a same-length masked string that `@babel/parser` can parse with
+ * exact source offsets (zero JS execution).
+ */
+function scanAndMaskEmbeddedTags(source: string): {
+  masked: string;
+  schemaBlocks: EmbeddedTagSpan[];
+} {
+  let chars = source.split('');
+  let schemaBlocks: EmbeddedTagSpan[] = [];
+  let i = 0;
+  let len = source.length;
+
+  let maskRange = (start: number, end: number) => {
+    for (let k = start; k < end; k++) {
+      if (chars[k] !== '\n' && chars[k] !== '\r') {
+        chars[k] = ' ';
       }
     }
+  };
+
+  while (i < len) {
+    let ch = source[i];
+    // Line comment
+    if (ch === '/' && source[i + 1] === '/') {
+      i += 2;
+      while (i < len && source[i] !== '\n') i++;
+      continue;
+    }
+    // Block comment
+    if (ch === '/' && source[i + 1] === '*') {
+      i += 2;
+      while (i + 1 < len && !(source[i] === '*' && source[i + 1] === '/')) i++;
+      i += 2;
+      continue;
+    }
+    // String or template literal
+    if (ch === '"' || ch === "'" || ch === '`') {
+      let quote = ch;
+      i++;
+      while (i < len) {
+        if (source[i] === '\\') {
+          i += 2;
+          continue;
+        }
+        if (source[i] === quote) {
+          i++;
+          break;
+        }
+        i++;
+      }
+      continue;
+    }
+    // Embedded `<schema>` or `<template>` tag
+    if (ch === '<') {
+      for (let tag of ['schema', 'template'] as const) {
+        let open = `<${tag}>`;
+        let close = `</${tag}>`;
+        if (source.startsWith(open, i)) {
+          let bodyStart = i + open.length;
+          let closeIdx = source.indexOf(close, bodyStart);
+          if (closeIdx !== -1) {
+            let end = closeIdx + close.length;
+            if (tag === 'schema') {
+              schemaBlocks.push({
+                tag,
+                start: i,
+                end,
+                bodyStart,
+                bodyEnd: closeIdx,
+                body: source.slice(bodyStart, closeIdx),
+              });
+            }
+            maskRange(i, end);
+            i = end;
+            break;
+          }
+        }
+      }
+      if (source[i] === '<') i++;
+      continue;
+    }
+    i++;
   }
-  for (let m of source.matchAll(IMPORT_DEFAULT_RE)) {
-    out.push({
-      importedName: 'default',
-      localName: m[1],
-      specifier: m[2],
+
+  return { masked: chars.join(''), schemaBlocks };
+}
+
+function superClassNameFromAst(node: any): string {
+  if (!node) return '';
+  if (node.type === 'Identifier') return node.name;
+  if (
+    node.type === 'MemberExpression' &&
+    !node.computed &&
+    node.object?.type === 'Identifier' &&
+    node.property?.type === 'Identifier'
+  ) {
+    return `${node.object.name}.${node.property.name}`;
+  }
+  return '';
+}
+
+function exportedIdName(node: any): string {
+  if (!node) return '';
+  if (node.type === 'Identifier') return node.name;
+  if (node.type === 'StringLiteral') return node.value;
+  return '';
+}
+
+interface ParsedModuleShell {
+  imports: ParsedImport[];
+  reexports: ParsedReexport[];
+  localExports: Array<{ localName: string; exportName: string }>;
+  declarations: ParsedModuleDeclaration[];
+  classes: Array<{
+    localName: string;
+    exportName?: string;
+    baseClass: string;
+    start: number;
+    end: number;
+    hasLegacyDecorators: boolean;
+  }>;
+  schemaBlocks: EmbeddedTagSpan[];
+}
+
+function parseModuleShellAst(source: string): ParsedModuleShell {
+  let { masked, schemaBlocks } = scanAndMaskEmbeddedTags(source);
+  let imports: ParsedImport[] = [];
+  let reexports: ParsedReexport[] = [];
+  let localExports: Array<{ localName: string; exportName: string }> = [];
+  let declarations: ParsedModuleDeclaration[] = [];
+  let classes: ParsedModuleShell['classes'] = [];
+
+  let ast = babelParse(masked, {
+    sourceType: 'module',
+    errorRecovery: true,
+    plugins: [
+      'typescript',
+      'decorators-legacy',
+      'classProperties',
+      'classPrivateProperties',
+      'classPrivateMethods',
+      'classStaticBlock',
+    ],
+  });
+
+  let recordClass = (node: any, exportName?: string) => {
+    let localName =
+      node.id?.name ?? (exportName === 'default' ? 'default' : '');
+    let baseClass = superClassNameFromAst(node.superClass);
+    let hasLegacyDecorators = false;
+    for (let item of node.body?.body ?? []) {
+      for (let dec of item.decorators ?? []) {
+        let expr = dec.expression;
+        let decName =
+          expr?.type === 'Identifier'
+            ? expr.name
+            : expr?.type === 'CallExpression' &&
+                expr.callee?.type === 'Identifier'
+              ? expr.callee.name
+              : '';
+        if (decName === 'field' || decName === 'operation') {
+          hasLegacyDecorators = true;
+        }
+      }
+    }
+    let start = node.start ?? 0;
+    let end = node.end ?? 0;
+    classes.push({
+      localName,
+      exportName,
+      baseClass,
+      start,
+      end,
+      hasLegacyDecorators,
     });
+    declarations.push({
+      kind: 'class',
+      localName: localName || undefined,
+      exportName,
+      superClass: baseClass || undefined,
+      start,
+      end,
+    });
+    if (localName && exportName) {
+      localExports.push({ localName, exportName });
+    }
+  };
+
+  for (let stmt of ast.program.body as any[]) {
+    if (stmt.type === 'ImportDeclaration') {
+      if (stmt.importKind === 'type') continue;
+      let spec = stmt.source.value as string;
+      for (let s of stmt.specifiers ?? []) {
+        if (s.importKind === 'type') continue;
+        if (s.type === 'ImportSpecifier') {
+          imports.push({
+            importedName: exportedIdName(s.imported),
+            localName: s.local.name,
+            specifier: spec,
+          });
+        } else if (s.type === 'ImportDefaultSpecifier') {
+          imports.push({
+            importedName: 'default',
+            localName: s.local.name,
+            specifier: spec,
+          });
+        } else if (s.type === 'ImportNamespaceSpecifier') {
+          imports.push({
+            importedName: '*',
+            localName: s.local.name,
+            specifier: spec,
+            isNamespace: true,
+          });
+        }
+      }
+    } else if (stmt.type === 'ExportNamedDeclaration') {
+      if (stmt.exportKind === 'type') continue;
+      if (stmt.source) {
+        let spec = stmt.source.value as string;
+        for (let s of stmt.specifiers ?? []) {
+          if (s.exportKind === 'type') continue;
+          if (s.type === 'ExportSpecifier') {
+            let exportName = exportedIdName(s.exported);
+            let importedName = exportedIdName(s.local);
+            reexports.push({ exportName, importedName, specifier: spec });
+            declarations.push({
+              kind: 'reexport',
+              localName: importedName,
+              exportName,
+              start: s.start ?? stmt.start ?? 0,
+              end: s.end ?? stmt.end ?? 0,
+            });
+          } else if (s.type === 'ExportNamespaceSpecifier') {
+            let exportName = exportedIdName(s.exported);
+            reexports.push({ exportName, importedName: '*', specifier: spec });
+            declarations.push({
+              kind: 'reexport',
+              exportName,
+              start: s.start ?? stmt.start ?? 0,
+              end: s.end ?? stmt.end ?? 0,
+            });
+          }
+        }
+      } else if (stmt.declaration) {
+        let decl = stmt.declaration;
+        if (decl.type === 'ClassDeclaration') {
+          recordClass(decl, decl.id?.name);
+        } else if (decl.type === 'FunctionDeclaration') {
+          let name = decl.id?.name;
+          declarations.push({
+            kind: 'function',
+            localName: name,
+            exportName: name,
+            start: decl.start ?? 0,
+            end: decl.end ?? 0,
+          });
+          if (name) localExports.push({ localName: name, exportName: name });
+        } else if (decl.type === 'VariableDeclaration') {
+          for (let d of decl.declarations ?? []) {
+            if (d.id?.type === 'Identifier') {
+              declarations.push({
+                kind: 'variable',
+                localName: d.id.name,
+                exportName: d.id.name,
+                start: d.start ?? 0,
+                end: d.end ?? 0,
+              });
+              localExports.push({
+                localName: d.id.name,
+                exportName: d.id.name,
+              });
+            }
+          }
+        }
+      } else {
+        for (let s of stmt.specifiers ?? []) {
+          if (s.exportKind === 'type') continue;
+          if (s.type === 'ExportSpecifier') {
+            let localName = exportedIdName(s.local);
+            let exportName = exportedIdName(s.exported);
+            localExports.push({ localName, exportName });
+            for (let c of classes) {
+              if (c.localName === localName && !c.exportName) {
+                c.exportName = exportName;
+              }
+            }
+          }
+        }
+      }
+    } else if (stmt.type === 'ExportAllDeclaration') {
+      if (stmt.exportKind === 'type') continue;
+      let spec = stmt.source.value as string;
+      reexports.push({ exportName: '*', importedName: '*', specifier: spec });
+      declarations.push({
+        kind: 'reexport',
+        exportName: '*',
+        start: stmt.start ?? 0,
+        end: stmt.end ?? 0,
+      });
+    } else if (stmt.type === 'ExportDefaultDeclaration') {
+      let decl = stmt.declaration;
+      if (decl.type === 'ClassDeclaration') {
+        recordClass(decl, 'default');
+      } else if (decl.type === 'FunctionDeclaration') {
+        declarations.push({
+          kind: 'function',
+          localName: decl.id?.name,
+          exportName: 'default',
+          start: decl.start ?? 0,
+          end: decl.end ?? 0,
+        });
+        if (decl.id?.name) {
+          localExports.push({ localName: decl.id.name, exportName: 'default' });
+        }
+      } else if (decl.type === 'Identifier') {
+        localExports.push({ localName: decl.name, exportName: 'default' });
+        for (let c of classes) {
+          if (c.localName === decl.name && !c.exportName) {
+            c.exportName = 'default';
+          }
+        }
+      }
+    } else if (stmt.type === 'ClassDeclaration') {
+      recordClass(stmt, undefined);
+    } else if (stmt.type === 'FunctionDeclaration') {
+      declarations.push({
+        kind: 'function',
+        localName: stmt.id?.name,
+        start: stmt.start ?? 0,
+        end: stmt.end ?? 0,
+      });
+    }
   }
-  return out;
+
+  return {
+    imports,
+    reexports,
+    localExports,
+    declarations,
+    classes,
+    schemaBlocks,
+  };
+}
+
+export function parseEsmImports(source: string): ParsedImport[] {
+  return parseModuleShellAst(source).imports;
 }
 
 function stripLineComments(src: string): string {
@@ -405,26 +751,20 @@ export function parseModuleSchema(
   moduleId: string,
   source: string,
 ): ParsedModuleSchema {
-  let imports = parseEsmImports(source);
-  let functions: ParsedSchemaFn[] = [];
-  let classes: ParsedClassSchema[] = [];
-
-  // Enforce Rule 1: bare `<schema>` tag only (no attributes)
-  if (/<schema\s+[^>]+>/.test(source)) {
+  // Enforce Rule 1: bare `<schema>` tag only (no attributes outside comments/strings)
+  let shell = parseModuleShellAst(source);
+  if (/<schema\s+[^>]+>/.test(shell.masked)) {
     throw new Error(
       `[${moduleId}] <schema> must be a bare tag with no attributes`,
     );
   }
 
-  // Locate every `<schema>...</schema>` block and determine if it is inside an
-  // enclosing `export class Name extends Base { ... }` or at module top level.
-  let schemaRe = /<schema>([\s\S]*?)<\/schema>/g;
-  let match: RegExpExecArray | null;
+  let functions: ParsedSchemaFn[] = [];
+  let classes: ParsedClassSchema[] = [];
   let canonicalParts: string[] = [];
 
-  while ((match = schemaRe.exec(source)) !== null) {
-    let blockBody = match[1];
-    let blockStart = match.index;
+  for (let block of shell.schemaBlocks) {
+    let blockBody = block.body;
 
     // Enforce Rule 2: zero `@` decorators inside `<schema>`
     let stripped = stripLineComments(blockBody);
@@ -434,33 +774,10 @@ export function parseModuleSchema(
       );
     }
 
-    // Determine enclosing class by scanning backwards for the nearest unclosed
-    // `class Name extends Base {`
-    let before = source.slice(0, blockStart);
-    let classHeaderRe =
-      /(?:export\s+)?class\s+([A-Za-z_][A-Za-z0-9_]*)\s+extends\s+([A-Za-z_][A-Za-z0-9_]*)\s*\{/g;
-    let enclosing: {
-      className: string;
-      baseClass: string;
-      start: number;
-    } | null = null;
-    let cm: RegExpExecArray | null;
-    while ((cm = classHeaderRe.exec(before)) !== null) {
-      // Count net braces between cm.index and blockStart to confirm we're still inside
-      let segment = before.slice(cm.index);
-      let depth = 0;
-      for (let ch of segment) {
-        if (ch === '{') depth++;
-        else if (ch === '}') depth--;
-      }
-      if (depth > 0) {
-        enclosing = {
-          className: cm[1],
-          baseClass: cm[2],
-          start: cm.index,
-        };
-      }
-    }
+    // Match the enclosing ClassDeclaration directly by AST source span
+    let enclosing =
+      shell.classes.find((c) => block.start >= c.start && block.end <= c.end) ??
+      null;
 
     let stmts = splitTopLevelStatements(blockBody);
     if (!enclosing) {
@@ -473,10 +790,9 @@ export function parseModuleSchema(
       }
     } else {
       // Enforce Rule 3: zero mixing of legacy @field / @operation in a <schema> class
-      let classSlice = source.slice(enclosing.start, blockStart);
-      if (/@(?:field|operation)\b/.test(classSlice)) {
+      if (enclosing.hasLegacyDecorators) {
         throw new Error(
-          `[${moduleId}] Class ${enclosing.className} cannot mix <schema> with legacy @field or @operation decorators`,
+          `[${moduleId}] Class ${enclosing.localName} cannot mix <schema> with legacy @field or @operation decorators`,
         );
       }
       let fields: ParsedSchemaField[] = [];
@@ -489,14 +805,15 @@ export function parseModuleSchema(
         }
       }
       classes.push({
-        className: enclosing.className,
+        className: enclosing.localName,
+        exportName: enclosing.exportName,
         baseClass: enclosing.baseClass,
         fields,
         ops,
         rawBlock: blockBody.trim(),
       });
       canonicalParts.push(
-        `class:${enclosing.className}:${enclosing.baseClass}:${JSON.stringify({ fields, ops })}`,
+        `class:${enclosing.localName}:${enclosing.baseClass}:${JSON.stringify({ fields, ops })}`,
       );
     }
   }
@@ -507,7 +824,10 @@ export function parseModuleSchema(
 
   return {
     moduleId,
-    imports,
+    imports: shell.imports,
+    reexports: shell.reexports,
+    localExports: shell.localExports,
+    declarations: shell.declarations,
     functions,
     classes,
     schemaHash,
@@ -681,9 +1001,123 @@ export interface ClassSchemaAncestor {
   fnEnv?: Map<string, ParsedSchemaFn>;
 }
 
+export type ModuleSchemaResolver = (
+  fromModId: string,
+  specifier: string,
+) => { modId: string; mod: ParsedModuleSchema } | undefined;
+
+function normalizeRelativeModId(fromModId: string, specifier: string): string {
+  let dir = fromModId.includes('/')
+    ? fromModId.slice(0, fromModId.lastIndexOf('/'))
+    : '';
+  let rawParts = (dir ? `${dir}/${specifier}` : specifier)
+    .replace(/\.gts$/, '')
+    .split('/');
+  let normParts: string[] = [];
+  for (let part of rawParts) {
+    if (!part || part === '.') continue;
+    if (part === '..') {
+      normParts.pop();
+    } else {
+      normParts.push(part);
+    }
+  }
+  return normParts.join('/');
+}
+
+function defaultResolveModule(
+  fromModId: string,
+  specifier: string,
+  parsedByModId: Map<string, ParsedModuleSchema>,
+): { modId: string; mod: ParsedModuleSchema } | undefined {
+  if (specifier.startsWith('.')) {
+    let modId = normalizeRelativeModId(fromModId, specifier);
+    let mod = parsedByModId.get(modId);
+    return mod ? { modId, mod } : undefined;
+  }
+  // Support direct lookup for cross-realm / external module IDs (e.g. `@cardstack/catalog/...` or `https://...`)
+  let clean = specifier.replace(/\.gts$/, '');
+  let direct = parsedByModId.get(clean) ?? parsedByModId.get(specifier);
+  return direct ? { modId: direct.moduleId, mod: direct } : undefined;
+}
+
+/**
+ * Resolves an exported class from a module, following local export aliases
+ * (`export { Local as Exported }`, `export default Local`), explicit re-exports
+ * (`export { A as B } from './mod'`), and wildcard re-exports (`export * from './mod'`).
+ */
+export function resolveExportedClass(
+  modId: string,
+  exportName: string,
+  parsedByModId: Map<string, ParsedModuleSchema>,
+  resolveModule?: ModuleSchemaResolver,
+  seen: Set<string> = new Set(),
+):
+  | { modId: string; mod: ParsedModuleSchema; cls: ParsedClassSchema }
+  | undefined {
+  let visitKey = `${modId}#${exportName}`;
+  if (seen.has(visitKey)) return undefined;
+  seen.add(visitKey);
+
+  let mod = parsedByModId.get(modId);
+  if (!mod) return undefined;
+
+  // 1. Direct class match by exportName or local className
+  let direct = mod.classes.find(
+    (c) => c.exportName === exportName || c.className === exportName,
+  );
+  if (direct) return { modId, mod, cls: direct };
+
+  // 2. Local export alias (`export { Local as Exported }` or `export default Local`)
+  let alias = mod.localExports.find((e) => e.exportName === exportName);
+  if (alias) {
+    let aliased = mod.classes.find((c) => c.className === alias.localName);
+    if (aliased) return { modId, mod, cls: aliased };
+  }
+
+  let lookup = (spec: string) =>
+    resolveModule?.(modId, spec) ??
+    defaultResolveModule(modId, spec, parsedByModId);
+
+  // 3. Explicit re-exports (`export { Orig as Exported } from './target'`)
+  for (let re of mod.reexports) {
+    if (re.exportName === exportName && re.importedName !== '*') {
+      let target = lookup(re.specifier);
+      if (!target) continue;
+      let found = resolveExportedClass(
+        target.modId,
+        re.importedName,
+        parsedByModId,
+        resolveModule,
+        seen,
+      );
+      if (found) return found;
+    }
+  }
+
+  // 4. Wildcard re-exports (`export * from './target'`)
+  for (let re of mod.reexports) {
+    if (re.exportName === '*' && re.importedName === '*') {
+      let target = lookup(re.specifier);
+      if (!target) continue;
+      let found = resolveExportedClass(
+        target.modId,
+        exportName,
+        parsedByModId,
+        resolveModule,
+        seen,
+      );
+      if (found) return found;
+    }
+  }
+
+  return undefined;
+}
+
 /**
  * Resolves a class's `<schema>` ancestor chain (root-most parent first, up to
- * immediate parent) across same-module declarations and relative ESM imports.
+ * immediate parent) across same-module declarations, named/default/namespace
+ * ESM imports, barrel re-exports, and optional cross-realm module resolvers.
  * Stops cleanly at external base classes (`CardDef`, `FieldDef`, `@cardstack/base/*`).
  */
 export function resolveClassAncestors(
@@ -691,6 +1125,7 @@ export function resolveClassAncestors(
   cls: ParsedClassSchema,
   parsedByModId: Map<string, ParsedModuleSchema>,
   fnEnvByModId?: Map<string, Map<string, ParsedSchemaFn>>,
+  resolveModule?: ModuleSchemaResolver,
 ): ClassSchemaAncestor[] {
   let ancestorsReversed: ClassSchemaAncestor[] = [];
   let visited = new Set<string>([`${modId}#${cls.className}`]);
@@ -699,50 +1134,66 @@ export function resolveClassAncestors(
   let curCls = cls;
 
   while (curMod && curCls.baseClass) {
-    let baseLocal = curCls.baseClass;
+    let baseExpr = curCls.baseClass;
     if (
-      baseLocal === 'CardDef' ||
-      baseLocal === 'FieldDef' ||
-      baseLocal === 'FileDef' ||
-      baseLocal === 'BaseDef'
+      baseExpr === 'CardDef' ||
+      baseExpr === 'FieldDef' ||
+      baseExpr === 'FileDef' ||
+      baseExpr === 'BaseDef'
     ) {
       break;
     }
 
-    let parentModId: string | undefined;
-    let parentClassName: string | undefined;
+    let resolved:
+      | { modId: string; mod: ParsedModuleSchema; cls: ParsedClassSchema }
+      | undefined;
 
-    let sameModClass = curMod.classes.find((c) => c.className === baseLocal);
-    if (sameModClass) {
-      parentModId = curModId;
-      parentClassName = sameModClass.className;
+    if (baseExpr.includes('.')) {
+      // Namespace import superclass: `import * as ns from './mod'; class Child extends ns.Base`
+      let [nsLocal, memberName] = baseExpr.split('.');
+      let nsImp = curMod.imports.find(
+        (i) => i.isNamespace && i.localName === nsLocal,
+      );
+      if (nsImp) {
+        let target =
+          resolveModule?.(curModId, nsImp.specifier) ??
+          defaultResolveModule(curModId, nsImp.specifier, parsedByModId);
+        if (target) {
+          resolved = resolveExportedClass(
+            target.modId,
+            memberName,
+            parsedByModId,
+            resolveModule,
+          );
+        }
+      }
     } else {
-      let imp = curMod.imports.find((i) => i.localName === baseLocal);
-      if (imp && imp.specifier.startsWith('.')) {
-        let dir = curModId.includes('/')
-          ? curModId.slice(0, curModId.lastIndexOf('/'))
-          : '';
-        let rawParts = (dir ? `${dir}/${imp.specifier}` : imp.specifier)
-          .replace(/\.gts$/, '')
-          .split('/');
-        let normParts: string[] = [];
-        for (let part of rawParts) {
-          if (!part || part === '.') continue;
-          if (part === '..') {
-            normParts.pop();
-          } else {
-            normParts.push(part);
+      let sameModClass = curMod.classes.find((c) => c.className === baseExpr);
+      if (sameModClass) {
+        resolved = { modId: curModId, mod: curMod, cls: sameModClass };
+      } else {
+        let imp = curMod.imports.find(
+          (i) => !i.isNamespace && i.localName === baseExpr,
+        );
+        if (imp) {
+          let target =
+            resolveModule?.(curModId, imp.specifier) ??
+            defaultResolveModule(curModId, imp.specifier, parsedByModId);
+          if (target) {
+            resolved = resolveExportedClass(
+              target.modId,
+              imp.importedName,
+              parsedByModId,
+              resolveModule,
+            );
           }
         }
-        parentModId = normParts.join('/');
-        parentClassName =
-          imp.importedName === 'default' ? baseLocal : imp.importedName;
       }
     }
 
-    if (!parentModId || !parentClassName) break;
+    if (!resolved) break;
 
-    let parentKey = `${parentModId}#${parentClassName}`;
+    let parentKey = `${resolved.modId}#${resolved.cls.className}`;
     if (visited.has(parentKey)) {
       throw new Error(
         `Cyclic class inheritance involving "${curModId}#${curCls.className}" -> "${parentKey}"`,
@@ -750,21 +1201,14 @@ export function resolveClassAncestors(
     }
     visited.add(parentKey);
 
-    let parentMod = parsedByModId.get(parentModId);
-    if (!parentMod) break;
-    let parentCls = parentMod.classes.find(
-      (c) => c.className === parentClassName,
-    );
-    if (!parentCls) break;
-
     ancestorsReversed.push({
-      mod: parentMod,
-      cls: parentCls,
-      fnEnv: fnEnvByModId?.get(parentModId),
+      mod: resolved.mod,
+      cls: resolved.cls,
+      fnEnv: fnEnvByModId?.get(resolved.modId),
     });
-    curModId = parentModId;
-    curMod = parentMod;
-    curCls = parentCls;
+    curModId = resolved.modId;
+    curMod = resolved.mod;
+    curCls = resolved.cls;
   }
 
   return ancestorsReversed.reverse();
