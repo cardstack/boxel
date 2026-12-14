@@ -100,6 +100,13 @@ module(basename(import.meta.filename), function (hooks) {
     previousFlag = process.env.BOXEL_CONNECT_ENABLED;
     process.env.BOXEL_CONNECT_ENABLED = 'true';
     siteHostURLId = await addHostURL('site.localhost', '/', 'site-name', true);
+    // Turns the realm's history recording on, so a write's author is kept.
+    await query(db, [
+      `INSERT INTO realm_history_state (realm_id, enabled)`,
+      `SELECT id, true FROM realm_registry WHERE url =`,
+      param(REALM),
+      `ON CONFLICT (realm_id) DO UPDATE SET enabled = true`,
+    ]);
     await addHostURL('alias.localhost', '/', 'custom-domain', false);
     await addHostURL('space.localhost', '/shop/', 'boxel-space', false);
   });

@@ -5045,7 +5045,7 @@ export class Realm {
         this.exchangeConnectCode.bind(this),
         {
           name: 'connect-session.create',
-          level: 'read',
+          level: 'write',
           posture: OPERATIONAL_ENDPOINT,
         },
       )
@@ -5055,7 +5055,7 @@ export class Realm {
         this.endConnectSession.bind(this),
         {
           name: 'connect-session.delete',
-          level: 'read',
+          level: 'write',
           posture: OPERATIONAL_ENDPOINT,
         },
       )
