@@ -24556,12 +24556,17 @@ export class Realm {
           );
         } catch (e) {
           // Clear's own failure goes up as it would from the pipeline, so the
-          // error logged is the one Clear met. Anything else is no refusal and
-          // goes on up.
+          // error logged is the one Clear met. Anything the decode or the work
+          // threw is answered as a handler's throw is (`Router.answerThrown`).
           if (e instanceof ClearFailed) {
             throw e.cause;
           }
-          throw e;
+          return await this.#answerServedThrow(
+            e,
+            request,
+            state,
+            descriptor.level,
+          );
         }
         let requestContext = state.context!;
         // A refusal Clear decided is not charged to the caller's budget, nor
@@ -24574,15 +24579,22 @@ export class Realm {
             ? await this.#anonymous.charge(request, requestContext, response)
             : response;
         }
-        return await this.#anonymous.charge(
-          request,
-          requestContext,
-          await codec.encode(executed.result, {
+        let response: Response;
+        try {
+          response = await codec.encode(executed.result, {
             request,
             requestContext,
             clearance: executed.clearance,
-          }),
-        );
+          });
+        } catch (e) {
+          return await this.#answerServedThrow(
+            e,
+            request,
+            state,
+            descriptor.level,
+          );
+        }
+        return await this.#anonymous.charge(request, requestContext, response);
       },
     );
     return { descriptor, handle };
@@ -24603,6 +24615,33 @@ export class Realm {
       this.serve(onPermissionsPath, codec),
     );
     return served;
+  }
+
+  // A served route's answer to an error its decode, work or encode threw
+  // once Clear admitted the call. A refusal class is answered through the
+  // realm's one mapper and not charged, as one the work throws is (see
+  // `#execute`); anything else gets the answer a route's handler gets for the
+  // same throw (`Router.answerThrown`), charged as any answer the route
+  // gives. A throw with no call Clear admitted goes on up.
+  async #answerServedThrow(
+    e: unknown,
+    request: Request,
+    state: ClearState,
+    level: Level,
+  ): Promise<Response> {
+    let requestContext = state.context;
+    if (!requestContext || !this.#clearances.has(requestContext)) {
+      throw e;
+    }
+    let refusal = refusalOf(requestContext, level, e);
+    if (refusal) {
+      return this.#httpRefusal(refusal, requestContext);
+    }
+    return await this.#anonymous.charge(
+      request,
+      requestContext,
+      this.#router.answerThrown(e, request, requestContext),
+    );
   }
 
   // Runs one of the realm's procedures for a call from outside the realm's

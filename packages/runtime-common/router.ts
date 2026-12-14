@@ -649,68 +649,80 @@ export class Router {
     try {
       return await route.handler(request, requestContext);
     } catch (err) {
-      // The archived seal is answered at the realm's request boundary, with
-      // the marker a client reads it by, wherever in a request it is raised.
-      // A handler raises it where the realm would run what a caller its
-      // policy admitted asked for.
-      if (err instanceof ArchivedRealmError) {
-        throw err;
-      }
-      if (err instanceof CardError) {
-        // Without this line a thrown CardError is indistinguishable in the
-        // request log from a handler that returned the same status
-        // deliberately (e.g. a 404 from a routed endpoint that can't
-        // otherwise produce one), which makes such failures undiagnosable
-        // from CI logs alone.
-        this.log.warn(
-          `handler for ${request.method} ${request.url} threw CardError ` +
-            `(status ${err.status}): ${err.message}`,
-        );
-        return responseWithError(err, requestContext);
-      }
-      // A definition the request needed could not be read just now: its
-      // module's prerender timed out or its server was unavailable. That says
-      // nothing about the card, so it is answered as the card operations
-      // answer a definition still being rendered, by the branch below: a
-      // `definition-not-ready` 503 with `Retry-After`.
-      let refusal =
-        isTransientDefinitionLookupError(err) || isDefinitionNotReadyError(err)
-          ? transientDefinitionRefusal(err.codeRef)
-          : err;
-      // A refusal from the operation core that reaches a route answering in
-      // statuses rather than an operations envelope, saying the realm can't do
-      // this now but can shortly — a write that gave up waiting for its locks,
-      // or a definition the request could not read. It is answered as its
-      // 503, with the `Retry-After` its `meta` names, since retrying is what
-      // the caller should do. Any other refusal is the route's own to shape,
-      // and one that reaches here stays an unexpected exception, logged with
-      // its stack below.
-      if (isOperationFailure(refusal) && refusal.error.status === 503) {
-        this.log.warn(
-          `handler for ${request.method} ${request.url} threw ${refusal.error.code} ` +
-            `(status ${refusal.error.status}): ${refusal.error.detail}`,
-        );
-        let cardError = new CardError(refusal.error.detail, {
-          status: refusal.error.status,
-          title: refusal.error.title,
-        });
-        if (refusal.error.meta) {
-          cardError.meta = refusal.error.meta;
-        }
-        return responseWithError(cardError, requestContext);
-      }
-
-      this.log.error(err);
-
-      // The full error stays in the log above; the response names only what
-      // went wrong for a caller that may not see a stack (see
-      // `withholdsErrorStacks`).
-      let detail = withholdsErrorStacks(500, requestContext)
-        ? formatUnknownError(err, { withStack: false })
-        : formatUnknownError(err);
-      return new Response(`unexpected exception in realm ${detail}`, {
-        status: 500,
-      });
+      return this.answerThrown(err, request, requestContext);
     }
+  }
+
+  // The answer to an error a route's work threw, whether the route runs a
+  // handler or is served from a procedure: a `CardError` as its own response,
+  // a definition the request could not read just now as its 503, and
+  // anything else as an unexpected exception.
+  answerThrown(
+    err: unknown,
+    request: Request,
+    requestContext: RequestContext,
+  ): Response {
+    // The archived seal is answered at the realm's request boundary, with
+    // the marker a client reads it by, wherever in a request it is raised.
+    // A handler raises it where the realm would run what a caller its
+    // policy admitted asked for.
+    if (err instanceof ArchivedRealmError) {
+      throw err;
+    }
+    if (err instanceof CardError) {
+      // Without this line a thrown CardError is indistinguishable in the
+      // request log from a handler that returned the same status
+      // deliberately (e.g. a 404 from a routed endpoint that can't
+      // otherwise produce one), which makes such failures undiagnosable
+      // from CI logs alone.
+      this.log.warn(
+        `handler for ${request.method} ${request.url} threw CardError ` +
+          `(status ${err.status}): ${err.message}`,
+      );
+      return responseWithError(err, requestContext);
+    }
+    // A definition the request needed could not be read just now: its
+    // module's prerender timed out or its server was unavailable. That says
+    // nothing about the card, so it is answered as the card operations
+    // answer a definition still being rendered, by the branch below: a
+    // `definition-not-ready` 503 with `Retry-After`.
+    let refusal =
+      isTransientDefinitionLookupError(err) || isDefinitionNotReadyError(err)
+        ? transientDefinitionRefusal(err.codeRef)
+        : err;
+    // A refusal from the operation core that reaches a route answering in
+    // statuses rather than an operations envelope, saying the realm can't do
+    // this now but can shortly — a write that gave up waiting for its locks,
+    // or a definition the request could not read. It is answered as its
+    // 503, with the `Retry-After` its `meta` names, since retrying is what
+    // the caller should do. Any other refusal is the route's own to shape,
+    // and one that reaches here stays an unexpected exception, logged with
+    // its stack below.
+    if (isOperationFailure(refusal) && refusal.error.status === 503) {
+      this.log.warn(
+        `handler for ${request.method} ${request.url} threw ${refusal.error.code} ` +
+          `(status ${refusal.error.status}): ${refusal.error.detail}`,
+      );
+      let cardError = new CardError(refusal.error.detail, {
+        status: refusal.error.status,
+        title: refusal.error.title,
+      });
+      if (refusal.error.meta) {
+        cardError.meta = refusal.error.meta;
+      }
+      return responseWithError(cardError, requestContext);
+    }
+
+    this.log.error(err);
+
+    // The full error stays in the log above; the response names only what
+    // went wrong for a caller that may not see a stack (see
+    // `withholdsErrorStacks`).
+    let detail = withholdsErrorStacks(500, requestContext)
+      ? formatUnknownError(err, { withStack: false })
+      : formatUnknownError(err);
+    return new Response(`unexpected exception in realm ${detail}`, {
+      status: 500,
+    });
   }
 }
