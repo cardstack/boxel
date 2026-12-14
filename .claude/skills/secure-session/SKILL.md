@@ -260,8 +260,11 @@ proof. Both admin-minted tokens are logged out at once. A missing account, one
 with no password and a wrong password all answer the same `401
 invalid-credentials`. An account that has never signed in to Boxel (no session
 room) gets the app's first-sign-in setup (step 5 below) once its password checks
-out, with `registrationToken`, the invite code it registered with, recorded on
-its realm-server user. That is how an account created on the secure origin's
+out. The first sign-in is limited per client network (`ACCOUNT_SETUP_LIMIT`,
+a burst of 20 then one a minute, per IPv4 address or IPv6 /64, counted in the
+rate-limit store; 429 `rate-limited`), since registration is open. An optional
+`registrationToken` is still accepted and recorded on the realm-server user,
+but nothing sends or needs it. That is how an account created on the secure origin's
 `register` page signs in for the first time: the page registers with the Matrix
 server itself, signs that registration's Matrix session out, and signs in here
 with the new password (`Registration#signIn` in

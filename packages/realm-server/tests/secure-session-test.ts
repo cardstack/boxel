@@ -10,7 +10,10 @@ import type { SuperTest, Test } from 'supertest';
 import supertest from 'supertest';
 import type { PgAdapter } from '@cardstack/postgres';
 import {
+  CLIENT_IP_HEADER,
   clearSessionRoom,
+  counterKey,
+  DBRateLimitStore,
   fetchSessionRoom,
   getOrCreateUser,
   isSessionRevoked,
@@ -44,6 +47,7 @@ import {
 } from '../synapse.ts';
 import { keepsMethodAndPathOnly } from '../lib/request-telemetry.ts';
 import {
+  ACCOUNT_SETUP_LIMIT,
   changePassword,
   DEVICE_SWEEP_DELAY_MS,
   SESSION_REVOCATION_DELAY_MS,
@@ -488,20 +492,24 @@ module(basename(import.meta.filename), function () {
       password: string,
       {
         origin = secureOrigin,
-        registrationToken,
-      }: { origin?: string | null; registrationToken?: string } = {},
+        address,
+      }: { origin?: string | null; address?: string } = {},
     ) {
-      return post(
-        '/_secure-session',
-        'secure-session',
-        {
-          username,
-          password,
-          client: 'window',
-          ...(registrationToken ? { registrationToken } : {}),
+      let req = request
+        .post('/_secure-session')
+        .set('Content-Type', 'application/vnd.api+json');
+      if (origin !== null) {
+        req = req.set('Origin', origin);
+      }
+      if (address) {
+        req = req.set(CLIENT_IP_HEADER, address);
+      }
+      return req.send({
+        data: {
+          type: 'secure-session',
+          attributes: { username, password, client: 'window' },
         },
-        origin,
-      );
+      });
     }
 
     function googleSignIn(
@@ -665,7 +673,7 @@ module(basename(import.meta.filename), function () {
       );
     });
 
-    test('a first password sign-in to Boxel sets the account up, recording its invite code', async function (assert) {
+    test('a first password sign-in to Boxel sets the account up with no invite code', async function (assert) {
       // An account just registered on the secure origin: a Matrix account
       // that has never signed in to Boxel.
       let { username, password, userId } = await registerPasswordUser(
@@ -674,9 +682,7 @@ module(basename(import.meta.filename), function () {
       );
       await updateAccount(userId, { displayname: 'New Registrant' });
 
-      let wrong = await passwordSignIn(username, `${password}-wrong`, {
-        registrationToken: 'invite-code',
-      });
+      let wrong = await passwordSignIn(username, `${password}-wrong`);
       assert.strictEqual(wrong.status, 401);
       assert.strictEqual(wrong.body.errors[0].code, 'invalid-credentials');
       assert.notOk(
@@ -692,9 +698,7 @@ module(basename(import.meta.filename), function () {
         'nor makes a realm-server user',
       );
 
-      let response = await passwordSignIn(username, password, {
-        registrationToken: 'invite-code',
-      });
+      let response = await passwordSignIn(username, password);
       assert.strictEqual(response.status, 201, response.text);
       assert.strictEqual(response.body.data.attributes.user, userId);
       assert.ok(
@@ -705,10 +709,10 @@ module(basename(import.meta.filename), function () {
         `SELECT matrix_registration_token FROM users WHERE matrix_user_id = $1`,
         { bind: [userId] },
       );
-      assert.strictEqual(
+      assert.ok(user, 'the realm-server user exists');
+      assert.notOk(
         user?.matrix_registration_token,
-        'invite-code',
-        'the realm-server user records the invite code',
+        'no invite code is recorded',
       );
       let localpart = userId.slice(1).split(':')[0];
       let realms = await accountRealms(userId);
@@ -724,6 +728,44 @@ module(basename(import.meta.filename), function () {
         await accountRealms(userId),
         realms,
         'signing in again makes no second realm',
+      );
+    });
+
+    test('the first sign-ins of accounts from one network are limited, and others are not', async function (assert) {
+      let busy = '203.0.113.7';
+      let store = new DBRateLimitStore(dbAdapter);
+      let taken = await store.take(
+        counterKey('account-setup', busy),
+        ACCOUNT_SETUP_LIMIT,
+        ACCOUNT_SETUP_LIMIT.burst,
+      );
+      assert.true(taken.admitted, 'the network has used its burst');
+
+      let { username, password, userId } = await registerPasswordUser(
+        dbAdapter,
+        { boxelAccount: false },
+      );
+      let refused = await passwordSignIn(username, password, {
+        address: busy,
+      });
+      assert.strictEqual(refused.status, 429, refused.text);
+      assert.strictEqual(refused.body.errors[0].code, 'rate-limited');
+      assert.ok(refused.headers['retry-after'], 'it says when to try again');
+      assert.notOk(
+        await fetchSessionRoom(dbAdapter, userId),
+        'nothing was set up',
+      );
+
+      let elsewhere = await passwordSignIn(username, password, {
+        address: '203.0.113.8',
+      });
+      assert.strictEqual(elsewhere.status, 201, elsewhere.text);
+
+      let again = await passwordSignIn(username, password, { address: busy });
+      assert.strictEqual(
+        again.status,
+        201,
+        'an account already set up signs in from a limited network',
       );
     });
 

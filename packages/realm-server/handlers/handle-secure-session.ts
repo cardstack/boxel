@@ -1,5 +1,12 @@
 import type Koa from 'koa';
-import { logger, SupportedMimeType } from '@cardstack/runtime-common';
+import {
+  CLIENT_IP_HEADER,
+  DBRateLimitStore,
+  logger,
+  parseIP,
+  rateLimitKey,
+  SupportedMimeType,
+} from '@cardstack/runtime-common';
 import type { SignInLimiter } from '../lib/sign-in-limiter.ts';
 import {
   isOAuthRequest,
@@ -52,8 +59,18 @@ const CLIENTS = new Set<SecureSessionClient>(['window', 'cli']);
 function deps(
   args: CreateRoutesArgs,
   createRealm?: CreateRealmDeps,
+  ctxt?: Koa.Context,
 ): SecureSessionDeps {
+  let address = ctxt
+    ? parseIP(String(ctxt.req.headers[CLIENT_IP_HEADER] ?? ''))
+    : undefined;
   return {
+    accountSetupLimit: ctxt
+      ? {
+          store: new DBRateLimitStore(args.dbAdapter),
+          clientAddress: address ? rateLimitKey(address) : undefined,
+        }
+      : undefined,
     dbAdapter: args.dbAdapter,
     matrixClient: args.matrixClient,
     realmSecretSeed: args.realmSecretSeed,
@@ -231,7 +248,9 @@ function optionalTextOf(
 // and the account's password. Failed sign-ins are limited per account, with the
 // Matrix server's default limit on failed logins to the app, by `limiter`. An
 // account's first sign-in to Boxel makes its personal realm, hence the realm
-// deps, and records the invite code it registered with (`registrationToken`).
+// deps, and is limited per client network. `registrationToken`, an invite
+// code, is still read, from pages built before registration opened, and
+// recorded when sent; nothing needs it.
 export function handlePasswordSignIn(
   args: CreateRoutesArgs,
   createRealm: CreateRealmDeps,
@@ -243,7 +262,7 @@ export function handlePasswordSignIn(
     let { username, password } = attributes;
     await sendSession(
       ctxt,
-      await signInWithPassword(deps(args, createRealm), limiter, {
+      await signInWithPassword(deps(args, createRealm, ctxt), limiter, {
         username: typeof username === 'string' ? username : '',
         password: typeof password === 'string' ? password : '',
         client: clientOf(attributes),
@@ -325,7 +344,7 @@ export function handleGoogleSignIn(
     let attributes = await readAttributes(ctxt, 'google-sign-in');
     await sendSession(
       ctxt,
-      await signInWithGoogle(deps(args, createRealm), {
+      await signInWithGoogle(deps(args, createRealm, ctxt), {
         code: textOf(attributes, 'code'),
         codeVerifier: textOf(attributes, 'codeVerifier'),
         nonce: textOf(attributes, 'nonce'),

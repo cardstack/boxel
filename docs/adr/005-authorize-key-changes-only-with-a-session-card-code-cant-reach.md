@@ -207,7 +207,7 @@ card code [2]. Reusing Synapse's Google client means existing users see no new
 consent screen [2].
 
 Secure-origin pages reach the Matrix server themselves to create an account
-and to send a reset email, so the password and the invite code are typed
+and to send a reset email, so the password is typed
 into, and sent from, the secure origin alone [3]. They set a new password
 through the realm server, for the reason below. The realm server writes the
 Matrix server's URL into the page from its own configuration, so card code

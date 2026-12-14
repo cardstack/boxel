@@ -1,11 +1,14 @@
 import { createHash, randomBytes, randomUUID } from 'crypto';
 import {
+  counterKey,
   fetchSessionRoom,
+  isRateLimitUnavailable,
   logger,
   param,
   query,
   revokeUserSessions,
   type DBAdapter,
+  type RateLimitStore,
 } from '@cardstack/runtime-common';
 import type { MatrixClient } from '@cardstack/runtime-common/matrix-client';
 import { isUserOfMatrixServer } from '@cardstack/runtime-common/matrix-server-name';
@@ -133,6 +136,10 @@ export interface SecureSessionDeps {
   // What making a personal realm needs, for a user's first sign-in to Boxel
   // through Google.
   createRealm?: CreateRealmDeps;
+  // Limits how many accounts one network may set up for the first time
+  // (`takeAccountSetup`). `clientAddress` is the key the request's network is
+  // counted under; a request without one (no address header) is not limited.
+  accountSetupLimit?: { store: RateLimitStore; clientAddress?: string };
 }
 
 export interface SignedInSession {
@@ -399,9 +406,8 @@ async function asUser<T>(
 //
 // An account that has never signed in to Boxel, as one just registered on the
 // secure origin, gets the app's first-sign-in setup once its password checks
-// out. `registrationToken` is the invite code the account registered with,
-// which the realm-server user it makes records, as the app's first sign-in
-// records it.
+// out. `registrationToken` is an optional invite code, which the realm-server
+// user it makes records when sent; registration is open and nothing needs it.
 export async function signInWithPassword(
   deps: SecureSessionDeps,
   limiter: SignInLimiter,
@@ -1335,8 +1341,38 @@ async function realmRegistered(
   return rows.length > 0;
 }
 
+// How many accounts one network (an IPv4 address, or an IPv6 /64) may set up
+// for the first time: a burst of 20, then one more a minute. Registration is
+// open to anyone, and setting an account up makes a realm, a user and a credit
+// grant. A shared address, such as a venue's, still fits a roomful of people
+// signing up together.
+export const ACCOUNT_SETUP_LIMIT = { burst: 20, refillPerMinute: 1 };
+
+async function takeAccountSetup(deps: SecureSessionDeps): Promise<void> {
+  let limit = deps.accountSetupLimit;
+  if (!limit?.clientAddress) {
+    return;
+  }
+  let outcome = await limit.store.take(
+    counterKey('account-setup', limit.clientAddress),
+    ACCOUNT_SETUP_LIMIT,
+  );
+  if (outcome.admitted) {
+    return;
+  }
+  if (isRateLimitUnavailable(outcome)) {
+    throw unavailable();
+  }
+  throw new SecureSessionError(
+    429,
+    'rate-limited',
+    'too many accounts were set up from this network; try again later',
+    { retryAfterMs: outcome.retryAfterSeconds * 1000 },
+  );
+}
+
 // The setup the app runs on a user's first sign-in to Boxel: their
-// realm-server user (recording the invite code they registered with, if any)
+// realm-server user (recording an invite code, if one was sent)
 // and its first credit grant, their personal realm, and the session room the
 // realm server messages them in. The session room comes last, since it is
 // what marks the setup done: a sign-in that fails part way sets up again.
@@ -1348,6 +1384,7 @@ async function setUpFirstSignIn(
   if (!deps.createRealm) {
     throw unavailable();
   }
+  await takeAccountSetup(deps);
   let account = await adminRequest(deps, userPath(user));
   let displayName: string =
     typeof account.body.displayname === 'string' && account.body.displayname
