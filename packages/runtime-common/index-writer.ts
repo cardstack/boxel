@@ -3417,8 +3417,12 @@ export class Batch {
 
   // Merges `urls` into the dependents of the newest pass waiting unclaimed in
   // `leavesDependents.lane`, and returns its id; undefined when the lane has
-  // none. A pass indexing an automation run's commit indexes nothing else
-  // (see `RunIndexing`), so it is never joined. The row is locked before its
+  // none. Only a pass with no changes of its own is joined: one with changes
+  // has callers waiting on it (a module write's publish, for example), and
+  // merging dependents into it would make them wait longer, so the left
+  // dependents queue behind it in a pass of their own instead. A pass
+  // indexing an automation run's commit indexes nothing else (see
+  // `RunIndexing`), so it is never joined either. The row is locked before its
   // reservation is read, in a statement of its own: a worker claiming it
   // locks the row too, so either this sees the claim's reservation, or the
   // claim waits for this commit and runs the merged args.
@@ -3433,6 +3437,7 @@ export class Batch {
         [`job_type = 'incremental-index'`],
         ['concurrency_group =', param(leavesDependents.lane.concurrencyGroup)],
         [`(args->'runIndexing' IS NULL OR args->'runIndexing' = 'null')`],
+        [`jsonb_array_length(COALESCE(args->'changes', '[]'::jsonb)) = 0`],
       ]),
       'ORDER BY id DESC LIMIT 1 FOR UPDATE',
     ] as Expression)) as {
@@ -5362,7 +5367,11 @@ export class Batch {
       this.#leftDependents = new Set(dependents);
     } else {
       for (let dependent of dependents) {
-        invalidations.add(dependent);
+        // A validation round's walk can reach dependents this pass already
+        // left; the pass its commit enqueues indexes those.
+        if (!this.#leftDependents.has(dependent)) {
+          invalidations.add(dependent);
+        }
       }
     }
     for (let dependent of renderDependents) {

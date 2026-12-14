@@ -184,8 +184,9 @@ function nonNegativeIntFromEnv(name: string, fallback: number): number {
 // runs beside that fan-out instead of queueing behind it. At the few hundred
 // milliseconds a visit takes, this many fit in one read-your-writes wait
 // (`READ_INDEX_DRAIN_BUDGET_MS`), so a writer reading a card that depends on
-// what they saved still sees it current whenever the pass keeps its
-// dependents.
+// what they saved usually sees it current when the pass keeps its
+// dependents. A pass queued behind slow earlier ones of the writer's can
+// outlast that wait, and the read then answers from the old rows.
 export const WRITER_PASS_DEPENDENTS_LIMIT = 25;
 
 export const VISIT_READ_AHEAD = nonNegativeIntFromEnv(
