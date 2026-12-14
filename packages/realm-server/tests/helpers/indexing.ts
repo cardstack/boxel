@@ -619,25 +619,38 @@ export async function errorDocForIndexEntry(
 // stops a worker claiming it land in one statement. A bare job row on its own
 // would be picked up by a worker that dies on its empty args, poisoning the
 // realm's next index pass, so the lane is never left holding one.
+// `changedURLs` is the change set the held job's args name, for a gate that
+// waits only for passes indexing particular files.
 export async function holdIndexingLane(
   dbAdapter: DBAdapter,
   realmURL: string,
   {
     jobType = 'incremental-index',
     workerId = 'held-lane-test-worker',
-  }: { jobType?: string; workerId?: string } = {},
+    changedURLs,
+  }: { jobType?: string; workerId?: string; changedURLs?: string[] } = {},
 ): Promise<() => Promise<void>> {
+  let args = changedURLs
+    ? { changes: changedURLs.map((url) => ({ url, operation: 'update' })) }
+    : {};
   let [{ id: jobId }] = (await dbAdapter.execute(
     `WITH job AS (
        INSERT INTO jobs (job_type, concurrency_group, args, status, timeout)
-       VALUES ($1, $2, '{}'::jsonb, 'unfulfilled', 7200)
+       VALUES ($1, $2, $4::jsonb, 'unfulfilled', 7200)
        RETURNING id
      ), reservation AS (
        INSERT INTO job_reservations (job_id, worker_id, locked_until)
        SELECT id, $3, NOW() + INTERVAL '7200 seconds' FROM job
      )
      SELECT id FROM job`,
-    { bind: [jobType, indexingConcurrencyGroup(realmURL), workerId] },
+    {
+      bind: [
+        jobType,
+        indexingConcurrencyGroup(realmURL),
+        workerId,
+        JSON.stringify(args),
+      ],
+    },
   )) as unknown as { id: string }[];
   return async () => {
     await dbAdapter.execute('DELETE FROM job_reservations WHERE job_id = $1', {
