@@ -167,9 +167,22 @@ export interface BatchCore {
   // Undefined when nothing it covers is in flight, the realm gate's own
   // contract, so the coordinator can re-check synchronously once it holds its
   // locks (see `withLocksAfterDrain`).
+  //
+  // `dependsOnModules` narrows the wait for whole module passes to passes over
+  // modules the batch's read cards were built from (see
+  // `indexedModuleDependencies`).
   drainIndexing(opts?: {
     readsIndexedValues?: boolean;
+    dependsOnModules?: { modules: Set<string>; asOf: number };
   }): Promise<void> | undefined;
+  // The modules the index rows of these cards name, resolved and without
+  // their extensions, with the realm's pass count they were read against
+  // (passes registered after it are waited for whole). Undefined when there
+  // is nothing to narrow or the index cannot say for one of the cards.
+  // Absent, a batch that reads index rows waits for every module pass to end.
+  indexedModuleDependencies?(
+    urls: URL[],
+  ): Promise<{ modules: Set<string>; asOf: number } | undefined>;
   // Whether the realm's ignore rules exclude this URL. An ignored file is
   // never visited by indexing, so it never gets an index row.
   isIgnored(url: URL): Promise<boolean>;
@@ -548,7 +561,9 @@ export async function commitBatch(
   // waited for only until its definitions are dropped, unless the batch holds
   // a transform: a transform reads computed values off the card's index row,
   // which the pass's re-render of the module's dependents brings up to date,
-  // so such a batch waits for the whole pass. An instance-only fan-out moves
+  // so such a batch waits for the whole pass of a module the transformed
+  // cards were built from, and for any other module pass only as long as an
+  // update would. An instance-only fan-out moves
   // none of these, so no batch has a reason to wait for one, which is what
   // keeps a hub card's fan-out from gating every other writer in the realm.
   //
@@ -564,11 +579,27 @@ export async function commitBatch(
   // gate applies the same rule to a commit that only removes files, so such
   // a batch waits for no indexing at all, inside its locks or out.
   let drains = opts.waitForIndex !== false && entries.some(stagesContent);
-  let readsIndexedValues = entries.some((entry) => entry.op === 'transform');
+  let readCards = entries.flatMap((entry) =>
+    entry.op === 'transform' ? [new URL(entry.href)] : [],
+  );
+  let readsIndexedValues = readCards.length > 0;
+  // Read once, before the first wait. The set can move under the batch — a
+  // pass it waits for can add an import — but only through a pass, and every
+  // module pass registered after the read is waited for to its end, so the
+  // modules such a pass adds are covered without reading the rows again.
+  let dependsOnModules =
+    drains && readsIndexedValues
+      ? await core.indexedModuleDependencies?.(readCards)
+      : undefined;
   let drain = () =>
     drains
       ? core.drainIndexing(
-          readsIndexedValues ? { readsIndexedValues: true } : undefined,
+          readsIndexedValues
+            ? {
+                readsIndexedValues: true,
+                ...(dependsOnModules ? { dependsOnModules } : {}),
+              }
+            : undefined,
         )
       : undefined;
   return await withLocksAfterDrain({

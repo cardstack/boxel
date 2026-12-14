@@ -58,6 +58,7 @@ import type { RealmVisibility } from './realm-visibility.ts';
 import type { SearchOpts } from './search-utils.ts';
 import {
   buildSearchErrorBody,
+  parseSearchRequestPayload,
   searchErrorHeaders,
   SearchRequestError,
 } from './search-utils.ts';
@@ -2531,6 +2532,33 @@ function buildEtag(
   }
   let baseStr = String(base);
   return variant ? `${baseStr}:${variant}` : baseStr;
+}
+
+// A stored file's validator, written as RFC 9110 §8.8.3 writes an entity tag:
+// in double quotes. A client or cache that sends it back the way the protocol
+// writes it then matches it.
+function quotedEtag(etag: string | undefined): string | undefined {
+  return etag == null ? undefined : `"${etag}"`;
+}
+
+// Whether `If-None-Match` names a stored file's quoted `etag`. The same tag
+// sent without quotes also matches, so a client that stored it that way still
+// revalidates to a 304.
+function storedFileValidatorMatches(
+  headerValue: string,
+  etag: string,
+): boolean {
+  return (
+    ifNoneMatchMatches(headerValue, etag) || `"${headerValue.trim()}"` === etag
+  );
+}
+
+// Whether `If-Range` names a stored file's quoted `etag`. The comparison is
+// strong (RFC 9110 §13.1.5), so a weak validator never matches. As for
+// `If-None-Match`, a validator issued without quotes still matches.
+function storedFileIfRangeMatches(headerValue: string, etag: string): boolean {
+  let value = headerValue.trim();
+  return value === etag || `"${value}"` === etag;
 }
 
 // Card+JSON ETag = `"<indexed_at>-<realmInfoHash>[-<renderChannelFingerprint>]:card"`.
@@ -5723,8 +5751,12 @@ export class Realm {
   // row. It waits for passes over changed modules until they settle, since a
   // dependent's row describes the old module until then. See
   // `RealmIndexUpdater.incrementalIndexingAffectingIndexedValues`.
-  incrementalIndexingAffectingIndexedValues(): Promise<void> | undefined {
-    return this.#realmIndexUpdater.incrementalIndexingAffectingIndexedValues();
+  incrementalIndexingAffectingIndexedValues(opts?: {
+    dependsOnModules?: { modules: Set<string>; asOf: number };
+  }): Promise<void> | undefined {
+    return this.#realmIndexUpdater.incrementalIndexingAffectingIndexedValues(
+      opts,
+    );
   }
 
   private startReindex(opts?: {
@@ -9393,6 +9425,14 @@ export class Realm {
             //
             // A card whose type can't be loaded refuses the batch with a
             // `CardError` that names it, raised before any card is written.
+            //
+            // A batch that asked to wait waits for its whole pass, with no
+            // budget, even when a module in it fans out to every card built
+            // on it: the batch's own cards are indexed by that same pass, so
+            // the indexed state the caller asked for is not there until the
+            // pass commits. A caller that does not need it leaves the
+            // parameter off and answers once the bytes are durable.
+            //
             // One commit for the writes and the removals together: one index
             // job and one index event for the whole request.
             ({ writes: writeResults } = await this._commitBatchUnlocked(
@@ -11682,8 +11722,61 @@ export class Realm {
           ),
         drainIndexing: (opts) =>
           opts?.readsIndexedValues
-            ? this.incrementalIndexingAffectingIndexedValues()
+            ? this.incrementalIndexingAffectingIndexedValues({
+                dependsOnModules: opts.dependsOnModules,
+              })
             : this.incrementalIndexingAffectingStaging(),
+        // Every module the cards' index rows name, resolved and extension-
+        // less, with the pass count they were read against. Undefined when no
+        // pass over changed modules is pending, since then there is nothing
+        // to narrow, and when any of the cards has no clean row to read them
+        // from — a card not indexed yet, or one whose last visit failed —
+        // since then nothing says which modules it was built from.
+        indexedModuleDependencies: async (urls) => {
+          let { pending, asOf } = this.#realmIndexUpdater.modulePassesPending();
+          if (!pending || urls.length === 0) {
+            return undefined;
+          }
+          let hrefs = [...new Set(urls.map((url) => url.href))];
+          let rows = (await query(this.#dbAdapter, [
+            `SELECT url, file_alias, deps FROM boxel_index WHERE type = 'instance'`,
+            `AND (is_deleted IS NULL OR is_deleted = FALSE)`,
+            `AND (has_error IS NULL OR has_error = FALSE)`,
+            `AND (url IN (`,
+            ...hrefs.flatMap((href, index) =>
+              index === 0 ? [param(href)] : [',', param(href)],
+            ),
+            `) OR file_alias IN (`,
+            ...hrefs.flatMap((href, index) =>
+              index === 0 ? [param(href)] : [',', param(href)],
+            ),
+            `))`,
+          ])) as {
+            url: string;
+            file_alias: string | null;
+            deps: unknown;
+          }[];
+          let found = new Set<string>();
+          let modules = new Set<string>();
+          for (let row of rows) {
+            found.add(row.url);
+            if (row.file_alias) {
+              found.add(row.file_alias);
+            }
+            for (let dep of parseDeps(row.deps)) {
+              let resolved: string;
+              try {
+                resolved = this.#virtualNetwork.toURL(dep).href;
+              } catch {
+                continue;
+              }
+              modules.add(trimExecutableExtension(resolved));
+            }
+          }
+          return hrefs.every((href) => found.has(href))
+            ? { modules, asOf }
+            : undefined;
+        },
         isIgnored: (url) => this.isIgnored(url),
         // Narrowed to the two documents a program reads values from, each
         // handed over whole. An error row is reported as no row: it describes
@@ -15429,22 +15522,31 @@ export class Realm {
       this.#coarseDeclined(requestContext) === 'none'
         ? 'public'
         : 'private';
-    // Serve realm-hosted images (e.g. realm icons and backgrounds) with an
-    // explicit Cache-Control so browsers don't fall back to Last-Modified
-    // heuristics. must-revalidate + ETag keeps updates responsive while
-    // avoiding repeated revalidation within a browsing session.
+    // Realm-hosted images (realm icons and backgrounds, a published site's
+    // photos) carry an explicit Cache-Control so browsers don't fall back to
+    // Last-Modified heuristics. A world-readable image is fresh for a minute
+    // and then painted from the browser's cache while it revalidates in the
+    // background, so reloading a page never holds its images on a round trip;
+    // an edit shows on the load after the one that revalidates. An image only
+    // some readers may see revalidates before it is shown once it is a minute
+    // old, so a reader whose access ends doesn't keep seeing it.
     let cacheControl = contentType?.startsWith('image/')
-      ? `${cacheVisibility}, max-age=60, must-revalidate`
+      ? cacheVisibility === 'public'
+        ? 'public, max-age=60, stale-while-revalidate=86400'
+        : `${cacheVisibility}, max-age=60, must-revalidate`
       : `${cacheVisibility}, max-age=0`;
-    let etag = buildEtag(
-      totalEtagBase(
-        options?.etagBase,
-        ref.lastModifiedMs ?? ref.lastModified,
-      ) ?? ref.lastModified,
-      options?.etagVariant,
+    let etag = quotedEtag(
+      buildEtag(
+        totalEtagBase(
+          options?.etagBase,
+          ref.lastModifiedMs ?? ref.lastModified,
+        ) ?? ref.lastModified,
+        options?.etagVariant,
+      ),
     );
     let lastModified = formatRFC7231(ref.lastModified * 1000);
-    if (etag && request.headers.get('if-none-match') === etag) {
+    let ifNoneMatch = request.headers.get('if-none-match');
+    if (etag && ifNoneMatch && storedFileValidatorMatches(ifNoneMatch, etag)) {
       return createResponse({
         body: null,
         init: {
@@ -15500,7 +15602,10 @@ export class Realm {
       // longer matches means the client's byte offsets refer to a different
       // representation, so the full body is the correct answer.
       let ifRange = request.headers.get('if-range');
-      if (rangeHeader && (!ifRange || (etag && ifRange === etag))) {
+      if (
+        rangeHeader &&
+        (!ifRange || (etag && storedFileIfRangeMatches(ifRange, etag)))
+      ) {
         let resolution = resolveRangeHeader(rangeHeader, totalSize!);
         if (resolution.kind === 'unsatisfiable') {
           return createResponse({
@@ -21700,8 +21805,20 @@ export class Realm {
         // to catch. Narrowing to the requesting user would report settled
         // while someone else's incremental index was about to change the
         // answer — the silent accept this refusal is here to prevent.
+        //
+        // Scoped by file, though: only a pass whose change set names this
+        // card's file can be indexing bytes the row does not describe yet. Any
+        // other pass, however long — a module's fan-out re-rendering every
+        // card built on it, this one included — rewrites the row from bytes
+        // that have not moved, so it changes the card's validator without
+        // changing the card. Waiting for one would refuse every conditional
+        // write in the realm for the length of the fan-out, for a lost update
+        // that cannot happen.
         let settled = await awaitRealmIndexSettled(this.#dbAdapter, this.url, {
           jobTypes: CONTENT_MOVING_INDEX_JOB_TYPES,
+          changedURLs: [
+            url.href.endsWith('.json') ? url.href : `${url.href}.json`,
+          ],
           timeoutMs: CONDITIONAL_WRITE_INDEX_SETTLE_BUDGET_MS,
           pollIntervalMs: CONDITIONAL_WRITE_INDEX_SETTLE_POLL_MS,
         });
@@ -23429,6 +23546,14 @@ export class Realm {
   //     realms' work in a saturated worker pool; past the budget the read
   //     proceeds on the current generation and the index event that follows
   //     the swap refreshes the client.
+  //   - Bounded once per module pass, not once per read. A pass over changed
+  //     modules re-indexes every card built on them, which in a large realm
+  //     outlasts the budget many times over, and nothing it writes is visible
+  //     until it commits. So such a pass holds the writer's reads only until
+  //     it is one budget old: the reads in a short pass still see the cards
+  //     it re-rendered, and the reads after that serve the current
+  //     generation at once instead of each paying the budget to serve it
+  //     anyway.
   //
   // A prerender-originated request skips the gate entirely: its tab holds a
   // render slot that the pending job may itself be waiting on, so any wait
@@ -23436,10 +23561,11 @@ export class Realm {
   //
   // Every read that arrives while incremental indexing is pending emits one
   // `realm:read-index-gate` key=value line (`outcome=` skipped-prerender /
-  // skipped-not-writer / settled / budget-expired, with `waitMs=` and the
-  // requester principal on the waited outcomes; with derived fields on also
-  // skipped-derived-patched, see `invalidation/read-gate.ts`) — the skipped
-  // outcomes count
+  // skipped-not-writer / skipped-module-pass-past-hold / settled /
+  // module-pass-hold-expired / budget-expired, with `waitMs=` and the
+  // requester principal on the waited outcomes; with derived fields on
+  // also skipped-derived-patched, see `invalidation/read-gate.ts`) — the
+  // skipped outcomes count
   // reads an unscoped gate would have parked, the waited ones measure what
   // the requester-scoped hold actually costs. Steady-state reads (nothing
   // pending) emit nothing. budget-expired logs at warn; the rest at info.
@@ -23476,10 +23602,17 @@ export class Realm {
     let pending: Promise<void> | undefined;
     let scope: 'own' | 'all';
     if (requester !== undefined) {
-      pending =
-        this.#realmIndexUpdater.incrementalIndexingInitiatedBy(requester);
+      pending = this.#realmIndexUpdater.incrementalIndexingInitiatedBy(
+        requester,
+        { modulePassHoldsForMs: this.#readIndexDrainBudgetMs },
+      );
       if (!pending) {
-        emit('info', 'skipped-not-writer');
+        emit(
+          'info',
+          this.#realmIndexUpdater.incrementalIndexingInitiatedBy(requester)
+            ? 'skipped-module-pass-past-hold'
+            : 'skipped-not-writer',
+        );
         return;
       }
       scope = 'own';
@@ -23529,12 +23662,72 @@ export class Realm {
     let fragment =
       ` scope=${scope} waitMs=${Date.now() - waitStartedAt}` +
       (requester !== undefined ? ` user=${requester}` : '');
-    if (settled) {
+    if (
+      settled &&
+      scope === 'own' &&
+      this.#realmIndexUpdater.incrementalIndexingInitiatedBy(requester!)
+    ) {
+      // The wait ended because a module pass of the requester's outlived its
+      // hold, not because it landed: the read serves the current generation.
+      emit('info', 'module-pass-hold-expired', fragment);
+    } else if (settled) {
       emit('info', 'settled', fragment);
     } else {
       // Past the budget the read proceeds on the current index generation.
       emit('warn', 'budget-expired', fragment);
     }
+  }
+
+  // The wait a report on the realm's index — the indexing errors, the
+  // publishability check, a resource's dependencies — takes before reading it,
+  // and whether indexing was still in flight when it stopped waiting. The
+  // answers read rows a pass rewrites, a module's fan-out included, so a
+  // caller that just pushed a change wants them after its pass lands. But the
+  // pass can be a fan-out that runs for many minutes, and a command-line
+  // caller left hanging on it cannot tell a slow realm from a dead one. So the
+  // wait is scoped as a read-your-writes one is: the requester's own passes,
+  // or every pass when the requester is unknown, and never for longer than
+  // the read budget. Unlike a card read, it also covers the passes nobody's
+  // request started — files that changed on disk, such as a deploy copying a
+  // tree in — since those are what a report is most often asked about, and no
+  // one else is waiting on them. Past the budget the report answers from the
+  // index as it stands and says so, which the caller can act on by asking
+  // again. `indexPending` reports index passes alone, not the work a realm
+  // does after one lands, which moves no row a report reads.
+  //
+  // A request that asks not to wait (`SKIP_INDEX_WAIT_HEADER`), or one from
+  // inside a render, answers from the index as it stands at once. The
+  // publishability report asks so of the dependency reports it reads from
+  // other realms, having waited for its own realm's indexing already.
+  async #drainForIndexReport(
+    request: Request,
+    requestContext: RequestContext,
+  ): Promise<{ indexPending: boolean }> {
+    if (!skipsIndexWait(request)) {
+      let requester = requestContext.anonymous
+        ? null
+        : requestContext.authenticatedUser;
+      let pending =
+        requester === undefined
+          ? [this.incrementalIndexing()]
+          : [
+              requester === null
+                ? undefined
+                : this.#realmIndexUpdater.incrementalIndexingInitiatedBy(
+                    requester,
+                  ),
+              this.#realmIndexUpdater.incrementalIndexingOfWriter(undefined),
+            ];
+      if (pending.some(Boolean)) {
+        await settledBy(
+          Promise.all(pending),
+          Date.now() + this.#readIndexDrainBudgetMs,
+        );
+      }
+    }
+    return {
+      indexPending: this.#realmIndexUpdater.incrementalIndexing() !== undefined,
+    };
   }
 
   // The card+json `HEAD`: the headers a `GET` of the same URL would send, and
@@ -25554,14 +25747,13 @@ export class Realm {
 
     let payload: unknown;
     try {
-      payload = await request.json();
-    } catch (e: any) {
+      payload = await parseSearchRequestPayload(request);
+    } catch (e: unknown) {
+      if (!(e instanceof SearchRequestError)) {
+        throw e;
+      }
       return createResponse({
-        body: JSON.stringify(
-          buildSearchErrorBody(
-            `Request body is not valid JSON: ${e?.message ?? e}`,
-          ),
-        ),
+        body: JSON.stringify(buildSearchErrorBody(e.message)),
         init: {
           status: 400,
           headers: { 'content-type': SupportedMimeType.CardJson },
@@ -26129,13 +26321,14 @@ export class Realm {
       return stagedRefusal;
     }
 
-    // The answer comes after any in-flight incremental indexing settles, so
-    // a module edit that adds an import is reflected in the rows of the
-    // cards that load it, as with the publishability report.
-    let pending = this.incrementalIndexing();
-    if (pending) {
-      await pending;
-    }
+    // The answer comes after the caller's own indexing settles, so a module
+    // edit that adds an import is reflected in the rows of the cards that
+    // load it, as with the publishability report. See `#drainForIndexReport`
+    // for how long it waits and what `meta.indexPending` says.
+    let { indexPending } = await this.#drainForIndexReport(
+      request,
+      requestContext,
+    );
 
     let rows = (await query(this.#dbAdapter, [
       `SELECT url, realm_url, deps, type, has_error FROM boxel_index WHERE (url =`,
@@ -26165,6 +26358,7 @@ export class Realm {
     }));
 
     let doc = {
+      ...(indexPending ? { meta: { indexPending: true } } : {}),
       data: entries.map((entry) => ({
         type: 'dependencies',
         id: entry.canonicalUrl,
@@ -26188,25 +26382,25 @@ export class Realm {
   }
 
   private async publishability(
-    _request: Request,
+    request: Request,
     requestContext: RequestContext,
   ): Promise<Response> {
-    // Drain any in-flight incremental indexing before reading boxel_index.
+    // Waits for the caller's in-flight indexing before reading boxel_index.
     // The publishability report scans indexed instances for private-realm
-    // imports + error_doc rows; with CS-11003's deferred indexing on
-    // +source POSTs, an immediately-following publishability call could
-    // otherwise see a stale snapshot and miss real violations (e.g. a
-    // leaky card that just landed but isn't indexed yet).
-    //
-    // The drain's wait is unbounded: the incremental job it awaits can sit
-    // queued behind other realms' work when the worker pool is saturated.
-    // The timing log below attributes a slow or empty-looking report to
-    // the drain vs. the scan itself.
+    // imports + error_doc rows, and a +source POST indexes deferred, so an
+    // immediately-following publishability call could otherwise see a stale
+    // snapshot and miss real violations (e.g. a leaky card that just landed
+    // but isn't indexed yet). The wait is bounded (see
+    // `#drainForIndexReport`), and a report answered while indexing is still
+    // in flight says so with `meta.indexPending` and the `index-pending`
+    // warning, and is not `publishable`: the rows a pending pass rewrites can
+    // add a violation the scan could not see. The timing log below
+    // attributes a slow report to the wait vs. the scan itself.
     let drainStartMs = Date.now();
-    let pending = this.incrementalIndexing();
-    if (pending) {
-      await pending;
-    }
+    let { indexPending } = await this.#drainForIndexReport(
+      request,
+      requestContext,
+    );
     let drainMs = Date.now() - drainStartMs;
     let sourceRealmURL = ensureTrailingSlash(this.url);
     let resourceEntries = new Map<string, ResourceIndexEntry[]>();
@@ -26348,7 +26542,10 @@ export class Realm {
       let response: Response;
       try {
         response = await this.__fetchForTesting(endpoint, {
-          headers: { Accept: SupportedMimeType.JSONAPI },
+          headers: {
+            Accept: SupportedMimeType.JSONAPI,
+            [SKIP_INDEX_WAIT_HEADER]: 'true',
+          },
         });
       } catch (error: any) {
         this.#log.warn(
@@ -26544,19 +26741,25 @@ export class Realm {
     if (errorViolations.length > 0) {
       warningTypes.push('has-error-card-documents');
     }
+    if (indexPending) {
+      warningTypes.push('index-pending');
+    }
 
     let publishable =
-      privateDependencyViolations.length === 0 && errorViolations.length === 0;
+      !indexPending &&
+      privateDependencyViolations.length === 0 &&
+      errorViolations.length === 0;
 
     this.#log.info(
       `publishability for ${sourceRealmURL}: drained incremental indexing ` +
         `in ${drainMs}ms; ${rootResources.length} instances scanned, ` +
         `${errorRows.length} error rows, ` +
         `${privateDependencyViolations.length} private-dependency violations, ` +
-        `publishable=${publishable}`,
+        `publishable=${publishable} indexPending=${indexPending}`,
     );
 
     let doc = {
+      ...(indexPending ? { meta: { indexPending: true } } : {}),
       data: {
         type: 'realm-publishability',
         id: sourceRealmURL,
@@ -26649,19 +26852,18 @@ export class Realm {
   }
 
   private async indexingErrors(
-    _request: Request,
+    request: Request,
     requestContext: RequestContext,
   ): Promise<Response> {
-    // Drain any in-flight incremental indexing before reading boxel_index.
-    // With CS-11003's deferred indexing on +source POSTs, a caller that
-    // pushes a fix and immediately polls this endpoint could otherwise
-    // see a stale snapshot — either still reporting an error the just-
-    // pushed fix cleared, or missing a fresh failure from the same write.
-    // Same hazard publishability() guards against.
-    let pending = this.incrementalIndexing();
-    if (pending) {
-      await pending;
-    }
+    // Waits for the caller's in-flight indexing before reading boxel_index,
+    // so a caller that pushes a fix and immediately polls this endpoint sees
+    // the error the fix cleared go, or a fresh failure from the same write.
+    // Same hazard publishability() guards against, and the same bounded wait
+    // (see `#drainForIndexReport`).
+    let { indexPending } = await this.#drainForIndexReport(
+      request,
+      requestContext,
+    );
     let sourceRealmURL = ensureTrailingSlash(this.url);
 
     let rows = (await query(this.#dbAdapter, [
@@ -26860,6 +27062,9 @@ export class Realm {
     let body = {
       data,
       meta: {
+        // Present when the report answered while indexing was still in
+        // flight, so rows a pending pass rewrites may still change.
+        ...(indexPending ? { indexPending: true } : {}),
         // How many index rows and renderings are stale because their
         // transient render failures used up their retries.
         transientRenderRetriesExhausted: data.filter(
@@ -28516,6 +28721,7 @@ export class Realm {
       realmURL,
       realmUsername,
       changes: [{ url: file, operation: 'update' }],
+      dependents: [],
       ignoreData: {},
       coalescedCallers: [],
       deferPrerenderHtml: false,
