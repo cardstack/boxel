@@ -36,35 +36,10 @@ export class AuthorizationError extends Error {
     this.refused = refused;
   }
 }
-// The realm's ACL declining a caller, as distinct from a credential that could
-// not be accepted at all. A request with no credentials the ACL would honor
-// and a caller whose permissions fall short are the two decisions a realm's
-// ACL makes; each is still the 401 or 403 it always was, and the realm records
-// it on the request rather than refusing at once (see `coarseAllowed` on
-// `RequestContext`). A token that is invalid, expired, revoked or out of step
-// with the realm's permissions is not an ACL decision and is refused at once.
-export class CoarseAuthenticationRequired extends AuthenticationError {}
-export class CoarsePermissionInsufficient extends AuthorizationError {}
-export type CoarseRefusal =
-  | CoarseAuthenticationRequired
-  | CoarsePermissionInsufficient;
-export function isCoarseRefusal(error: unknown): error is CoarseRefusal {
-  return (
-    error instanceof CoarseAuthenticationRequired ||
-    error instanceof CoarsePermissionInsufficient
-  );
-}
 // Thrown at the realm request boundary when a request targets an archived
 // (sealed) realm. Surfaced as a 403 carrying an "archived" marker so the
 // client can render the sealed state rather than a generic forbidden error.
 export class ArchivedRealmError extends Error {}
-// A run-token call refused because the person the run acts as is not a direct
-// writer of the run's realm. It answers 403 with the `not-a-direct-writer`
-// code the commit's own check answers. The refusal also stops the run
-// (`stopAutomationRunNotADirectWriter`): it ends with that reason, so the
-// run's row says why it ended whether the refused call was the commit or one
-// the script made, or, when it has waited on a batch, goes back to waiting.
-export class RunActsAsNoDirectWriter extends AuthorizationError {}
 // A `const` object (rather than a TS `enum`) so the declaration is
 // erasable and runs under Node's native `--experimental-strip-types`.
 export const AuthenticationErrorMessages = {

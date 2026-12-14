@@ -29,8 +29,6 @@ import {
   ArchivedRealmError,
   AuthenticationError,
   AuthorizationError,
-  CoarseAuthenticationRequired,
-  CoarsePermissionInsufficient,
 } from '../router.ts';
 import { withDisclosure } from '../realm-procedures/disclose.ts';
 
@@ -544,12 +542,12 @@ const tests = Object.freeze({
     });
   },
 
-  // The kind of a thrown refusal class (`declinedOfThrown`, `kindOfDeclined`)
+  // The kind of the ACL's declines (`kindOfDeclined`)
 
   'the ACL refusing nobody is unauthenticated': async (assert) => {
     assert.strictEqual(
-      kindOfThrown(
-        new CoarseAuthenticationRequired('Missing Authorization header'),
+      kindOfDeclined(
+        declined('acl-unauthenticated', 'Missing Authorization header'),
         'read',
       ),
       'unauthenticated',
@@ -558,8 +556,9 @@ const tests = Object.freeze({
 
   'the ACL refusing a known user is insufficient': async (assert) => {
     assert.strictEqual(
-      kindOfThrown(
-        new CoarsePermissionInsufficient(
+      kindOfDeclined(
+        declined(
+          'acl-insufficient',
           'Insufficient permissions to perform this action',
         ),
         'write',
@@ -570,8 +569,9 @@ const tests = Object.freeze({
 
   'the ACL refusing administration is final, whoever asked': async (assert) => {
     assert.strictEqual(
-      kindOfThrown(
-        new CoarsePermissionInsufficient(
+      kindOfDeclined(
+        declined(
+          'acl-insufficient',
           'Insufficient permissions to perform this action',
         ),
         'administer',
@@ -579,13 +579,15 @@ const tests = Object.freeze({
       'final',
     );
     assert.strictEqual(
-      kindOfThrown(
-        new CoarseAuthenticationRequired('Missing Authorization header'),
+      kindOfDeclined(
+        declined('acl-unauthenticated', 'Missing Authorization header'),
         'administer',
       ),
       'final',
     );
   },
+
+  // The kind of a thrown refusal class (`declinedOfThrown`, `kindOfDeclined`)
 
   'a credential the realm cannot accept is final': async (assert) => {
     assert.strictEqual(

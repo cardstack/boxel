@@ -23,9 +23,6 @@ import {
   ArchivedRealmError,
   AuthenticationError,
   AuthorizationError,
-  CoarseAuthenticationRequired,
-  CoarsePermissionInsufficient,
-  RunActsAsNoDirectWriter,
   SupportedMimeType,
 } from '../router.ts';
 import { withDisclosure } from '../realm-procedures/disclose.ts';
@@ -593,37 +590,26 @@ const tests = Object.freeze({
       }
     },
 
-  'a thrown refusal class has its reason, the subclass before its parent':
-    async (assert) => {
-      assert.deepEqual(reasonOfThrown(new AuthenticationError('no')), {
-        code: 'authentication-required',
-      });
-      assert.deepEqual(reasonOfThrown(new CoarseAuthenticationRequired('no')), {
-        code: 'authentication-required',
-      });
-      assert.deepEqual(reasonOfThrown(new AuthorizationError('no')), {
-        code: 'forbidden',
-      });
-      assert.deepEqual(reasonOfThrown(new CoarsePermissionInsufficient('no')), {
-        code: 'forbidden',
-      });
-      assert.deepEqual(reasonOfThrown(new RunActsAsNoDirectWriter('no')), {
-        code: 'not-a-direct-writer',
-      });
-      assert.deepEqual(reasonOfThrown(new ArchivedRealmError('no')), {
-        code: 'archived',
-      });
-      assert.strictEqual(reasonOfThrown(new Error('no')), undefined);
-      assert.strictEqual(reasonOfThrown('no'), undefined);
-    },
+  'a thrown refusal class has its reason': async (assert) => {
+    assert.deepEqual(reasonOfThrown(new AuthenticationError('no')), {
+      code: 'authentication-required',
+    });
+    assert.deepEqual(reasonOfThrown(new AuthorizationError('no')), {
+      code: 'forbidden',
+    });
+    assert.deepEqual(reasonOfThrown(new ArchivedRealmError('no')), {
+      code: 'archived',
+    });
+    assert.strictEqual(reasonOfThrown(new Error('no')), undefined);
+    assert.strictEqual(reasonOfThrown('no'), undefined);
+  },
 
-  'a thrown refusal class becomes the value the context describes': async (
-    assert,
-  ) => {
-    let refused = refusalOfThrown(
+  'an ACL decline becomes the value the context describes': async (assert) => {
+    let refused = refusalOf(
       context({ authenticatedUser: READER }),
       'write',
-      new CoarsePermissionInsufficient(
+      declined(
+        'acl-insufficient',
         'Insufficient permissions to perform this action',
       ),
     );
@@ -635,17 +621,10 @@ const tests = Object.freeze({
       effectiveUser: READER,
       message: 'Insufficient permissions to perform this action',
     });
-    let sealed = refusalOfThrown(
-      context({ authenticatedUser: WRITER }),
-      'read',
-      new ArchivedRealmError(`Realm ${REALM} is archived`),
-    );
-    assert.strictEqual(sealed?.kind, 'final');
-    assert.deepEqual(sealed?.reason, { code: 'archived' });
-    let nobody = refusalOfThrown(
+    let nobody = refusalOf(
       context({ anonymous: true }),
       'read',
-      new CoarseAuthenticationRequired('Missing Authorization header'),
+      declined('acl-unauthenticated', 'Missing Authorization header'),
     );
     assert.deepEqual(nobody, {
       refusal: true,
@@ -654,6 +633,18 @@ const tests = Object.freeze({
       requester: { kind: 'anonymous' },
       message: 'Missing Authorization header',
     });
+  },
+
+  'a thrown refusal class becomes the value the context describes': async (
+    assert,
+  ) => {
+    let sealed = refusalOfThrown(
+      context({ authenticatedUser: WRITER }),
+      'read',
+      new ArchivedRealmError(`Realm ${REALM} is archived`),
+    );
+    assert.strictEqual(sealed?.kind, 'final');
+    assert.deepEqual(sealed?.reason, { code: 'archived' });
     assert.strictEqual(
       refusalOfThrown(context(), 'read', new Error('boom')),
       undefined,

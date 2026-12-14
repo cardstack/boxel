@@ -2,9 +2,6 @@ import {
   ArchivedRealmError,
   AuthenticationError,
   AuthorizationError,
-  CoarseAuthenticationRequired,
-  CoarsePermissionInsufficient,
-  RunActsAsNoDirectWriter,
   type RefusedIdentity,
 } from '../router.ts';
 import type { Level } from './clearance.ts';
@@ -103,9 +100,9 @@ export function kindOfDeclined(value: Declined, level: Level): RefusalKind {
 
 // The decline a thrown refusal class describes: the realm server's own checks
 // throw them, and work that throws one despite ADR 055 §1.3 is answered as the
-// refusal it is. The two
-// coarse classes are the ACL's own declines; the subclass is read before its
-// parent. Undefined for anything that is not a refusal.
+// refusal it is. The realm's own checks return their declines, so the ACL's
+// declines and `not-a-direct-writer` never arrive here. Undefined for anything
+// that is not a refusal.
 export function declinedOfThrown(error: unknown): Declined | undefined {
   let as = declinedAsOfThrown(error);
   if (!as) {
@@ -121,15 +118,6 @@ export function declinedOfThrown(error: unknown): Declined | undefined {
 function declinedAsOfThrown(error: unknown): DeclinedAs | undefined {
   if (error instanceof ArchivedRealmError) {
     return 'archived';
-  }
-  if (error instanceof RunActsAsNoDirectWriter) {
-    return 'not-a-direct-writer';
-  }
-  if (error instanceof CoarseAuthenticationRequired) {
-    return 'acl-unauthenticated';
-  }
-  if (error instanceof CoarsePermissionInsufficient) {
-    return 'acl-insufficient';
   }
   if (error instanceof AuthenticationError) {
     return 'authentication';
