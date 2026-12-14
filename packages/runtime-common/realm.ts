@@ -58,6 +58,7 @@ import type { RealmVisibility } from './realm-visibility.ts';
 import type { SearchOpts } from './search-utils.ts';
 import {
   buildSearchErrorBody,
+  parseSearchRequestPayload,
   searchErrorHeaders,
   SearchRequestError,
 } from './search-utils.ts';
@@ -24913,14 +24914,13 @@ export class Realm {
 
     let payload: unknown;
     try {
-      payload = await request.json();
-    } catch (e: any) {
+      payload = await parseSearchRequestPayload(request);
+    } catch (e: unknown) {
+      if (!(e instanceof SearchRequestError)) {
+        throw e;
+      }
       return createResponse({
-        body: JSON.stringify(
-          buildSearchErrorBody(
-            `Request body is not valid JSON: ${e?.message ?? e}`,
-          ),
-        ),
+        body: JSON.stringify(buildSearchErrorBody(e.message)),
         init: {
           status: 400,
           headers: { 'content-type': SupportedMimeType.CardJson },
