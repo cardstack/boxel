@@ -1016,6 +1016,17 @@ module('Acceptance | file chooser keyboard tests', function (hooks) {
       );
 
     await click('[data-test-choose-file-modal-realm-chooser]');
+    await fillIn('[data-test-realm-dropdown-search]', 'no such workspace');
+    await triggerKeyEvent(
+      '[data-test-realm-dropdown-search]',
+      'keydown',
+      'Enter',
+    );
+    assert
+      .dom('[data-test-choose-file-modal]')
+      .exists('Enter in a search with no matches does not add');
+    assert.dom('[data-test-realm-dropdown-no-results]').exists();
+
     await fillIn('[data-test-realm-dropdown-search]', 'base');
     assert.dom('[data-test-boxel-menu-item-text="Base Workspace"]').exists();
     assert
