@@ -25,7 +25,13 @@
 import { createServer as createHttpServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { randomUUID } from 'node:crypto';
-import { mkdirSync, realpathSync, writeFileSync } from 'node:fs';
+import {
+  existsSync,
+  mkdirSync,
+  realpathSync,
+  renameSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -331,13 +337,14 @@ export class OpencodeFactoryAgent implements LoopAgent {
     // was invoked from instead of the realm workspace, and we'd see
     // "Read /Users/.../packages/software-factory/Projects/foo.json"
     // (which doesn't exist) rather than the workspace path.
+    let configHome = prepareOpencodeConfigHome();
     let originalCwd = process.cwd();
     process.chdir(resolvedDir);
     // The subprocess inherits its environment the same way, so this is
     // where opencode is pointed at the factory's own config home (see
     // `prepareOpencodeConfigHome`).
     let originalConfigHome = process.env.XDG_CONFIG_HOME;
-    process.env.XDG_CONFIG_HOME = prepareOpencodeConfigHome();
+    process.env.XDG_CONFIG_HOME = configHome;
     try {
       this.opencode = await createOpencodeServer({
         config: {
@@ -653,6 +660,12 @@ export class OpencodeFactoryAgent implements LoopAgent {
   }
 }
 
+/** The `XDG_CONFIG_HOME` the factory starts opencode with. */
+export const FACTORY_OPENCODE_CONFIG_HOME = join(
+  tmpdir(),
+  'boxel-factory-opencode-config',
+);
+
 /**
  * Returns an `XDG_CONFIG_HOME` for the opencode subprocess whose
  * `opencode/` config directory already reads as installed.
@@ -668,22 +681,33 @@ export class OpencodeFactoryAgent implements LoopAgent {
  * install check passes without installing anything.
  */
 function prepareOpencodeConfigHome(): string {
-  let configHome = join(tmpdir(), 'boxel-factory-opencode-config');
-  let configDir = join(configHome, 'opencode');
+  let configDir = join(FACTORY_OPENCODE_CONFIG_HOME, 'opencode');
   mkdirSync(join(configDir, 'node_modules'), { recursive: true });
   let dependencies = { '@opencode-ai/plugin': '*' };
-  writeFileSync(
+  writeFileIfMissing(
     join(configDir, 'package.json'),
     JSON.stringify({ dependencies }),
   );
-  writeFileSync(
+  writeFileIfMissing(
     join(configDir, 'package-lock.json'),
     JSON.stringify({
       lockfileVersion: 3,
       packages: { '': { dependencies } },
     }),
   );
-  return configHome;
+  return FACTORY_OPENCODE_CONFIG_HOME;
+}
+
+/**
+ * Several factory runs share the config home, and another run's opencode may
+ * be reading these files: write through a temporary file and rename it into
+ * place, so a reader never sees a partly written file.
+ */
+function writeFileIfMissing(path: string, content: string): void {
+  if (existsSync(path)) return;
+  let temp = `${path}.${process.pid}.${randomUUID()}`;
+  writeFileSync(temp, content);
+  renameSync(temp, path);
 }
 
 /**
