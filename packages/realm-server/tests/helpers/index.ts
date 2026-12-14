@@ -4165,6 +4165,7 @@ export async function startSimpleRealmServer({
   domainsForPublishedRealms,
   secureOriginURL,
   googleSignIn,
+  clientAddress,
 }: {
   dbAdapter: PgAdapter;
   publisher: QueuePublisher;
@@ -4176,6 +4177,7 @@ export async function startSimpleRealmServer({
   >[0]['domainsForPublishedRealms'];
   secureOriginURL?: URL;
   googleSignIn?: Parameters<typeof runTestRealmServer>[0]['googleSignIn'];
+  clientAddress?: Parameters<typeof runTestRealmServer>[0]['clientAddress'];
 }): Promise<Server> {
   let realmsRootPath = join(dirSync().name, 'realm_server_simple');
   let testRealmDir = join(realmsRootPath, 'test');
@@ -4193,6 +4195,7 @@ export async function startSimpleRealmServer({
     domainsForPublishedRealms,
     secureOriginURL,
     googleSignIn,
+    clientAddress,
   });
   return testRealmHttpServer;
 }

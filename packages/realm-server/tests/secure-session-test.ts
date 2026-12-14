@@ -10,7 +10,6 @@ import type { SuperTest, Test } from 'supertest';
 import supertest from 'supertest';
 import type { PgAdapter } from '@cardstack/postgres';
 import {
-  CLIENT_IP_HEADER,
   clearSessionRoom,
   counterKey,
   DBRateLimitStore,
@@ -463,6 +462,10 @@ module(basename(import.meta.filename), function () {
             clientSecret: GOOGLE_CLIENT_SECRET,
             issuer: google.issuer,
           },
+          // Behind one proxy of ours, so a caller's address is the one it
+          // names in `X-Forwarded-For`; the server drops a client-sent
+          // address header.
+          clientAddress: { trustedProxyHops: 1, infraAddresses: [] },
         });
         request = supertest(testRealmServer);
       },
@@ -502,7 +505,7 @@ module(basename(import.meta.filename), function () {
         req = req.set('Origin', origin);
       }
       if (address) {
-        req = req.set(CLIENT_IP_HEADER, address);
+        req = req.set('X-Forwarded-For', address);
       }
       return req.send({
         data: {
@@ -779,7 +782,7 @@ module(basename(import.meta.filename), function () {
     });
 
     test('password sign-ins from one address are not limited across accounts', async function (assert) {
-      // Every request here comes from the loopback address.
+      // No request here names an address, so none is limited by address.
       let accounts = await Promise.all(
         Array.from({ length: 31 }, () => registerPasswordUser(dbAdapter)),
       );
