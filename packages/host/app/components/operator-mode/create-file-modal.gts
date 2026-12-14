@@ -1221,7 +1221,7 @@ import { ${exportName} } from '${moduleURL}';${componentImport}
 export class ${className} extends ${exportName} {
   static displayName = "${this.displayName}";`);
     }
-    src.push(`}`);
+    src.push(`  <schema>\n  </schema>\n}`);
 
     try {
       await this.cardService.saveSource(
