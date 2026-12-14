@@ -118,6 +118,13 @@ export interface IndexPhaseTimings {
   // when the rounds ran out and peers still left rows stale. It re-indexes
   // what was left, in the pass's lane.
   followUpJobId?: number;
+  // The `incremental-index` job the commit enqueued in its own transaction
+  // to re-index the dependents this pass left to it, and how many it left.
+  // Present only when a pass in a writer's own lane reached more dependents
+  // than it indexes itself (`WRITER_PASS_DEPENDENTS_LIMIT`); that job runs in
+  // the writer's fan-out lane.
+  dependentsJobId?: number;
+  leftDependents?: number;
 }
 
 export interface StreamFileRef {

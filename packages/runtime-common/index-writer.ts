@@ -86,6 +86,7 @@ import {
   systemInitiatedIndexPriority,
 } from './jobs/indexing.ts';
 import { queueClaimOf, withoutQueueClaim } from './jobs/queue-claim.ts';
+import type { Lane } from './jobs/lane-family.ts';
 
 // One element of a Postgres array literal (`{"a","b"}`), quoted so a comma,
 // brace, space or quote in a URL stays inside its element.
@@ -591,6 +592,25 @@ export interface BatchDoneResult extends PendingCleanupResult {
   // The `incremental-index` job the commit enqueued, in its own transaction,
   // when the rounds ran out with rows still stale.
   followUpJobId?: number;
+  // The `incremental-index` job the commit enqueued, in its own transaction,
+  // to re-index the dependents this pass left (see `LeavesDependents`), and
+  // how many it left.
+  dependentsJobId?: number;
+  leftDependents?: number;
+}
+
+// How a pass leaves its change's dependents to another pass when there are
+// more of them than it should index itself. `Batch.invalidate` then stages
+// only the URLs it was given (and the rows that share their files), and the
+// commit enqueues one `incremental-index` job in `lane` over the dependents,
+// in the commit's own transaction: the job exists exactly when the rows it
+// renders against do, and starts only after they are committed.
+export interface LeavesDependents {
+  // Leave the dependents only when there are more than this many.
+  over: number;
+  lane: Lane;
+  // The args of the job that re-indexes `urls`.
+  jobArgs(urls: string[]): Record<string, unknown>;
 }
 
 // What a commit does about peer passes of its realm that committed while it
@@ -695,6 +715,14 @@ export class Batch {
   // does visit. Always empty on the fused path, whose visits render HTML
   // inline and therefore must visit every renderer.
   #renderOnlyInvalidations = new Set<string>();
+  // The dependents of this pass's change that it left to another pass, and
+  // how it left them (see `LeavesDependents`). Outside `#invalidations`, so
+  // the pass neither visits nor tombstones them, and its commit enqueues the
+  // pass that re-indexes them.
+  #leftDependents = new Set<string>();
+  #leavesDependents: LeavesDependents | undefined;
+  // The job the commit enqueued over `#leftDependents`.
+  #dependentsJobId: number | undefined;
   // The URLs this pass's commit added to `#renderOnlyInvalidations` because
   // it changed the realm's host routes (see `#renderRouteReadersAgain`). The
   // pass had already announced its invalidation set when the commit found
@@ -2792,6 +2820,12 @@ export class Batch {
       totalIndexEntries,
       ...commit,
       commitLockWaitMs,
+      ...(this.#dependentsJobId !== undefined
+        ? {
+            dependentsJobId: this.#dependentsJobId,
+            leftDependents: this.#leftDependents.size,
+          }
+        : {}),
       ...(checked
         ? {
             ...validated,
@@ -2880,6 +2914,10 @@ export class Batch {
           leftStale,
         );
       }
+      // Set on every run of the transaction, as the follow-up's id is.
+      this.#dependentsJobId = this.#leavesDependents
+        ? await this.#enqueueLeftDependents(this.#leavesDependents)
+        : undefined;
       await this.recordCommit();
       await this.publishGeneration();
     });
@@ -2961,8 +2999,11 @@ export class Batch {
         this.#dependencyForms(ours),
         candidates,
       );
+      // A dependent this pass left to the job its commit enqueues is re-indexed
+      // by that job, which starts after this commit, so the pass doesn't
+      // extend to it.
       for (let url of dependents.index) {
-        if (!oursSet.has(url)) {
+        if (!oursSet.has(url) && !this.#leftDependents.has(url)) {
           extend.add(url);
         }
       }
@@ -2970,7 +3011,11 @@ export class Batch {
       // dependent: it is stamped and re-rendered, not re-visited, the same
       // as one the fan-out found through `relationship_deps`.
       for (let url of dependents.linkOnly) {
-        if (!oursSet.has(url) && !this.#renderOnlyInvalidations.has(url)) {
+        if (
+          !oursSet.has(url) &&
+          !this.#renderOnlyInvalidations.has(url) &&
+          !this.#leftDependents.has(url)
+        ) {
           renderOnly.add(url);
         }
       }
@@ -3313,6 +3358,48 @@ export class Batch {
       `${jobIdentity(this.jobInfo)} commit of ${this.realmURL.href} is going ahead after ${COMMIT_VALIDATION_MAX_ROUNDS} validation rounds with ${urls.length} URL(s) still stale; enqueued follow-up job ${followUpJobId} to re-index them`,
     );
     return followUpJobId;
+  }
+
+  // Enqueues, in the commit's transaction, the pass over the dependents this
+  // pass left (see `LeavesDependents`). It runs at this pass's priority, in
+  // the lane the pass named, and on behalf of the writers this pass's job
+  // names, so a wait for a writer's own indexing waits for it too. Only a
+  // batch in a queue job leaves dependents, so the job row is there to read.
+  async #enqueueLeftDependents(
+    leavesDependents: LeavesDependents,
+  ): Promise<number> {
+    let urls = [...this.#leftDependents].sort();
+    let rows = (await this.#query([
+      'INSERT INTO jobs (args, job_type, concurrency_group, lane_family, priority, timeout, initiated_by) VALUES',
+      ...addExplicitParens(
+        separatedByCommas([
+          [
+            'CAST(',
+            param(JSON.stringify(leavesDependents.jobArgs(urls))),
+            'AS jsonb)',
+          ],
+          [param('incremental-index')],
+          [param(leavesDependents.lane.concurrencyGroup)],
+          [param(leavesDependents.lane.laneFamily)],
+          [param(this.jobInfo!.priority)],
+          [param(INCREMENTAL_INDEX_JOB_TIMEOUT_SEC)],
+          [
+            '(SELECT initiated_by FROM jobs WHERE id =',
+            param(this.jobInfo!.jobId),
+            ')',
+          ],
+        ]),
+      ),
+      'RETURNING id',
+    ] as Expression)) as { id: number | string }[];
+    // Delivered when the transaction commits, so no worker looks for the job
+    // before it exists.
+    await this.#query(['NOTIFY jobs'] as Expression);
+    let jobId = Number(rows[0].id);
+    this.#log.info(
+      `${jobIdentity(this.jobInfo)} commit of ${this.realmURL.href} left ${urls.length} dependent(s) to job ${jobId} in ${leavesDependents.lane.concurrencyGroup}`,
+    );
+    return jobId;
   }
 
   // Deletes the rows this batch staged, now that its commit has promoted
@@ -5032,7 +5119,14 @@ export class Batch {
     ]);
   }
 
-  async invalidate(urls: URL[]): Promise<void> {
+  // With `leavesDependents`, a change whose dependents number more than its
+  // `over` leaves them to the job its commit enqueues (see
+  // `LeavesDependents`). A batch outside a queue job keeps them, since there
+  // is no lane to enqueue into.
+  async invalidate(
+    urls: URL[],
+    opts?: { leavesDependents?: LeavesDependents },
+  ): Promise<void> {
     if (this.#prerenderHtmlOnly) {
       // The dependency fan-out already ran once in the spawning index pass
       // and is threaded in as `changes` — seed it, don't recompute it.
@@ -5058,7 +5152,11 @@ export class Batch {
     this.#currentInvalidationId = uuidv4();
     this.#writeSeq = 0;
     this.#writePositions.clear();
-    await this.#fanOut(urls);
+    let leavesDependents =
+      this.#dbAdapter.kind === 'pg' && this.jobInfo && this.jobInfo.jobId > 0
+        ? opts?.leavesDependents
+        : undefined;
+    await this.#fanOut(urls, leavesDependents);
   }
 
   // The URLs a pass invalidating `urls` would visit, read from the index as
@@ -5115,8 +5213,12 @@ export class Batch {
   // any the pass already held. `invalidate()` runs it for the pass's
   // triggering change. A validation round runs it for the peer-committed URLs
   // the pass extends to, under the existing correlation id, because that
-  // round continues the same pass.
-  async #fanOut(urls: URL[]): Promise<Set<string>> {
+  // round continues the same pass. With `leavesDependents`, dependents past
+  // its `over` are left out of the pass (see `#leftDependents`).
+  async #fanOut(
+    urls: URL[],
+    leavesDependents?: LeavesDependents,
+  ): Promise<Set<string>> {
     let start = Date.now();
     this.#perfLog.debug(
       `${jobIdentity} starting invalidation of ${urls.map((u) => u.href).join()}`,
@@ -5159,14 +5261,24 @@ export class Batch {
       aliases,
       renderFanOut ? [fanOut, renderFanOut] : [fanOut],
     );
-    for (let dependent of indexDependents) {
-      invalidations.add(dependent);
+    let dependents = indexDependents.filter((url) => !invalidations.has(url));
+    if (leavesDependents && dependents.length > leavesDependents.over) {
+      this.#leavesDependents = leavesDependents;
+      this.#leftDependents = new Set(dependents);
+    } else {
+      for (let dependent of dependents) {
+        invalidations.add(dependent);
+      }
     }
     for (let dependent of renderDependents) {
       renderInvalidations.add(dependent);
     }
     for (let url of renderInvalidations) {
-      if (!invalidations.has(url) && !this.#invalidations.has(url)) {
+      if (
+        !invalidations.has(url) &&
+        !this.#invalidations.has(url) &&
+        !this.#leftDependents.has(url)
+      ) {
         this.#renderOnlyInvalidations.add(url);
       }
     }

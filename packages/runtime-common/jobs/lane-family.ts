@@ -134,6 +134,31 @@ export function fanOutLane(
   };
 }
 
+// The fan-out lane of the writer whose own lane `lane` is, for work a pass in
+// that lane leaves to run beside the writer's next pass. Undefined for any
+// other lane: exclusive work, a fan-out lane already, or no lane at all.
+export function fanOutLaneOf(
+  lane:
+    | { concurrencyGroup: string | null; laneFamily?: string | null }
+    | undefined,
+): Lane | undefined {
+  let group = lane?.concurrencyGroup;
+  let family = lane?.laneFamily;
+  if (
+    !group ||
+    !family ||
+    group === family ||
+    !group.startsWith(`${family}#`) ||
+    group.endsWith(FAN_OUT_LANE_SUFFIX)
+  ) {
+    return undefined;
+  }
+  return {
+    concurrencyGroup: `${group}${FAN_OUT_LANE_SUFFIX}`,
+    laneFamily: family,
+  };
+}
+
 // The lane in `family` that belongs to the same writer as `lane`, which is how
 // a job follows the lane of the job that spawned it into another family. A
 // writer lane maps to that writer's lane in `family`, and so does the
