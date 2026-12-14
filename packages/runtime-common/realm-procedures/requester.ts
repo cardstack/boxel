@@ -19,6 +19,7 @@ import {
 import type { RealmResourceIdentifier } from '../realm-identifiers.ts';
 import type { TokenClaims } from '../realm.ts';
 import { presentsAsRenderSession } from '../render-session.ts';
+import { presentsAsConnectSession } from '../connect-session.ts';
 import {
   runTokenContext,
   runTokenOf,
@@ -52,15 +53,23 @@ export type Requester =
 // own Matrix user's and a render's, is `session`; a read-only session minted
 // for ai-bot is `delegated`; an operator's diagnostic session is
 // `diagnostic`; an OAuth access token is `oauth`, and the tab token a render
-// holds for an OAuth grant is `tab`. A signed capture URL is no user's
+// holds for an OAuth grant is `tab`. A connect session a site holds for its
+// visitor (ADR 052) is `connect`. A signed capture URL is no user's
 // session: it is a `CaptureRequester` beside the caller it came with.
-export type UserVia = 'session' | 'delegated' | 'diagnostic' | 'oauth' | 'tab';
+export type UserVia =
+  | 'connect'
+  | 'session'
+  | 'delegated'
+  | 'diagnostic'
+  | 'oauth'
+  | 'tab';
 
 // What a user's credential itself caps, apart from the user's permissions.
 // Set when the requester is built, read by clearance.
 export interface RequesterLimits {
-  // The most an OAuth caller may do, from its token's scopes. Only an OAuth
-  // caller, or a tab token for its grant, has one. A refusal at the ceiling
+  // The most an OAuth caller may do, from its token's scopes, or a connect
+  // session in its realm (`write`: never administration). Only an OAuth
+  // caller, a tab token for its grant, or a connect session has one. A refusal at the ceiling
   // is final: the realm's policy is never asked about it. The realm server's
   // builder (`requesterFromOAuthCaller`) sets it from the token. A realm's
   // Identify (`Realm#identifyOAuth`) leaves it unset, since the ceiling a
@@ -68,8 +77,9 @@ export interface RequesterLimits {
   // Clear resolves; the requester a cleared call's context records
   // (`oauthRequester`) carries the ceiling Clear found.
   ceiling?: 'read' | 'write';
-  // The one realm the credential is good for: a delegated session's, or the
-  // card's realm of a diagnostic session scoped to it.
+  // The one realm the credential is good for: a delegated session's, a
+  // connect session's, or the card's realm of a diagnostic session scoped to
+  // it.
   boundRealm?: string;
   // The realms a command session's command was given. The credential reads
   // these as its user, and any other realm only as a caller who isn't signed
@@ -139,7 +149,7 @@ export interface UserRequester {
 export type VerifiedSession = TokenClaims & { iat: number; exp: number };
 
 // A family a credential can claim before it is verified.
-export type PresentedFamily = 'diagnostic' | 'render';
+export type PresentedFamily = 'diagnostic' | 'render' | 'connect';
 
 // Why a credential did not identify anyone: it expired, it did not verify,
 // or verifying it failed for a reason that is no refusal and goes on up.
@@ -353,11 +363,14 @@ export function requesterFromSession(
     ? 'diagnostic'
     : presentsAsRenderSession(token)
       ? 'render'
-      : undefined;
+      : presentsAsConnectSession(token)
+        ? 'connect'
+        : undefined;
   let presented = {
     ...(assumes ? { assumes } : {}),
     ...(presentsAs ? { presentsAs } : {}),
   };
+  let connect = presentsAs === 'connect';
   let session: VerifiedSession;
   let rejected: string | undefined;
   try {
@@ -375,18 +388,21 @@ export function requesterFromSession(
   return {
     kind: 'user',
     bearer: session.user,
-    via: session.diagnostic
-      ? 'diagnostic'
-      : session.delegated
-        ? 'delegated'
-        : 'session',
+    via: connect
+      ? 'connect'
+      : session.diagnostic
+        ? 'diagnostic'
+        : session.delegated
+          ? 'delegated'
+          : 'session',
     issuedAt: session.iat,
     session,
     limits: {
       ...(session.realmAuthority ? { realmAuthority: true as const } : {}),
-      ...(session.delegated
+      ...(session.delegated || connect
         ? { boundRealm: ensureTrailingSlash(session.realm) }
         : {}),
+      ...(connect ? { ceiling: 'write' as const } : {}),
     },
     ...presented,
   };

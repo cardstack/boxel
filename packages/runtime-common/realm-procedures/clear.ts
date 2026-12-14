@@ -6,7 +6,7 @@
 // call names (`RealmTarget`).
 //
 // It runs every check in one fixed order, which the refusal matrix records:
-// run admission as one unit; OAuth admission (lookup, route map, scope,
+// run admission as one unit; connect-session admission; OAuth admission (lookup, route map, scope,
 // ceiling, assume-user); the run-write gate; the capture-URL token or the
 // ACL, whose decision is recorded; the archived seal; policy and anonymous
 // admission for a caller the ACL declined; a non-reader's `HEAD`; the index
@@ -66,6 +66,12 @@ export interface RealmClearHost {
   // The facts of the route that answers the call, which depend on whether
   // its run, once admitted, writes here.
   route(context: RequestContext): RouteFacts;
+  // Admits a connect session (ADR 052) as the visitor it names, or refuses it
+  // as dead. A call presenting anything else is left alone.
+  admitConnectSession(
+    requester: Requester,
+    context: RequestContext,
+  ): Promise<Refusal | undefined>;
   admitOAuthCaller(
     requester: Requester,
     context: RequestContext,
@@ -141,7 +147,17 @@ export async function clearRealmCall(
     // The route that answers, which reads the context the run admission
     // filled.
     let dispatch = host.route(context);
-    if (!isLocal && !automation) {
+    // A connect session is admitted, or refused as dead, before anything else
+    // judges the call, so a dead one is never answered as nobody, even where
+    // the realm lets anyone read (ADR 052). A route that answers without
+    // credentials checks its own.
+    if (!isLocal && !automation && !dispatch.answersWithoutCredentials) {
+      let dead = await host.admitConnectSession(requester, context);
+      if (dead) {
+        return dead;
+      }
+    }
+    if (!isLocal && !automation && !context.connectSession) {
       let oauthRefusal = host.admitOAuthCaller(
         requester,
         context,
