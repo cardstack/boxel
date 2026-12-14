@@ -530,9 +530,16 @@ export default class CardList extends Component<Signature> {
         height: 100%;
       }
       /* The sort's date sits in the row gap under each card, so every cell
-         keeps its size; the gap grows by just enough to hold one line. */
+         keeps its size; the gap never drops below the caption's own height,
+         whatever gap the caller sets. */
       .boxel-card-list.dated {
-        row-gap: calc(var(--gap) + var(--boxel-sp-xs));
+        row-gap: max(
+          calc(var(--gap) + var(--boxel-sp-xs)),
+          calc(
+            var(--boxel-sp-5xs) + var(--boxel-font-size-xs) *
+              var(--boxel-line-height-xs) + var(--boxel-sp-3xs)
+          )
+        );
       }
       /* At the end edge: the type label a hovered card shows in the gap above
          it starts at the start edge, so it leaves the date above readable.

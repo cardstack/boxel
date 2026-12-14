@@ -3,11 +3,14 @@ import {
   findAll,
   focus,
   triggerEvent,
+  triggerKeyEvent,
   waitUntil,
 } from '@ember/test-helpers';
 
 import { getService } from '@universal-ember/test-support';
 import { module, test } from 'qunit';
+
+import type { Realm } from '@cardstack/runtime-common';
 
 import {
   setupLocalIndexing,
@@ -25,6 +28,7 @@ import { setupApplicationTest } from '../helpers/setup';
 const GRID_ITEM = '[data-test-cards-grid-cards] [data-test-cards-grid-item]';
 const CARD_DATE = `${GRID_ITEM} [data-test-card-date]`;
 const PET_COUNT = 3;
+const NEWEST_PET = `${testRealmURL}Pet/4`;
 
 module('Acceptance | cards grid | dates', function (hooks) {
   setupApplicationTest(hooks);
@@ -36,6 +40,7 @@ module('Acceptance | cards grid | dates', function (hooks) {
   });
 
   let { createAndJoinRoom } = mockMatrixUtils;
+  let realm: Realm;
 
   hooks.beforeEach(async function () {
     createAndJoinRoom({ sender: '@testuser:localhost', name: 'room-test' });
@@ -63,7 +68,7 @@ module('Acceptance | cards grid | dates', function (hooks) {
       pets[`Pet/${i}.json`] = new Pet({ cardTitle: `Pet ${i}` });
     }
 
-    await setupAcceptanceTestRealm({
+    ({ realm } = await setupAcceptanceTestRealm({
       mockMatrixUtils,
       contents: {
         ...SYSTEM_CARD_FIXTURE_CONTENTS,
@@ -72,7 +77,7 @@ module('Acceptance | cards grid | dates', function (hooks) {
         'index.json': new CardsGrid(),
         ...pets,
       },
-    });
+    }));
   });
 
   async function sortBy(label: string) {
@@ -88,8 +93,29 @@ module('Acceptance | cards grid | dates', function (hooks) {
     await waitUntil(() => findAll(GRID_ITEM).length === PET_COUNT);
     assert.dom(CARD_DATE).doesNotExist('A-Z shows no dates');
 
+    // The seeded pets share one fixture mtime; each later write advances it,
+    // so this pet is the newest by both dates.
+    await realm.write(
+      'Pet/4.json',
+      JSON.stringify({
+        data: {
+          type: 'card',
+          attributes: { cardTitle: 'Pet 4' },
+          meta: { adoptsFrom: { module: '../pet', name: 'Pet' } },
+        },
+      }),
+    );
+    await waitUntil(() => findAll(GRID_ITEM).length === PET_COUNT + 1);
+
     await sortBy('Last Updated · Newest first');
-    await waitUntil(() => findAll(CARD_DATE).length === PET_COUNT);
+    await waitUntil(() => findAll(CARD_DATE).length === PET_COUNT + 1);
+    assert
+      .dom(GRID_ITEM)
+      .hasAttribute(
+        'data-test-cards-grid-item',
+        NEWEST_PET,
+        'the newest card comes first',
+      );
     let stamps = findAll(CARD_DATE).map((el) =>
       Date.parse(el.getAttribute('datetime') ?? ''),
     );
@@ -121,5 +147,17 @@ module('Acceptance | cards grid | dates', function (hooks) {
     await sortBy('A-Z');
     await waitUntil(() => findAll(CARD_DATE).length === 0);
     assert.dom(CARD_DATE).doesNotExist('switching back to A-Z drops the dates');
+
+    await triggerKeyEvent(
+      `[data-test-cards-grid-item="${NEWEST_PET}"] [role="button"]`,
+      'keydown',
+      'Enter',
+    );
+    await waitUntil(() =>
+      document.querySelector(`[data-test-stack-card="${NEWEST_PET}"]`),
+    );
+    assert
+      .dom(`[data-test-stack-card="${NEWEST_PET}"]`)
+      .exists('Enter on a focused card opens it');
   });
 });
