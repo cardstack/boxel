@@ -5,7 +5,7 @@ import type { Response } from 'supertest';
 import { basename, join } from 'path';
 import fsExtra from 'fs-extra';
 const { writeFileSync } = fsExtra;
-import { rri, type Realm } from '@cardstack/runtime-common';
+import { logger, rri, type Realm } from '@cardstack/runtime-common';
 import {
   requestDefinitionLookup,
   DEFINITION_RETRY_AFTER_SECONDS,
@@ -51,6 +51,37 @@ function linking(path: string) {
       meta: adoptsFrom('./holder', 'Holder'),
     },
   };
+}
+
+// The `serve time` lines the realm writes while `fn` runs. They go to the
+// named `perf` logger at debug, so a tap on its method factory sees them, and
+// its level is held at debug for the duration so LOG_LEVELS cannot hide them.
+async function serveTimeLinesDuring(
+  fn: () => Promise<void>,
+): Promise<string[]> {
+  let log = logger('perf');
+  let lines: string[] = [];
+  let originalFactory = log.methodFactory;
+  let originalLevel = log.getLevel();
+  log.methodFactory = (methodName, level, loggerName) => {
+    let raw = originalFactory(methodName, level, loggerName);
+    return (...args: unknown[]) => {
+      let line = args.map(String).join(' ');
+      if (methodName === 'debug' && line.startsWith('serve time:')) {
+        lines.push(line);
+      }
+      raw(...args);
+    };
+  };
+  // Rebinds the logger's methods, which is what puts the tap in place.
+  log.setLevel('debug');
+  try {
+    await fn();
+  } finally {
+    log.methodFactory = originalFactory;
+    log.setLevel(originalLevel);
+  }
+  return lines;
 }
 
 module(basename(import.meta.filename), function (hooks) {
@@ -231,6 +262,29 @@ module(basename(import.meta.filename), function (hooks) {
         resource.id === `${providerRealmURL}model-1`,
     );
     assert.strictEqual(linked?.attributes?.cardTitle, 'Model 1');
+  });
+
+  test('a card read that answers 503 still logs its serve time', async function (assert) {
+    let { recover } = failModelLookups();
+    let refused: Response | undefined;
+    let lines = await serveTimeLinesDuring(async () => {
+      refused = await consumerRequest
+        .get('/holds-model')
+        .set('Accept', 'application/vnd.card+json');
+    });
+    recover();
+    assertDefinitionNotReady(assert, refused!);
+    // The link's own read, on the provider realm, logs its line too.
+    let consumerLines = lines
+      .map((line) => line.replace(/^serve time: \d+ms/, 'serve time: Nms'))
+      .filter((line) => line.includes(consumerRealmURL));
+    assert.deepEqual(
+      consumerLines,
+      [
+        `serve time: Nms - GET ${consumerRealmURL}holds-model application/vnd.card+json`,
+      ],
+      'the read logs one serve-time line though it threw',
+    );
   });
 
   test('a card that is not there, or not indexed yet, keeps its 404', async function (assert) {

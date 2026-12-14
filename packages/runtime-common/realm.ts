@@ -674,7 +674,7 @@ import {
   httpResponseFor,
   realmIdentityResponse,
 } from './realm-procedures/http.ts';
-import { settle } from './realm-procedures/settle.ts';
+import { settle, type Ending } from './realm-procedures/settle.ts';
 import {
   disclose,
   disclosureOf,
@@ -23361,81 +23361,77 @@ export class Realm {
       );
     }
     let url = this.paths.fileURL(localPath);
-    try {
-      if (head.kind === 'not-readable') {
-        return realmIdentityResponse(requestContext);
-      }
-      if (head.kind === 'failed') {
-        return await this.#respondToCardJsonOutcome(
-          head.assembly,
-          request,
-          requestContext,
-          url,
-        );
-      }
-      servedAnonymous(requestContext);
-      if (head.kind === 'file-meta') {
-        return createResponse({
-          requestContext,
-          body: null,
-          init: { headers: { 'content-type': SupportedMimeType.CardJson } },
-        });
-      }
-      // The headers a `GET` of this card would send, which for a projected
-      // body are not the ordinary ones: the read reports whether its full
-      // mode would project, and the two answers differ in the cache directive
-      // and in whether a conditional request may be answered from the
-      // validator. A run that has staged anything is sent its own document,
-      // with no validator and no cache (see `readCard`).
-      let cacheControl = head.runDocument
-        ? 'no-store'
-        : head.projected
-          ? PROJECTED_CARD_JSON_CACHE_CONTROL
-          : this.cardJsonCacheControl(requestContext);
-      let lastModified: Record<string, string> =
-        head.lastModified != null
-          ? { 'last-modified': formatRFC7231(head.lastModified * 1000) }
-          : {};
-      let etag = head.validator;
-      let ifNoneMatch = request.headers.get('if-none-match');
-      if (
-        !head.projected &&
-        ifNoneMatch &&
-        etag &&
-        ifNoneMatchMatches(ifNoneMatch, etag)
-      ) {
-        // A conditional request is answered the same way whichever verb asked
-        // it: the validator matched, so there is nothing to send.
-        return createResponse({
-          requestContext,
-          varyOn: LINK_SHAPE_VARY,
-          body: null,
-          init: {
-            status: 304,
-            headers: { etag, 'cache-control': cacheControl, ...lastModified },
-          },
-        });
-      }
+    if (head.kind === 'not-readable') {
+      return realmIdentityResponse(requestContext);
+    }
+    if (head.kind === 'failed') {
+      return await this.#respondToCardJsonOutcome(
+        head.assembly,
+        request,
+        requestContext,
+        url,
+      );
+    }
+    servedAnonymous(requestContext);
+    if (head.kind === 'file-meta') {
+      return createResponse({
+        requestContext,
+        body: null,
+        init: { headers: { 'content-type': SupportedMimeType.CardJson } },
+      });
+    }
+    // The headers a `GET` of this card would send, which for a projected
+    // body are not the ordinary ones: the read reports whether its full
+    // mode would project, and the two answers differ in the cache directive
+    // and in whether a conditional request may be answered from the
+    // validator. A run that has staged anything is sent its own document,
+    // with no validator and no cache (see `readCard`).
+    let cacheControl = head.runDocument
+      ? 'no-store'
+      : head.projected
+        ? PROJECTED_CARD_JSON_CACHE_CONTROL
+        : this.cardJsonCacheControl(requestContext);
+    let lastModified: Record<string, string> =
+      head.lastModified != null
+        ? { 'last-modified': formatRFC7231(head.lastModified * 1000) }
+        : {};
+    let etag = head.validator;
+    let ifNoneMatch = request.headers.get('if-none-match');
+    if (
+      !head.projected &&
+      ifNoneMatch &&
+      etag &&
+      ifNoneMatchMatches(ifNoneMatch, etag)
+    ) {
+      // A conditional request is answered the same way whichever verb asked
+      // it: the validator matched, so there is nothing to send.
       return createResponse({
         requestContext,
         varyOn: LINK_SHAPE_VARY,
         body: null,
         init: {
-          headers: {
-            'content-type': SupportedMimeType.CardJson,
-            'cache-control': cacheControl,
-            ...(etag ? { etag } : {}),
-            ...etagSuppressedHeader(head.validatorSuppressed),
-            ...lastModified,
-            ...(head.created != null
-              ? { 'x-created': formatRFC7231(head.created * 1000) }
-              : {}),
-          },
+          status: 304,
+          headers: { etag, 'cache-control': cacheControl, ...lastModified },
         },
       });
-    } finally {
-      this.#logCardReadPerformance(request);
     }
+    return createResponse({
+      requestContext,
+      varyOn: LINK_SHAPE_VARY,
+      body: null,
+      init: {
+        headers: {
+          'content-type': SupportedMimeType.CardJson,
+          'cache-control': cacheControl,
+          ...(etag ? { etag } : {}),
+          ...etagSuppressedHeader(head.validatorSuppressed),
+          ...lastModified,
+          ...(head.created != null
+            ? { 'x-created': formatRFC7231(head.created * 1000) }
+            : {}),
+        },
+      },
+    });
   }
 
   // Asks again for a call Clear admitted, through the clearance Clear granted
@@ -23678,102 +23674,98 @@ export class Realm {
       );
     }
     let url = this.paths.fileURL(localPath);
-    try {
-      let cacheControl = this.cardJsonCacheControl(requestContext);
-      if (read.kind === 'missing') {
-        let { missing } = read;
-        if (missing.kind === 'file-meta') {
-          // A path that points to a non-JSON file (e.g. an uploaded binary)
-          // was asked for as card+json: the caller receives the file's
-          // metadata document, valid JSON it can discriminate via
-          // `data.type === 'file-meta'`, instead of raw binary bytes that
-          // crash a downstream `response.json()`.
-          return createResponse({
-            body: missing.body,
-            init: { headers: { 'content-type': SupportedMimeType.CardJson } },
-            requestContext,
-          });
-        }
-        return missing.kind === 'not-indexed'
-          ? notIndexedYet(request, requestContext)
-          : notFound(request, requestContext);
-      }
-      if (read.kind === 'not-modified') {
+    let cacheControl = this.cardJsonCacheControl(requestContext);
+    if (read.kind === 'missing') {
+      let { missing } = read;
+      if (missing.kind === 'file-meta') {
+        // A path that points to a non-JSON file (e.g. an uploaded binary)
+        // was asked for as card+json: the caller receives the file's
+        // metadata document, valid JSON it can discriminate via
+        // `data.type === 'file-meta'`, instead of raw binary bytes that
+        // crash a downstream `response.json()`.
         return createResponse({
+          body: missing.body,
+          init: { headers: { 'content-type': SupportedMimeType.CardJson } },
           requestContext,
-          varyOn: LINK_SHAPE_VARY,
-          body: null,
-          init: {
-            status: 304,
-            headers: {
-              etag: read.validator,
-              'cache-control': cacheControl,
-              ...(read.lastModified != null
-                ? {
-                    'last-modified': formatRFC7231(read.lastModified * 1000),
-                  }
-                : {}),
-            },
-          },
         });
       }
-      let { assembly, cacheOutcome, runBody } = read;
-      // Every outcome reports how the cache served it, not just the ones that
-      // produced a body: a joined 404 still says the request shared someone
-      // else's computation, which is what the hit rate is measuring.
-      let cacheOutcomeHeader: Record<string, string> = cacheOutcome
-        ? { [CARD_DOCUMENT_CACHE_HEADER]: cacheOutcome }
-        : {};
-      if (assembly.kind === 'not-found' && requestContext.anonymousCaller) {
-        return authenticationRequiredResponse(requestContext);
-      }
-      if (assembly.kind !== 'document') {
-        let response = await this.#respondToCardJsonOutcome(
-          assembly,
-          request,
-          requestContext,
-          url,
-        );
-        for (let [name, value] of Object.entries(cacheOutcomeHeader)) {
-          response.headers.set(name, value);
-        }
-        return response;
-      }
-      servedAnonymous(requestContext);
-      // A run that has staged anything is sent its own copy of the document,
-      // which carries no validator and isn't kept.
+      return missing.kind === 'not-indexed'
+        ? notIndexedYet(request, requestContext)
+        : notFound(request, requestContext);
+    }
+    if (read.kind === 'not-modified') {
       return createResponse({
-        body: runBody ?? assembly.body,
+        requestContext,
         varyOn: LINK_SHAPE_VARY,
+        body: null,
         init: {
+          status: 304,
           headers: {
-            'content-type': SupportedMimeType.CardJson,
-            'cache-control':
-              runBody !== undefined
-                ? 'no-store'
-                : assembly.projected
-                  ? PROJECTED_CARD_JSON_CACHE_CONTROL
-                  : cacheControl,
-            ...(assembly.etag && runBody === undefined
-              ? { etag: assembly.etag }
-              : {}),
-            ...etagSuppressedHeader(assembly.etagSuppressed),
-            ...(assembly.lastModified != null
+            etag: read.validator,
+            'cache-control': cacheControl,
+            ...(read.lastModified != null
               ? {
-                  'last-modified': formatRFC7231(assembly.lastModified * 1000),
+                  'last-modified': formatRFC7231(read.lastModified * 1000),
                 }
               : {}),
-            ...(assembly.created != null
-              ? { 'x-created': formatRFC7231(assembly.created * 1000) }
-              : {}),
-            ...cacheOutcomeHeader,
           },
         },
-        requestContext,
       });
-    } finally {
-      this.#logCardReadPerformance(request);
     }
+    let { assembly, cacheOutcome, runBody } = read;
+    // Every outcome reports how the cache served it, not just the ones that
+    // produced a body: a joined 404 still says the request shared someone
+    // else's computation, which is what the hit rate is measuring.
+    let cacheOutcomeHeader: Record<string, string> = cacheOutcome
+      ? { [CARD_DOCUMENT_CACHE_HEADER]: cacheOutcome }
+      : {};
+    if (assembly.kind === 'not-found' && requestContext.anonymousCaller) {
+      return authenticationRequiredResponse(requestContext);
+    }
+    if (assembly.kind !== 'document') {
+      let response = await this.#respondToCardJsonOutcome(
+        assembly,
+        request,
+        requestContext,
+        url,
+      );
+      for (let [name, value] of Object.entries(cacheOutcomeHeader)) {
+        response.headers.set(name, value);
+      }
+      return response;
+    }
+    servedAnonymous(requestContext);
+    // A run that has staged anything is sent its own copy of the document,
+    // which carries no validator and isn't kept.
+    return createResponse({
+      body: runBody ?? assembly.body,
+      varyOn: LINK_SHAPE_VARY,
+      init: {
+        headers: {
+          'content-type': SupportedMimeType.CardJson,
+          'cache-control':
+            runBody !== undefined
+              ? 'no-store'
+              : assembly.projected
+                ? PROJECTED_CARD_JSON_CACHE_CONTROL
+                : cacheControl,
+          ...(assembly.etag && runBody === undefined
+            ? { etag: assembly.etag }
+            : {}),
+          ...etagSuppressedHeader(assembly.etagSuppressed),
+          ...(assembly.lastModified != null
+            ? {
+                'last-modified': formatRFC7231(assembly.lastModified * 1000),
+              }
+            : {}),
+          ...(assembly.created != null
+            ? { 'x-created': formatRFC7231(assembly.created * 1000) }
+            : {}),
+          ...cacheOutcomeHeader,
+        },
+      },
+      requestContext,
+    });
   }
 
   // The card+json read's codecs around `readCard` and its `HEAD`'s around
@@ -23794,6 +23786,7 @@ export class Realm {
       }),
       encode: (read, { request, requestContext }) =>
         this.#encodeCardRead(read, request, requestContext),
+      finish: (request) => this.#logCardReadPerformance(request),
     };
   }
 
@@ -23804,6 +23797,7 @@ export class Realm {
       input: async (request) => this.#cardReadInput(request),
       encode: (head, { request, requestContext }) =>
         this.#encodeCardHead(head, request, requestContext),
+      finish: (request) => this.#logCardReadPerformance(request),
     };
   }
 
@@ -23889,8 +23883,9 @@ export class Realm {
   }
 
   // The serve-time line of a card+json read, measured from where the read
-  // began (see `#cardReadInput`). A read that never began, such as a run's
-  // staged read, has none.
+  // began (see `#cardReadInput`), and logged when its codec finishes, so a
+  // read that throws or is refused logs it too. A read that never began, such
+  // as a run's staged read or a redirected one, has none.
   #logCardReadPerformance(request: Request): void {
     let start = this.#cardReadStarts.get(request);
     if (start !== undefined) {
@@ -24703,9 +24698,13 @@ export class Realm {
             `${descriptor.name} is served, but ${choice.descriptor.name} was chosen for ${request.url}`,
           );
         }
-        let executed: Executed<O, Clearance>;
+        // How the call ended, settled below once the codec has finished: a
+        // response, with whether it served the caller (see `settle`), or a
+        // throw from the decode, the work or the encode, answered as a
+        // handler's throw is.
+        let ended: { response: Response; ending: Ending } | { thrown: unknown };
         try {
-          executed = await this.#execute(
+          let executed: Executed<O, Clearance> = await this.#execute(
             procedure,
             {
               requester,
@@ -24744,6 +24743,30 @@ export class Realm {
               }
             },
           );
+          let requestContext = state.context!;
+          if (isRefusal(executed)) {
+            // A refusal Clear decided went unserved, as did one the work
+            // threw, as on a route not served from a procedure; one the
+            // decode or the work returned was answered, as any answer the
+            // route gives.
+            ended = {
+              response: this.#httpRefusal(executed, requestContext),
+              ending:
+                this.#clearances.has(requestContext) &&
+                !this.#thrownRefusals.has(executed)
+                  ? 'answered'
+                  : 'unserved',
+            };
+          } else {
+            ended = {
+              response: await codec.encode(executed.result, {
+                request,
+                requestContext,
+                clearance: executed.clearance,
+              }),
+              ending: 'answered',
+            };
+          }
         } catch (e) {
           // Clear's own failure goes up as it would from the pipeline, so the
           // error logged is the one Clear met. Anything the decode or the work
@@ -24753,62 +24776,41 @@ export class Realm {
           if (e instanceof ClearFailed) {
             throw e.cause;
           }
-          // A redirect serves nothing the caller asked for, so it costs them
-          // nothing.
           if (e instanceof CodecRedirect) {
-            let requestContext = state.context!;
-            return await settle(
-              { request, context: requestContext },
-              createResponse({
-                requestContext,
+            // A redirect serves nothing the caller asked for, so it costs
+            // them nothing.
+            ended = {
+              response: createResponse({
+                requestContext: state.context!,
                 body: null,
                 init: { status: 302, headers: { Location: e.location } },
               }),
-              'unserved',
-              this.#anonymous,
-            );
+              ending: 'unserved',
+            };
+          } else {
+            ended = { thrown: e };
           }
+        } finally {
+          codec.finish?.(request);
+        }
+        if ('thrown' in ended) {
           return await this.#answerServedThrow(
-            e instanceof ProcedureFailure
-              ? new CardError(e.message, { status: e.status })
-              : e,
+            ended.thrown instanceof ProcedureFailure
+              ? new CardError(ended.thrown.message, {
+                  status: ended.thrown.status,
+                })
+              : ended.thrown,
             request,
             state,
             descriptor.level,
           );
         }
-        let requestContext = state.context!;
-        let call = { request, context: requestContext };
-        // A refusal Clear decided went unserved, as did one the work threw, as
-        // on a route not served from a procedure; one the decode or the work
-        // returned was answered, as any answer the route gives.
-        if (isRefusal(executed)) {
-          return await settle(
-            call,
-            this.#httpRefusal(executed, requestContext),
-            this.#clearances.has(requestContext) &&
-              !this.#thrownRefusals.has(executed)
-              ? 'answered'
-              : 'unserved',
-            this.#anonymous,
-          );
-        }
-        let response: Response;
-        try {
-          response = await codec.encode(executed.result, {
-            request,
-            requestContext,
-            clearance: executed.clearance,
-          });
-        } catch (e) {
-          return await this.#answerServedThrow(
-            e,
-            request,
-            state,
-            descriptor.level,
-          );
-        }
-        return await settle(call, response, 'answered', this.#anonymous);
+        return await settle(
+          { request, context: state.context! },
+          ended.response,
+          ended.ending,
+          this.#anonymous,
+        );
       },
     );
     return { descriptor, handle };

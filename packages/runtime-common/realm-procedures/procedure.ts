@@ -136,4 +136,9 @@ export interface RealmCodec<I, O> {
       clearance: Clearance;
     },
   ): Response | Promise<Response>;
+  // Called once for every request the route is handed, however it ends: a
+  // result encoded, a refusal, or a throw. It runs before the answer is
+  // charged or a throw is answered, for what the route does at the end of each
+  // request whatever its answer (a card read's serve-time line).
+  finish?(request: Request): void;
 }
