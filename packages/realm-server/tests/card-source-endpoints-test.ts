@@ -1990,7 +1990,7 @@ module(basename(import.meta.filename), function () {
           );
           assert.strictEqual(
             response.headers['cache-control'],
-            'public, max-age=60, must-revalidate',
+            'public, max-age=60, stale-while-revalidate=86400',
             'image responses set an explicit Cache-Control instead of relying on Last-Modified heuristics',
           );
           assert.ok(
@@ -2013,7 +2013,7 @@ module(basename(import.meta.filename), function () {
           assert.strictEqual(response.status, 200, 'HTTP 200 status');
           assert.strictEqual(
             response.headers['cache-control'],
-            'public, max-age=60, must-revalidate',
+            'public, max-age=60, stale-while-revalidate=86400',
             'image Cache-Control applies regardless of Accept header',
           );
         });
@@ -2039,7 +2039,7 @@ module(basename(import.meta.filename), function () {
           assert.strictEqual(second.status, 304, 'HTTP 304 status');
           assert.strictEqual(
             second.headers['cache-control'],
-            'public, max-age=60, must-revalidate',
+            'public, max-age=60, stale-while-revalidate=86400',
             '304 responses include Cache-Control so browsers can refresh their cached directive',
           );
           assert.strictEqual(
