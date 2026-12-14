@@ -4,6 +4,7 @@ import { action } from '@ember/object';
 import type Owner from '@ember/owner';
 import { service } from '@ember/service';
 import Component from '@glimmer/component';
+import { tracked } from '@glimmer/tracking';
 
 import AppWindow from '@cardstack/boxel-icons/app-window';
 import KeyRound from '@cardstack/boxel-icons/key-round';
@@ -12,6 +13,7 @@ import Settings from '@cardstack/boxel-icons/settings';
 import { Badge } from '@cardstack/pretui/components/badge';
 import { Button } from '@cardstack/pretui/components/button';
 
+import { framing } from '@cardstack/host/lib/secure-sign-in';
 import { secureWindowURL } from '@cardstack/host/lib/secure-window';
 
 import type KeyNoticesService from '@cardstack/host/services/key-notices';
@@ -20,11 +22,15 @@ import type OAuthProviderService from '@cardstack/host/services/oauth-provider';
 import type SecureWindowService from '@cardstack/host/services/secure-window';
 
 import AccountBox from './account-box';
+import OtherAccounts from './other-accounts';
 import PlanAndCredit from './plan-and-credit';
 
 // The account menu the profile button opens while the account switcher is on
-// (ADR 060): the signed-in account with its plan and credit, then the rows
-// for settings, keys, connected apps and signing out. It replaces the profile
+// (ADR 060): the signed-in account with its plan and credit, the other
+// accounts this browser keeps with Add another account, then the rows for
+// settings, keys, connected apps and signing out. A framed app is never
+// navigated, so it offers no switch. Signing out signs out of every account
+// the browser keeps, and says so while it keeps any. It replaces the profile
 // popover (`profile-info-popover.gts`), which the app shows while the flag is
 // off.
 
@@ -107,6 +113,10 @@ export default class AccountMenu extends Component<Signature> {
         />
       </AccountBox>
 
+      {{#unless this.isFramed}}
+        <OtherAccounts @onKeptChange={{this.setHasKept}} />
+      {{/unless}}
+
       <div class='rows'>
         <Button
           class='row'
@@ -158,7 +168,7 @@ export default class AccountMenu extends Component<Signature> {
           data-test-signout-button
         >
           <LogOut class='icon' aria-hidden='true' />
-          Sign out
+          {{if this.hasKept 'Sign out of all accounts' 'Sign out'}}
         </Button>
       </div>
     </div>
@@ -168,6 +178,16 @@ export default class AccountMenu extends Component<Signature> {
   @service declare private keyNotices: KeyNoticesService;
   @service declare private oauthProvider: OAuthProviderService;
   @service declare private secureWindow: SecureWindowService;
+
+  @tracked private hasKept = false;
+
+  private get isFramed() {
+    return framing.isFramed();
+  }
+
+  private setHasKept = (hasKept: boolean) => {
+    this.hasKept = hasKept;
+  };
 
   constructor(owner: Owner, args: Signature['Args']) {
     super(owner, args);

@@ -125,7 +125,9 @@ import {
   appRootURL,
   clearRedirectGuard,
   framing,
+  secureAddAccountURL,
   secureSignOutURL,
+  secureSwitchAccountURL,
 } from '../lib/secure-sign-in';
 import { getSkillSourceTools, loadSkillSource } from '../lib/skill-tools';
 import { getUniqueValidToolDefinitions } from '../lib/tool-definitions';
@@ -264,6 +266,9 @@ export default class MatrixService extends Service {
   // origin, so the signed-out page says so rather than sending them to sign
   // in.
   @tracked isSigningOutToSecureOrigin = false;
+  // The account another tab switched this browser to, once this tab has seen
+  // it (ADR 060 §1.3). This tab then acts as nobody, and its UI says so.
+  @tracked otherTabAccount: string | undefined;
   // "Post-login boot completed" now lives on SessionService as the single
   // tracked authority (`session.isAuthenticated`). MatrixService is its only
   // writer (via setPostLoginCompleted); everyone else reads it.
@@ -373,7 +378,35 @@ export default class MatrixService extends Service {
     this.setAgentId();
     this.#ready = this.loadState.perform();
     registerDestructor(this, () => this.teardownClient());
+    if (ENV.featureFlags?.ACCOUNT_SWITCHER) {
+      window.addEventListener('storage', this.onStoredAuthChange);
+      registerDestructor(this, () =>
+        window.removeEventListener('storage', this.onStoredAuthChange),
+      );
+    }
   }
+
+  // Another tab switched accounts: the session stored in this browser is now
+  // another account's, and the device this tab acts with has been signed out.
+  // This tab stops its Matrix client, so it makes no further request as the
+  // old account, and blocks its UI with a notice that offers to reload (ADR
+  // 060 §1.3). It never reloads on its own, so nothing typed is lost unseen.
+  private onStoredAuthChange = (event: StorageEvent) => {
+    if (event.key !== 'auth' || !event.newValue || !this.userId) {
+      return;
+    }
+    let user: unknown;
+    try {
+      user = JSON.parse(event.newValue)?.user_id;
+    } catch {
+      return;
+    }
+    if (typeof user !== 'string' || user === this.userId) {
+      return;
+    }
+    this.otherTabAccount = user;
+    this.teardownClient();
+  };
 
   setMessageToSend(roomId: string, message: string | undefined) {
     this.ensureMessageDraftRestored(roomId);
@@ -952,6 +985,32 @@ export default class MatrixService extends Service {
     clearRedirectGuard();
     await this.logout();
     window.location.replace(secureSignOutURL(appRootURL()));
+  }
+
+  // Sends the user to the secure origin to switch to `user`, one of the
+  // accounts this browser keeps, which hands it back to this page in a new
+  // page load (ADR 060). Unsaved card edits are sent first, within the time
+  // signing out allows. A framed app is never navigated, so it offers no
+  // switch.
+  async switchToAccount(user: string) {
+    await this.leaveForSecureOrigin(secureSwitchAccountURL(user));
+  }
+
+  // Sends the user to the secure origin to add another account, which keeps
+  // this one there to switch back to.
+  async addAccount() {
+    await this.leaveForSecureOrigin(secureAddAccountURL());
+  }
+
+  private async leaveForSecureOrigin(url: string) {
+    if (framing.isFramed()) {
+      return;
+    }
+    if (this.store.hasUnsavedEdits) {
+      await this.store.flushSaves({ timeoutMs: LOGOUT_SAVE_FLUSH_TIMEOUT_MS });
+    }
+    clearRedirectGuard();
+    window.location.replace(url);
   }
 
   // A loginToken next to a session stored in this browser means "switch to the

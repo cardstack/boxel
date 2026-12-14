@@ -1813,6 +1813,59 @@ module('Acceptance | operator mode tests', function (hooks) {
         assert.dom('[data-test-account-menu]').doesNotExist();
         assert.dom('[data-test-choose-subscription-plan-modal]').exists();
       });
+
+      test('Add another account sends the user to the secure origin to add one, coming back to this page', async function (assert) {
+        await visitOperatorMode({
+          stacks: [
+            [{ id: `${testRealmURL}Person/fadhlan`, format: 'isolated' }],
+          ],
+        });
+        let page = window.location.href;
+        await click('[data-test-profile-icon-button]');
+        await click('[data-test-add-account-button]');
+
+        let url = new URL(window.location.href);
+        assert.strictEqual(
+          `${url.origin}${url.pathname}`,
+          new URL('sign-in', `${ENV.secureOriginURL.replace(/\/?$/, '/')}`)
+            .href,
+        );
+        let fragment = new URLSearchParams(url.hash.slice(1));
+        assert.strictEqual(fragment.get('switch'), 'add');
+        assert.strictEqual(fragment.get('return'), page);
+      });
+
+      test('a tab another tab switched to another account blocks itself and offers to reload', async function (assert) {
+        await visitOperatorMode({
+          stacks: [
+            [{ id: `${testRealmURL}Person/fadhlan`, format: 'isolated' }],
+          ],
+        });
+        assert.dom('[data-test-other-tab-switched]').doesNotExist();
+
+        globalThis.dispatchEvent(
+          new StorageEvent('storage', {
+            key: 'auth',
+            newValue: JSON.stringify({ user_id: '@testuser:localhost' }),
+          }),
+        );
+        await settled();
+        assert
+          .dom('[data-test-other-tab-switched]')
+          .doesNotExist('the same account in another tab changes nothing');
+
+        globalThis.dispatchEvent(
+          new StorageEvent('storage', {
+            key: 'auth',
+            newValue: JSON.stringify({ user_id: '@someone-else:localhost' }),
+          }),
+        );
+        await waitFor('[data-test-other-tab-switched]');
+        assert
+          .dom('[data-test-other-tab-account]')
+          .hasText('@someone-else:localhost');
+        assert.dom('[data-test-other-tab-reload]').exists();
+      });
     });
   });
 
