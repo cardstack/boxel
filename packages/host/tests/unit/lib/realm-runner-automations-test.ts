@@ -68,7 +68,7 @@ module('Unit | Lib | realm-runner automations', function () {
           timeZone: 'America/Chicago',
         },
       ],
-      'Europe/London',
+      'Asia/Tokyo',
     );
     assert.strictEqual(once.at, Date.UTC(2030, 0, 2, 21, 0) / 1000);
     assert.strictEqual(
@@ -77,7 +77,7 @@ module('Unit | Lib | realm-runner automations', function () {
     );
     assert.strictEqual(
       once.viewerText,
-      'Wednesday, January 2, 2030 at 9:00 PM GMT (Europe/London), your time',
+      'Thursday, January 3, 2030 at 6:00 AM GMT+9 (Asia/Tokyo), your time',
     );
 
     let [same] = summarizeTriggers(
