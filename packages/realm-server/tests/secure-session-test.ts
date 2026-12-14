@@ -53,7 +53,11 @@ import {
   runDueDeviceSweeps,
   secureSignInConfigured,
 } from '../lib/secure-session.ts';
-import { ACCOUNT_SETUP_LIMIT } from '../lib/session-room.ts';
+import {
+  ACCOUNT_SETUP_LIMIT,
+  parseAccountSetupLimitSpec,
+  takeAccountSetup,
+} from '../lib/session-room.ts';
 import type { RealmHttpServer as Server } from '../server.ts';
 import {
   installSecretsKeyring,
@@ -841,6 +845,33 @@ module(basename(import.meta.filename), function () {
         '203.0.113.21',
       );
       assert.strictEqual(elsewhere.status, 201, elsewhere.text);
+    });
+
+    test('the account setup limit is the configured one', async function (assert) {
+      assert.deepEqual(parseAccountSetupLimitSpec('3/2'), {
+        burst: 3,
+        refillPerMinute: 2,
+      });
+      for (let bad of ['', '3', '0/1', '3/0', 'a/b', '3/2/1']) {
+        assert.strictEqual(
+          parseAccountSetupLimitSpec(bad),
+          undefined,
+          `"${bad}" is not a limit`,
+        );
+      }
+
+      let store = new DBRateLimitStore(dbAdapter);
+      let limit = {
+        store,
+        clientAddress: '203.0.113.30',
+        rate: { burst: 1, refillPerMinute: 1 },
+      };
+      await takeAccountSetup(limit);
+      await assert.rejects(
+        takeAccountSetup(limit),
+        /too many accounts/,
+        'a burst of one admits one setup',
+      );
     });
 
     test('successful password sign-ins are never limited', async function (assert) {

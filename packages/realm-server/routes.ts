@@ -298,6 +298,7 @@ import {
 } from './handlers/handle-oauth.ts';
 import type { GrafanaIdentityVerifier } from './lib/grafana-identity.ts';
 import { realmServerRunChangeReporter } from './lib/run-change-reporter.ts';
+import type { AccountSetupRate } from './lib/session-room.ts';
 
 export type CreateRoutesArgs = {
   serverURL: string;
@@ -383,6 +384,9 @@ export type CreateRoutesArgs = {
   // the secure origin is answered only for requests from its origin, and key
   // write tickets are minted for requests from its origin and for the CLI.
   secureOriginURL?: URL;
+  // The burst and refill of the limit on first-time account setups from one
+  // network. Unset, `ACCOUNT_SETUP_LIMIT`.
+  accountSetupRate?: AccountSetupRate;
   // The Google client the secure window signs in with. Unset, the secure
   // window offers only a password.
   googleSignIn?: GoogleSignInConfig;

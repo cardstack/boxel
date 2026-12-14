@@ -2,6 +2,7 @@ import './instrument.ts';
 import './setup-logger.ts'; // This should be first
 import './lib/wtfnode-on-signal.ts';
 import { DEFAULT_GOOGLE_ISSUER } from './lib/google-sign-in.ts';
+import { parseAccountSetupLimitSpec } from './lib/session-room.ts';
 import {
   readAuthorizationLimit,
   readDeviceCodeLimit,
@@ -297,6 +298,19 @@ const anonymousRateLimit = process.env.BOXEL_ANONYMOUS_RATE_LIMIT
 if (process.env.BOXEL_ANONYMOUS_RATE_LIMIT && !anonymousRateLimit) {
   throw new Error(
     `BOXEL_ANONYMOUS_RATE_LIMIT must be a limit as requests/windowSeconds, for example 300/60, not "${process.env.BOXEL_ANONYMOUS_RATE_LIMIT}"`,
+  );
+}
+
+// How many accounts one network may set up for the first time, as
+// `burst/refillPerMinute`. Unset, `ACCOUNT_SETUP_LIMIT`. A value that is not a
+// limit stops the server rather than leaving the limit on something nobody
+// chose.
+const accountSetupRate = process.env.BOXEL_ACCOUNT_SETUP_LIMIT
+  ? parseAccountSetupLimitSpec(process.env.BOXEL_ACCOUNT_SETUP_LIMIT)
+  : undefined;
+if (process.env.BOXEL_ACCOUNT_SETUP_LIMIT && !accountSetupRate) {
+  throw new Error(
+    `BOXEL_ACCOUNT_SETUP_LIMIT must be a limit as burst/refillPerMinute, for example 20/1, not "${process.env.BOXEL_ACCOUNT_SETUP_LIMIT}"`,
   );
 }
 
@@ -1095,6 +1109,7 @@ const reportHostShellToManager = async (dbAdapter: PgAdapter) => {
     prerenderer,
     reportHostShell: () => reportHostShellToManager(dbAdapter),
     linkShapePolicy,
+    ...(accountSetupRate ? { accountSetupRate } : {}),
     ...(secureOriginURL ? { secureOriginURL: new URL(secureOriginURL) } : {}),
     secureOriginAppOrigins: (secureOriginAppOrigin ?? []).map(String),
     ...(googleSignIn ? { googleSignIn } : {}),

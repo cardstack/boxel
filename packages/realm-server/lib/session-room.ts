@@ -18,12 +18,28 @@ import { getLowCreditThreshold } from './daily-credit-grant-config.ts';
 // people signing up together.
 export const ACCOUNT_SETUP_LIMIT = { burst: 20, refillPerMinute: 1 };
 
+export type AccountSetupRate = typeof ACCOUNT_SETUP_LIMIT;
+
+// The `burst/refillPerMinute` spelling the realm server's environment uses,
+// for example `20/1`. Both are whole numbers of at least one.
+export function parseAccountSetupLimitSpec(
+  spec: string | undefined,
+): AccountSetupRate | undefined {
+  let match = spec?.trim().match(/^(\d+)\s*\/\s*(\d+)$/);
+  if (!match || Number(match[1]) < 1 || Number(match[2]) < 1) {
+    return undefined;
+  }
+  return { burst: Number(match[1]), refillPerMinute: Number(match[2]) };
+}
+
 // Counts first-time account setups per network. `clientAddress` is the key the
 // request's network is counted under; a request without one (no address
-// header) is not limited.
+// header) is not limited. `rate` is the burst and refill the network gets,
+// `ACCOUNT_SETUP_LIMIT` unless set.
 export interface AccountSetupLimit {
   store: RateLimitStore;
   clientAddress?: string;
+  rate?: AccountSetupRate;
 }
 
 // The network has set up as many accounts as it may for now.
@@ -54,7 +70,7 @@ export async function takeAccountSetup(
   }
   let outcome = await limit.store.take(
     counterKey('account-setup', limit.clientAddress),
-    ACCOUNT_SETUP_LIMIT,
+    limit.rate ?? ACCOUNT_SETUP_LIMIT,
   );
   if (outcome.admitted) {
     return;

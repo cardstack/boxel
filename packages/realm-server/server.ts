@@ -59,6 +59,7 @@ import { createServeFromRealm } from './handlers/serve-from-realm.ts';
 import { createServeIndex } from './handlers/serve-index.ts';
 import { findOrMountRealm } from './lib/realm-routing.ts';
 import type { GoogleSignInConfig } from './lib/google-sign-in.ts';
+import type { AccountSetupRate } from './lib/session-room.ts';
 import type { OAuthProviderConfig } from './lib/oauth-provider/config.ts';
 import {
   startOAuthProvider,
@@ -769,6 +770,7 @@ export class RealmServer {
   private searchCache: JobScopedSearchCache;
   private liveSearchCache: LiveSearchCache | undefined;
   private linkShapePolicy: LinkShapePolicy | undefined;
+  private accountSetupRate: AccountSetupRate | undefined;
   private clientAddress: ReturnType<typeof clientAddressSettingsFromEnv>;
   private secureOrigin: SecureOrigin | undefined;
   private googleSignIn: GoogleSignInConfig | undefined;
@@ -810,6 +812,7 @@ export class RealmServer {
     liveSearchCache,
     linkShapePolicy,
     clientAddress: clientAddressSettings,
+    accountSetupRate,
     secureOriginURL,
     secureOriginAppOrigins = [],
     googleSignIn,
@@ -887,6 +890,9 @@ export class RealmServer {
     // How the caller's address is worked out from each request. Unset, read
     // from the environment (see `clientAddressSettingsFromEnv`).
     clientAddress?: ReturnType<typeof clientAddressSettingsFromEnv>;
+    // The burst and refill of the limit on first-time account setups from one
+    // network. Unset, `ACCOUNT_SETUP_LIMIT`.
+    accountSetupRate?: AccountSetupRate;
     // Where the secure origin's page shell is served (see
     // `lib/secure-origin.ts`). Requests to its host are answered by the
     // secure origin alone. Unset, this server has no secure origin.
@@ -1006,6 +1012,7 @@ export class RealmServer {
     this.searchCache = searchCache ?? new JobScopedSearchCache(dbAdapter);
     this.liveSearchCache = liveSearchCache;
     this.linkShapePolicy = linkShapePolicy;
+    this.accountSetupRate = accountSetupRate;
     this.clientAddress =
       clientAddressSettings ?? clientAddressSettingsFromEnv(process.env);
     this.googleSignIn = googleSignIn;
@@ -1246,6 +1253,7 @@ export class RealmServer {
           searchCache: this.searchCache,
           liveSearchCache: this.liveSearchCache,
           linkShapePolicy: this.linkShapePolicy,
+          accountSetupRate: this.accountSetupRate,
           secureOriginURL: this.secureOrigin?.url,
           googleSignIn: this.googleSignIn,
           oauthProvider: this.oauthProvider,

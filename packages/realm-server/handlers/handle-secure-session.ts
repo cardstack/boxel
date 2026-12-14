@@ -69,6 +69,7 @@ function deps(
       ? {
           store: new DBRateLimitStore(args.dbAdapter),
           clientAddress: address ? rateLimitKey(address) : undefined,
+          rate: args.accountSetupRate,
         }
       : undefined,
     dbAdapter: args.dbAdapter,

@@ -31,6 +31,7 @@ export default function handleCreateSessionRequest({
   matrixClient,
   realmSecretSeed,
   dbAdapter,
+  accountSetupRate,
 }: CreateRoutesArgs): (ctxt: Koa.Context, next: Koa.Next) => Promise<void> {
   // Authentication is built per request, since the limit on first-time account
   // setup counts under the request's network.
@@ -77,6 +78,7 @@ export default function handleCreateSessionRequest({
       let response = await authenticationFor({
         store: new DBRateLimitStore(dbAdapter),
         clientAddress: address ? rateLimitKey(address) : undefined,
+        rate: accountSetupRate,
       }).createSession(request);
       await setContextResponse(ctxt, response);
     } catch (e: any) {

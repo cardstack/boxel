@@ -5,6 +5,11 @@
 
 export PATH="./node_modules/.bin:$PATH"
 
+# Every user the suite signs in is a first-time account set up from the one
+# loopback address, so the per-network limit on account setup (20, then one a
+# minute) would refuse the later ones.
+export BOXEL_ACCOUNT_SETUP_LIMIT="${BOXEL_ACCOUNT_SETUP_LIMIT:-100000/60}"
+
 pnpm --dir=../skills-realm skills:setup
 
 READY_PATH="_readiness-check?acceptHeader=application%2Fvnd.api%2Bjson"
