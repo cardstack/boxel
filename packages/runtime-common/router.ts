@@ -350,6 +350,14 @@ export interface RouteOptions {
   // a route that consumes the ACL's outcome can take this. A route without it
   // answers such a caller as the ACL does.
   anonymous?: AnonymousRouteOptions;
+  // The route answers a `HEAD` with the headers a read's `GET` sends, and the
+  // realm ACL lets every `HEAD` through, so its passing says nothing about the
+  // caller. Clear asks the read question for such a `HEAD` instead: a caller
+  // who may read is admitted; one the realm's policy judges, or one its
+  // anonymous admission admits to `anonymous`'s operations, is admitted with
+  // the ACL's refusal recorded, for the read to be gated as theirs; anyone
+  // else gets the realm's discovery answer, which says nothing about the path.
+  headAsksRead?: { anonymous: AnonymousRouteOptions };
 }
 
 export interface AnonymousRouteOptions {
@@ -388,6 +396,7 @@ export interface Route {
   aclOnly: boolean;
   takesRunWrites: boolean;
   anonymous?: AnonymousRouteOptions;
+  headAsksRead?: RouteOptions['headAsksRead'];
 }
 
 export interface RouteDescription {
@@ -405,6 +414,7 @@ export interface RouteDescription {
   aclOnly: boolean;
   takesRunWrites: boolean;
   anonymous?: AnonymousRouteOptions;
+  headAsksRead?: RouteOptions['headAsksRead'];
 }
 
 // The flags a route's posture generates, which a registered route and every
@@ -420,6 +430,7 @@ export function routeFlagsOf(posture: RouteOptions) {
     aclOnly: posture.aclOnly === true,
     takesRunWrites: posture.takesRunWrites === true,
     ...(posture.anonymous ? { anonymous: posture.anonymous } : {}),
+    ...(posture.headAsksRead ? { headAsksRead: posture.headAsksRead } : {}),
   };
 }
 
@@ -608,6 +619,7 @@ export class Router {
             aclOnly: route.aclOnly,
             takesRunWrites: route.takesRunWrites,
             ...(route.anonymous ? { anonymous: route.anonymous } : {}),
+            ...(route.headAsksRead ? { headAsksRead: route.headAsksRead } : {}),
           });
         }
       }

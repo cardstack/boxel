@@ -153,7 +153,7 @@ module(basename(import.meta.filename), function (hooks) {
 
   let harness: RealmAccessHarness<RealmServerMcpCaller> = {
     access: () => inProcessRealmAccess(mcpHost(db)),
-    served: ['listDirectory', 'searchCards', 'searchEntries'],
+    served: ['listDirectory', 'searchCards', 'searchEntries', 'readCard'],
     async userWith(seeds: readonly WorkspaceSeed[], { readOnly = false } = {}) {
       let user = await registerListUser('mcp-access');
       // The `users` row admits only a user with a Boxel account here.
@@ -225,6 +225,24 @@ module(basename(import.meta.filename), function (hooks) {
     assert.strictEqual(offServer.refused, 'not-found');
     let notAURL = refusalIn(
       await access.listDirectory({ url: 'not a url' }, caller),
+    );
+    assert.strictEqual(notAURL.refused, 'invalid-input');
+  });
+
+  // A card names a URL too, looked up the same way; the answers a realm
+  // gives are `clear-test.ts`'s ('reading a card through /mcp').
+  test('a card no realm on this server holds is not found, and a URL that is none is invalid', async function (assert) {
+    let access = inProcessRealmAccess(mcpHost(db));
+    let caller = callerOf('@mcp-card:localhost', ['boxel:read']);
+    let offServer = refusalIn(
+      await access.readCard(
+        { url: 'http://127.0.0.1:4444/no-such-realm/person-1' },
+        caller,
+      ),
+    );
+    assert.strictEqual(offServer.refused, 'not-found');
+    let notAURL = refusalIn(
+      await access.readCard({ url: 'not a url' }, caller),
     );
     assert.strictEqual(notAURL.refused, 'invalid-input');
   });
