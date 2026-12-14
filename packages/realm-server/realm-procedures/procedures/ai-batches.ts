@@ -127,7 +127,7 @@ const log = logger('ai-batches');
 //
 // A submit ends a pass (ADR 030 §1.2): it carries the run's journal, which
 // the realm server keeps for the run's next pass, with each request of the
-// batch as an entry its answer will fill in (`handleRunJournal`), and it
+// batch as an entry its answer will fill in (`readRunJournal`), and it
 // records the batch's requests and the run milestone the pass was in.
 //
 // A run submits at most `MAX_RUN_BATCHES` batches, whichever attempts send

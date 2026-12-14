@@ -99,7 +99,7 @@ const MAX_CAUSE_DEPTH = 8;
  * therefore swallows a genuine billing failure whenever the client happens to
  * leave during that write, which is precisely when nobody is watching.
  *
- * Identity against `signal.reason` is exact: `clientDisconnectSignal` aborts
+ * Identity against `signal.reason` is exact: `koaAnswerSink`'s `gone` aborts
  * with a specific `Error` instance. The `AbortError` name is accepted too, for
  * an abort that a lower layer reports in its own terms.
  */

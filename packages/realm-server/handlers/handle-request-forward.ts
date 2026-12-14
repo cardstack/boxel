@@ -11,6 +11,11 @@ import { koaAnswerSink } from '../lib/answer-sink.ts';
 import { callerTarget, type ServeCodec } from '../realm-procedures/http.ts';
 import type { RequestForwardInput } from '../realm-procedures/procedures/request-forward.ts';
 
+// When the route started on each call: stamped as `serve` reads the target,
+// ahead of Clear, so the forward's timing line counts run admission as the
+// route's own time.
+const startedAtOf = new WeakMap<object, number>();
+
 // `_request-forward`'s codec (ADR 055 §1.1), around the procedure
 // (`realm-procedures/procedures/request-forward.ts`), which `serve` runs
 // once the realm server's Clear admits the caller. It names only its
@@ -22,9 +27,12 @@ export const requestForwardCodec: ServeCodec<
   undefined,
   UserRequester | RunRequester
 > = {
-  target: callerTarget,
+  target(ctxt) {
+    startedAtOf.set(ctxt, Date.now());
+    return callerTarget();
+  },
   async input(ctxt) {
-    let startedAt = Date.now();
+    let startedAt = startedAtOf.get(ctxt) ?? Date.now();
     let request = await fetchRequestFromContext(ctxt);
     return {
       body: await request.text(),

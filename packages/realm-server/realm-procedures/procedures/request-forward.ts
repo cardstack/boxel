@@ -94,8 +94,8 @@ export interface RequestForwardInput {
   body: string;
   // The caller's logging correlation id, sanitized, when it sent one.
   correlationId: string | undefined;
-  // When the route started on the call, which the billable call's timing
-  // line counts from.
+  // When the route started on the call, ahead of Clear, which the billable
+  // call's timing line counts from.
   startedAt: number;
   // Where the upstream's answer is written.
   sink: AnswerSink;

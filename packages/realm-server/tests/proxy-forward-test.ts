@@ -10,7 +10,7 @@ import {
   upstreamCallSignal,
 } from '../lib/proxy-forward.ts';
 
-// The reason `clientDisconnectSignal` aborts with. Constructed the same way
+// The reason `koaAnswerSink`'s `gone` aborts with. Constructed the same way
 // here so the identity check has something real to match.
 function disconnectedSignal(): AbortSignal {
   let controller = new AbortController();
