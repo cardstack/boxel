@@ -195,12 +195,22 @@ module('Integration | codemirror embed toolbar', function (hooks) {
     await getService('realm').login(testRealmURL);
   });
 
+  test('settling waits for a slow CodeMirror load', async function (assert) {
+    (globalThis as any).__loadCodeMirror = () =>
+      new Promise((resolve) => setTimeout(() => resolve(cmContext), 1500));
+    let harness = new ContentHarness();
+    await renderEditorAndModal({ CodeMirrorEditor, harness });
+
+    assert
+      .dom('[data-test-codemirror-editor] .cm-content')
+      .exists('render settles once CodeMirror has loaded and mounted');
+  });
+
   test('toolbar shows Add-embed by default; popover opens Cards/Files items', async function (assert) {
     let harness = new ContentHarness();
     await renderEditorAndModal({ CodeMirrorEditor, harness });
 
-    await waitFor('[data-test-codemirror-editor]', { timeout: 5000 });
-    await waitFor('[data-test-toolbar="add-embed"]', { timeout: 5000 });
+    await waitFor('[data-test-toolbar="add-embed"]');
     assert
       .dom('[data-test-toolbar="add-embed"]')
       .exists('Add embed lives in the toolbar when no directive is focused');
@@ -235,7 +245,7 @@ module('Integration | codemirror embed toolbar', function (hooks) {
     let harness = new ContentHarness();
     await renderEditorAndModal({ CodeMirrorEditor, harness });
 
-    await waitFor('[data-test-toolbar="add-embed"]', { timeout: 5000 });
+    await waitFor('[data-test-toolbar="add-embed"]');
     await click('[data-test-toolbar="add-embed"]');
     await click('[data-test-toolbar-embed="card"]');
 
@@ -273,9 +283,7 @@ module('Integration | codemirror embed toolbar', function (hooks) {
     harness.content = `:card[${mango}]`;
     await renderEditorAndModal({ CodeMirrorEditor, harness });
 
-    await waitFor('[data-test-codemirror-editor] .cm-content', {
-      timeout: 5000,
-    });
+    await waitFor('[data-test-codemirror-editor] .cm-content');
 
     // Drop the cursor inside the directive by dispatching against the
     // CodeMirror view. `EditorView.findFromDOM` walks up from any node
@@ -348,9 +356,7 @@ module('Integration | codemirror embed toolbar', function (hooks) {
     harness.content = content;
     await renderEditorAndModal({ CodeMirrorEditor, harness });
 
-    await waitFor('[data-test-codemirror-editor] .cm-content', {
-      timeout: 5000,
-    });
+    await waitFor('[data-test-codemirror-editor] .cm-content');
 
     let editor = document.querySelector(
       '[data-test-codemirror-editor] .cm-editor',
@@ -403,9 +409,7 @@ module('Integration | codemirror embed toolbar', function (hooks) {
     harness.content = `:card[${mango}]`;
     await renderEditorAndModal({ CodeMirrorEditor, harness });
 
-    await waitFor('[data-test-codemirror-editor] .cm-content', {
-      timeout: 5000,
-    });
+    await waitFor('[data-test-codemirror-editor] .cm-content');
     let editor = document.querySelector(
       '[data-test-codemirror-editor] .cm-editor',
     ) as HTMLElement | null;
@@ -436,9 +440,7 @@ module('Integration | codemirror embed toolbar', function (hooks) {
     harness.content = `:card[${mango}]`;
     await renderEditorAndModal({ CodeMirrorEditor, harness });
 
-    await waitFor('[data-test-codemirror-editor] .cm-content', {
-      timeout: 5000,
-    });
+    await waitFor('[data-test-codemirror-editor] .cm-content');
     let editor = document.querySelector(
       '[data-test-codemirror-editor] .cm-editor',
     ) as HTMLElement | null;
@@ -481,9 +483,7 @@ module('Integration | codemirror embed toolbar', function (hooks) {
     harness.content = content;
     await renderEditorAndModal({ CodeMirrorEditor, harness });
 
-    await waitFor('[data-test-codemirror-editor] .cm-content', {
-      timeout: 5000,
-    });
+    await waitFor('[data-test-codemirror-editor] .cm-content');
     let editor = document.querySelector(
       '[data-test-codemirror-editor] .cm-editor',
     ) as HTMLElement | null;
@@ -539,9 +539,7 @@ module('Integration | codemirror embed toolbar', function (hooks) {
       cardReferenceBaseUrl: docUrl,
     });
 
-    await waitFor('[data-test-codemirror-editor] .cm-content', {
-      timeout: 5000,
-    });
+    await waitFor('[data-test-codemirror-editor] .cm-content');
     let editor = document.querySelector(
       '[data-test-codemirror-editor] .cm-editor',
     ) as HTMLElement | null;

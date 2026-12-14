@@ -144,7 +144,7 @@ module('Integration | RichMarkdownField', function (hooks) {
       body: new RichMarkdownField({ content: 'Edit me' }),
     });
     let root = await renderCard(loader, card, 'edit');
-    await waitFor('[data-test-codemirror-body]', { timeout: 5000 });
+    await waitFor('[data-test-codemirror-body]');
 
     let wrapper = root.querySelector(
       '[data-test-codemirror-body]',
@@ -212,7 +212,7 @@ module('Integration | RichMarkdownField', function (hooks) {
       body: new RichMarkdownField({ content: 'Edit me' }),
     });
     let root = await renderCard(loader, card, 'edit');
-    await waitFor('[data-test-codemirror-body]', { timeout: 5000 });
+    await waitFor('[data-test-codemirror-body]');
 
     // No embed is referenced yet, so the toolbar shows the Add-embed trigger.
     await click('[data-test-toolbar="add-embed"]');
