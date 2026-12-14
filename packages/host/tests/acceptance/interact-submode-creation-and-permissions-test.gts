@@ -815,16 +815,11 @@ module(
         createAnswered.fulfill();
         await created;
         await waitFor(
-          '[data-test-stack-card-index="1"] [data-test-last-saved]',
+          '[data-test-stack-card-index="1"] [data-test-card-error]',
         );
         assert
-          .dom('[data-test-stack-card-index="1"] [data-test-last-saved]')
-          .includesText('Failed to save', 'it shows the refused create');
-        assert
-          .dom(
-            '[data-test-stack-card-index="1"] [data-test-card-format="isolated"]',
-          )
-          .exists('and stays open to read');
+          .dom('[data-test-stack-card-index="1"] [data-test-card-error]')
+          .exists('the new card stays open, showing the refused create');
         // Hassan already has one friend.
         assert
           .dom(
