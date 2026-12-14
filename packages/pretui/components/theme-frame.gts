@@ -251,16 +251,17 @@ export class ThemeFrame extends Component<ThemeFrameSignature> {
         class='pretui-theme-surface'
         data-boxel-theme-scope={{if this.themeCss this.themeScopeId}}
       >
-        {{! font imports of the ACTIVE theme, so a theme picked in the frame
-            loads its own fonts; same block boxel-ui CardContainer emits }}
+        {{! CSS imports of the ACTIVE theme, so a theme picked in the frame
+            loads its own stylesheets, fonts included; same block boxel-ui
+            CardContainer emits }}
         {{#if this.themeImports.length}}
-          {{! template-lint-disable require-scoped-style }}
+          {{! template-lint-disable require-scoped-style no-dynamic-style-content }}
           <style>
             {{#each this.themeImports as |url|}}
               @import url('{{sanitizeHtml url}}');
             {{/each}}
           </style>
-          {{! template-lint-enable require-scoped-style }}
+          {{! template-lint-enable require-scoped-style no-dynamic-style-content }}
         {{/if}}
         {{#if this.themeCss}}
           {{! template-lint-disable require-scoped-style }}
