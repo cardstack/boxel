@@ -7,10 +7,18 @@ import Component from '@glimmer/component';
 import { trackedObject } from '@ember/reactive/collections';
 
 import {
+  endSession,
   finishGoogleSignIn,
   readConfig,
   storeSession,
 } from '../../security/session.js';
+import {
+  accountSwitcherOn,
+  adoptSession,
+  noteAlreadyHere,
+  switchRequest,
+} from '../../security/accounts.js';
+import { pendingReturnUser } from '../../security/app-handoff.js';
 import { isCliCallback } from '../../security/cli-handoff.js';
 import type { Session } from '../../security/session.js';
 import type { CliCallback } from '../../security/cli-handoff.js';
@@ -147,6 +155,14 @@ export default class GoogleCallback extends Component {
       };
       return;
     }
+    let switching = (accountSwitcherOn() ? switchRequest() : undefined) as
+      | 'switch'
+      | 'add'
+      | undefined;
+    if (switching) {
+      this.continueSwitch(switching, session);
+      return;
+    }
     storeSession(session);
     let oauthPage = oauthResumeURL(resume);
     if (oauthPage) {
@@ -158,5 +174,26 @@ export default class GoogleCallback extends Component {
     // rather than this callback.
     history.replaceState(null, '', pageURL('sign-in'));
     this.page.state = { name: 'signed-in' };
+  }
+
+  // A Google sign-in in the middle of switching accounts, or adding one: the
+  // account joins the others this browser keeps, and the sign-in page carries
+  // the switch on. One that isn't the account a switch asked for is ended,
+  // never kept.
+  private continueSwitch(request: 'switch' | 'add', session: Session) {
+    let wanted = request === 'switch' ? pendingReturnUser() : undefined;
+    if (wanted && session.user !== wanted) {
+      void endSession(readConfig(), session).catch(() => undefined);
+      this.page.state = {
+        name: 'failed',
+        error: `You signed in as ${session.user}, not ${wanted}, so that sign-in was ended.`,
+        startAgain: pageURL('sign-in'),
+      };
+      return;
+    }
+    if (adoptSession(session) && request === 'add') {
+      noteAlreadyHere();
+    }
+    navigation.replace(pageURL('sign-in'));
   }
 }

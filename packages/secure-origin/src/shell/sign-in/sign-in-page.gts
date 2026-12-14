@@ -3,6 +3,8 @@
 // `return` in the address's fragment); otherwise it shows the sign-in form.
 // A page that names the account it needs (`user`, beside `return`) gets that
 // account's form, filled in, when the window is signed in as another.
+// While the account switcher is on, a page opened to switch accounts or add
+// one (`switch`, beside `return`) is the switch's (`account-switch.gts`).
 import type Owner from '@ember/owner';
 import Component from '@glimmer/component';
 import { trackedObject } from '@ember/reactive/collections';
@@ -16,6 +18,11 @@ import {
 } from '../../security/session.js';
 import type { Session } from '../../security/session.js';
 import {
+  accountSwitcherOn,
+  rememberSwitchRequest,
+  switchRequest,
+} from '../../security/accounts.js';
+import {
   appOrigins,
   forgetReturn,
   pendingReturn,
@@ -26,6 +33,7 @@ import {
 import AuthContainer from '../../components/auth-container.gts';
 import { navigation } from '../navigation.js';
 
+import AccountSwitch from './account-switch.gts';
 import MessagePage from './message-page.gts';
 import SignedIn from './signed-in.gts';
 import SignInForm from './sign-in-form.gts';
@@ -36,7 +44,9 @@ type State =
   | 'signed-in'
   | 'signed-out'
   // Signed in as an account other than the one the page to go back to needs.
-  | 'other-account';
+  | 'other-account'
+  // Switching accounts, or adding one.
+  | 'switching';
 
 declare global {
   interface Window {
@@ -46,7 +56,9 @@ declare global {
 
 export default class SignInPage extends Component {
   <template>
-    {{#if (this.is 'signed-in')}}
+    {{#if (this.is 'switching')}}
+      <AccountSwitch />
+    {{else if (this.is 'signed-in')}}
       <SignedIn />
     {{else if (this.is 'signed-out')}}
       <AuthContainer>
@@ -99,7 +111,15 @@ export default class SignInPage extends Component {
 
   constructor(owner: Owner, args: object) {
     super(owner, args);
+    let switcher = accountSwitcherOn();
+    if (switcher) {
+      rememberSwitchRequest();
+    }
     rememberReturn(appOrigins(this.config));
+    if (switcher && switchRequest() && pendingReturn(appOrigins(this.config))) {
+      this.page.state = 'switching';
+      return;
+    }
     // The window has no sign-out control; this ends its session from the
     // browser's console. Signed out here, the window shows its sign-in again.
     window.boxelSignOut = async () => {
