@@ -70,6 +70,24 @@ test('factory:go creates a target realm and bootstraps project artifacts end-to-
   let briefPort = (briefServer.address() as AddressInfo).port;
   let briefUrl = `http://127.0.0.1:${briefPort}/brief/sticky-note`;
 
+  // Stands in for openrouter.ai, answering every call with the 401 it gives
+  // an invalid key. opencode retries a 5xx without end and its memory grows
+  // with each retry, so a call that reached the real openrouter.ai while it
+  // answered 5xx could exhaust the CI runner's memory.
+  let openRouterCalls = 0;
+  let openRouterServer = createServer((request, response) => {
+    openRouterCalls++;
+    request.resume();
+    response.writeHead(401, { 'content-type': SupportedMimeType.JSON });
+    response.end(
+      JSON.stringify({
+        error: { message: 'No auth credentials found', code: 401 },
+      }),
+    );
+  });
+  await new Promise<void>((r) => openRouterServer.listen(0, '127.0.0.1', r));
+  let openRouterBaseUrl = `http://127.0.0.1:${(openRouterServer.address() as AddressInfo).port}/api/v1`;
+
   let realmServerURL = realm.realmServerURL.href;
   let newEndpoint = `e2e-realm-${Date.now()}`;
   let targetRealm = new URL(`${targetUsername}/${newEndpoint}/`, realmServerURL)
@@ -85,7 +103,7 @@ test('factory:go creates a target realm and bootstraps project artifacts end-to-
     // The factory always runs the issue loop after seed creation. We
     // force the OpenRouter path with an obviously-invalid API key so
     // opencode takes the direct path and fail-fasts on a 401 from
-    // openrouter.ai — this test is only validating seed-issue creation
+    // the stand-in above — this test is only validating seed-issue creation
     // and target-realm bootstrap, not the agent loop. Without the
     // explicit key, the openrouter path falls into passthrough mode and
     // opencode hangs trying to reach the realm-server proxy, which
@@ -114,6 +132,7 @@ test('factory:go creates a target realm and bootstraps project artifacts end-to-
           HOME: tempProfileHome,
           // The profile signs in with the password in its environment.
           BOXEL_PASSWORD: targetPassword,
+          OPENROUTER_BASE_URL: openRouterBaseUrl,
           ...playwrightBrowsersEnv,
         },
         // The failing-agent path runs up to five inner iterations, each
@@ -160,16 +179,23 @@ test('factory:go creates a target realm and bootstraps project artifacts end-to-
     };
     expect(issueJson.data.attributes.issueType).toBe('bootstrap');
     // The loop picks up the seed issue and starts it, the agent reports
-    // a hard backend error (401 from openrouter.ai because we passed an
+    // a hard backend error (401 from the stand-in because we passed an
     // invalid key on purpose), and the loop marks the issue blocked.
     expect(issueJson.data.attributes.status).toBe('blocked');
     expect(issueJson.data.attributes.summary).toContain(
       'Process brief and create project artifacts',
     );
+    expect(
+      openRouterCalls,
+      'the agent calls the OpenRouter stand-in, not openrouter.ai',
+    ).toBeGreaterThan(0);
   } finally {
     rmSync(tempProfileHome, { recursive: true, force: true });
     await new Promise<void>((r, reject) =>
       briefServer.close((err) => (err ? reject(err) : r())),
+    );
+    await new Promise<void>((r, reject) =>
+      openRouterServer.close((err) => (err ? reject(err) : r())),
     );
   }
 });

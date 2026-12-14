@@ -260,7 +260,10 @@ export class OpencodeFactoryAgent implements LoopAgent {
     if (this.config.openRouterApiKey) {
       providerConfig = buildProviderConfig(
         this.config.model,
-        'https://openrouter.ai/api/v1',
+        // OPENROUTER_BASE_URL points the direct path at another
+        // OpenRouter-compatible endpoint, such as a local stand-in in tests.
+        process.env.OPENROUTER_BASE_URL?.trim() ||
+          'https://openrouter.ai/api/v1',
         `Bearer ${this.config.openRouterApiKey}`,
         'OpenRouter (direct)',
       );
