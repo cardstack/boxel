@@ -55,9 +55,11 @@ import {
   RANGE_OPERATORS,
   InvalidQueryError,
   collectPositiveMatchTerms,
+  filterNestsDeeperThan,
   filterOperators,
   isCardTypeFilter,
   isReferenceFilterField,
+  MAX_FILTER_DEPTH,
 } from './query.ts';
 import {
   renderErrorSummary,
@@ -1278,6 +1280,18 @@ export class IndexQueryEngine {
       let skipRenderErrorsInMatches =
         instanceErrorState === 'index' && !opts.includeErrors;
       if (filter) {
+        // Compiling recurses once per filter level, so the depth is bounded
+        // here as well as in `assertQuery`, which a query-backed field's query
+        // never passes through. A policy-scoped search nests the caller's
+        // filter and its grants' filters, each held to `MAX_FILTER_DEPTH`,
+        // under another `every` and `any` (`composePolicyScopedFilter`), so
+        // the engine leaves room above the request bound.
+        let maxDepth = 2 * MAX_FILTER_DEPTH;
+        if (filterNestsDeeperThan(filter, maxDepth)) {
+          throw new InvalidQueryError(
+            `a filter may nest at most ${maxDepth} levels deep`,
+          );
+        }
         conditions.push(
           this.filterCondition(
             filter,
