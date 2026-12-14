@@ -220,9 +220,6 @@ function safeUnixSeconds(local: string, timeZone: string) {
 
 // "Wednesday, November 25, 2026 at 3:45 PM CST (America/Chicago)": the
 // weekday and the zone's name, so a wrong date or zone shows at a glance.
-// Browsers disagree on the short name of some zones at UTC+0 (Europe/London
-// in winter reads "GMT" in some and "GMT+0" in others), so a bare "GMT+0"
-// reads as "GMT" on every browser.
 export function formatInstant(unixSeconds: number, timeZone: string): string {
   let when = new Intl.DateTimeFormat('en-US', {
     timeZone,
@@ -233,9 +230,7 @@ export function formatInstant(unixSeconds: number, timeZone: string): string {
     hour: 'numeric',
     minute: '2-digit',
     timeZoneName: 'short',
-  })
-    .format(new Date(unixSeconds * 1000))
-    .replace(/\bGMT\+0$/, 'GMT');
+  }).format(new Date(unixSeconds * 1000));
   return `${when} (${timeZone})`;
 }
 
