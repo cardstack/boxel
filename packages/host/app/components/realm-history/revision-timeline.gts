@@ -11,6 +11,7 @@ import {
 import { eq } from '@cardstack/pretui/helpers';
 
 import {
+  SYSTEM_AUTHOR,
   TRAILERS,
   type PendingWrite,
   type RevisionSummary,
@@ -146,21 +147,34 @@ export default class RevisionTimeline extends Component<Signature> {
   entryFor = (event: TimelineEvent): Entry | undefined =>
     this.entries.find((entry) => entry.event.id === event.id);
 
-  nameOf = (author: string): string => this.args.authors[author] ?? author;
-
-  hasName = (author: string): boolean => author in this.args.authors;
-
   channelLabel = (channel: string | undefined): string | undefined =>
     channel ? CHANNEL_LABELS[channel as WriteChannel] : undefined;
 
-  aiTitle = (ai: Entry['ai']): string =>
-    [
-      'Applied for the author by an AI agent. The agent and room are reported by the client and are advisory.',
-      ai?.agent ? `Agent: ${ai.agent}` : undefined,
-      ai?.room ? `Room: ${ai.room}` : undefined,
+  nameOf = (author: string): string =>
+    this.args.authors[author] ?? (author === SYSTEM_AUTHOR ? 'System' : author);
+
+  hasName = (author: string): boolean => author in this.args.authors;
+
+  // The agent and room the client reported for an AI write, shown as text
+  // under the author so they read without hovering. Advisory: the client
+  // supplies them, and only the author is authenticated.
+  aiDetail = (ai: Entry['ai']): string | undefined => {
+    if (!ai?.agent && !ai?.room) {
+      return undefined;
+    }
+    return [
+      'Reported by the client:',
+      ai.agent ? `agent ${this.nameOf(ai.agent)}` : undefined,
+      ai.room ? `in room ${ai.room}` : undefined,
     ]
       .filter(Boolean)
-      .join('\n');
+      .join(' ');
+  };
+
+  viewLabel = (entry: Entry): string =>
+    `View this version, from ${new Date(
+      entry.revision!.timestamp,
+    ).toLocaleString()} (${entry.revision!.id.slice(0, 7)})`;
 
   <template>
     <Timeline
@@ -195,7 +209,6 @@ export default class RevisionTimeline extends Component<Signature> {
                     @label={{entry.ai.label}}
                     @tone='info'
                     @appearance='soft'
-                    title={{this.aiTitle entry.ai}}
                     data-test-history-ai-badge
                   />
                 {{else if (this.channelLabel entry.channel)}}
@@ -204,6 +217,11 @@ export default class RevisionTimeline extends Component<Signature> {
                   </span>
                 {{/if}}
               </div>
+              {{#let (this.aiDetail entry.ai) as |detail|}}
+                {{#if detail}}
+                  <p class='note' data-test-history-ai-detail>{{detail}}</p>
+                {{/if}}
+              {{/let}}
               {{#if entry.revision.gap}}
                 <p class='note' data-test-history-gap-note>
                   Changes made while history wasn't being recorded.
@@ -238,6 +256,7 @@ export default class RevisionTimeline extends Component<Signature> {
                         'false'
                       }}
                       class='view'
+                      aria-label={{this.viewLabel entry}}
                       data-test-history-view={{entry.revision.id}}
                       {{on 'click' (fn @onSelect entry.revision)}}
                     >View this version</Button>
@@ -270,7 +289,6 @@ export default class RevisionTimeline extends Component<Signature> {
       }
       .author-name {
         font-weight: 600;
-        color: var(--foreground);
       }
       .author-id,
       .channel {
@@ -279,6 +297,7 @@ export default class RevisionTimeline extends Component<Signature> {
       }
       .note {
         margin: 0;
+        overflow-wrap: anywhere;
         color: var(--muted-foreground);
         font-size: var(--boxel-font-size-xs);
       }

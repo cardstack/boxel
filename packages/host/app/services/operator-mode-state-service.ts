@@ -667,26 +667,27 @@ export default class OperatorModeStateService extends Service {
     );
   }
 
-  // Whether to offer the user this card's version history. Reading history
-  // takes the realm's write permission, or a grant in its policy, which only
-  // the realm can tell, so for a card the user can't write the realm is
-  // asked, and this reads `false` until it answers. Advisory: the realm
-  // decides again on every history read.
+  // Whether to offer the user this card's version history.
   canReadCardHistory(cardId: string): boolean {
-    if (!URL.canParse(cardId)) {
-      return false;
-    }
+    return this.canInvokeHistory(cardId, ['readHistory']);
+  }
+
+  // Whether the user may invoke every one of these history operations on the
+  // card: viewing a version takes `readAtRevision`, and restoring it takes
+  // `dryRunRevert` and `revertHistory`. The realm's write permission covers
+  // them all. A policy grants each by name, which only the realm can tell, so
+  // for a card the user can't write the realm is asked, and this reads
+  // `false` until it answers. Advisory: the realm decides again on every call.
+  canInvokeHistory(cardId: string, operations: string[]): boolean {
     if (this.realm.canWrite(cardId)) {
       return true;
     }
     if (!this.realm.namesPolicy(cardId)) {
       return false;
     }
-    return (
-      this.capabilities.canInvoke(
-        'readHistory',
-        cardId.replace(/\.json$/, ''),
-      ) === true
+    let target = cardId.replace(/\.json$/, '');
+    return operations.every(
+      (operation) => this.capabilities.canInvoke(operation, target) === true,
     );
   }
 

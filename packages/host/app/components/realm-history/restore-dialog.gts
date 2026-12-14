@@ -1,9 +1,11 @@
+import { on } from '@ember/modifier';
 import { service } from '@ember/service';
 import Component from '@glimmer/component';
 import { tracked } from '@glimmer/tracking';
 
 import { Alert } from '@cardstack/pretui/components/alert';
 import { AlertDialog } from '@cardstack/pretui/components/alert-dialog';
+import { Button } from '@cardstack/pretui/components/button';
 import { DiffBlock } from '@cardstack/pretui/components/diff-block';
 import { LoadingState } from '@cardstack/pretui/components/loading-state';
 import { restartableTask, dropTask } from 'ember-concurrency';
@@ -46,6 +48,18 @@ const ACTION_LABELS = {
   write: 'Restore',
   create: 'Recreate',
   delete: 'Remove',
+} as const;
+
+const OMITTED_LABELS = {
+  binary: 'Binary file; no diff to show.',
+  'too-large': 'Too large to show a diff.',
+  budget: 'Diff not shown: the plan holds too many changes to show them all.',
+} as const;
+
+const NOT_RESTORABLE_LABELS = {
+  'content-not-kept': "its content wasn't kept",
+  'too-large': "it's too large",
+  reserved: 'its path is reserved',
 } as const;
 
 export default class RestoreDialog extends Component<Signature> {
@@ -102,8 +116,10 @@ export default class RestoreDialog extends Component<Signature> {
     return this.plan?.kind === 'revert-plan' ? this.plan : undefined;
   }
 
+  // Holds the dialog open while a confirm's work runs. A plan that can't be
+  // restored shows no confirm at all, so it never waits on one.
   private get busy() {
-    return this.preview.isRunning || this.restore.isRunning || !this.readyPlan;
+    return this.preview.isRunning || this.restore.isRunning;
   }
 
   private get unavailable() {
@@ -119,6 +135,12 @@ export default class RestoreDialog extends Component<Signature> {
 
   private actionLabel = (action: keyof typeof ACTION_LABELS) =>
     ACTION_LABELS[action];
+
+  private omittedLabel = (reason: keyof typeof OMITTED_LABELS) =>
+    OMITTED_LABELS[reason];
+
+  private notRestorableLabel = (reason: keyof typeof NOT_RESTORABLE_LABELS) =>
+    NOT_RESTORABLE_LABELS[reason];
 
   private diffLines = (diff: string) => unifiedDiffLines(diff);
 
@@ -137,81 +159,111 @@ export default class RestoreDialog extends Component<Signature> {
       @open={{true}}
       @onOpenChange={{this.onOpenChange}}
       @title={{this.title}}
-      @confirmLabel='Restore'
       @tone='primary'
       @busy={{this.busy}}
       @size='l'
       @onConfirm={{this.onConfirm}}
+      @dismissOnEscape={{if this.restore.isRunning false true}}
       data-test-restore-dialog
     >
-      {{#if this.conflict}}
-        <Alert
-          @tone='warning'
-          @title='Changed since the preview'
-          data-test-restore-conflict
-        >
-          Someone changed this after the plan below was made, so nothing was
-          restored. The plan has been updated; review it and restore again.
-        </Alert>
-      {{/if}}
-      {{#if this.error}}
-        <Alert @tone='danger' data-test-restore-error>{{this.error}}</Alert>
-      {{/if}}
-      {{#if this.preview.isRunning}}
-        <LoadingState @label='Planning the restore' />
-      {{else if this.unavailable}}
-        <p data-test-restore-unavailable>
-          This version can't be restored: history doesn't have it.
-        </p>
-      {{else if this.readyPlan}}
-        {{#let this.readyPlan as |plan|}}
-          <p class='intro'>
-            Restoring saves the earlier version as a new change. Nothing in the
-            history is removed.
+      <:default>
+        {{#if this.conflict}}
+          <Alert
+            @tone='warning'
+            @title='Changed since the preview'
+            data-test-restore-conflict
+          >
+            Someone changed this after the plan below was made, so nothing was
+            restored. The plan has been updated; review it and restore again.
+          </Alert>
+        {{/if}}
+        {{#if this.error}}
+          <Alert @tone='danger' data-test-restore-error>{{this.error}}</Alert>
+        {{/if}}
+        {{#if this.preview.isRunning}}
+          <LoadingState @label='Planning the restore' />
+        {{else if this.unavailable}}
+          <p data-test-restore-unavailable>
+            This version can't be restored: history doesn't have it.
           </p>
-          {{#if plan.warnings.incomplete}}
-            <Alert @tone='info' data-test-restore-incomplete>
-              Links were checked against an index that is still catching up, so
-              some broken links may not be listed.
-            </Alert>
-          {{/if}}
-          {{#each plan.warnings.brokenLinks as |link|}}
-            <Alert @tone='warning' data-test-restore-broken-link>
-              {{link.from}}
-              will link to
-              {{link.to}}, which won't exist.
-            </Alert>
-          {{/each}}
-          {{#each plan.warnings.notRestorable as |entry|}}
-            <Alert @tone='warning' data-test-restore-not-restorable>
-              {{entry.path}}
-              can't be restored and stays as it is ({{entry.reason}}).
-            </Alert>
-          {{/each}}
-          {{#if plan.plan.length}}
-            <ul class='plan' data-test-restore-plan>
-              {{#each plan.plan as |change|}}
-                <li data-test-restore-plan-change={{change.path}}>
-                  <span class='action'>{{this.actionLabel change.action}}</span>
-                  <span class='path'>{{change.path}}</span>
-                  {{#if change.diff}}
-                    <DiffBlock
-                      @lines={{this.diffLines change.diff}}
-                      @filename={{change.path}}
-                      @maxLines={{12}}
-                      @lineNumbers={{true}}
-                    />
-                  {{/if}}
-                </li>
-              {{/each}}
-            </ul>
-          {{else}}
-            <p data-test-restore-nothing>
-              This already matches that version, so restoring changes nothing.
+        {{else if this.readyPlan}}
+          {{#let this.readyPlan as |plan|}}
+            <p class='intro'>
+              Restoring saves the earlier version as a new change. Nothing in
+              the history is removed.
             </p>
-          {{/if}}
-        {{/let}}
-      {{/if}}
+            {{#if plan.warnings.incomplete}}
+              <Alert @tone='info' data-test-restore-incomplete>
+                Links were checked against an index that is still catching up,
+                so some broken links may not be listed.
+              </Alert>
+            {{/if}}
+            {{#each plan.warnings.brokenLinks as |link|}}
+              <Alert @tone='warning' data-test-restore-broken-link>
+                <span class='wrap'>{{link.from}}</span>
+                will link to
+                <span class='wrap'>{{link.to}}</span>, which won't exist.
+              </Alert>
+            {{/each}}
+            {{#each plan.warnings.notRestorable as |entry|}}
+              <Alert @tone='warning' data-test-restore-not-restorable>
+                <span class='wrap'>{{entry.path}}</span>
+                can't be restored and stays as it is:
+                {{this.notRestorableLabel entry.reason}}.
+              </Alert>
+            {{/each}}
+            {{#if plan.plan.length}}
+              <ul class='plan' data-test-restore-plan>
+                {{#each plan.plan as |change|}}
+                  <li data-test-restore-plan-change={{change.path}}>
+                    <span class='action'>{{this.actionLabel
+                        change.action
+                      }}</span>
+                    <span class='path'>{{change.path}}</span>
+                    {{#if change.diff}}
+                      <DiffBlock
+                        @lines={{this.diffLines change.diff}}
+                        @filename={{change.path}}
+                        @maxLines={{12}}
+                        @lineNumbers={{true}}
+                      />
+                    {{else if change.diffOmitted}}
+                      <p class='omitted' data-test-restore-diff-omitted>
+                        {{this.omittedLabel change.diffOmitted}}
+                      </p>
+                    {{/if}}
+                  </li>
+                {{/each}}
+              </ul>
+            {{else}}
+              <p data-test-restore-nothing>
+                This already matches that version, so restoring changes nothing.
+              </p>
+            {{/if}}
+          {{/let}}
+        {{/if}}
+      </:default>
+      <:footer as |confirm cancel|>
+        {{! Cancel first, as in the default footer, so it takes focus. It can't
+            close the dialog while the revert runs: the revert would still
+            land, with nothing left to report it. }}
+        <Button
+          @tone='neutral'
+          @appearance='outlined'
+          @disabled={{this.restore.isRunning}}
+          data-test-pretui-alertdialog-cancel
+          {{on 'click' cancel}}
+        >{{if this.readyPlan 'Cancel' 'Close'}}</Button>
+        {{#if this.readyPlan}}
+          <Button
+            @tone='primary'
+            @appearance='accent'
+            @busy={{this.busy}}
+            data-test-pretui-alertdialog-confirm
+            {{on 'click' confirm}}
+          >Restore</Button>
+        {{/if}}
+      </:footer>
     </AlertDialog>
     <style scoped>
       .intro {
@@ -230,8 +282,17 @@ export default class RestoreDialog extends Component<Signature> {
         margin-right: var(--boxel-sp-xxs);
       }
       .path {
-        font-family: var(--boxel-monospace-font-family, monospace);
+        font-family: var(--boxel-monospace-font-family);
         font-size: var(--boxel-font-size-sm);
+        overflow-wrap: anywhere;
+      }
+      .wrap {
+        overflow-wrap: anywhere;
+      }
+      .omitted {
+        margin: var(--boxel-sp-4xs) 0 0;
+        color: var(--muted-foreground);
+        font-size: var(--boxel-font-size-xs);
       }
     </style>
   </template>

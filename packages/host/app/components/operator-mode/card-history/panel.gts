@@ -11,6 +11,7 @@ import { dropTask, rawTimeout, restartableTask } from 'ember-concurrency';
 
 import {
   isCardInstance,
+  nowDate,
   type LooseSingleCardDocument,
   type PendingWrite,
   type RevisionSummary,
@@ -20,16 +21,22 @@ import CardRenderer from '@cardstack/host/components/card-renderer';
 import RestoreDialog from '@cardstack/host/components/realm-history/restore-dialog';
 import RevisionTimeline from '@cardstack/host/components/realm-history/revision-timeline';
 
+import type NetworkService from '@cardstack/host/services/network';
+import type OperatorModeStateService from '@cardstack/host/services/operator-mode-state-service';
 import type RealmService from '@cardstack/host/services/realm';
 import type RealmHistoryService from '@cardstack/host/services/realm-history';
+import type { HistoryPage } from '@cardstack/host/services/realm-history';
 import type StoreService from '@cardstack/host/services/store';
 
 import type { CardDef } from '@cardstack/base/card-api';
 
-// How often the panel reads the history again while writes are pending, so a
-// write made just before it opened becomes a revision without reopening it.
-// Recording normally lands within a few seconds (spec §12.2).
-export const PENDING_REFRESH_MS = 2_000;
+// How long the panel waits before each read of the history while writes are
+// pending, so a write made just before it opened becomes a revision without
+// reopening it. Recording normally lands within a few seconds (spec §12.2);
+// after about two minutes the panel stops and offers to check again.
+const PENDING_REFRESH_DELAYS_MS = [
+  2_000, 2_000, 4_000, 8_000, 15_000, 30_000, 30_000, 30_000,
+];
 
 const PAGE_SIZE = 50;
 
@@ -48,6 +55,8 @@ interface Signature {
 // instance it renders carries no id, so it is not the live card and nothing
 // saves it.
 export default class CardHistoryPanel extends Component<Signature> {
+  @service declare private network: NetworkService;
+  @service declare private operatorModeStateService: OperatorModeStateService;
   @service declare private realm: RealmService;
   @service declare private realmHistory: RealmHistoryService;
   @service declare private store: StoreService;
@@ -59,7 +68,9 @@ export default class CardHistoryPanel extends Component<Signature> {
   @tracked private nextBefore: string | undefined;
   @tracked private unavailable = false;
   @tracked private loadError: string | undefined;
-  @tracked private loadedAt = new Date();
+  @tracked private loadedAt = nowDate();
+  @tracked private pollProblem: string | undefined;
+  @tracked private olderError: string | undefined;
 
   @tracked private selected: RevisionSummary | undefined;
   @tracked private snapshot: CardDef | undefined;
@@ -79,45 +90,103 @@ export default class CardHistoryPanel extends Component<Signature> {
     return isCardInstance(card) ? (card as CardDef).cardTitle : undefined;
   }
 
+  private get canView(): boolean {
+    return this.operatorModeStateService.canInvokeHistory(this.args.cardId, [
+      'readAtRevision',
+    ]);
+  }
+
+  private get canRestore(): boolean {
+    return this.operatorModeStateService.canInvokeHistory(this.args.cardId, [
+      'dryRunRevert',
+      'revertHistory',
+    ]);
+  }
+
+  private readPage(before?: string) {
+    return this.realmHistory.readHistory(this.realmURL!, this.args.cardId, {
+      limit: PAGE_SIZE,
+      includeDiffs: false,
+      ...(before ? { before } : {}),
+    });
+  }
+
+  private showPage(page: HistoryPage & { kind: 'history' }) {
+    this.revisions = page.revisions;
+    this.hasMore = page.hasMore;
+    this.nextBefore =
+      page.nextBefore ?? page.revisions[page.revisions.length - 1]?.id;
+  }
+
   // The first page, read again from the top. While writes are pending it
-  // keeps reading until they have all been recorded.
+  // reads the newest page again, less and less often, and adds the revisions
+  // they became to the top of the list, leaving older pages already loaded
+  // where they are.
   private load = restartableTask(async () => {
     this.loadError = undefined;
+    this.pollProblem = undefined;
     this.realmURL ??= await this.realm.findRealmURLOf(this.args.cardId);
     if (!this.realmURL) {
       this.loadError = "This card's workspace could not be found.";
       return;
     }
-    for (;;) {
-      let page;
-      try {
-        page = await this.realmHistory.readHistory(
-          this.realmURL,
-          this.args.cardId,
-          { limit: PAGE_SIZE, includeDiffs: false },
-        );
-      } catch (e: unknown) {
-        this.loadError = e instanceof Error ? e.message : String(e);
-        return;
-      }
-      this.loadedAt = new Date();
-      if (page.kind !== 'history') {
-        this.unavailable = true;
-        return;
-      }
-      this.unavailable = false;
-      this.revisions = page.revisions;
-      this.pending = page.pending;
-      this.authors = page.authors;
-      this.hasMore = page.hasMore;
-      this.nextBefore =
-        page.nextBefore ?? page.revisions[page.revisions.length - 1]?.id;
-      if (page.pending.length === 0) {
+    let page;
+    try {
+      page = await this.readPage();
+    } catch (e: unknown) {
+      this.loadError = e instanceof Error ? e.message : String(e);
+      return;
+    }
+    this.loadedAt = nowDate();
+    if (page.kind !== 'history') {
+      this.unavailable = true;
+      return;
+    }
+    this.unavailable = false;
+    this.showPage(page);
+    this.pending = page.pending;
+    this.authors = page.authors;
+
+    let failures = 0;
+    for (let delay of PENDING_REFRESH_DELAYS_MS) {
+      if (this.pending.length === 0) {
         return;
       }
       // Not the runloop's `timeout`: tests settle on runloop timers, and this
-      // one repeats for as long as writes stay pending.
-      await rawTimeout(PENDING_REFRESH_MS);
+      // one repeats while writes stay pending.
+      await rawTimeout(delay);
+      try {
+        page = await this.readPage();
+      } catch {
+        // One failed read is retried at the next interval; a second in a row
+        // stops checking.
+        if (++failures > 1) {
+          this.pollProblem =
+            "Couldn't check whether the pending changes have been recorded.";
+          return;
+        }
+        continue;
+      }
+      failures = 0;
+      if (page.kind !== 'history') {
+        return;
+      }
+      this.loadedAt = nowDate();
+      let known = new Set(this.revisions.map((r) => r.id));
+      let added = page.revisions.filter((r) => !known.has(r.id));
+      if (added.length === page.revisions.length && page.hasMore) {
+        // More was recorded than one page holds, so the new page doesn't
+        // reach the list loaded before: start the list again from it.
+        this.showPage(page);
+      } else if (added.length > 0) {
+        this.revisions = [...added, ...this.revisions];
+      }
+      this.pending = page.pending;
+      this.authors = { ...this.authors, ...page.authors };
+    }
+    if (this.pending.length > 0) {
+      this.pollProblem =
+        'Some changes are taking longer than usual to be recorded.';
     }
   });
 
@@ -125,16 +194,25 @@ export default class CardHistoryPanel extends Component<Signature> {
     if (!this.realmURL || !this.nextBefore) {
       return;
     }
-    let page = await this.realmHistory.readHistory(
-      this.realmURL,
-      this.args.cardId,
-      { limit: PAGE_SIZE, includeDiffs: false, before: this.nextBefore },
-    );
+    this.olderError = undefined;
+    let page;
+    try {
+      page = await this.readPage(this.nextBefore);
+    } catch (e: unknown) {
+      this.olderError = `Couldn't load older versions: ${
+        e instanceof Error ? e.message : String(e)
+      }`;
+      return;
+    }
     if (page.kind !== 'history') {
       this.hasMore = false;
       return;
     }
-    this.revisions = [...this.revisions, ...page.revisions];
+    let known = new Set(this.revisions.map((r) => r.id));
+    this.revisions = [
+      ...this.revisions,
+      ...page.revisions.filter((r) => !known.has(r.id)),
+    ];
     this.authors = { ...this.authors, ...page.authors };
     this.hasMore = page.hasMore;
     this.nextBefore =
@@ -149,11 +227,19 @@ export default class CardHistoryPanel extends Component<Signature> {
     if (!this.realmURL) {
       return;
     }
-    let file = await this.realmHistory.readAtRevision(
-      this.realmURL,
-      this.args.cardId,
-      revision.id,
-    );
+    let file;
+    try {
+      file = await this.realmHistory.readAtRevision(
+        this.realmURL,
+        this.args.cardId,
+        revision.id,
+      );
+    } catch (e: unknown) {
+      this.previewProblem = `This version couldn't be loaded: ${
+        e instanceof Error ? e.message : String(e)
+      }`;
+      return;
+    }
     if (file.kind !== 'file' || file.binary) {
       this.previewProblem =
         file.kind === 'path-deleted-at-revision'
@@ -173,7 +259,7 @@ export default class CardHistoryPanel extends Component<Signature> {
     try {
       this.snapshot = await this.store.createDetached<CardDef>(
         doc,
-        new URL(this.args.cardId),
+        this.network.virtualNetwork.toURL(this.args.cardId),
       );
     } catch (e: unknown) {
       this.previewProblem = `This version can't be rendered with today's code: ${
@@ -242,14 +328,16 @@ export default class CardHistoryPanel extends Component<Signature> {
                 data-test-card-history-close-preview
                 {{on 'click' this.closePreview}}
               >Back to history</Button>
-              <Button
-                @size='s'
-                @tone='primary'
-                @appearance='accent'
-                @disabled={{if this.snapshot false true}}
-                data-test-card-history-restore
-                {{on 'click' this.openRestore}}
-              >Restore this version</Button>
+              {{#if this.canRestore}}
+                <Button
+                  @size='s'
+                  @tone='primary'
+                  @appearance='accent'
+                  @disabled={{if this.snapshot false true}}
+                  data-test-card-history-restore
+                  {{on 'click' this.openRestore}}
+                >Restore this version</Button>
+              {{/if}}
             </div>
           </div>
           <p class='preview-label' data-test-card-history-preview-label>
@@ -291,13 +379,26 @@ export default class CardHistoryPanel extends Component<Signature> {
         {{/unless}}
       {{/if}}
 
+      {{#if this.pollProblem}}
+        <Alert @tone='info' data-test-card-history-poll-problem>
+          {{this.pollProblem}}
+          <Button
+            @size='s'
+            @appearance='outlined'
+            class='check-again'
+            data-test-card-history-check-again
+            {{on 'click' this.load.perform}}
+          >Check again</Button>
+        </Alert>
+      {{/if}}
+
       {{#if (this.hasEntries)}}
         <RevisionTimeline
           @revisions={{this.revisions}}
           @pending={{this.pending}}
           @authors={{this.authors}}
           @selected={{this.selected.id}}
-          @onSelect={{this.selectRevision}}
+          @onSelect={{if this.canView this.selectRevision}}
           @now={{this.loadedAt}}
           @label='Versions of this card'
         />
@@ -310,6 +411,11 @@ export default class CardHistoryPanel extends Component<Signature> {
             data-test-card-history-load-older
             {{on 'click' this.loadOlder.perform}}
           >Show older versions</Button>
+        {{/if}}
+        {{#if this.olderError}}
+          <Alert @tone='danger' data-test-card-history-older-error>
+            {{this.olderError}}
+          </Alert>
         {{/if}}
       {{/if}}
     </div>
@@ -376,6 +482,9 @@ export default class CardHistoryPanel extends Component<Signature> {
       }
       .older {
         align-self: flex-start;
+      }
+      .check-again {
+        margin-top: var(--boxel-sp-xs);
       }
     </style>
   </template>

@@ -5,7 +5,7 @@ import { getService } from '@universal-ember/test-support';
 
 import { module, test } from 'qunit';
 
-import { baseRealm, isCardInstance } from '@cardstack/runtime-common';
+import { baseRealm, isCardInstance, rri } from '@cardstack/runtime-common';
 import type { Loader } from '@cardstack/runtime-common/loader';
 
 import OperatorMode from '@cardstack/host/components/operator-mode/container';
@@ -16,8 +16,10 @@ import {
   setupLocalIndexing,
   setupOnSave,
   setupOperatorModeStateCleanup,
+  realmConfigCardJSON,
   testRealmURL,
 } from '../../helpers';
+import { setupCatalogTestSubset } from '../../helpers/catalog-test-subset';
 import { HistoryFixture } from '../../helpers/history-fixture';
 import { setupMockMatrix } from '../../helpers/mock-matrix';
 import { recordWrites } from '../../helpers/record-writes';
@@ -224,8 +226,9 @@ module('Integration | card history', function (hooks) {
       .hasText(ALICE);
     assert.dom(ai.querySelector('[data-test-history-ai-badge]')).exists();
     assert
-      .dom(ai.querySelector('[data-test-history-ai-badge]'))
-      .hasAttribute('title', new RegExp(`Agent: ${AGENT}`));
+      .dom(ai.querySelector('[data-test-history-ai-detail]'))
+      .containsText(AGENT, 'the agent is shown, not hidden in a tooltip')
+      .containsText(ROOM, 'and so is the room');
     assert
       .dom(first.querySelector('[data-test-history-ai-badge]'))
       .doesNotExist('a host write has no AI badge');
@@ -392,5 +395,122 @@ module('Integration | card history | read-only', function (hooks) {
     );
     assert.dom('[data-test-boxel-menu-item-text="Copy Card URL"]').exists();
     assert.dom('[data-test-boxel-menu-item-text="History"]').doesNotExist();
+  });
+});
+
+// A realm that judges the host's requests by its ACL and its policy, as a
+// deployed realm does. The test user may only read it, and the policy grants
+// them reading a pet's history and its versions, but not restoring one.
+module('Integration | card history | policy grant', function (hooks) {
+  let noop = () => {};
+  const REALM_ADMIN = '@realm-admin:localhost';
+  const TEST_USER = '@testuser:localhost';
+
+  setupRenderingTest(hooks);
+  setupOperatorModeStateCleanup(hooks);
+  setupCatalogTestSubset(hooks);
+  setupLocalIndexing(hooks);
+
+  let mockMatrixUtils = setupMockMatrix(hooks, {
+    loggedInAs: TEST_USER,
+    activeRealms: [testRealmURL],
+    autostart: true,
+  });
+
+  hooks.beforeEach(async function () {
+    await setupIntegrationTestRealm({
+      mockMatrixUtils,
+      history: mangoHistory(),
+      enforcePermissions: true,
+      permissions: {
+        [REALM_ADMIN]: ['read', 'write', 'realm-owner'],
+        [TEST_USER]: ['read'],
+      },
+      contents: {
+        'realm.json': realmConfigCardJSON({
+          name: 'Pet Shelter',
+          policy: `${testRealmURL}policies/pets`,
+        }),
+        'pet.gts': `
+          import { contains, field, linksTo, CardDef, Component } from '@cardstack/base/card-api';
+          import StringField from '@cardstack/base/string';
+
+          export class Pet extends CardDef {
+            static displayName = 'Pet';
+            @field name = contains(StringField);
+            @field friend = linksTo(() => Pet);
+            @field cardTitle = contains(StringField, {
+              computeVia: function (this: Pet) {
+                return this.name;
+              },
+            });
+            static isolated = class Isolated extends Component<typeof this> {
+              <template>
+                <h2 data-test-pet-name><@fields.name /></h2>
+              </template>
+            };
+          }
+        `,
+        'Pet/mango.json': petJSON('Mango'),
+        'Pet/jackie.json': petJSON('Jackie'),
+        'policies/pets.json': {
+          data: {
+            type: 'card',
+            attributes: {
+              cardInfo: { name: 'Pets' },
+              rules: [
+                {
+                  // History is granted on paths, not on the card's type.
+                  targetType: {
+                    module: rri('@cardstack/base/realm-path'),
+                    name: 'RealmPath',
+                  },
+                  grants: [
+                    { operation: 'readHistory' },
+                    { operation: 'readAtRevision' },
+                  ],
+                },
+              ],
+            },
+            meta: {
+              adoptsFrom: {
+                module: rri('@cardstack/catalog/realm-policy/realm-policy'),
+                name: 'RealmPolicy',
+              },
+            },
+          },
+        },
+      },
+    });
+    await getService('realm').login(testRealmURL);
+  });
+
+  test('a grant to read history offers each version, and restore only with a grant to restore', async function (assert) {
+    getService('operator-mode-state-service').restore({
+      stacks: [[{ type: 'card', id: MANGO, format: 'isolated' }]],
+    });
+    await renderComponent(
+      class TestDriver extends GlimmerComponent {
+        <template><OperatorMode @onClose={{noop}} /></template>
+      },
+    );
+    await waitFor(`[data-test-stack-card="${MANGO}"] [data-test-pet-name]`);
+    await click(
+      `[data-test-stack-card="${MANGO}"] [data-test-more-options-button]`,
+    );
+    await waitFor('[data-test-boxel-menu-item-text="History"]');
+    await click('[data-test-boxel-menu-item-text="History"]');
+    await waitFor('[data-test-revision-timeline]');
+
+    let history = mangoHistory();
+    await waitFor(`[data-test-history-view="${history.idOf(0)}"]`);
+    await click(`[data-test-history-view="${history.idOf(0)}"]`);
+    await waitFor('[data-test-card-history-snapshot] [data-test-pet-name]');
+    assert
+      .dom('[data-test-card-history-snapshot] [data-test-pet-name]')
+      .hasText('Mango the First', 'the readAtRevision grant shows a version');
+    assert
+      .dom('[data-test-card-history-restore]')
+      .doesNotExist('no grant to restore, so no Restore');
   });
 });
