@@ -33,6 +33,7 @@ import ModalContainer from '@cardstack/host/components/modal-container';
 
 import type LoaderService from '@cardstack/host/services/loader-service';
 import type OperatorModeStateService from '@cardstack/host/services/operator-mode-state-service';
+import type RealmService from '@cardstack/host/services/realm';
 import type StoreService from '@cardstack/host/services/store';
 
 import FileChooser, { type FileChooserRealm } from './panel';
@@ -63,7 +64,10 @@ export default class FileChooserModal extends Component<Signature> {
   @tracked fileTypeName?: string;
   @tracked acceptTypes?: string;
   @tracked initialRealmURL?: string;
+  // Survives resetState(): the point is to outlive a single open of the dialog.
+  private lastPickedRealmURL?: string;
 
+  @service declare private realm: RealmService;
   @service declare private operatorModeStateService: OperatorModeStateService;
   @service declare private store: StoreService;
   @service('loader-service') declare private loaderService: LoaderService;
@@ -103,7 +107,13 @@ export default class FileChooserModal extends Component<Signature> {
     this.fileTypeName = opts?.fileTypeName;
     this.acceptTypes = undefined;
     this.selectedFiles = [];
-    this.initialRealmURL = this.operatorModeStateService.realmURL?.toString();
+    // Reopen on the workspace last picked in this dialog (for this session),
+    // as long as it is still known; otherwise the workspace being worked in.
+    this.initialRealmURL =
+      this.lastPickedRealmURL &&
+      this.lastPickedRealmURL in this.realm.allRealmsInfo
+        ? this.lastPickedRealmURL
+        : this.operatorModeStateService.realmURL?.toString();
 
     if (opts?.fileType) {
       try {
@@ -246,7 +256,8 @@ export default class FileChooserModal extends Component<Signature> {
   }
 
   @action
-  private handleRealmChange() {
+  private handleRealmChange(realm: FileChooserRealm) {
+    this.lastPickedRealmURL = realm.id;
     // Stage cleared on workspace switch — the previous pick lived in a
     // different realm.
     this.selectedFiles = [];

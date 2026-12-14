@@ -1,6 +1,7 @@
 import {
   currentURL,
   click,
+  fillIn,
   focus,
   settled,
   triggerEvent,
@@ -989,6 +990,49 @@ module('Acceptance | file chooser keyboard tests', function (hooks) {
       .dom('[data-test-file="FileLinkCard/empty.json"]')
       .doesNotExist('FileLinkCard/ is collapsed again');
 
+    await click('[data-test-choose-file-modal-cancel-button]');
+  });
+
+  test('workspace picker is searchable and reopens on the last workspace picked', async function (assert) {
+    await visitOperatorMode({
+      stacks: [[{ id: `${testRealmURL}FileLinkCard/empty`, format: 'edit' }]],
+    });
+    let addButton =
+      '[data-test-links-to-editor="attachment"] [data-test-add-new="attachment"]';
+
+    await click(addButton);
+    assert
+      .dom('[data-test-choose-file-modal-realm-chooser]')
+      .hasAttribute(
+        'data-test-realm-name',
+        'Test Workspace B',
+        'first opens on the workspace being worked in',
+      );
+
+    await click('[data-test-choose-file-modal-realm-chooser]');
+    await fillIn('[data-test-realm-dropdown-search]', 'base');
+    assert.dom('[data-test-boxel-menu-item-text="Base Workspace"]').exists();
+    assert
+      .dom('[data-test-boxel-menu-item-text="Test Workspace B"]')
+      .doesNotExist('the list is filtered by the search term');
+    await triggerKeyEvent(
+      '[data-test-realm-dropdown-search]',
+      'keydown',
+      'Enter',
+    );
+    assert
+      .dom('[data-test-choose-file-modal]')
+      .exists('Enter in the search picks the workspace without adding');
+    await click('[data-test-choose-file-modal-cancel-button]');
+
+    await click(addButton);
+    assert
+      .dom('[data-test-choose-file-modal-realm-chooser]')
+      .hasAttribute(
+        'data-test-realm-name',
+        'Base Workspace',
+        'reopens on the workspace last picked in the dialog',
+      );
     await click('[data-test-choose-file-modal-cancel-button]');
   });
 

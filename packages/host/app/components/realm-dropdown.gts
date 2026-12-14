@@ -236,6 +236,9 @@ export default class RealmDropdown extends Component<Signature> {
     let [firstMatch] = this.filteredRealms;
     if (firstMatch) {
       event.preventDefault();
+      // Keep a host dialog's global Enter shortcut (e.g. the file chooser's
+      // Add button) from also firing for this keypress.
+      event.stopPropagation();
       this.args.onSelect(firstMatch);
       close();
     }
