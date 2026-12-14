@@ -11,8 +11,10 @@
    underlying source of truth for brand colors. A consumer overrides any
    token by redeclaring it on :root (or a scoped element) after this file.
    A `data-theme="light"` element declares the whole contract itself, and a
-   dark one its colors, so a :root override of those doesn't reach below
-   them. The host's operator mode stamps `<body>` (ADR 059).
+   dark one its colors. Outside a card, either one also re-declares the
+   typography roles and the outline color. A :root override of any of those
+   doesn't reach below them. The host's operator mode stamps `<body>`
+   (ADR 059).
 
    The semantic tokens declared here are the contract every theme must
    satisfy. The typography roles (--boxel-<role>-*) are only their defaults

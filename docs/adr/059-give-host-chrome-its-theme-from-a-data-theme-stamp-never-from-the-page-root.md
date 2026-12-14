@@ -19,8 +19,11 @@ because host chrome reads the same variables and inherits them from the page
 root. In operator mode, the host stamps `data-theme` on `<body>`, so every
 element the host renders, portaled menus and tooltips included, takes the
 contract from that stamp instead of from `:root`. Regions that render dark keep
-their own stamps. The stamp protects the contract and the variables derived
-from it. It can't stop a card's element rules.
+their own stamps. Under the stamp, a variable that `theme.css` or
+`variables.css` declares on `data-theme` elements, such as a contract token,
+doesn't reach the chrome when a card sets it on `:root`. Every other variable
+the card sets there still does, including the `--boxel-*` palette and scales
+and the `--theme-*` knobs. So do its element rules.
 
 ## 1. Decision
 
@@ -30,8 +33,8 @@ In operator mode, `<body>` MUST carry `data-theme`. The host MUST set the stamp
 when operator mode renders and MUST remove it when operator mode goes away, so
 host mode, where a published card is the page, is unchanged. The stamp MUST NOT
 go on `<html>`. To style its chrome, host code MUST NOT set on `:root` or
-`html` a variable that `theme.css` declares on `data-theme` elements, because
-the stamp hides it.
+`html` a variable that `theme.css` or `variables.css` declares on `data-theme`
+elements, because the stamp hides it.
 
 ### 1.2. Take the value from the scheme the chrome renders in
 
@@ -80,9 +83,9 @@ computed them on `:root` from contract tokens. §1.4 closes that gap.
 
 One stamp covers regions added later and content portaled out of the tree.
 Per-region stamps leave each author to remember them. The `<body>` stamp is
-also the one place a future app-wide scheme switch changes. Today the host has
-no such switch: each dark region stamps its own scheme, and everything else is
-light because `:root` is.
+also the one place an app-wide scheme switch would change. The host has no
+such switch: each dark region stamps its own scheme, and everything else is
+light.
 
 ## 3. Considered options
 
@@ -109,21 +112,41 @@ light because `:root` is.
 
 ## 4. Consequences
 
-An unthemed card in operator mode no longer picks up variables that any card
-sets on `:root`, its own included. This is intended: an unthemed card renders
-the default theme, and a card that wants a theme links one. A themed card's
-scope element already re-declares the contract, so such rules never themed it.
-Host mode keeps today's behavior.
+In operator mode, a contract token that a card sets on `:root` reaches
+nothing under the stamp, the card itself included. This is intended: an
+unthemed card renders the default theme, and a card that wants a theme links
+one. A themed card's scope element already re-declares the contract, so such
+rules never themed it.
 
-The stamp protects only custom properties. A card's element rules
-(`body { … }`, `button { … }`) and its overrides of the `--boxel-*` palette
-still reach the chrome. Only shadow DOM would stop those.
+Host mode has no stamp. There, a card's `:root` rule sets the contract
+for everything outside a themed card or a `data-theme` element: the card
+itself when it is unthemed, the unthemed cards it embeds or opens, and host
+mode's own controls, such as a stacked card's close button. An unthemed card
+with such a rule looks different in operator mode, the Host submode preview
+included, than on its published page. A linked theme's values look the same in
+both, because they are scoped to the card.
 
-A dark stamp declares only the scheme's colors. Fonts, radius, spacing,
-shadows, and the chart and status colors come from the light block alone, so
-the dark regions under the light `<body>` stamp inherit them from it. A
-`<body>` stamp switched to dark would leave those reachable from a card's
-`:root` rule until `theme.css` declares them on dark stamps too.
+The stamp replaces only the variables that `theme.css` and `variables.css`
+declare on `data-theme` elements. Any other variable, such as a card's own
+`--blog-accent`, still inherits from `:root`. That includes the `--boxel-*`
+palette and the type, spacing, and radius scales. The rules on the stamp
+compute the contract's colors from the palette and the typography roles from
+the type scale. Chrome also reads the palette and scales directly. A card's
+overrides of them therefore still reach the chrome. The same holds for the
+`--theme-*` knobs: every card container computes its type and spacing steps and
+its typography roles from them, so a card that sets them on `:root` still
+changes the spacing and fonts of the stack card frames in operator mode. A
+card's element rules (`body { … }`, `button { … }`) reach the chrome too, and
+only shadow DOM would stop them.
+
+A dark stamp declares the scheme's colors and, outside a card, re-declares the
+typography roles and the outline color (§1.4). The contract's own fonts and
+tracking, radius, spacing, control height, shadows, and chart colors come from
+the light block alone, and so do `--success`, `--warning`, `--info`,
+`--attention`, and their `-foreground` pairs. The dark regions under the light
+`<body>` stamp inherit them from it. A `<body>` stamp switched to dark would
+leave those reachable from a card's `:root` rule until `theme.css` declares
+them on dark stamps too.
 
 ## 5. Remediation
 
