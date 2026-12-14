@@ -6370,13 +6370,12 @@ module(basename(import.meta.filename), function () {
             result.deps?.includes(`${realmURL2}cat`),
             `${realmURL2}cat is a dep`,
           );
-          assert.ok(
-            result.deps?.find((d) =>
-              d.match(
-                /^@cardstack\/base\/card-api\.gts\..*glimmer-scoped\.css$/,
-              ),
-            ),
-            `glimmer scoped css from ${baseCardRef.module} is a dep`,
+          // The visit's deps are its meta step's, which leaves scoped CSS out
+          // so the stylesheets never ride the meta payload to the index row.
+          assert.deepEqual(
+            result.deps?.filter((d) => d.endsWith('.glimmer-scoped.css')),
+            [],
+            'scoped CSS is not a dep',
           );
         });
 

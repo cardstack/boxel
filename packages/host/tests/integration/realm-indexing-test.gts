@@ -1425,13 +1425,10 @@ module(`Integration | realm indexing`, function (hooks) {
             errorDeps.includes(`${testRealmURL}boom`),
             "error deps include the card's own module",
           );
-          assert.ok(
-            errorDeps.some((dep) =>
-              /@cardstack\/base\/default-templates\/embedded\.gts.*\.glimmer-scoped\.css$/.test(
-                dep,
-              ),
-            ),
-            'error deps include transitive render dependencies (the full closure)',
+          assert.deepEqual(
+            errorDeps.filter((dep) => dep.endsWith('.glimmer-scoped.css')),
+            [],
+            'error deps leave out the scoped CSS the render loaded',
           );
         } else {
           assert.ok('false', 'expected search entry to be an error document');
