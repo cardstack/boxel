@@ -138,6 +138,7 @@ deepStrictEqual(outputs('"aaa" | gsub("^a"; "")'), ['aa']);
 deepStrictEqual(outputs('"abab" | gsub("b"; "X", "Y")'), ['aXaX', 'aYaY']);
 deepStrictEqual(outputs('"ab" | gsub(""; "-")'), ['-a-b-']);
 deepStrictEqual(outputs('"abab" | sub("b"; "X")'), ['aXab']);
+deepStrictEqual(outputs('"abab" | gsub("b"; empty)'), ['abab']);
 deepStrictEqual(outputs('"AaA" | gsub("a"; "X"; "gi")'), ['XXX']);
 deepStrictEqual(outputs('"AaA" | gsub("a"; "X"; "g")'), ['AXA']);
 deepStrictEqual(outputs('[("aa" | match("a"; "gg") | .offset)]'), [[0, 1]]);

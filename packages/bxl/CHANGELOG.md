@@ -98,11 +98,14 @@ versions may change syntax behavior until `1.0.0`.
   after `[]` slices each item on its own (`.items[].tags[0:1]` yields one
   slice per item) rather than collecting every item's slice into one array.
 - `sub` and `gsub` follow jq 1.8.1 and build their result in one pass over
-  the matches. They no longer exhaust the stack on long text (a few hundred
-  characters of prose was enough), a `^` anchor matches only at the start
-  (`"aaa" | gsub("^a"; "")` is `"aa"`), and a replacement that emits several
-  values yields one result per value. `match` accepts a repeated flag, as
-  jq does.
+  the matches. They no longer exhaust the stack after a few hundred
+  characters of prose; the runtime step limit now bounds them instead, at
+  roughly 2,000 to 4,000 matches under the default budget. A `^` anchor
+  matches only at the start (`"aaa" | gsub("^a"; "")` is `"aa"`), a
+  replacement that emits several values yields one result per value, and a
+  replacement that emits nothing leaves the input unchanged
+  (`"abab" | gsub("b"; empty)` is `"abab"`). `match` accepts a repeated
+  flag, as jq does.
 - An overlay marked unavailable under a path no longer refuses a read the
   stored document can answer itself, such as a link edge under a linked
   card's unavailable fields; an `assert` over one stays a hard check.
