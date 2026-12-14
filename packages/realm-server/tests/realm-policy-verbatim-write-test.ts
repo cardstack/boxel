@@ -125,7 +125,7 @@ const NOTICE_MODULE = `
   }
 `;
 
-type Grant = { operation: string; where?: unknown };
+type Grant = { operation: string; where?: unknown; paths?: string[] };
 type Rule = { targetType: { module: string; name: string }; grants: Grant[] };
 
 // Classroom writes rest on a predicate, which the write lock decides. Bulletin
@@ -174,6 +174,15 @@ const EDUCATION_RULES: Rule[] = [
 const FILE_RULES: Rule[] = [
   { targetType: FILE_DEF, grants: [{ operation: 'update' }] },
   { targetType: TS_FILE_DEF, grants: [{ operation: 'update' }] },
+];
+
+// A data file's update under `assets/` alone, which covers no file stored in
+// the Education realm.
+const ASSET_RULES: Rule[] = [
+  {
+    targetType: FILE_DEF,
+    grants: [{ operation: 'update', paths: ['assets/'] }],
+  },
 ];
 
 function policyCard(rules: Rule[]) {
@@ -322,6 +331,7 @@ module(basename(import.meta.filename), function (hooks) {
             'realm.json': realmConfigCardJSON({ name: 'Org' }),
             'policies/education.json': policyCard(EDUCATION_RULES),
             'policies/files.json': policyCard(FILE_RULES),
+            'policies/assets.json': policyCard(ASSET_RULES),
           },
           permissions: {
             [ORG_ADMIN]: ['read', 'write', 'realm-owner'],
@@ -1050,6 +1060,92 @@ module(basename(import.meta.filename), function (hooks) {
         `a grant on FileDef updates a stylesheet: ${status(response)}`,
       );
       assert.strictEqual(await stored('styles.css'), 'body { color: blue; }');
+      for (let [actor, auth, color] of [
+        ['a caller who may not read the realm', AUTH.teacher(), 'green'],
+        ['a reader', AUTH.reader(), 'red'],
+      ] as const) {
+        let enveloped = await operations(auth, {
+          op: 'invoke',
+          'boxel:name': 'update',
+          href: `${EDUCATION}styles.css`,
+          data: { content: `body { color: ${color}; }` },
+        });
+        assert.strictEqual(
+          enveloped.status,
+          200,
+          `the envelope updates it for ${actor}: ${status(enveloped)}`,
+        );
+        assert.strictEqual(
+          await stored('styles.css'),
+          `body { color: ${color}; }`,
+        );
+      }
+
+      // A script is admitted as the file it is too, and the envelope still
+      // won't replace a module's source.
+      let script = await operations(AUTH.teacher(), {
+        op: 'invoke',
+        'boxel:name': 'update',
+        href: `${EDUCATION}scripts/nightly.js`,
+        data: { content: '// grantee\n' },
+      });
+      assert.strictEqual(
+        script.status,
+        405,
+        `the envelope refuses a script as a module: ${status(script)}`,
+      );
+    });
+
+    test('the envelope reads nothing stored at a file no grant covers, and a missing script is not found', async function (assert) {
+      await pointAt('policies/assets');
+      let update = (auth: string, href: string) =>
+        operations(auth, {
+          op: 'invoke',
+          'boxel:name': 'update',
+          href,
+          data: { content: 'b {}' },
+        });
+      // Resolving an envelope update reads the target's index row whatever
+      // the path holds. An update no grant covers at the path reads nothing
+      // more: the stored bytes are never opened, so a stored file and a path
+      // that holds nothing each cost that one read.
+      let reads = async (href: string) => {
+        let before = education.__testOnlyPolicyTargetReads();
+        let response = await update(AUTH.teacher(), href);
+        return {
+          response,
+          reads: education.__testOnlyPolicyTargetReads() - before,
+        };
+      };
+      let uncovered = await reads(`${EDUCATION}styles.css`);
+      let missing = await reads(`${EDUCATION}missing.css`);
+      assert.notStrictEqual(
+        uncovered.response.status,
+        200,
+        status(uncovered.response),
+      );
+      assert.strictEqual(
+        uncovered.response.status,
+        missing.response.status,
+        `a caller who may not read the realm is refused as a path that holds nothing is: ${status(uncovered.response)} / ${status(missing.response)}`,
+      );
+      assert.deepEqual(
+        [uncovered.reads, missing.reads],
+        [1, 1],
+        'what the path holds was never read',
+      );
+      assert.strictEqual(await stored('styles.css'), 'body { color: black; }');
+
+      await pointAt('policies/files');
+      let script = await update(
+        AUTH.reader(),
+        `${EDUCATION}scripts/missing.js`,
+      );
+      assert.strictEqual(
+        script.status,
+        404,
+        `a script that isn't stored is not found: ${status(script)}`,
+      );
     });
   });
 

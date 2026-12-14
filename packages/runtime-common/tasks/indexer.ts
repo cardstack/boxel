@@ -94,9 +94,9 @@ export interface CoalescedCaller extends JSONTypes.Object {
   // only of their own writes. No event carries it.
   initiatedBy: string | null;
   // Whether this caller announces the pass to subscribers the moment it
-  // lands. False for a pass that is only a step in a larger write (the
-  // module→instance flush), whose caller announces later, once its closing
-  // pass has run, or never, if that pass fails. The first caller for which
+  // lands. False for a caller that asked for no realm events, and for a pass
+  // that is only a step toward a later one its caller runs and announces;
+  // no write runs such a step now. The first caller for which
   // this is true announces the pass for everyone; see `SharedIndexPass`.
   announcesPass: boolean;
 }
@@ -107,11 +107,10 @@ export interface IncrementalArgs extends WorkerArgs {
   coalescedCallers: CoalescedCaller[];
   // When true, this pass enqueues no prerender_html job of its own: it
   // returns its invalidation set on `deferredPrerenderHtml` instead, for a
-  // later pass in the same write to carry. Set by the module→instance flush
-  // inside a mixed batch write, whose dependents include the very instances
-  // the write is about to overwrite — rendering them now would render content
-  // that is already stale, and the write's own pass renders them again
-  // moments later. False on every other index path. Non-optional, like
+  // later pass in the same write to carry, for a write whose earlier pass
+  // would render content the write is about to overwrite. No write sets it
+  // now; a worker still honors it for a job an older realm server queued.
+  // Non-optional, like
   // FromScratchArgs's `clearLastModified`, so the args object still satisfies
   // WorkerArgs's JSON-shape index signature (which rejects `undefined`).
   deferPrerenderHtml: boolean;

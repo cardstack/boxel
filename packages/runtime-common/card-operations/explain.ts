@@ -306,8 +306,7 @@ export async function explainOperation(
     // it failed to index included: that card exists, and the gate refuses it
     // for the row it has. A file is explained, and gated, as the file it is
     // whatever its extension, so its `update` is answered as the verbatim
-    // write routes that write it decide it. The operations envelope judges a
-    // path the extension table doesn't name as a card, and refuses the update.
+    // write routes and the operations envelope that write it decide it.
     if (!isRealmPathOperation(question.operation)) {
       stored = await storedAs(targetCore, target);
       if (!stored) {

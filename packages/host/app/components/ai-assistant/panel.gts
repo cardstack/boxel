@@ -227,8 +227,8 @@ export default class AiAssistantPanel extends Component<Signature> {
            The panel is dark, so map them onto Boxel values that read on
            --boxel-ai-purple; without this they fall back to light-theme
            literals. Everything Pret UI inside the panel inherits these. */
-        /* the assistant's roles: an ink ladder, four states, four type
-           sizes, a 4 px space scale and three radii. Components read these
+        /* the assistant's roles: an ink ladder, six type sizes, a 4 px
+           space scale and three radii. Components read these
            roles; this block is the Boxel dark theme's values for them. */
         /* on the panel, its cards and its insets: ink-1 ≥ 11:1, ink-2 ≥ 7:1,
            ink-3 ≥ 4.5:1 at 11 px */
@@ -239,9 +239,6 @@ export default class AiAssistantPanel extends Component<Signature> {
         --pretui-toolrow-settled-ink: var(--ink-2);
         --muted-foreground: var(--ink-2);
         --subtle-foreground: var(--ink-3);
-        --state-live: var(--boxel-highlight);
-        --state-attention: #f0b44c;
-        --state-failed: #f07272;
         /* type: reading, UI, caption, heading, display, data */
         --type-read: 14px;
         --leading-read: 22px;
@@ -327,6 +324,7 @@ export default class AiAssistantPanel extends Component<Signature> {
         --pretui-primary-ink: var(--boxel-highlight);
         --pretui-link: var(--boxel-highlight);
         --success: var(--boxel-highlight);
+        --success-foreground: var(--boxel-dark);
         --success-ink: var(--boxel-highlight);
         --destructive: var(--boxel-danger);
         --destructive-ink: color-mix(
@@ -334,11 +332,6 @@ export default class AiAssistantPanel extends Component<Signature> {
           var(--boxel-danger) 55%,
           var(--boxel-light)
         );
-        /* amber is the panel's one "needs you" color: the row's gate, its
-           ring and the composer cap's waiting dot all speak it; teal is
-           spent only on the moment's one primary action */
-        --pretui-attention: var(--state-attention);
-        --pretui-attention-ink: var(--state-attention);
         /* the message box: a tinted light, raised on the dark panel, so it
            is the one thing that reads as "yours to write in"; its status is
            a dark cap on its top edge */
@@ -362,7 +355,6 @@ export default class AiAssistantPanel extends Component<Signature> {
           var(--boxel-light) 16%,
           var(--boxel-ai-purple)
         );
-        --ai-composer-attention: var(--pretui-attention);
         --font-mono: var(--boxel-monospace-font-family);
         --pretui-code-string: #a8e6a1;
         --pretui-code-number: #f7b07a;

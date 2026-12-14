@@ -119,7 +119,6 @@ export default class AiAssistantComposerCapUsage extends Component {
           var(--boxel-light) 16%,
           var(--boxel-ai-purple)
         );
-        --ai-composer-attention: #f0b44c;
       }
       .example-box {
         padding: var(--boxel-sp-sm);
