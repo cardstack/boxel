@@ -73,6 +73,13 @@ const SERVER_PROBES: ServerProbe[] = [
     accept: SupportedMimeType.JSONAPI,
   },
   {
+    label: 'GET /_connect-status (anyone)',
+    lands: 'GET /_connect-status',
+    method: 'GET',
+    path: '/_connect-status?site=http://nowhere.example/',
+    accept: SupportedMimeType.JSON,
+  },
+  {
     label: 'GET /_archived-realms (read)',
     lands: 'GET /_archived-realms',
     method: 'GET',

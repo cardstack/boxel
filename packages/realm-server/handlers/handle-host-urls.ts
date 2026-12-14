@@ -18,6 +18,7 @@ import { getUserByMatrixUserId } from '@cardstack/billing/billing-queries';
 import {
   fetchRequestFromContext,
   requestUser,
+  requesterOfRequest,
   sendResponseForBadRequest,
   sendResponseForError,
   sendResponseForForbiddenRequest,
@@ -31,11 +32,17 @@ import { normalizeRealmURL } from '../utils/realm-url.ts';
 import { domainHostFromKey } from '../lib/domain-host.ts';
 import {
   announceHostURLChanges,
-  hostKey,
   hostURLOfRow,
 } from '../lib/realm-host-urls.ts';
 import { renderAgainAfterHostURLChange } from '../lib/host-url-rerender.ts';
 import { endConnectionsForHostURL } from '../lib/boxel-connect.ts';
+import type { Requester } from '@cardstack/runtime-common/realm-procedures/requester';
+import { callerTarget, type ServeCodec } from '../realm-procedures/http.ts';
+import {
+  CONNECT_STATUS_FAILURE,
+  type ConnectStatus,
+  type ConnectStatusInput,
+} from '../realm-procedures/procedures/connect-status.ts';
 import type {
   AcceptedHostURL,
   HostURLKind,
@@ -490,77 +497,50 @@ function connectRefusal(row: HostURLRow): string | undefined {
   return undefined;
 }
 
-// Whether Connect is available on a site, for the Boxel bar a page there
-// shows. Anyone may ask. It is available only when the realm server's flag is
-// on and the site's origin is a realm's canonical, whole-origin host URL with
-// its Connect switch on; the answer then names the realm, and otherwise says
-// nothing more.
+// `GET /_connect-status?site=<origin>`: the codec `serve` runs
+// `connectStatus` with (`realm-procedures/procedures/connect-status.ts`). It
+// decodes the site and words the answer.
 //
-//   GET /_connect-status?site=<origin>
-//     → { "available": true, "realm": "<realm URL>" } | { "available": false }
-export function handleConnectStatus(
-  args: CreateRoutesArgs,
-): (ctxt: Koa.Context, next: Koa.Next) => Promise<void> {
-  return async function (ctxt: Koa.Context) {
+//   → { "available": true, "realm": "<realm URL>" } | { "available": false }
+export const connectStatusCodec: ServeCodec<
+  ConnectStatusInput,
+  ConnectStatus,
+  Requester
+> = {
+  target: callerTarget,
+  async input(ctxt) {
+    let site = ctxt.query.site;
+    let siteURL: URL | undefined;
     try {
-      let site = ctxt.query.site;
-      let siteURL: URL | undefined;
-      try {
-        siteURL = typeof site === 'string' ? new URL(site) : undefined;
-      } catch {
-        siteURL = undefined;
-      }
-      if (!siteURL) {
-        await sendResponseForBadRequest(
-          ctxt,
-          'The site query parameter must be a URL',
-        );
-        return;
-      }
-      let realm = args.connectEnabled
-        ? await connectRealmOf(args, siteURL)
-        : undefined;
-      await setContextResponse(
-        ctxt,
-        new Response(
-          JSON.stringify(
-            realm ? { available: true, realm } : { available: false },
-          ),
-          {
-            status: 200,
-            headers: {
-              'content-type': SupportedMimeType.JSON,
-              'cache-control': 'no-store',
-            },
-          },
-        ),
-      );
-    } catch (error) {
-      log.error('Error reading the Connect status of a site:', error);
-      await sendResponseForSystemError(ctxt, 'Internal server error', error);
+      siteURL = typeof site === 'string' ? new URL(site) : undefined;
+    } catch {
+      siteURL = undefined;
     }
-  };
-}
-
-// The URL of the realm whose canonical host URL is the site's whole origin
-// with its Connect switch on, if there is one. Host URLs are served with the
-// realm server's protocol (`hostURLOfRow`), so a site on another protocol
-// has none.
-async function connectRealmOf(
-  { dbAdapter, serverURL }: CreateRoutesArgs,
-  siteURL: URL,
-): Promise<string | undefined> {
-  if (siteURL.protocol !== new URL(serverURL).protocol) {
-    return undefined;
-  }
-  let [row] = (await query(dbAdapter, [
-    `SELECT r.url FROM realm_host_urls h JOIN realm_registry r ON r.id = h.realm_id`,
-    `WHERE h.host =`,
-    param(hostKey(siteURL)),
-    `AND h.path_prefix = '/' AND h.is_canonical AND h.connect_enabled`,
-  ])) as unknown as { url: string }[];
-  return row?.url;
-}
+    if (!siteURL) {
+      return {
+        refusal: true,
+        kind: 'final',
+        reason: { code: 'invalid-input' },
+        requester: requesterOfRequest(ctxt),
+        message: 'The site query parameter must be a URL',
+      };
+    }
+    return { site: siteURL };
+  },
+  async encode(ctxt, status) {
+    await setContextResponse(
+      ctxt,
+      new Response(JSON.stringify(status), {
+        status: 200,
+        headers: {
+          'content-type': SupportedMimeType.JSON,
+          'cache-control': 'no-store',
+        },
+      }),
+    );
+  },
+  failure: CONNECT_STATUS_FAILURE,
+};
 
 export function handleUnmountHostURL(
   args: CreateRoutesArgs,

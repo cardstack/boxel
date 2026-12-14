@@ -29,6 +29,7 @@ import {
 import { serve } from './realm-procedures/http.ts';
 import type { RealmServerDeps } from './realm-procedures/server.ts';
 import { listWorkspaces } from './realm-procedures/procedures/list-workspaces.ts';
+import { connectStatus } from './realm-procedures/procedures/connect-status.ts';
 import {
   handleDataKeyReseal,
   handleDataKeyStatus,
@@ -61,6 +62,7 @@ import handleUnarchiveRealm from './handlers/handle-unarchive-realm.ts';
 import handleArchivedRealms from './handlers/handle-archived-realms.ts';
 import {
   healthCheck,
+  identifiesAnyone,
   jwtMiddleware as userTokenMiddleware,
   notARun,
   runTokenMiddleware,
@@ -123,7 +125,7 @@ import {
   handleMountHostURL,
   handleUnmountHostURL,
   handleUpdateHostURL,
-  handleConnectStatus,
+  connectStatusCodec,
 } from './handlers/handle-host-urls.ts';
 import handleUnlistedRealmPathRequest from './handlers/handle-unlisted-realm-path.ts';
 import handlePrerenderProxy from './handlers/handle-prerender-proxy.ts';
@@ -1328,7 +1330,8 @@ export function createRoutes(args: CreateRoutesArgs) {
   // Whether Boxel Connect is available on a site (`lib/boxel-connect.ts`).
   router.get(
     '/_connect-status',
-    checksItself('no credential', handleConnectStatus(args)),
+    identifiesAnyone(),
+    serve(connectStatus, server, connectStatusCodec),
   );
   router.post(
     '/_unlisted-realm-path',
