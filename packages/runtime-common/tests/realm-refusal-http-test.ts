@@ -1,6 +1,7 @@
 import type { SharedTests } from '../helpers/index.ts';
 import type { RealmPermissions } from '../index.ts';
 import type { Realm, RequestContext } from '../realm.ts';
+import { badRequest, notFound } from '../error.ts';
 import { rri } from '../realm-identifiers.ts';
 import { refusalOf } from '../realm-procedures/clearance.ts';
 import {
@@ -82,11 +83,22 @@ const SAMPLES: { [code in RefusalReasonCode]: RefusalReason } = {
   },
   'ceiling-exceeded': { code: 'ceiling-exceeded', scope: ['boxel:write'] },
   'assume-user': { code: 'assume-user' },
+  'invalid-input': { code: 'invalid-input' },
+  'not-found': { code: 'not-found', id: `${REALM}missing/` },
   http: {
     code: 'http',
     response: new Response('nothing here', { status: 404 }),
   },
 };
+
+// The reasons the inverse never reads: the escape hatch, whose response is
+// anyone's, and a malformed or missing target, worded as the route words
+// its own 400 and 404, which the inverse cannot tell from a route's answer.
+const NOT_READ_BACK = new Set<RefusalReasonCode>([
+  'http',
+  'invalid-input',
+  'not-found',
+]);
 
 // The reasons whose response carries the refusal's message: as its text
 // body, or as the JSON:API error's `detail`. An OAuth refusal's body is only
@@ -122,6 +134,18 @@ async function bytesOf(response: Response) {
     headers: Object.fromEntries(Object.entries(headers).sort()),
     body: await response.clone().text(),
   };
+}
+
+// As `bytesOf`, with each error's stack left out of the body: an error
+// response carries the stack of the call that built it, which differs between
+// any two call sites however alike their answers are.
+async function bytesWithoutStacksOf(response: Response) {
+  let bytes = await bytesOf(response);
+  let body = JSON.parse(bytes.body) as { errors?: { stack?: unknown }[] };
+  for (let error of body.errors ?? []) {
+    delete error.stack;
+  }
+  return { ...bytes, body: JSON.stringify(body) };
 }
 
 const tests = Object.freeze({
@@ -225,6 +249,8 @@ const tests = Object.freeze({
         | 'forbidden'
         | 'archived'
         | 'not-a-direct-writer'
+        | 'invalid-input'
+        | 'not-found'
         | 'http'
       >]: { status: number; error: string; challenge: string | null };
     } = {
@@ -306,6 +332,32 @@ const tests = Object.freeze({
     );
   },
 
+  'a malformed target is the route’s own 400, and a missing one its 404':
+    async (assert) => {
+      let requestContext = context();
+      assert.deepEqual(
+        await bytesWithoutStacksOf(
+          httpResponseFor(
+            refusal({ code: 'invalid-input' }, 'that is not a URL'),
+            { requestContext },
+          ),
+        ),
+        await bytesWithoutStacksOf(
+          badRequest({ message: 'that is not a URL', requestContext }),
+        ),
+      );
+      let url = `${REALM}missing/`;
+      assert.deepEqual(
+        await bytesWithoutStacksOf(
+          httpResponseFor(
+            refusal({ code: 'not-found', id: url }, `Could not find ${url}`),
+            { requestContext },
+          ),
+        ),
+        await bytesWithoutStacksOf(notFound(new Request(url), requestContext)),
+      );
+    },
+
   'the escape hatch answers with the response it carries': async (assert) => {
     let carried = new Response('nothing here', { status: 404 });
     let response = httpResponseFor(
@@ -323,11 +375,11 @@ const tests = Object.freeze({
         challenge,
       });
       let worded = await refusalFromHttpResponse(forward);
-      if (code === 'http') {
+      if (NOT_READ_BACK.has(code)) {
         assert.strictEqual(
           worded,
           undefined,
-          'the escape hatch has no wording of its own',
+          `${code}: the inverse reads nothing into it`,
         );
         continue;
       }

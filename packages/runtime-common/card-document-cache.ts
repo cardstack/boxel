@@ -173,7 +173,7 @@ export type CardDocumentCacheSummary = ResponseCacheSummary;
 //     own key doesn't describe.
 //
 // Sharing across users is safe for the same reason the live-search cache's
-// is: read permission is realm-scoped and `checkPermission` has already
+// is: read permission is realm-scoped and the realm's permission decision has already
 // validated the caller against this realm before the handler runs, so a
 // caller who reaches the cache would have assembled byte-identical bytes.
 // Per-request headers that *do* vary by caller (`cache-control`'s

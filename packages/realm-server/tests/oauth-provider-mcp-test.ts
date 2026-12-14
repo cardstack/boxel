@@ -58,6 +58,12 @@ import type { RunningExampleAIApp } from './support/mock-oauth-client/server.ts'
 import { MCP_MAX_BODY_BYTES, MCP_SERVER_NAME } from '../handlers/handle-mcp.ts';
 import { LIST_WORKSPACES_TOOL_NAME } from '@cardstack/mcp-server/src/tools/list-workspaces';
 import type { RealmHttpServer as Server } from '../server.ts';
+import {
+  MCP_RESOURCE_PATH,
+  buildRegistry,
+  type OAuthResource,
+} from '../lib/oauth-provider/registry.ts';
+import { resourcePath } from '../lib/oauth-provider/resource.ts';
 
 const METADATA = `${OAUTH_TEST_ISSUER}/.well-known/oauth-protected-resource/mcp`;
 const BROWSER_ORIGIN = 'https://inspector.example.test';
@@ -93,6 +99,10 @@ const TEST_ECHO: McpTool = {
     return { content: [{ type: 'text', text: JSON.stringify(args.card) }] };
   },
 };
+
+const MCP_RESOURCE = buildRegistry(OAUTH_TEST_ISSUER).find(
+  (resource) => resourcePath(resource) === MCP_RESOURCE_PATH,
+) as OAuthResource;
 
 // A tool only these tests serve, which answers with the requester the realm
 // server handed the MCP server for the call, so a test can see who the
@@ -427,9 +437,18 @@ module(basename(import.meta.filename), function (hooks) {
       bearer: reader.matrixId,
       via: 'oauth',
       issuedAt: requester.issuedAt,
-      oauth: { clientId: 'boxel-cli', scopes: ['boxel:read'] },
+      oauth: {
+        clientId: 'boxel-cli',
+        scopes: ['boxel:read'],
+        resourceScopes: requester.oauth.resourceScopes,
+      },
       limits: { ceiling: 'read' },
     });
+    assert.deepEqual(
+      requester.oauth.resourceScopes.map(({ name }: { name: string }) => name),
+      MCP_RESOURCE.scopes.map(({ name }) => name),
+      'the requester carries the scopes of /mcp, which a realm holds it to',
+    );
     let [grant] = (await query(dbAdapter, [
       'SELECT floor(extract(epoch FROM created_at))::int AS created_at FROM oauth_provider_grants WHERE id = ',
       param(reader.grantId),

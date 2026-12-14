@@ -1,14 +1,17 @@
 // What the realm server's Clear (`clear.ts`) grants a call, and what the call
-// is about. A sibling of a realm's `Clearance`
-// (`runtime-common/realm-procedures/clearance.ts`), not the same type: a
-// realm's call is about the realm serving it, and its clearance carries what
-// the realm's policy gate needs; a realm-server call names what it is about,
-// its target, and nothing on the realm server asks a realm's policy, so its
-// clearance stops at the coarse decision (ADR 056 §1.5).
+// is about. It extends the base a realm's `Clearance`
+// (`runtime-common/realm-procedures/clearance.ts`) extends too
+// (`BaseClearance`, ADR 056 §1.2), and adds only what is the realm server's
+// own: a realm's call is about the realm serving it, and its clearance
+// carries what the realm's policy gate needs; a realm-server call names what
+// it is about, its target, and nothing on the realm server asks a realm's
+// policy, so its clearance stops at the coarse decision (ADR 056 §1.5).
 
 import type { RealmAction, RealmPermissions } from '@cardstack/runtime-common';
-import type { Level } from '@cardstack/runtime-common/realm-procedures/clearance';
-import type { Refusal } from '@cardstack/runtime-common/realm-procedures/refusal';
+import type {
+  BaseClearance,
+  ClearOutcome,
+} from '@cardstack/runtime-common/realm-procedures/contract';
 import type { Requester } from '@cardstack/runtime-common/realm-procedures/requester';
 import type { SecureSessionClient } from '../lib/secure-session.ts';
 import type { RealmsClearance } from './authorize-realms.ts';
@@ -57,18 +60,19 @@ export type Subject =
 // route needs one. `R` is the requester the route admits: a route for users
 // gets a clearance whose requester is a user, with no narrowing in the
 // procedure.
-export interface ServerClearance<R extends Requester = Requester> {
-  requester: R;
-  // The requester's bearer. The realm server never honours assume-user, so
-  // it is never anyone else. Unset for a caller who presented no credential.
-  effectiveUser?: string;
-  level: Level;
+//
+// The realm server never honours assume-user, so the user the call acts as
+// (`effectiveUser`) is always the requester's bearer, unset for a caller who
+// presented no credential.
+export interface ServerClearance<
+  R extends Requester = Requester,
+> extends BaseClearance<R> {
   subject: Subject;
   secureSession?: { id: string; client: SecureSessionClient };
 }
 
 // What Clear produces for a call: its clearance, or its refusal. Tell them
 // apart with `isRefusal`.
-export type ServerOutcome<R extends Requester = Requester> =
-  | ServerClearance<R>
-  | Refusal;
+export type ServerOutcome<R extends Requester = Requester> = ClearOutcome<
+  ServerClearance<R>
+>;
