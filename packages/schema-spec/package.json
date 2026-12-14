@@ -1,0 +1,35 @@
+{
+  "name": "@cardstack/schema-spec",
+  "version": "0.1.0",
+  "description": "Normative specification, compliance checker, codemod, TypeScript/Glint lowerer, and parity suite for bare <schema> content-tag blocks in Boxel .gts CardDef, FieldDef, FileDef, ContractDef, and BXL expressionLib modules.",
+  "license": "MIT",
+  "author": "Cardstack",
+  "type": "module",
+  "engines": {
+    "node": ">=24"
+  },
+  "exports": {
+    ".": "./src/index.ts",
+    "./ir": "./src/ir.ts",
+    "./scanner": "./src/scanner.ts",
+    "./parser": "./src/parser.ts",
+    "./compliance": "./src/compliance.ts",
+    "./lower-ts": "./src/lower-ts.ts",
+    "./codemod": "./src/codemod.ts",
+    "./parity": "./src/parity.ts"
+  },
+  "bin": {
+    "boxel-schema-check": "./bin/schema-check.ts",
+    "boxel-schema-codemod": "./bin/schema-codemod.ts",
+    "boxel-schema-parity": "./bin/schema-parity.ts"
+  },
+  "scripts": {
+    "check": "node ./bin/schema-check.ts",
+    "codemod": "node ./bin/schema-codemod.ts",
+    "parity": "node ./bin/schema-parity.ts",
+    "test": "node --test ./tests/*.test.ts"
+  },
+  "dependencies": {
+    "@cardstack/bxl": "workspace:*"
+  }
+}

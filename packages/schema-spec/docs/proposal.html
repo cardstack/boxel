@@ -1,0 +1,1422 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Boxel &lt;schema&gt; Proposal — Compiling CardDef, FieldDef, FileDef &amp; ContractDef Without Headless Chrome</title>
+<style>
+  :root {
+    --bg: #f8fafc;
+    --surface: #ffffff;
+    --surface-subtle: #f1f5f9;
+    --ink: #0f172a;
+    --ink-muted: #475569;
+    --ink-faint: #64748b;
+    --border: #e2e8f0;
+    --border-strong: #cbd5e1;
+    --accent: #2563eb;
+    --accent-soft: #eff6ff;
+    --accent-ink: #1d4ed8;
+    --emerald: #059669;
+    --emerald-soft: #ecfdf5;
+    --amber: #d97706;
+    --amber-soft: #fffbeb;
+    --rose: #e11d48;
+    --rose-soft: #fff1f2;
+    --violet: #7c3aed;
+    --violet-soft: #f5f3ff;
+
+    /* Code block theme (deep slate) */
+    --code-bg: #0f172a;
+    --code-header: #1e293b;
+    --code-border: #334155;
+    --code-ink: #e2e8f0;
+    --tok-kw: #c084fc;
+    --tok-tag: #38bdf8;
+    --tok-type: #34d399;
+    --tok-fn: #60a5fa;
+    --tok-bxl: #fbbf24;
+    --tok-str: #86efac;
+    --tok-num: #fb923c;
+    --tok-dec: #f472b6;
+    --tok-cmt: #64748b;
+    --tok-op: #94a3b8;
+
+    --radius: 12px;
+    --radius-sm: 8px;
+    --shadow-sm: 0 1px 2px rgba(15, 23, 42, 0.05);
+    --shadow-md: 0 6px 20px rgba(15, 23, 42, 0.07);
+    --font-sans: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+    --font-mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Monaco, Consolas, "Liberation Mono", monospace;
+  }
+
+  * { box-sizing: border-box; }
+  html { scroll-behavior: smooth; }
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--ink);
+    font-family: var(--font-sans);
+    font-size: 16px;
+    line-height: 1.65;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  /* Top sticky nav */
+  header.topbar {
+    position: sticky;
+    top: 0;
+    z-index: 40;
+    background: rgba(255, 255, 255, 0.9);
+    backdrop-filter: blur(10px);
+    border-bottom: 1px solid var(--border);
+  }
+  .topbar-inner {
+    max-width: 1120px;
+    margin: 0 auto;
+    padding: 0.75rem 1.5rem;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 1rem;
+    flex-wrap: wrap;
+  }
+  .brand {
+    display: flex;
+    align-items: center;
+    gap: 0.6rem;
+    font-weight: 700;
+    font-size: 0.95rem;
+    color: var(--ink);
+    text-decoration: none;
+  }
+  .brand-badge {
+    background: var(--ink);
+    color: #fff;
+    font-family: var(--font-mono);
+    font-size: 0.78rem;
+    padding: 0.2rem 0.5rem;
+    border-radius: 6px;
+  }
+  nav.nav-links {
+    display: flex;
+    gap: 1.25rem;
+    flex-wrap: wrap;
+  }
+  nav.nav-links a {
+    color: var(--ink-muted);
+    text-decoration: none;
+    font-size: 0.88rem;
+    font-weight: 500;
+  }
+  nav.nav-links a:hover { color: var(--accent); }
+
+  main {
+    max-width: 1120px;
+    margin: 0 auto;
+    padding: 2.5rem 1.5rem 5rem;
+  }
+
+  /* Hero */
+  .hero {
+    background: linear-gradient(135deg, #0f172a 0%, #1e293b 55%, #172554 100%);
+    color: #f8fafc;
+    border-radius: 18px;
+    padding: 2.75rem 2.5rem;
+    box-shadow: var(--shadow-md);
+    margin-bottom: 2.25rem;
+  }
+  .hero-kicker {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.5rem;
+    font-family: var(--font-mono);
+    font-size: 0.78rem;
+    text-transform: uppercase;
+    letter-spacing: 0.06em;
+    color: #93c5fd;
+    background: rgba(59, 130, 246, 0.16);
+    border: 1px solid rgba(147, 197, 253, 0.28);
+    padding: 0.28rem 0.7rem;
+    border-radius: 999px;
+    margin-bottom: 1rem;
+  }
+  .hero h1 {
+    margin: 0 0 0.85rem;
+    font-size: clamp(1.85rem, 3.2vw, 2.65rem);
+    line-height: 1.18;
+    letter-spacing: -0.025em;
+  }
+  .hero h1 code {
+    color: #38bdf8;
+    background: rgba(56, 189, 248, 0.14);
+    padding: 0.05rem 0.45rem;
+    border-radius: 8px;
+    font-size: 0.92em;
+  }
+  .hero p.lead {
+    margin: 0 0 1.75rem;
+    max-width: 78ch;
+    color: #cbd5e1;
+    font-size: 1.06rem;
+  }
+
+  .stat-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+    gap: 0.9rem;
+  }
+  .stat-tile {
+    background: rgba(255, 255, 255, 0.07);
+    border: 1px solid rgba(255, 255, 255, 0.13);
+    border-radius: var(--radius);
+    padding: 1rem 1.1rem;
+  }
+  .stat-value {
+    font-size: 1.55rem;
+    font-weight: 800;
+    letter-spacing: -0.02em;
+    color: #ffffff;
+    line-height: 1.2;
+  }
+  .stat-label {
+    font-size: 0.82rem;
+    color: #cbd5e1;
+    margin-top: 0.25rem;
+  }
+
+  /* Sections */
+  section {
+    margin-top: 3rem;
+    scroll-margin-top: 4.5rem;
+  }
+  .section-eyebrow {
+    font-family: var(--font-mono);
+    font-size: 0.76rem;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.08em;
+    color: var(--accent);
+    margin-bottom: 0.3rem;
+  }
+  h2 {
+    margin: 0 0 0.75rem;
+    font-size: 1.65rem;
+    letter-spacing: -0.02em;
+    line-height: 1.25;
+  }
+  h3 {
+    margin: 1.6rem 0 0.5rem;
+    font-size: 1.15rem;
+    letter-spacing: -0.01em;
+  }
+  p { margin: 0 0 1rem; color: var(--ink-muted); }
+  p strong { color: var(--ink); }
+
+  code {
+    font-family: var(--font-mono);
+    font-size: 0.88em;
+    background: var(--surface-subtle);
+    color: #0f172a;
+    padding: 0.12rem 0.35rem;
+    border-radius: 5px;
+  }
+
+  /* Cards & Grids */
+  .card {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    padding: 1.35rem 1.5rem;
+    box-shadow: var(--shadow-sm);
+  }
+  .grid-2 {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(310px, 1fr));
+    gap: 1.1rem;
+  }
+  .grid-3 {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+    gap: 1rem;
+  }
+
+  /* Callouts */
+  .callout {
+    border-radius: var(--radius);
+    padding: 1.1rem 1.3rem;
+    border-left: 4px solid var(--accent);
+    background: var(--accent-soft);
+    margin: 1.25rem 0;
+  }
+  .callout.emerald { border-left-color: var(--emerald); background: var(--emerald-soft); }
+  .callout.amber   { border-left-color: var(--amber); background: var(--amber-soft); }
+  .callout.rose    { border-left-color: var(--rose); background: var(--rose-soft); }
+  .callout-title {
+    font-weight: 700;
+    font-size: 0.92rem;
+    color: var(--ink);
+    margin-bottom: 0.25rem;
+  }
+  .callout p { margin: 0; font-size: 0.93rem; color: var(--ink-muted); }
+
+  /* Survey Stacked Bar */
+  .bar-wrap {
+    margin: 1.2rem 0;
+  }
+  .stacked-bar {
+    display: flex;
+    height: 22px;
+    border-radius: 999px;
+    overflow: hidden;
+    background: var(--surface-subtle);
+    border: 1px solid var(--border);
+  }
+  .seg-ready  { width: 81.2%; background: #10b981; }
+  .seg-small  { width: 3.6%;  background: #3b82f6; }
+  .seg-reuse  { width: 13.1%; background: #8b5cf6; }
+  .seg-banned { width: 2.1%;  background: #f43f5e; }
+  .legend {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 1rem 1.5rem;
+    margin-top: 0.75rem;
+    font-size: 0.86rem;
+    color: var(--ink-muted);
+  }
+  .legend-item { display: inline-flex; align-items: center; gap: 0.45rem; }
+  .dot { width: 11px; height: 11px; border-radius: 3px; display: inline-block; }
+
+  /* 3-Zone Architecture Diagram */
+  .zones {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+    gap: 1rem;
+    margin: 1.25rem 0;
+  }
+  .zone {
+    border-radius: var(--radius);
+    padding: 1.2rem 1.25rem;
+    border: 1px solid var(--border);
+    background: var(--surface);
+  }
+  .zone-tag {
+    display: inline-block;
+    font-family: var(--font-mono);
+    font-size: 0.8rem;
+    font-weight: 700;
+    padding: 0.18rem 0.55rem;
+    border-radius: 6px;
+    margin-bottom: 0.65rem;
+  }
+  .zone.z-schema .zone-tag { background: #dbeafe; color: #1e40af; }
+  .zone.z-ts     .zone-tag { background: #ede9fe; color: #5b21b6; }
+  .zone.z-ui     .zone-tag { background: #d1fae5; color: #065f46; }
+  .zone h4 { margin: 0 0 0.4rem; font-size: 1rem; }
+  .zone ul { margin: 0.4rem 0 0; padding-left: 1.15rem; font-size: 0.89rem; color: var(--ink-muted); }
+  .zone li { margin-bottom: 0.25rem; }
+
+  /* Tables */
+  .table-wrap {
+    overflow-x: auto;
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    background: var(--surface);
+    margin: 1.1rem 0;
+  }
+  table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 0.9rem;
+  }
+  th, td {
+    text-align: left;
+    padding: 0.72rem 0.95rem;
+    border-bottom: 1px solid var(--border);
+    vertical-align: top;
+  }
+  th {
+    background: var(--surface-subtle);
+    font-weight: 600;
+    color: var(--ink);
+    font-size: 0.82rem;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+  }
+  tr:last-child td { border-bottom: none; }
+
+  .pill {
+    display: inline-block;
+    font-family: var(--font-mono);
+    font-size: 0.75rem;
+    font-weight: 600;
+    padding: 0.14rem 0.5rem;
+    border-radius: 999px;
+  }
+  .pill-green  { background: #d1fae5; color: #065f46; }
+  .pill-blue   { background: #dbeafe; color: #1e40af; }
+  .pill-purple { background: #ede9fe; color: #5b21b6; }
+  .pill-amber  { background: #fef3c7; color: #92400e; }
+  .pill-rose   { background: #ffe4e6; color: #9f1239; }
+
+  /* Interactive Tabs + Code Blocks */
+  .tabs {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.45rem;
+    margin-bottom: 0.75rem;
+  }
+  .tab-btn {
+    border: 1px solid var(--border-strong);
+    background: var(--surface);
+    color: var(--ink-muted);
+    font-family: var(--font-sans);
+    font-size: 0.85rem;
+    font-weight: 600;
+    padding: 0.45rem 0.85rem;
+    border-radius: var(--radius-sm);
+    cursor: pointer;
+    transition: all 0.15s ease;
+  }
+  .tab-btn:hover { border-color: var(--accent); color: var(--accent); }
+  .tab-btn.active {
+    background: var(--ink);
+    border-color: var(--ink);
+    color: #ffffff;
+  }
+  .tab-panel { display: none; }
+  .tab-panel.active { display: block; }
+
+  .code-shell {
+    background: var(--code-bg);
+    border: 1px solid var(--code-border);
+    border-radius: var(--radius);
+    overflow: hidden;
+    box-shadow: var(--shadow-sm);
+    margin: 0.75rem 0 1.25rem;
+  }
+  .code-header {
+    background: var(--code-header);
+    padding: 0.5rem 1rem;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    font-family: var(--font-mono);
+    font-size: 0.78rem;
+    color: #94a3b8;
+    border-bottom: 1px solid var(--code-border);
+  }
+  .code-header .badge {
+    color: #38bdf8;
+    background: rgba(56, 189, 248, 0.12);
+    padding: 0.1rem 0.45rem;
+    border-radius: 4px;
+  }
+  .code-header-right {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+  }
+  .copy-btn {
+    background: rgba(255, 255, 255, 0.08);
+    color: #cbd5e1;
+    border: 1px solid #475569;
+    border-radius: 5px;
+    font-family: var(--font-mono);
+    font-size: 0.72rem;
+    padding: 0.15rem 0.5rem;
+    cursor: pointer;
+  }
+  .copy-btn:hover { background: rgba(255, 255, 255, 0.16); color: #fff; }
+  pre {
+    margin: 0;
+    padding: 1.15rem 1.25rem;
+    overflow-x: auto;
+    color: var(--code-ink);
+    font-family: var(--font-mono);
+    font-size: 0.83rem;
+    line-height: 1.62;
+  }
+  .kw  { color: var(--tok-kw); }
+  .tag { color: var(--tok-tag); font-weight: 700; }
+  .ty  { color: var(--tok-type); }
+  .fn  { color: var(--tok-fn); }
+  .bxl { color: var(--tok-bxl); }
+  .str { color: var(--tok-str); }
+  .num { color: var(--tok-num); }
+  .dec { color: var(--tok-dec); }
+  .cmt { color: var(--tok-cmt); font-style: italic; }
+  .op  { color: var(--tok-op); }
+
+  /* Speedup visual bars */
+  .bench-row {
+    margin-bottom: 1rem;
+  }
+  .bench-meta {
+    display: flex;
+    justify-content: space-between;
+    font-size: 0.88rem;
+    margin-bottom: 0.3rem;
+  }
+  .bench-track {
+    height: 14px;
+    background: var(--surface-subtle);
+    border-radius: 999px;
+    overflow: hidden;
+    border: 1px solid var(--border);
+  }
+  .bench-fill {
+    height: 100%;
+    border-radius: 999px;
+  }
+
+  /* FAQ Accordion */
+  details.faq {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    margin-bottom: 0.75rem;
+    box-shadow: var(--shadow-sm);
+    overflow: hidden;
+  }
+  details.faq summary {
+    padding: 1rem 1.25rem;
+    font-weight: 600;
+    font-size: 0.98rem;
+    cursor: pointer;
+    list-style: none;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 1rem;
+    color: var(--ink);
+  }
+  details.faq summary::-webkit-details-marker { display: none; }
+  details.faq summary::after {
+    content: "+";
+    font-family: var(--font-mono);
+    font-size: 1.15rem;
+    color: var(--accent);
+    flex-shrink: 0;
+  }
+  details.faq[open] summary::after { content: "−"; }
+  details.faq[open] summary { border-bottom: 1px solid var(--border); background: var(--surface-subtle); }
+  .faq-body {
+    padding: 1rem 1.25rem;
+    font-size: 0.93rem;
+    color: var(--ink-muted);
+  }
+  .faq-body p:last-child { margin-bottom: 0; }
+
+  footer {
+    margin-top: 4rem;
+    padding-top: 1.5rem;
+    border-top: 1px solid var(--border);
+    font-size: 0.84rem;
+    color: var(--ink-faint);
+    display: flex;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 0.75rem;
+  }
+</style>
+</head>
+<body>
+
+<header class="topbar">
+  <div class="topbar-inner">
+    <a class="brand" href="#top">
+      <span class="brand-badge">&lt;schema&gt;</span>
+      <span>Boxel Static Card Compiler Proposal</span>
+    </a>
+    <nav class="nav-links">
+      <a href="#rationale">Rationale</a>
+      <a href="#syntax">Syntax</a>
+      <a href="#ideas">New Ideas</a>
+      <a href="#performance">100k Speedup</a>
+      <a href="#migration">Migration &amp; Tools</a>
+      <a href="#faq">FAQ &amp; Concerns</a>
+    </nav>
+  </div>
+</header>
+
+<main id="top">
+  <!-- HERO -->
+  <section class="hero" style="margin-top:0;">
+    <div class="hero-kicker">Architecture Proposal · @cardstack/schema-spec v0.1 · Dec 2026</div>
+    <h1>Unified <code>&lt;schema&gt;</code> for Boxel <code>.gts</code>:<br/>Compiling Cards &amp; Contracts Without Headless Chrome</h1>
+    <p class="lead">
+      We already proved with <strong>ContractDef</strong> that a Boxel <code>.gts</code> declaration can compile statically to Solidity, Sui Move, Solana, SQL, and Z3 with zero browser runtime. Now we bring the exact same compiler architecture to <strong>CardDef</strong>, <strong>FieldDef</strong>, and <strong>FileDef</strong> — replacing "lying TypeScript decorators" with an honest, bare <code>&lt;schema&gt;</code> content-tag block powered by Readable BXL, a Node worker LRU, Query 2.2, and a lattice-style watcher.
+    </p>
+    <div class="stat-grid">
+      <div class="stat-tile">
+        <div class="stat-value">81.2% → 97.9%</div>
+        <div class="stat-label">Production <code>computeVia</code> fields expressible in deterministic BXL (14,793 fields across 644 realms)</div>
+      </div>
+      <div class="stat-tile">
+        <div class="stat-value">150× – 500×</div>
+        <div class="stat-label">Faster full cold reindex on 100,000 catalog products (~10–40 s vs. 1.4–4.2 hrs serial Chrome)</div>
+      </div>
+      <div class="stat-tile">
+        <div class="stat-value">25 / 25 Pass</div>
+        <div class="stat-label"><code>@cardstack/schema-spec</code> compliance, codemod &amp; parity suite (6 real Boxel files / 80 fields, 0 diffs)</div>
+      </div>
+      <div class="stat-tile">
+        <div class="stat-value">0 New Ext.</div>
+        <div class="stat-label">Stays 100% on <code>.gts</code> with unchanged Boxel ESM imports, <code>CodeRef</code>s, and Glint type-checking</div>
+      </div>
+    </div>
+  </section>
+
+  <!-- 1. RATIONALE -->
+  <section id="rationale">
+    <div class="section-eyebrow">01 · Rationale &amp; Production Evidence</div>
+    <h2>Why Now — and Why <code>@field</code> Decorators Become a Lie</h2>
+    <p>
+      Boxel is already ~60% of the way to a loaderless data compiler: <code>@operation</code> declarations lower to plain JSON + <code>solidified</code> BXL (<code>card-operations/lowering.ts</code>), <code>RealmPolicy</code> grants compile directly to SQL pushdowns (<code>policy-filter.ts</code>), and <code>modules.definitions</code> caches schemas in Postgres. Yet today, to extract <code>Definition</code> JSON and evaluate <code>computeVia</code>, the indexer still has to boot headless Chromium (<code>prerender-server</code>) and dynamically <code>loader.import()</code> untrusted author JavaScript.
+    </p>
+
+    <div class="callout rose">
+      <div class="callout-title">The "Lying TypeScript" Problem</div>
+      <p>
+        Once the Boxel server stops executing author TypeScript for card data correctness, keeping <code>@field x = contains(StringField, { computeVia() { ... } })</code> inside a JS class creates an uncanny valley. Because it <em>looks</em> like arbitrary TypeScript, both humans and LLMs naturally write helper variables, <code>new Date()</code>, <code>try/catch</code>, or dynamic closures — only to hit mysterious static-extraction failures. Glimmer already solved this exact problem inside <code>.gts</code> with <code>&lt;template&gt;</code>: nobody tries to write <code>window.fetch()</code> inside <code>&lt;template&gt;</code> because the syntax visually declares an honest, compiled sub-language.
+      </p>
+    </div>
+
+    <h3>Empirical Validation: Dec 10, 2026 Production Survey</h3>
+    <p>
+      An exhaustive survey of <strong>14,793 computed fields</strong> (<strong>4,756 distinct function bodies</strong> across <strong>644 production realms</strong> and <strong>5,921 source files</strong>) proves that moving <code>computeVia</code> off untrusted JS and onto compiled BXL is not theoretical — it covers virtually the entire deterministic corpus:
+    </p>
+
+    <div class="card">
+      <div class="bar-wrap">
+        <div class="stacked-bar" aria-label="Production computeVia BXL feasibility breakdown">
+          <div class="seg-ready" title="81.2% Feasible in BXL today"></div>
+          <div class="seg-small" title="3.6% Small platform additions"></div>
+          <div class="seg-reuse" title="13.1% Shared helper functions"></div>
+          <div class="seg-banned" title="2.1% Not allowed by design"></div>
+        </div>
+        <div class="legend">
+          <span class="legend-item"><span class="dot" style="background:#10b981;"></span><strong>81.2%</strong> BXL ready today (3,862 bodies)</span>
+          <span class="legend-item"><span class="dot" style="background:#3b82f6;"></span><strong>3.6%</strong> 7 small platform built-ins (172 bodies / ~1,300+ fields)</span>
+          <span class="legend-item"><span class="dot" style="background:#8b5cf6;"></span><strong>13.1%</strong> Shared helper reuse (621 bodies — needs acyclic <code>export fn</code>)</span>
+          <span class="legend-item"><span class="dot" style="background:#f43f5e;"></span><strong>2.1%</strong> Banned by design (101 bodies — <code>NOW()</code>, <code>Math.random()</code>, DOM)</span>
+        </div>
+      </div>
+
+      <div class="grid-3" style="margin-top:1.1rem;">
+        <div style="background:var(--surface-subtle); padding:0.9rem 1rem; border-radius:var(--radius-sm);">
+          <div style="font-size:1.25rem; font-weight:800; color:var(--ink);">30% Read Through Links</div>
+          <div style="font-size:0.86rem; color:var(--ink-muted); margin-top:0.2rem;">Bodies like <code>account.primaryContact</code> currently force manual <code>overLinks</code> JS wrappers. Static <code>computeVia</code> extracts <code>linkDependencies</code> and pre-fetches links automatically.</div>
+        </div>
+        <div style="background:var(--surface-subtle); padding:0.9rem 1rem; border-radius:var(--radius-sm);">
+          <div style="font-size:1.25rem; font-weight:800; color:var(--ink);">895 Boilerplate try/catch</div>
+          <div style="font-size:0.86rem; color:var(--ink-muted); margin-top:0.2rem;">Of 929 <code>try/catch</code> blocks, 895 only guard null links and return a fallback label — eliminated cleanly by BXL null safety + <code>IF(ISBLANK(...))</code>.</div>
+        </div>
+        <div style="background:var(--surface-subtle); padding:0.9rem 1rem; border-radius:var(--radius-sm);">
+          <div style="font-size:1.25rem; font-weight:800; color:var(--ink);">391 Silently Stale Clocks</div>
+          <div style="font-size:0.86rem; color:var(--ink-muted); margin-top:0.2rem;">237 realms bake <code>new Date()</code> into indexed JS <code>computeVia</code> today — silently wrong tomorrow. Explicit <code>asOf</code> params + query-time <code>NOW()</code> fix this permanently.</div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- 2. SYNTAX & 3-ZONE MODEL -->
+  <section id="syntax">
+    <div class="section-eyebrow">02 · The Unified &lt;schema&gt; Syntax</div>
+    <h2>One Bare <code>&lt;schema&gt;</code> Tag, Three Honest Zones Inside <code>.gts</code></h2>
+    <p>
+      We keep <code>.gts</code> as Boxel's single-file format and preserve <strong>100% of Boxel's existing ESM <code>import</code> / <code>CodeRef</code> structure</strong> (zero magic unimported global types). Inspired by Glimmer <code>&lt;template&gt;</code>, TypeScript/TypeSpec declarations, and Readable BXL (Excel commas + optional jq pipes), every <code>.gts</code> card cleanly separates three execution domains:
+    </p>
+
+    <div class="zones">
+      <div class="zone z-schema">
+        <span class="zone-tag">&lt;schema&gt;...&lt;/schema&gt;</span>
+        <h4>Compiled Data &amp; Logic Plane</h4>
+        <p style="font-size:0.88rem; margin-bottom:0.4rem;">Parsed statically — zero JS execution on the server or chain.</p>
+        <ul>
+          <li><strong>Only 3 constructs for Boxel cards (zero <code>@</code> decorators inside <code>&lt;schema&gt;</code>):</strong> <strong>Fields</strong> (<code>contains</code>, <code>containsMany</code>, <code>linksTo</code>, <code>linksToMany</code>, <code>containsMap</code>, <code>=</code> / <code>onCreate</code> defaults, <code>computeVia</code>), <strong><code>op</code></strong> (replaces <code>@operation</code>: single-card <code>@cardstack/bxl/mutation</code> <code>transform</code>, multi-card atomic <code>as transact</code>, <code>as create</code>, <code>as callApi</code>), and <strong><code>export fn</code></strong> (acyclic BXL libraries)</li>
+          <li>Experimental <code>ContractDef</code> extensions: <code>target</code>, <code>security</code>, <code>lifecycle</code>, <code>seat</code>, <code>custody</code>, <code>bucket</code>, <code>invariant</code></li>
+        </ul>
+      </div>
+      <div class="zone z-ts">
+        <span class="zone-tag">class ... { TS }</span>
+        <h4>Real Client-Only TypeScript</h4>
+        <p style="font-size:0.88rem; margin-bottom:0.4rem;">100% honest client TS — never executed by the indexing server.</p>
+        <ul>
+          <li>Host chrome metadata: <code>static displayName</code>, <code>static icon</code>, <code>headerColor</code></li>
+          <li>Browser APIs: Clipboard, Blob CSV download, <code>navigator.language</code> <code>Intl</code></li>
+          <li>Chart/SVG geometry, client pagination calling <code>this[invoke]</code>, wallet/passkey signing</li>
+        </ul>
+      </div>
+      <div class="zone z-ui">
+        <span class="zone-tag">&lt;template&gt; + &lt;style scoped&gt;</span>
+        <h4>Presentation Plane</h4>
+        <p style="font-size:0.88rem; margin-bottom:0.4rem;">Unchanged Glimmer formats with full Glint autocomplete.</p>
+        <ul>
+          <li><code>static isolated</code>, <code>embedded</code>, <code>fitted</code>, <code>edit</code>, <code>atom</code></li>
+          <li><code>{{@model.finalPrice}}</code>, <code>&lt;@fields.seller /&gt;</code> work identically to today</li>
+          <li><code>content-tag</code> lowers <code>&lt;schema&gt;</code> into typed TS <code>declare</code> members automatically</li>
+        </ul>
+      </div>
+    </div>
+
+    <h3>Interactive Real-Corpus Examples</h3>
+    <p>Switch tabs below to inspect real cards, fields, expression libraries, and smart contracts drawn directly from your local <code>boxel</code> and <code>card-protocol</code> repositories:</p>
+
+    <div class="tabs" role="tablist">
+      <button class="tab-btn active" data-tab="tab-product">1. Product Card + Client TS</button>
+      <button class="tab-btn" data-tab="tab-lib">2. expressionLib + AddressField</button>
+      <button class="tab-btn" data-tab="tab-deal">3. CRM Deal (Auto Link Prefetch)</button>
+      <button class="tab-btn" data-tab="tab-filedef">4. FileDef (MarkdownDef)</button>
+      <button class="tab-btn" data-tab="tab-callapi">5. callApi (PRReviewWatcher)</button>
+      <button class="tab-btn" data-tab="tab-contract">6. ContractDef (BoxelCredit)</button>
+      <button class="tab-btn" data-tab="tab-zk">7. ZK Contract (QuietProof)</button>
+      <button class="tab-btn" data-tab="tab-diff">8. Before vs. After (Codemod)</button>
+    </div>
+
+    <!-- Tab 1: Product -->
+    <div id="tab-product" class="tab-panel active">
+      <div class="code-shell">
+        <div class="code-header">
+          <span>product.gts — CardDef with 3-Construct &lt;schema&gt; (Fields + Real BXL Mutation ops), Client TS &amp; &lt;template&gt;</span>
+          <span class="badge">Tier C2 · Zero-Chrome Indexing</span>
+        </div>
+        <pre><span class="kw">import</span> { <span class="ty">CardDef</span>, <span class="ty">Component</span>, invoke } <span class="kw">from</span> <span class="str">'@cardstack/base/card-api'</span>;
+<span class="kw">import</span> <span class="ty">BooleanField</span> <span class="kw">from</span> <span class="str">'@cardstack/base/boolean'</span>;
+<span class="kw">import</span> <span class="ty">DateTimeField</span> <span class="kw">from</span> <span class="str">'@cardstack/base/datetime'</span>;
+<span class="kw">import</span> <span class="ty">NumberField</span> <span class="kw">from</span> <span class="str">'@cardstack/base/number'</span>;
+<span class="kw">import</span> <span class="ty">StringField</span> <span class="kw">from</span> <span class="str">'@cardstack/base/string'</span>;
+<span class="kw">import</span> <span class="ty">PackageIcon</span> <span class="kw">from</span> <span class="str">'@cardstack/boxel-icons/package'</span>;
+<span class="kw">import</span> { <span class="ty">Seller</span> } <span class="kw">from</span> <span class="str">'./seller'</span>;
+<span class="kw">import</span> { <span class="fn">netDiscount</span> } <span class="kw">from</span> <span class="str">'./pricing'</span>; <span class="cmt">// ESM import of acyclic BXL export fn</span>
+
+<span class="kw">export class</span> <span class="ty">Product</span> <span class="kw">extends</span> <span class="ty">CardDef</span> {
+  <span class="kw">static</span> displayName = <span class="str">'Product'</span>;
+  <span class="kw">static</span> icon = <span class="ty">PackageIcon</span>;
+
+  <span class="tag">&lt;schema&gt;</span>
+    sku:         <span class="kw">contains</span>&lt;<span class="ty">StringField</span>&gt; <span class="kw">searchable</span>;
+    price:       <span class="kw">contains</span>&lt;<span class="ty">NumberField</span>&gt;;
+    discountPct: <span class="kw">contains</span>&lt;<span class="ty">NumberField</span>&gt; = <span class="num">0</span>;
+    saleEndsAt:  <span class="kw">contains</span>&lt;<span class="ty">DateTimeField</span>&gt;;
+    seller:      <span class="kw">linksTo</span>&lt;<span class="ty">Seller</span>&gt; <span class="kw">searchable</span>;
+
+    <span class="cmt">// Local computeVia (zero I/O, instant while typing)</span>
+    finalPrice:  <span class="kw">contains</span>&lt;<span class="ty">NumberField</span>&gt; <span class="kw">computeVia</span> <span class="fn">netDiscount</span>(price, discountPct);
+    isOnSale:    <span class="kw">contains</span>&lt;<span class="ty">BooleanField</span>&gt; <span class="kw">computeVia</span>(asOf: <span class="ty">DateTimeField</span>) =&gt; asOf &lt; saleEndsAt;
+
+    <span class="cmt">// Cross-link computeVia (compiler extracts linkDependencies: ["seller.cardTitle"] automatically)</span>
+    sellerName:  <span class="kw">contains</span>&lt;<span class="ty">StringField</span>&gt; <span class="kw">computeVia</span> <span class="bxl">IF</span>(<span class="bxl">ISBLANK</span>(seller.cardTitle), <span class="str">"Unknown Seller"</span>, seller.cardTitle);
+
+    <span class="cmt">// Real @cardstack/bxl/mutation ops (replaces @operation; `as create` specializes Boxel's base create op)</span>
+    <span class="kw">op</span> <span class="fn">create</span>(sku: <span class="ty">StringField</span>, price: <span class="ty">NumberField</span>) <span class="kw">as</span> create {
+      <span class="bxl">assert</span>(<span class="bxl">NOT</span>(<span class="bxl">ISBLANK</span>(<span class="bxl">TRIM</span>(<span class="bxl">params</span>(<span class="str">"sku"</span>)))), <span class="str">"SKU is required"</span>);
+      <span class="bxl">assert</span>(<span class="bxl">params</span>(<span class="str">"price"</span>) &gt;= <span class="num">0</span>, <span class="str">"Price must be non-negative"</span>);
+      sku = <span class="bxl">UPPER</span>(<span class="bxl">TRIM</span>(<span class="bxl">params</span>(<span class="str">"sku"</span>)));
+      price = <span class="bxl">params</span>(<span class="str">"price"</span>);
+    }
+
+    <span class="kw">op</span> <span class="fn">applyDiscount</span>(pct: <span class="ty">NumberField</span>) {
+      <span class="bxl">assert</span>(<span class="bxl">AND</span>(<span class="bxl">params</span>(<span class="str">"pct"</span>) &gt;= <span class="num">0</span>, <span class="bxl">params</span>(<span class="str">"pct"</span>) &lt;= <span class="num">50</span>), <span class="str">"Discount must be 0-50%"</span>);
+      discountPct = <span class="bxl">params</span>(<span class="str">"pct"</span>);
+    }
+  <span class="tag">&lt;/schema&gt;</span>
+
+  <span class="cmt">// Real client-only TypeScript (browser ONLY — indexer never imports or runs this)</span>
+  <span class="fn">formatForVisitor</span>(currency = <span class="str">'USD'</span>): <span class="ty">string</span> {
+    <span class="kw">return new</span> Intl.<span class="fn">NumberFormat</span>(navigator.language, { style: <span class="str">'currency'</span>, currency }).<span class="fn">format</span>(<span class="kw">this</span>.finalPrice ?? <span class="num">0</span>);
+  }
+
+  <span class="kw">async</span> <span class="fn">applyFlashSale</span>(pct: <span class="ty">number</span>): <span class="ty">Promise</span>&lt;<span class="ty">void</span>&gt; {
+    <span class="kw">if</span> (!window.<span class="fn">confirm</span>(<span class="str">`Apply ${pct}% discount to ${this.sku}?`</span>)) <span class="kw">return</span>;
+    <span class="kw">await this</span>[invoke](<span class="str">'applyDiscount'</span>, { pct });
+  }
+
+  <span class="kw">static</span> isolated = <span class="kw">class</span> <span class="ty">Isolated</span> <span class="kw">extends</span> <span class="ty">Component</span>&lt;<span class="kw">typeof this</span>&gt; {
+    <span class="tag">&lt;template&gt;</span>
+      &lt;article class=<span class="str">"product"</span>&gt;
+        &lt;h1&gt;{{@model.sku}} — {{@model.sellerName}}&lt;/h1&gt;
+        &lt;span&gt;{{@model.formatForVisitor}}&lt;/span&gt;
+      &lt;/article&gt;
+    <span class="tag">&lt;/template&gt;</span>
+  };
+}</pre>
+      </div>
+    </div>
+
+    <!-- Tab 2: expressionLib + AddressField -->
+    <div id="tab-lib" class="tab-panel">
+      <div class="code-shell">
+        <div class="code-header">
+          <span>address-lib.gts + address.gts — Acyclic BXL expressionLib via standard ESM import</span>
+          <span class="badge">Solves 13.1% Shared Helpers · Zero ::</span>
+        </div>
+        <pre><span class="cmt">// ── address-lib.gts (pure reusable BXL library — statically verified acyclic DAG) ──</span>
+<span class="kw">import</span> <span class="ty">StringField</span> <span class="kw">from</span> <span class="str">'@cardstack/base/string'</span>;
+
+<span class="tag">&lt;schema&gt;</span>
+  <span class="cmt">// Private helper (direct or mutual recursion is rejected with E_SCHEMA_CYCLIC_FN)</span>
+  <span class="kw">fn</span> <span class="fn">nonEmpty</span>(value: <span class="ty">StringField</span>): <span class="ty">StringField</span> =&gt;
+    <span class="bxl">IF</span>(<span class="bxl">ISBLANK</span>(value), <span class="str">""</span>, <span class="bxl">TRIM</span>(value));
+
+  <span class="kw">export fn</span> <span class="fn">addressRows</span>(
+    poBoxNumber: <span class="ty">StringField</span>, addressLine1: <span class="ty">StringField</span>, addressLine2: <span class="ty">StringField</span>,
+    city: <span class="ty">StringField</span>, state: <span class="ty">StringField</span>, postalCode: <span class="ty">StringField</span>, countryName: <span class="ty">StringField</span>
+  ): <span class="kw">containsMany</span>&lt;<span class="ty">StringField</span>&gt; =&gt;
+    [
+      <span class="bxl">IF</span>(<span class="bxl">NOT</span>(<span class="bxl">ISBLANK</span>(<span class="fn">nonEmpty</span>(poBoxNumber))), <span class="str">"PO Box: "</span> + <span class="fn">nonEmpty</span>(poBoxNumber), <span class="str">""</span>),
+      <span class="fn">nonEmpty</span>(addressLine1),
+      <span class="fn">nonEmpty</span>(addressLine2),
+      <span class="bxl">TEXTJOIN</span>(<span class="str">", "</span>, <span class="bxl">TRUE</span>, [city, state, postalCode]),
+      <span class="fn">nonEmpty</span>(countryName)
+    ] | <span class="fn">map</span>(<span class="fn">select</span>(. != <span class="str">""</span>));
+<span class="tag">&lt;/schema&gt;</span>
+
+<span class="cmt">// ── address.gts (imports `addressRows` just like any normal TS function!) ──</span>
+<span class="kw">import</span> { <span class="ty">FieldDef</span> } <span class="kw">from</span> <span class="str">'@cardstack/base/card-api'</span>;
+<span class="kw">import</span> <span class="ty">StringField</span> <span class="kw">from</span> <span class="str">'@cardstack/base/string'</span>;
+<span class="kw">import</span> <span class="ty">CountryField</span> <span class="kw">from</span> <span class="str">'@cardstack/base/country'</span>;
+<span class="kw">import</span> { <span class="fn">addressRows</span> <span class="kw">as</span> <span class="fn">buildAddressRows</span> } <span class="kw">from</span> <span class="str">'./address-lib'</span>;
+
+<span class="kw">export default class</span> <span class="ty">AddressField</span> <span class="kw">extends</span> <span class="ty">FieldDef</span> {
+  <span class="kw">static</span> displayName = <span class="str">'Address'</span>;
+
+  <span class="tag">&lt;schema&gt;</span>
+    addressLine1: <span class="kw">contains</span>&lt;<span class="ty">StringField</span>&gt;;
+    addressLine2: <span class="kw">contains</span>&lt;<span class="ty">StringField</span>&gt;;
+    city:         <span class="kw">contains</span>&lt;<span class="ty">StringField</span>&gt;;
+    state:        <span class="kw">contains</span>&lt;<span class="ty">StringField</span>&gt;;
+    postalCode:   <span class="kw">contains</span>&lt;<span class="ty">StringField</span>&gt;;
+    country:      <span class="kw">contains</span>&lt;<span class="ty">CountryField</span>&gt;;
+    poBoxNumber:  <span class="kw">contains</span>&lt;<span class="ty">StringField</span>&gt;;
+
+    addressRows:  <span class="kw">containsMany</span>&lt;<span class="ty">StringField</span>&gt; <span class="kw">computeVia</span>
+      <span class="fn">buildAddressRows</span>(poBoxNumber, addressLine1, addressLine2, city, state, postalCode, country.name);
+    fullAddress:  <span class="kw">contains</span>&lt;<span class="ty">StringField</span>&gt; <span class="kw">computeVia</span> <span class="bxl">TEXTJOIN</span>(<span class="str">", "</span>, <span class="bxl">TRUE</span>, addressRows);
+  <span class="tag">&lt;/schema&gt;</span>
+}</pre>
+      </div>
+    </div>
+
+    <!-- Tab 3: CRM Deal -->
+    <div id="tab-deal" class="tab-panel">
+      <div class="code-shell">
+        <div class="code-header">
+          <span>crm/deal.gts — Local &amp; Cross-Link computeVia + Compound Return + Auto Link Prefetch</span>
+          <span class="badge">Auto linkDependencies Extraction</span>
+        </div>
+        <pre><span class="kw">export class</span> <span class="ty">Deal</span> <span class="kw">extends</span> <span class="ty">CardDef</span> {
+  <span class="kw">static</span> displayName = <span class="str">'Deal'</span>;
+
+  <span class="tag">&lt;schema&gt;</span>
+    crmApp:             <span class="kw">linksTo</span>&lt;<span class="ty">CrmApp</span>&gt; <span class="kw">searchable</span>;
+    name:               <span class="kw">contains</span>&lt;<span class="ty">StringField</span>&gt;;
+    account:            <span class="kw">linksTo</span>&lt;<span class="ty">Account</span>&gt; <span class="kw">searchable</span>(<span class="str">"company"</span>, <span class="str">"primaryContact"</span>, <span class="str">"primaryContact.company"</span>);
+    status:             <span class="kw">contains</span>&lt;<span class="ty">DealStatus</span>&gt;;
+    currentValue:       <span class="kw">contains</span>&lt;<span class="ty">AmountWithCurrencyField</span>&gt;;
+    predictedRevenue:   <span class="kw">contains</span>&lt;<span class="ty">AmountWithCurrencyField</span>&gt;;
+    stakeholders:       <span class="kw">linksToMany</span>&lt;<span class="ty">Contact</span>&gt; <span class="kw">searchable</span>(<span class="str">"crmApp"</span>);
+    valueBreakdown:     <span class="kw">containsMany</span>&lt;<span class="ty">ValueLineItem</span>&gt;;
+
+    <span class="cmt">// Local computeVia: zero I/O over local contained fields</span>
+    computedValue: <span class="kw">contains</span>&lt;<span class="ty">AmountWithCurrencyField</span>&gt; <span class="kw">computeVia</span> {
+      amount:   <span class="bxl">IF</span>(<span class="bxl">ISBLANK</span>(currentValue.amount), <span class="bxl">SUM</span>(valueBreakdown[].value.amount), currentValue.amount),
+      currency: currentValue.currency
+    };
+    profitMargin: <span class="kw">contains</span>&lt;<span class="ty">PercentageField</span>&gt; <span class="kw">computeVia</span>
+      <span class="bxl">IF</span>(currentValue.amount &gt; <span class="num">0</span> <span class="bxl">AND</span> predictedRevenue.amount &gt; <span class="num">0</span>, (currentValue.amount / predictedRevenue.amount) * <span class="num">100</span>, <span class="kw">null</span>);
+    isActive: <span class="kw">contains</span>&lt;<span class="ty">BooleanField</span>&gt; <span class="kw">computeVia</span>
+      status.label != <span class="str">"Closed Won"</span> <span class="bxl">AND</span> status.label != <span class="str">"Closed Lost"</span>;
+
+    <span class="cmt">// Cross-link computeVia: compiler extracts linkDependencies = ["account.headquartersAddress", "account.primaryContact", "account.company"]</span>
+    headquartersAddress: <span class="kw">contains</span>&lt;<span class="ty">AddressField</span>&gt; <span class="kw">computeVia</span> account.headquartersAddress;
+    primaryContact:      <span class="kw">linksTo</span>&lt;<span class="ty">Contact</span>&gt;       <span class="kw">computeVia</span> account.primaryContact;
+    company:             <span class="kw">linksTo</span>&lt;<span class="ty">Company</span>&gt;       <span class="kw">computeVia</span> account.company;
+  <span class="tag">&lt;/schema&gt;</span>
+}</pre>
+      </div>
+    </div>
+
+    <!-- Tab 4: FileDef -->
+    <div id="tab-filedef" class="tab-panel">
+      <div class="code-shell">
+        <div class="code-header">
+          <span>markdown-file-def.gts — FileDef Metadata, Built-ins, query &amp; computeVia</span>
+          <span class="badge">FileDef Family</span>
+        </div>
+        <pre><span class="kw">import</span> { <span class="ty">CardDef</span>, <span class="ty">NumberField</span>, <span class="ty">StringField</span> } <span class="kw">from</span> <span class="str">'./card-api'</span>;
+<span class="kw">import</span> { <span class="ty">FileDef</span> } <span class="kw">from</span> <span class="str">'./file-api'</span>;
+<span class="kw">import</span> { <span class="ty">FrontmatterField</span> } <span class="kw">from</span> <span class="str">'./frontmatter-field'</span>;
+
+<span class="kw">export class</span> <span class="ty">MarkdownDef</span> <span class="kw">extends</span> <span class="ty">FileDef</span> {
+  <span class="kw">static</span> displayName = <span class="str">'Markdown'</span>;
+  <span class="kw">static</span> acceptTypes = <span class="str">'.md,.markdown'</span>;
+  <span class="kw">static</span> fileFamily  = <span class="str">'document'</span>;
+
+  <span class="tag">&lt;schema&gt;</span>
+    title:             <span class="kw">contains</span>&lt;<span class="ty">StringField</span>&gt;;
+    excerpt:           <span class="kw">contains</span>&lt;<span class="ty">StringField</span>&gt;;
+    content:           <span class="kw">contains</span>&lt;<span class="ty">StringField</span>&gt;;
+    lineCount:         <span class="kw">contains</span>&lt;<span class="ty">NumberField</span>&gt;;
+    kind:              <span class="kw">contains</span>&lt;<span class="ty">StringField</span>&gt; <span class="kw">searchable</span>;
+    frontmatter:       <span class="kw">contains</span>&lt;<span class="ty">FrontmatterField</span>&gt;;
+
+    <span class="cmt">// Pure platform built-ins (zero DOM/HTML renderer)</span>
+    wordCount:         <span class="kw">contains</span>&lt;<span class="ty">NumberField</span>&gt; <span class="kw">computeVia</span> <span class="bxl">WORD_COUNT</span>(<span class="bxl">MARKDOWN_TEXT</span>(content));
+    cardReferenceUrls: <span class="kw">containsMany</span>&lt;<span class="ty">StringField</span>&gt; <span class="kw">computeVia</span> <span class="bxl">EXTRACT_CARD_REFS</span>(content, id);
+
+    <span class="cmt">// Query-backed linksToMany + computed projection across referenced cards</span>
+    linkedCards:       <span class="kw">linksToMany</span>&lt;<span class="ty">CardDef</span>&gt; <span class="kw">query</span> { filter: { in: { id: cardReferenceUrls } } };
+    linkedCardTitles:  <span class="kw">containsMany</span>&lt;<span class="ty">StringField</span>&gt; <span class="kw">computeVia</span> linkedCards | map(.cardTitle);
+  <span class="tag">&lt;/schema&gt;</span>
+}</pre>
+      </div>
+    </div>
+
+    <!-- Tab 5: PRReviewWatcher -->
+    <div id="tab-callapi" class="tab-panel">
+      <div class="code-shell">
+        <div class="code-header">
+          <span>pr-review-watcher.gts — Loaderless callApi GraphQL Operations Inside &lt;schema&gt;</span>
+          <span class="badge">Zero Realm JS Execution</span>
+        </div>
+        <pre><span class="kw">import</span> { <span class="ty">CardDef</span> } <span class="kw">from</span> <span class="str">'@cardstack/base/card-api'</span>;
+<span class="kw">import</span> <span class="ty">StringField</span> <span class="kw">from</span> <span class="str">'@cardstack/base/string'</span>;
+<span class="kw">import</span> { GITHUB_GRAPHQL, AUTH, SEARCH_PULL_REQUESTS, ANSWER } <span class="kw">from</span> <span class="str">'./github-graphql'</span>;
+
+<span class="kw">export class</span> <span class="ty">PRReviewWatcher</span> <span class="kw">extends</span> <span class="ty">CardDef</span> {
+  <span class="kw">static</span> displayName = <span class="str">'PR Review Watcher'</span>;
+
+  <span class="tag">&lt;schema&gt;</span>
+    org:          <span class="kw">contains</span>&lt;<span class="ty">StringField</span>&gt;;
+    team:         <span class="kw">contains</span>&lt;<span class="ty">StringField</span>&gt;;
+
+    teamSlug:     <span class="kw">contains</span>&lt;<span class="ty">StringField</span>&gt; <span class="kw">computeVia</span>
+      <span class="bxl">IF</span>(<span class="bxl">NOT</span>(<span class="bxl">ISBLANK</span>(org)) <span class="bxl">AND</span> <span class="bxl">NOT</span>(<span class="bxl">ISBLANK</span>(team)), org + <span class="str">"/"</span> + team, <span class="kw">null</span>);
+    reviewSearch: <span class="kw">contains</span>&lt;<span class="ty">StringField</span>&gt; <span class="kw">computeVia</span>
+      <span class="bxl">IF</span>(<span class="bxl">NOT</span>(<span class="bxl">ISBLANK</span>(org)), <span class="str">"is:pr is:open archived:false org:"</span> + org + <span class="str">" -author:@me sort:updated-desc"</span>, <span class="kw">null</span>);
+
+    <span class="kw">op</span> <span class="fn">waitingOnMyReview</span>(after: <span class="ty">StringField</span>) <span class="kw">as</span> callApi {
+      label:   <span class="str">"List others' open pull requests in your organization, with their reviews"</span>;
+      url:     GITHUB_GRAPHQL;
+      headers: AUTH;
+      graphql: { document: SEARCH_PULL_REQUESTS, variables: { q: reviewSearch, after: after } };
+      output:  ANSWER;
+    }
+  <span class="tag">&lt;/schema&gt;</span>
+}</pre>
+      </div>
+    </div>
+
+    <!-- Tab 5: ContractDef -->
+    <div id="tab-contract" class="tab-panel">
+      <div class="code-shell">
+        <div class="code-header">
+          <span>01-boxel-credit.gts — Exact Same Bare &lt;schema&gt; Syntax Compiling to Solidity, Move, Solana &amp; Z3</span>
+          <span class="badge">CardIR ⇄ ProtocolIR Unified</span>
+        </div>
+        <pre><span class="kw">import</span> { <span class="ty">ContractDef</span> } <span class="kw">from</span> <span class="str">'@cardstack/base/card-api'</span>;
+<span class="kw">import</span> <span class="ty">BooleanField</span> <span class="kw">from</span> <span class="str">'@cardstack/base/boolean'</span>;
+<span class="kw">import</span> <span class="ty">Bytes32Field</span> <span class="kw">from</span> <span class="str">'@cardstack/base/bytes32'</span>;
+<span class="kw">import</span> <span class="ty">CryptoAddressField</span> <span class="kw">from</span> <span class="str">'@cardstack/base/crypto-address'</span>;
+<span class="kw">import</span> <span class="ty">PartyField</span> <span class="kw">from</span> <span class="str">'@cardstack/base/party'</span>;
+<span class="kw">import</span> <span class="ty">StringField</span> <span class="kw">from</span> <span class="str">'@cardstack/base/string'</span>;
+<span class="kw">import</span> <span class="ty">WholeNumberField</span> <span class="kw">from</span> <span class="str">'@cardstack/base/whole-number'</span>;
+
+<span class="kw">export class</span> <span class="ty">BoxelCredit</span> <span class="kw">extends</span> <span class="ty">ContractDef</span> {
+  <span class="kw">static</span> displayName = <span class="str">'BoxelCredit (BXC)'</span>;
+
+  <span class="tag">&lt;schema&gt;</span>
+    <span class="kw">target</span> evm    { maxBytecodeBytes: <span class="num">24576</span>; packing: <span class="str">"tight"</span>; }
+    <span class="kw">target</span> walEvm { maxS3PutsPerBlock: <span class="num">1</span>; }
+
+    <span class="kw">security</span> {
+      <span class="fn">deadlineGuard</span>(actions: [<span class="str">"permit"</span>]);
+      <span class="fn">replayGuard</span>(domainName: <span class="str">"Boxel Credit"</span>, version: <span class="str">"1"</span>, actions: [<span class="str">"permit"</span>], signerParam: <span class="str">"owner"</span>);
+    }
+
+    <span class="kw">const</span> ROLE_MINTER: <span class="ty">Bytes32Field</span> = <span class="str">"0xf0887ba65ee2024ea881d91b74c2450ef19e1557f03bed3ea9f16b037cbe2dc9"</span>;
+    <span class="kw">event</span> <span class="ty">RoleUpdated</span>(<span class="kw">indexed</span> role: <span class="ty">Bytes32Field</span>, <span class="kw">indexed</span> member: <span class="ty">CryptoAddressField</span>, active: <span class="ty">BooleanField</span>);
+
+    admin:       <span class="kw">contains</span>&lt;<span class="ty">PartyField</span>&gt; <span class="kw">seat</span>(handoff: <span class="str">"twoStep"</span>);
+    isMinter:    <span class="kw">containsMap</span>&lt;<span class="ty">CryptoAddressField</span>, <span class="ty">BooleanField</span>&gt; = <span class="kw">false</span>;
+    totalSupply: <span class="kw">contains</span>&lt;<span class="ty">WholeNumberField</span>&gt; = <span class="num">0</span>;
+    totalMinted: <span class="kw">contains</span>&lt;<span class="ty">WholeNumberField</span>&gt; = <span class="num">0</span>;
+    totalBurned: <span class="kw">contains</span>&lt;<span class="ty">WholeNumberField</span>&gt; = <span class="num">0</span>;
+    balanceOf:   <span class="kw">containsMap</span>&lt;<span class="ty">CryptoAddressField</span>, <span class="ty">WholeNumberField</span>&gt; = <span class="num">0</span>;
+    allowance:   <span class="kw">containsMap</span>&lt;<span class="ty">CryptoAddressField</span>, <span class="kw">containsMap</span>&lt;<span class="ty">CryptoAddressField</span>, <span class="ty">WholeNumberField</span>&gt;&gt; = <span class="num">0</span>;
+
+    name:        <span class="kw">contains</span>&lt;<span class="ty">StringField</span>&gt; <span class="kw">computeVia</span> <span class="str">"Boxel Credit"</span>;
+    symbol:      <span class="kw">contains</span>&lt;<span class="ty">StringField</span>&gt; <span class="kw">computeVia</span> <span class="str">"BXC"</span>;
+    decimals:    <span class="kw">contains</span>&lt;<span class="ty">WholeNumberField</span>&gt; <span class="kw">bits</span>(<span class="num">8</span>) <span class="kw">computeVia</span> <span class="num">3</span>;
+
+    <span class="kw">invariant</span> supplyConservation =&gt; totalSupply == totalMinted - totalBurned;
+
+    <span class="kw">op</span> <span class="fn">setMinter</span>(member: <span class="ty">CryptoAddressField</span>, active: <span class="ty">BooleanField</span>) <span class="kw">as</span> transact {
+      authorize: { Unauthorized: <span class="bxl">actor</span>() == admin };
+      set: { <span class="str">"isMinter[member]"</span>: active };
+      emit: { <span class="ty">RoleUpdated</span>: { role: ROLE_MINTER, member: member, active: active } };
+    }
+  <span class="tag">&lt;/schema&gt;</span>
+}</pre>
+      </div>
+    </div>
+
+    <!-- Tab 7: QuietProofGroups ZK Contract -->
+    <div id="tab-zk" class="tab-panel">
+      <div class="code-shell">
+        <div class="code-header">
+          <span>01-quiet-proof-groups.gts — BLS12-381 / STARK ZK Groups, op create, extern view &amp; each Batch</span>
+          <span class="badge">Z3 15/15 unsat · Foundry 27/27</span>
+        </div>
+        <pre><span class="kw">import</span> { <span class="ty">ContractDef</span>, <span class="ty">FieldDef</span> } <span class="kw">from</span> <span class="str">'@cardstack/base/card-api'</span>;
+<span class="kw">import</span> <span class="ty">BooleanField</span> <span class="kw">from</span> <span class="str">'@cardstack/base/boolean'</span>;
+<span class="kw">import</span> <span class="ty">BytesField</span> <span class="kw">from</span> <span class="str">'@cardstack/base/bytes'</span>;
+<span class="kw">import</span> <span class="ty">CryptoAddressField</span> <span class="kw">from</span> <span class="str">'@cardstack/base/crypto-address'</span>;
+<span class="kw">import</span> <span class="ty">HashField</span> <span class="kw">from</span> <span class="str">'@cardstack/base/hash'</span>;
+<span class="kw">import</span> <span class="ty">IdField</span> <span class="kw">from</span> <span class="str">'@cardstack/base/id'</span>;
+<span class="kw">import</span> <span class="ty">PartyField</span> <span class="kw">from</span> <span class="str">'@cardstack/base/party'</span>;
+<span class="kw">import</span> <span class="ty">WholeNumberField</span> <span class="kw">from</span> <span class="str">'@cardstack/base/whole-number'</span>;
+
+<span class="kw">export class</span> <span class="ty">QuietProofGroups</span> <span class="kw">extends</span> <span class="ty">ContractDef</span> {
+  <span class="kw">static</span> displayName = <span class="str">'Quiet Proof: Anonymous Membership &amp; Signaling Groups'</span>;
+
+  <span class="tag">&lt;schema&gt;</span>
+    <span class="kw">target</span> evm    { maxBytecodeBytes: <span class="num">24576</span>; packing: <span class="str">"tight"</span>; }
+    <span class="kw">target</span> walEvm { maxS3PutsPerBlock: <span class="num">2</span>; }
+
+    <span class="kw">security</span> { <span class="fn">pause</span>(seat: <span class="str">"admin"</span>); <span class="fn">roleHandoff</span>(seats: [<span class="str">"admin"</span>], mode: <span class="str">"twoStep"</span>); }
+
+    <span class="kw">extern view</span> <span class="ty">ISemaphoreVerifier</span>.<span class="fn">verifyProof</span>(
+      depth: <span class="ty">WholeNumberField</span>, root: <span class="ty">WholeNumberField</span>, nullifier: <span class="ty">WholeNumberField</span>,
+      msgHash: <span class="ty">WholeNumberField</span>, scopeHash: <span class="ty">WholeNumberField</span>, proof: <span class="ty">BytesField</span>
+    ): <span class="ty">BooleanField</span> <span class="kw">boundedReturn</span>;
+
+    admin:              <span class="kw">contains</span>&lt;<span class="ty">PartyField</span>&gt; <span class="kw">seat</span>(canPause: <span class="kw">true</span>, handoff: <span class="str">"twoStep"</span>);
+    verifier:           <span class="kw">contains</span>&lt;<span class="ty">CryptoAddressField</span>&gt; <span class="kw">immutable</span>;
+    scalarFieldModulus: <span class="kw">contains</span>&lt;<span class="ty">WholeNumberField</span>&gt; <span class="kw">immutable</span> = <span class="num">52435875175126190479447740508185965837690552500527637822603658699938581184513</span>;
+    memberCommitments:  <span class="kw">containsMap</span>&lt;<span class="ty">IdField</span>, <span class="kw">containsMap</span>&lt;<span class="ty">HashField</span>, <span class="ty">BooleanField</span>&gt;&gt;;
+
+    <span class="kw">op</span> <span class="fn">create</span>(admin: <span class="ty">PartyField</span>, verifier: <span class="ty">CryptoAddressField</span>, scalarFieldModulus?: <span class="ty">WholeNumberField</span>) <span class="kw">as</span> create {
+      <span class="kw">assert</span> admin != <span class="str">"0x0"</span> <span class="bxl">AND</span> verifier != <span class="str">"0x0"</span>;
+      <span class="kw">set</span> <span class="kw">this</span>.admin = admin;
+      <span class="kw">set</span> <span class="kw">this</span>.verifier = verifier;
+      <span class="kw">set</span> <span class="kw">this</span>.scalarFieldModulus = <span class="bxl">IF</span>(<span class="bxl">ISBLANK</span>(scalarFieldModulus), <span class="kw">this</span>.scalarFieldModulus, scalarFieldModulus);
+    }
+
+    <span class="cmt">// Parameterized computeVia calling bounded staticcall on ISemaphoreVerifier</span>
+    verifyProof: <span class="kw">contains</span>&lt;<span class="ty">BooleanField</span>&gt; <span class="kw">computeVia</span>(
+      groupId: <span class="ty">IdField</span>, depth: <span class="ty">WholeNumberField</span>, root: <span class="ty">WholeNumberField</span>,
+      nullifier: <span class="ty">WholeNumberField</span>, message: <span class="ty">WholeNumberField</span>, scope: <span class="ty">WholeNumberField</span>, proof: <span class="ty">BytesField</span>
+    ) =&gt;
+      root &gt; <span class="num">0</span> <span class="bxl">AND</span> root &lt; scalarFieldModulus
+        <span class="bxl">AND</span> <span class="ty">ISemaphoreVerifier</span>.<span class="fn">verifyProof</span>(verifier, depth, root, nullifier, message, scope, proof);
+
+    <span class="kw">invariant</span> scalarFieldModulusValid =&gt; scalarFieldModulus &gt; <span class="num">1</span>;
+  <span class="tag">&lt;/schema&gt;</span>
+}</pre>
+      </div>
+    </div>
+
+    <!-- Tab 8: Before vs After -->
+    <div id="tab-diff" class="tab-panel">
+      <div class="grid-2">
+        <div class="code-shell" style="margin-top:0;">
+          <div class="code-header">
+            <span>BEFORE — Legacy @field (crm/contact.gts)</span>
+            <span class="badge" style="color:#fda4af; background:rgba(244,63,94,0.16);">Requires Chrome Reflection</span>
+          </div>
+          <pre><span class="kw">export class</span> <span class="ty">Contact</span> <span class="kw">extends</span> <span class="ty">CardDef</span> {
+  <span class="dec">@field</span> firstName = <span class="fn">contains</span>(<span class="ty">StringField</span>);
+  <span class="dec">@field</span> lastName = <span class="fn">contains</span>(<span class="ty">StringField</span>);
+  <span class="dec">@field</span> crmApp = <span class="fn">linksTo</span>(() =&gt; <span class="ty">CrmApp</span>, { searchable: <span class="kw">true</span> });
+  <span class="dec">@field</span> company = <span class="fn">linksTo</span>(() =&gt; <span class="ty">Company</span>, { searchable: <span class="str">'crmApp'</span> });
+  <span class="dec">@field</span> primaryEmail = <span class="fn">contains</span>(<span class="ty">EmailField</span>);
+  <span class="dec">@field</span> secondaryEmail = <span class="fn">contains</span>(<span class="ty">EmailField</span>);
+  <span class="dec">@field</span> socialLinks = <span class="fn">containsMany</span>(<span class="ty">SocialLinkField</span>);
+
+  <span class="dec">@field</span> name = <span class="fn">contains</span>(<span class="ty">StringField</span>, {
+    <span class="fn">computeVia</span>: <span class="kw">function</span> (<span class="kw">this</span>: <span class="ty">Contact</span>) {
+      <span class="kw">return</span> [<span class="kw">this</span>.firstName, <span class="kw">this</span>.lastName].<span class="fn">filter</span>(Boolean).<span class="fn">join</span>(<span class="str">' '</span>);
+    },
+  });
+  <span class="dec">@field</span> email = <span class="fn">contains</span>(<span class="ty">StringField</span>, {
+    <span class="fn">computeVia</span>: <span class="kw">function</span> (<span class="kw">this</span>: <span class="ty">Contact</span>) {
+      <span class="kw">return</span> <span class="kw">this</span>.primaryEmail ?? <span class="kw">this</span>.secondaryEmail;
+    },
+  });
+
+  <span class="dec">@operation</span> <span class="kw">static</span> addSocial = {
+    base: <span class="str">'transform'</span>,
+    params: { url: <span class="ty">StringField</span> },
+    append: { to: <span class="str">'socialLinks'</span>, value: { url: <span class="fn">params</span>(<span class="str">'url'</span>) } },
+  } <span class="kw">satisfies</span> <span class="ty">OperationDeclaration</span>;
+}</pre>
+        </div>
+        <div class="code-shell" style="margin-top:0;">
+          <div class="code-header">
+            <span>AFTER — Automated Codemod Output (&lt;schema&gt;)</span>
+            <span class="badge" style="color:#6ee7b7; background:rgba(16,185,129,0.16);">0 Diffs · Node BXL Worker</span>
+          </div>
+          <pre><span class="kw">export class</span> <span class="ty">Contact</span> <span class="kw">extends</span> <span class="ty">CardDef</span> {
+  <span class="tag">&lt;schema&gt;</span>
+    firstName:      <span class="kw">contains</span>&lt;<span class="ty">StringField</span>&gt;;
+    lastName:       <span class="kw">contains</span>&lt;<span class="ty">StringField</span>&gt;;
+    crmApp:         <span class="kw">linksTo</span>&lt;<span class="ty">CrmApp</span>&gt; <span class="kw">searchable</span>;
+    company:        <span class="kw">linksTo</span>&lt;<span class="ty">Company</span>&gt; <span class="kw">searchable</span>(<span class="str">"crmApp"</span>);
+    primaryEmail:   <span class="kw">contains</span>&lt;<span class="ty">EmailField</span>&gt;;
+    secondaryEmail: <span class="kw">contains</span>&lt;<span class="ty">EmailField</span>&gt;;
+    socialLinks:    <span class="kw">containsMany</span>&lt;<span class="ty">SocialLinkField</span>&gt;;
+
+    name:  <span class="kw">contains</span>&lt;<span class="ty">StringField</span>&gt; <span class="kw">computeVia</span>
+      <span class="bxl">TEXTJOIN</span>(<span class="str">" "</span>, <span class="bxl">TRUE</span>, [firstName, lastName]);
+    email: <span class="kw">contains</span>&lt;<span class="ty">StringField</span>&gt; <span class="kw">computeVia</span>
+      <span class="bxl">IF</span>(<span class="bxl">ISBLANK</span>(primaryEmail), secondaryEmail, primaryEmail);
+
+    <span class="kw">op</span> <span class="fn">addSocial</span>(url: <span class="ty">StringField</span>) {
+      <span class="bxl">append</span>(socialLinks, { url: <span class="bxl">params</span>(<span class="str">"url"</span>) });
+    }
+  <span class="tag">&lt;/schema&gt;</span>
+}</pre>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- 3. NEW IDEAS -->
+  <section id="ideas">
+    <div class="section-eyebrow">03 · Core Innovations Solving Every Production Gap</div>
+    <h2>Six New Architectural Ideas Built Into the Spec</h2>
+    <div class="grid-2">
+      <div class="card">
+        <span class="pill pill-blue">1 · Zero-@ Syntax + Auto Link Prefetch</span>
+        <h3>Unified <code>computeVia</code> + First-Class <code>=</code> / <code>onCreate</code> Defaults</h3>
+        <p>
+          Authors write one keyword — <strong><code>computeVia</code></strong> — and the compiler statically extracts exact <code>linkDependencies</code> to auto-prefetch linked cards (deleting manual <code>overLinks</code> wrappers). Pure <code>=</code> defaults hydrate missing fields and live-fill client forms (e.g. <code>slug</code> from <code>title</code>), while <code>onCreate</code> snapshots <code>actor()</code>, <code>NOW()</code>, and <code>query</code> defaults (like an org's default <code>BrandGuide</code> <code>Theme</code>) once on creation.
+        </p>
+      </div>
+      <div class="card">
+        <span class="pill pill-purple">2 · Solves 13.1% Shared Helpers</span>
+        <h3>Acyclic <code>export fn</code> Libraries Inside Bare <code>&lt;schema&gt;</code></h3>
+        <p>
+          Replaces <code>derive-def-banned</code> and <code>card-protocol</code>'s verbose <code>expressionLib({ source, exports })</code> with typed <code>export fn name(p: FieldType): ReturnType =&gt; BXL;</code> right inside <code>&lt;schema&gt;</code>. Imported via normal ESM <code>import</code> (zero <code>uses</code> or <code>::</code>), statically checked for an acyclic call DAG (<code>E_SCHEMA_CYCLIC_FN</code>), callable from client TypeScript, and tracked at function granularity by the lattice watcher.
+        </p>
+      </div>
+      <div class="card">
+        <span class="pill pill-amber">3 · Solves Time, Zones &amp; Stale Clocks</span>
+        <h3>Pinned Timezones + Explicit <code>asOf</code> + Query-Time <code>NOW()</code></h3>
+        <p>
+          Indexed <code>computeVia</code> stays strictly deterministic (<code>E_VOLATILE_IN_INDEXED</code> bans <code>NOW()</code>/<code>TODAY()</code>/<code>RAND()</code>; UTC audit fixes <code>dateSerial.ts:123</code>). Creation timestamps use <code>onCreate NOW()</code>. Business-zone dates use explicit <code>DAY_IN_ZONE(dt, tz)</code> / <code>FORMAT_DATE(dt, fmt, tz)</code>. Relative-to-now UI badges use parameterized <code>computeVia(asOf: DateTimeField) =&gt; ...</code> (never stale in the index!), and "overdue" searches push <code>dueAt &lt; NOW()</code> to SQL.
+        </p>
+      </div>
+      <div class="card">
+        <span class="pill pill-green">4 · Zero-JS Data Execution</span>
+        <h3>Node Worker + Content-Addressed <code>CardIR</code>/AST LRU</h3>
+        <p>
+          Never use a JS ESM module cache for card schemas (ESM caches leak on hot edits and cannot evict cleanly). Because zero author JS runs, the data plane executes inside Node workers over a bounded LRU of immutable compiled <code>CardIR</code> + <code>BxlAstProgram</code> objects keyed by <code>(realm, moduleURL, contentHash)</code> — in-process for single writes, <code>worker_threads</code> with fuel/step caps for bulk reindexing.
+        </p>
+      </div>
+      <div class="card">
+        <span class="pill pill-blue">5 · Solves +3.6% (~1,300 Fields)</span>
+        <h3>Seven Small Platform Built-Ins + Unified <code>op</code> (<code>transform</code> vs. <code>transact</code>)</h3>
+        <p>
+          Adds seven tiny, deterministic platform hooks — <code>CARD_TYPE_NAME()</code>, <code>RESOLVE_URL(path)</code>, compound <code>{ ... }</code> <code>FieldDef</code> returns, <code>CARD_META()</code>, <code>MARKDOWN_TEXT()</code>/<code>WORD_COUNT()</code>, derived <code>linksTo</code> returns, and explicit-locale <code>FORMAT_NUMBER()</code> — while replacing <code>@operation</code> with one unified <code>op</code> construct: single-card <code>transform</code> using real <code>@cardstack/bxl/mutation</code>, multi-card atomic <code>as transact</code> lowering to Boxel's batch coordinator, plus <code>as create</code>, <code>as appendContainsMany</code>, and <code>as callApi</code>.
+        </p>
+      </div>
+      <div class="card">
+        <span class="pill pill-purple">6 · One Compiler Across Boxel &amp; Chain</span>
+        <h3><code>CardIR</code> ⇄ <code>ProtocolIR</code> Unification</h3>
+        <p>
+          Experimental <code>ContractDef</code> builds on the exact same bare <code>&lt;schema&gt;</code> block, zero-<code>@</code> keywords, ESM imports, <code>containsMap</code>, Readable BXL, and <code>op ... as transact</code> clauses — adding only contract constructs (<code>target</code>, <code>security</code>, <code>lifecycle</code>, <code>seat</code>, <code>custody</code>, <code>bucket</code>, <code>invariant</code>) when extending <code>ContractDef</code>.
+        </p>
+      </div>
+    </div>
+  </section>
+
+  <!-- 4. 100K PERFORMANCE -->
+  <section id="performance">
+    <div class="section-eyebrow">04 · Scaling Impact (100,000 Objectiv Products)</div>
+    <h2>From Hours of Headless Chromium to Seconds of Postgres I/O</h2>
+    <p>
+      Combining compiled <code>&lt;schema&gt;</code> BXL in a Node worker LRU + <strong>Query 2.2</strong> batched writes + a <strong>lattice-style incremental watcher</strong> (with lazy/on-demand <code>prerender_html</code>) removes Chromium from the data plane completely:
+    </p>
+
+    <div class="card">
+      <div class="bench-row">
+        <div class="bench-meta">
+          <span><strong>Today (Serial Chromium Index Loop)</strong> — 50–150 ms/card × 100,000 products</span>
+          <strong style="color:var(--rose);">~1.4 – 4.2 hours</strong>
+        </div>
+        <div class="bench-track"><div class="bench-fill" style="width:100%; background:#f43f5e;"></div></div>
+      </div>
+
+      <div class="bench-row">
+        <div class="bench-meta">
+          <span><strong>Today (7-Tab Chromium Prerender Pool, ~8 GiB RAM)</strong></span>
+          <strong style="color:var(--amber);">~30 – 60 min</strong>
+        </div>
+        <div class="bench-track"><div class="bench-fill" style="width:28%; background:#f59e0b;"></div></div>
+      </div>
+
+      <div class="bench-row">
+        <div class="bench-meta">
+          <span><strong>Proposed: Full Cold Reindex</strong> (4–8 Node worker threads + 64-way reads + Query 2.2 <code>COPY</code>/<code>UNNEST</code>)</span>
+          <strong style="color:var(--emerald);">~10 – 40 sec (150× – 500× faster)</strong>
+        </div>
+        <div class="bench-track"><div class="bench-fill" style="width:2.5%; background:#10b981;"></div></div>
+      </div>
+
+      <div class="bench-row">
+        <div class="bench-meta">
+          <span><strong>Proposed: Edit 1 <code>computeVia</code> Formula Across 100k Products</strong> (lattice skips untouched raw/links)</span>
+          <strong style="color:var(--accent);">~5 – 15 sec (500× – 1,500× faster)</strong>
+        </div>
+        <div class="bench-track"><div class="bench-fill" style="width:1.4%; background:#3b82f6;"></div></div>
+      </div>
+
+      <div class="bench-row" style="margin-bottom:0;">
+        <div class="bench-meta">
+          <span><strong>Proposed: Template / CSS / Non-Schema Edit</strong> (<code>CardIR</code> hash unchanged → 0 rows dirty)</span>
+          <strong style="color:var(--violet);">&lt; 50 ms (∞ — 0 cards reindexed)</strong>
+        </div>
+        <div class="bench-track"><div class="bench-fill" style="width:0.5%; background:#7c3aed;"></div></div>
+      </div>
+    </div>
+
+    <div class="callout amber">
+      <div class="callout-title">Two Operational Guardrails Required to Hit These Numbers</div>
+      <p>
+        <strong>1. Lazy <code>prerender_html</code>:</strong> Never eagerly enqueue 100,000 Playwright HTML visits after an index pass; render HTML on demand (cached on first view) or via lightweight Node SSR for pure C0/C1 templates. <strong>2. Batched I/O:</strong> Use 32–64 concurrent async file reads (or DB-resident raw JSON) on EFS plus 1,000–5,000-row Postgres <code>UNNEST</code>/<code>COPY</code> batches and a per-pass in-memory cache for shared <code>linksTo</code> targets (Brands/Categories).
+      </p>
+    </div>
+  </section>
+
+  <!-- 5. MIGRATION & SPEC PACKAGE -->
+  <section id="migration">
+    <div class="section-eyebrow">05 · Rollout, Migration &amp; Verified Toolchain</div>
+    <h2>Zero-Breakage Tiered Migration Backed by <code>@cardstack/schema-spec</code></h2>
+    <p>
+      Existing realms keep running without interruption. Every module is classified automatically into a compilation tier, and realms migrate incrementally behind a feature flag with shadow-mode diffing against Chromium:
+    </p>
+
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>Tier</th>
+            <th>Module Shape</th>
+            <th>Server / Indexing Execution</th>
+            <th>Chromium Needed?</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><span class="pill pill-green">C0</span></td>
+            <td>Pure <code>&lt;schema&gt;</code> data, <code>searchable</code>, <code>query</code>, <code>=</code> / <code>onCreate</code> defaults, <code>op</code> (<code>transform</code>, <code>as transact</code>, <code>as create</code>, <code>as callApi</code>), default templates</td>
+            <td>100% static <code>CardIR</code> + Node worker + Query 2.2</td>
+            <td><strong>None</strong></td>
+          </tr>
+          <tr>
+            <td><span class="pill pill-blue">C1</span></td>
+            <td>C0 + BXL <code>computeVia</code> / <code>export fn</code> + declarative <code>&lt;template&gt;</code></td>
+            <td>Node BXL worker + auto link pre-fetch + lattice edges</td>
+            <td><strong>None for indexing</strong></td>
+          </tr>
+          <tr>
+            <td><span class="pill pill-purple">C2</span></td>
+            <td>Static <code>&lt;schema&gt;</code> data plane + rich client TS (<code>@action</code>, charts, wallet, canvas)</td>
+            <td>Data &amp; ops compile 100% statically; client TS runs in browser only</td>
+            <td><strong>None for indexing</strong> (browser only for interactive UI)</td>
+          </tr>
+          <tr>
+            <td><span class="pill pill-amber">C3</span></td>
+            <td>Legacy <code>@field</code> JS closures, custom <code>[serialize]</code> hooks, dynamic class factories</td>
+            <td>Automatic fallback to existing <code>prerender-server</code> path</td>
+            <td>Existing path (100% backward compatible)</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h3>Working Spec Package (Already Built &amp; Verified in This Repo)</h3>
+    <p>
+      <code>packages/schema-spec/</code> implements the normative spec, compliance checker, <code>content-tag</code> TypeScript lowerer, automated codemod, and parity harness — running natively in Node 24 against Boxel's real <code>@cardstack/bxl</code> engine:
+    </p>
+    <div class="code-shell">
+      <div class="code-header">
+        <span>packages/schema-spec — Verified CLI Commands (30/30 Tests Pass · Live BXL + BXL Mutation)</span>
+        <span class="badge">Zero Browser · Real @cardstack/bxl</span>
+      </div>
+      <pre><span class="cmt"># 1. Run full compliance, codemod, and real-corpus parity test suite (30/30 PASS)</span>
+node --test packages/schema-spec/tests/*.test.ts
+
+<span class="cmt"># 2. Check compliance &amp; extract static linkDependencies on any .gts file or directory</span>
+node packages/schema-spec/bin/schema-check.ts packages/schema-spec/fixtures/positive
+
+<span class="cmt"># 3. Dry-run or apply legacy @field -&gt; &lt;schema&gt; codemod (never emits broken mixed classes!)</span>
+node packages/schema-spec/bin/schema-codemod.ts --dry-run packages/experiments-realm/crm/contact.gts
+
+<span class="cmt"># 4. Run structural parity (6 real Boxel files / 80 fields, 0 diffs) + live BXL-vs-JS eval parity</span>
+node packages/schema-spec/bin/schema-parity.ts</pre>
+    </div>
+
+    <h3>Four-Phase Rollout Plan</h3>
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>Phase</th>
+            <th>Deliverable</th>
+            <th>Exit Gate / Kill Criterion</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><strong>Phase 1</strong></td>
+            <td>Wire <code>&lt;schema&gt;</code> pre-pass into <code>content-tag-loader.ts</code> + Glint; run shadow-mode <code>Definition</code> diffing in staging CI</td>
+            <td>100% byte-for-byte <code>Definition</code> parity on C0/C1/C2 cards; zero Glint regressions</td>
+          </tr>
+          <tr>
+            <td><strong>Phase 2</strong></td>
+            <td>Ship Node BXL worker LRU + auto <code>computeVia</code> link pre-fetch + 7 platform built-ins + UTC date-determinism CI gate</td>
+            <td>100k catalog reindex &lt; 45 s; zero Chromium tabs opened for C0/C1/C2 indexing</td>
+          </tr>
+          <tr>
+            <td><strong>Phase 3</strong></td>
+            <td>Roll out <code>export fn</code> acyclic BXL libraries + automated <code>boxel-schema-codemod</code> pass across catalog &amp; core realms; converge <code>boxel</code> and <code>card-protocol</code> BXL dialects</td>
+            <td>&gt; 95% of catalog cards promoted off C3; single canonical <code>@cardstack/bxl</code></td>
+          </tr>
+          <tr>
+            <td><strong>Phase 4</strong></td>
+            <td>Unify <code>ContractDef</code> compiler onto <code>&lt;schema&gt;</code> + optional JSON Schema / MCP / SQL DDL / fast C1 Node HTML SSR emitters</td>
+            <td>68/68 <code>card-protocol</code> contracts pass Z3/Foundry/Move/Solana from unified <code>&lt;schema&gt;</code></td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- 6. FAQ & CORE CONCERNS -->
+  <section id="faq">
+    <div class="section-eyebrow">06 · FAQ &amp; Addressing Core Concerns</div>
+    <h2>Hard Questions Answered Directly</h2>
+
+    <details class="faq" open>
+      <summary>1. Does <code>&lt;schema&gt;</code> break Boxel's ESM imports, <code>CodeRef</code>s, or cross-realm URLs?</summary>
+      <div class="faq-body">
+        <p><strong>No — it preserves them 100%.</strong> There are zero magic global types like <code>String</code> or <code>Number</code> inside <code>&lt;schema&gt;</code>. Every field type (<code>StringField</code>, <code>NumberField</code>, <code>WholeNumberField</code>, <code>Account</code>, <code>Brand</code>) MUST be imported via standard ESM <code>import</code> statements or declared locally in the file, enforced by <code>E_SCHEMA_UNRESOLVED_IDENTIFIER</code>. <code>CodeRef</code> resolution, cross-realm URLs, ESLint unused-import checks, and Vite bundling all work identically to Glimmer <code>&lt;template&gt;</code>.</p>
+      </div>
+    </details>
+
+    <details class="faq">
+      <summary>2. Do we need a new file extension instead of <code>.gts</code>, or a fork of upstream <code>content-tag</code>?</summary>
+      <div class="faq-body">
+        <p><strong>Neither.</strong> Staying on <code>.gts</code> means zero broken <code>adoptsFrom</code> URLs across production realms and lets every card keep its schema, client TS, <code>&lt;template&gt;</code>, and <code>&lt;style scoped&gt;</code> in one file. Because <code>&lt;schema&gt;</code> is always a bare tag (no JSX attributes), Boxel's existing <code>content-tag-loader.ts</code> runs a tiny pre-pass lowering <code>&lt;schema&gt;</code> into typed TS <code>declare</code> members + static <code>[SCHEMA_IR]</code> metadata <em>before</em> upstream <code>content-tag</code> sees <code>&lt;template&gt;</code>.</p>
+      </div>
+    </details>
+
+    <details class="faq">
+      <summary>3. Are <code>&lt;schema&gt;</code> cards still normal JavaScript/TypeScript classes that devs and LLMs expect?</summary>
+      <div class="faq-body">
+        <p><strong>Yes.</strong> In the browser and tests, <code>const p = new Product({ sku: 'ABC', price: 100 })</code> works normally; <code>p.sku</code>, <code>p.finalPrice</code>, <code>p.sellerName</code>, <code>p.expectedArrival(now, tz)</code>, <code>p instanceof Product</code>, <code>getFields(Product)</code>, <code>{{@model.finalPrice}}</code>, and <code>&lt;@fields.seller /&gt;</code> all behave identically to today — with full Glint autocomplete. The only difference is on the server/indexer, which parses <code>&lt;schema&gt;</code> directly into <code>CardIR</code> without executing JS.</p>
+      </div>
+    </details>
+
+    <details class="faq">
+      <summary>4. What valid TypeScript can live in the class outside <code>&lt;schema&gt;</code> and <code>&lt;template&gt;</code>? What about constructors and <code>@operation</code>?</summary>
+      <div class="faq-body">
+        <p><strong>Any real client-side TypeScript:</strong> host chrome statics (<code>displayName</code>, <code>icon</code>, <code>headerColor</code>, format components), real imported TS decorators (<code>@tracked</code>, <code>@action</code>), browser APIs (Clipboard, Blob CSV downloads, <code>navigator.language</code> <code>Intl</code>), SVG/chart geometry builders, and interactive handlers calling <code>this[invoke]</code>. Inside <code>&lt;schema&gt;</code>, there are <strong>zero <code>@</code> decorators</strong>: <strong><code>op</code> replaces <code>@operation</code></strong> (single-card <code>@cardstack/bxl/mutation</code> <code>transform</code>, multi-card <code>as transact</code>, <code>op create(...) as create</code>, <code>as callApi</code>), and defaults use <code>=</code> / <code>onCreate</code>. Mutating a <code>&lt;schema&gt;</code> field inside a JS <code>constructor()</code> or mixing <code>@field</code>/<code>@operation</code> with <code>&lt;schema&gt;</code> is rejected (<code>E_JS_CONSTRUCTOR_MUTATES_SCHEMA</code>, <code>E_SCHEMA_MIXED_DECORATORS</code>).</p>
+      </div>
+    </details>
+
+    <details class="faq">
+      <summary>5. Do authors have to write raw jq syntax (semicolons and <code>$vars</code>)?</summary>
+      <div class="faq-body">
+        <p><strong>No.</strong> Authors write <strong>Readable BXL</strong> — commas, Excel-style functions (<code>ROUND(price * 0.9, 2)</code>, <code>TEXTJOIN(" ", TRUE, [firstName, lastName])</code>), clean field names, and optional jq pipes (<code>| map(...) | select(...)</code>) only when transforming lists. The compiler lowers Readable BXL to canonical <code>solidified</code> jq AST using the <code>&lt;schema&gt;</code> fields directly via <code>@cardstack/bxl</code>.</p>
+      </div>
+    </details>
+
+    <details class="faq">
+      <summary>6. How do we handle <code>NOW()</code>, "overdue" badges, and UTC-vs-browser timezone drift?</summary>
+      <div class="faq-body">
+        <p><strong>By making time an explicit input or creation-time snapshot, never hidden ambient state.</strong> Indexed <code>computeVia</code> bans <code>NOW()</code>/<code>TODAY()</code>/<code>RAND()</code> (<code>E_VOLATILE_IN_INDEXED</code>) and evaluates stored dates strictly in UTC. Creation timestamps use <code>onCreate NOW()</code> (snapshotted once on save). Business-zone dates pass an explicit IANA zone (<code>DAY_IN_ZONE(dt, tz)</code>). Live UI badges ("overdue", "arrives Dec 15–18") use parameterized <code>computeVia(asOf: DateTimeField) =&gt; ...</code> evaluated at render time, and "all overdue items" filters push <code>dueAt &lt; NOW()</code> to SQL.</p>
+      </div>
+    </details>
+
+    <details class="faq">
+      <summary>7. How does BXL reuse work without letting malicious cards cause infinite loops in the indexer?</summary>
+      <div class="faq-body">
+        <p><code>export fn</code> libraries inside <code>&lt;schema&gt;</code> undergo a static call-graph cycle check (<code>E_SCHEMA_CYCLIC_FN</code>) at module index time: direct and mutual recursion are hard compile errors, guaranteeing bounded termination. In addition, bulk reindexing runs inside Node <code>worker_threads</code> with hard BXL step/fuel and memory caps so even pathological array formulas cannot starve the realm server's HTTP event loop.</p>
+      </div>
+    </details>
+
+    <details class="faq">
+      <summary>8. Why a Node worker with a <code>CardIR</code>/AST LRU instead of a JS module cache — or Rust/WASM?</summary>
+      <div class="faq-body">
+        <p>A Node ESM module cache leaks memory on hot realm edits and cannot safely evict per-realm code; an LRU of plain immutable <code>CardIR</code> + <code>BxlAstProgram</code> objects evicts cleanly in O(1), shares the realm server's DB pool and <code>@cardstack/bxl</code> engine (exact browser/server parity!), and already runs at ~10k–20k card evaluations/sec per core — leaving Postgres/EFS I/O as the bottleneck (~10–40 s for 100k products). Because BXL compiles to a closed typed AST, dropping in Rust/WASM BXL later remains a clean zero-syntax-change optimization if ever needed.</p>
+      </div>
+    </details>
+
+    <details class="faq">
+      <summary>9. What happens to the ~2.1% non-BXL cards and thousands of existing legacy <code>@field</code> cards?</summary>
+      <div class="faq-body">
+        <p>Zero breakage. Existing legacy <code>@field</code> classes without <code>&lt;schema&gt;</code> automatically stay on Tier C3 (existing Chromium path) and can be imported by new <code>&lt;schema&gt;</code> cards (<code>linksTo&lt;LegacyCard&gt;</code>) and vice versa. Our automated codemod (<code>boxel-schema-codemod</code>) safely migrates clean cards in place and refuses to emit half-migrated classes when a card contains untranslatable imperative JS, printing an exact manual-review list instead.</p>
+      </div>
+    </details>
+
+    <details class="faq">
+      <summary>10. What about the BXL dialect gap between <code>boxel/packages/bxl</code> and <code>card-protocol</code> (e.g., <code>IFBLANK</code>)?</summary>
+      <div class="faq-body">
+        <p>Running our parity suite immediately surfaced this exact delta: <code>card-protocol</code> uses <code>IFBLANK(a, b)</code>, while <code>boxel/packages/bxl</code> natively implements <code>IF(ISBLANK(a), b, a)</code> (and jq's <code>//</code>). Adding <code>IFBLANK</code> as a standard sugar builtin in <code>@cardstack/bxl</code> (alongside the 7 survey builtins and <code>SUB_SAT</code>/<code>MUL_DIV_FLOOR</code> for contracts) converges both repos onto one canonical <code>@cardstack/bxl</code>.</p>
+      </div>
+    </details>
+  </section>
+
+  <footer>
+    <span>Cardstack · Boxel <code>&lt;schema&gt;</code> Compiler Proposal · <code>packages/schema-spec/docs/proposal.html</code></span>
+    <span>Normative Spec: <code>packages/schema-spec/SPEC.md</code> · Verified Dec 2026</span>
+  </footer>
+</main>
+
+<script>
+  (function () {
+    const buttons = document.querySelectorAll('.tab-btn');
+    const panels = document.querySelectorAll('.tab-panel');
+    buttons.forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const target = btn.getAttribute('data-tab');
+        buttons.forEach((b) => b.classList.toggle('active', b === btn));
+        panels.forEach((p) => p.classList.toggle('active', p.id === target));
+      });
+    });
+
+    // Attach copy button to every code block header
+    document.querySelectorAll('.code-shell').forEach((shell) => {
+      const header = shell.querySelector('.code-header');
+      const pre = shell.querySelector('pre');
+      if (!header || !pre) return;
+      const badge = header.querySelector('.badge');
+      const right = document.createElement('div');
+      right.className = 'code-header-right';
+      if (badge) right.appendChild(badge);
+      const copyBtn = document.createElement('button');
+      copyBtn.className = 'copy-btn';
+      copyBtn.type = 'button';
+      copyBtn.textContent = 'Copy';
+      copyBtn.addEventListener('click', async () => {
+        try {
+          await navigator.clipboard.writeText(pre.innerText);
+          copyBtn.textContent = 'Copied!';
+          setTimeout(() => { copyBtn.textContent = 'Copy'; }, 1400);
+        } catch {
+          copyBtn.textContent = 'Failed';
+        }
+      });
+      right.appendChild(copyBtn);
+      header.appendChild(right);
+    });
+  })();
+</script>
+</body>
+</html>
