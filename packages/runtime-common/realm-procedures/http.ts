@@ -1,4 +1,5 @@
 import { createResponse } from '../create-response.ts';
+import { CardError, badRequest, responseWithError } from '../error.ts';
 import type { RealmOAuthResource } from '../oauth-route-admission.ts';
 import type { RequestContext } from '../realm.ts';
 import { SupportedMimeType } from '../router.ts';
@@ -117,6 +118,16 @@ export function httpResponseFor(
           reason,
         )({ error: 'insufficient_scope', scope: reason.scope }),
       });
+    case 'invalid-input':
+      return badRequest({ message, requestContext });
+    case 'not-found':
+      return responseWithError(
+        new CardError(message, {
+          status: 404,
+          ...(reason.id ? { id: reason.id } : {}),
+        }),
+        requestContext,
+      );
     case 'http':
       return reason.response;
     default: {
@@ -171,7 +182,10 @@ export interface WordedRefusal {
 // `invalid_token` is `token-refused` (the route map and assume-user refusals
 // are worded the same), and a 403 `insufficient_scope` is
 // `insufficient-scope` (the ceiling's is worded the same, with its own scope
-// list). Never the escape hatch, whose response is anyone's.
+// list). Never the escape hatch, whose response is anyone's, and never a
+// `400` or a `404`: those are worded as the route words a malformed or
+// missing target, which the mapper gives the same bytes but cannot tell from
+// a route's own answer.
 export async function refusalFromHttpResponse(
   response: Response,
 ): Promise<WordedRefusal | undefined> {
