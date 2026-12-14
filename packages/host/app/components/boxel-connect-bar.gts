@@ -48,23 +48,27 @@ export default class BoxelConnectBar extends Component {
         {{#if this.connected}}
           <span
             class='user'
+            title={{this.username}}
             data-test-boxel-connect-user
           >{{this.username}}</span>
           <span class='separator' aria-hidden='true'>·</span>
           <Button
-            @variant='secondary'
+            @tone='neutral'
+            @appearance='outlined'
             @size='s'
+            aria-label='Disconnect Boxel account'
             {{on 'click' this.disconnect}}
             data-test-boxel-connect-disconnect
           >Disconnect</Button>
         {{else}}
           {{#if this.boxelConnect.error}}
-            <span class='error' role='status' data-test-boxel-connect-error>
+            <span class='error' role='alert' data-test-boxel-connect-error>
               {{this.boxelConnect.error}}
             </span>
           {{/if}}
           <Button
-            @variant='primary'
+            @tone='primary'
+            @appearance='accent'
             @size='s'
             {{on 'click' this.signIn}}
             data-test-boxel-connect-sign-in
@@ -81,7 +85,7 @@ export default class BoxelConnectBar extends Component {
         display: flex;
         align-items: center;
         gap: var(--boxel-sp-xs);
-        max-width: calc(100vw - 2 * var(--boxel-sp-xs));
+        max-width: calc(100% - 2 * var(--boxel-sp-xs));
         padding: var(--boxel-sp-4xs) var(--boxel-sp-4xs) var(--boxel-sp-4xs)
           var(--boxel-sp-sm);
         background-color: var(--card);
@@ -101,7 +105,7 @@ export default class BoxelConnectBar extends Component {
         color: var(--muted-foreground);
       }
       .error {
-        color: var(--muted-foreground);
+        color: var(--destructive-ink);
         font: var(--boxel-font-xs);
       }
     </style>

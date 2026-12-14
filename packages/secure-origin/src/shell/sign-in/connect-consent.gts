@@ -67,7 +67,11 @@ export default class ConnectConsent extends Component<Signature> {
           This site wants to use your Boxel account. It can act as you in these
           workspaces, and nowhere else:
         </p>
-        <ul class='workspaces' data-test-secure-connect-workspaces>
+        <ul
+          class='workspaces'
+          aria-label='Workspaces this site can act in'
+          data-test-secure-connect-workspaces
+        >
           {{#each this.consent.workspaces as |workspace|}}
             <li class='workspace' data-test-secure-connect-workspace>
               <span class='name'>{{workspace.name}}</span>
@@ -101,7 +105,7 @@ export default class ConnectConsent extends Component<Signature> {
         </p>
       </MessagePage>
     {{else if this.failure}}
-      <MessagePage @heading='That didn’t work'>
+      <MessagePage @heading='That didn’t work' @focus={{true}}>
         <div class='error' role='alert' data-test-secure-error>
           {{this.failure.error}}
         </div>
@@ -156,6 +160,7 @@ export default class ConnectConsent extends Component<Signature> {
       .name {
         font: 600 var(--boxel-font-sm);
         color: var(--foreground);
+        overflow-wrap: anywhere;
       }
       .url {
         font: var(--boxel-font-xs);
