@@ -62,6 +62,7 @@ export default config as {
     // place of v1 publishing.
     hostModeV2?: boolean;
     LIMIT_REQUESTS_IN_FLIGHT?: boolean;
+    ACCOUNT_SWITCHER?: boolean;
   };
   publishedRealmDomainOverrides: string;
   publishedRealmBoxelSpaceDomain: string;

@@ -228,6 +228,9 @@ module.exports = function (environment) {
       // Holds a tab's requests to one origin to a fixed number in flight, and
       // sends writes and auth ahead of reads (lib/request-limiter.ts).
       LIMIT_REQUESTS_IN_FLIGHT: process.env.LIMIT_REQUESTS_IN_FLIGHT === 'true',
+      // Keeps other accounts in this browser and switches between them from
+      // the avatar menu. Needs the realm server's ACCOUNT_SWITCHER_ENABLED.
+      ACCOUNT_SWITCHER: process.env.ACCOUNT_SWITCHER === 'true',
     },
   };
 

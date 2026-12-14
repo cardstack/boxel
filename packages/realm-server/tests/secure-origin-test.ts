@@ -395,6 +395,45 @@ module(basename(import.meta.filename), function () {
         'the page lists both',
       );
     });
+
+    test('the shell says whether the account switcher is on', async function (assert) {
+      async function shellBody(accountSwitcher: boolean | undefined) {
+        let origin = createSecureOrigin(
+          new URL('https://secure-switcher.example.test/secure'),
+          {
+            matrixURL: new URL(matrixURL),
+            realmServerURL: new URL('https://realms.example.test/'),
+            appOrigins: ['https://app.example.test'],
+          },
+          {
+            realmServerURL: new URL('https://realms.example.test/'),
+            ...(accountSwitcher === undefined ? {} : { accountSwitcher }),
+          },
+        );
+        let ctx = {
+          path: '/secure/',
+          method: 'GET',
+          host: 'secure-switcher.example.test',
+          set() {},
+        } as any;
+        await origin.handle(ctx);
+        return String(ctx.body);
+      }
+      assert.ok(
+        (await shellBody(true)).includes(
+          '<meta name="boxel-account-switcher" content="on" />',
+        ),
+        'on when turned on',
+      );
+      for (let off of [false, undefined]) {
+        assert.ok(
+          (await shellBody(off)).includes(
+            '<meta name="boxel-account-switcher" content="" />',
+          ),
+          `off when ${off}`,
+        );
+      }
+    });
   });
 
   module('credential fields response redaction', function () {

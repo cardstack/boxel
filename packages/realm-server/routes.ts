@@ -331,7 +331,7 @@ export type CreateRoutesArgs = {
   // (ADR 011 §1.6). Optional: when unset the endpoint responds 503, which the
   // module treats as a denial, so an unconfigured homeserver admits no invite
   // between end users rather than every one.
-  matrixInviteCheckSecret?: string;
+  matrixModuleSecret?: string;
   virtualNetwork: VirtualNetwork;
   queue: QueuePublisher;
   realms: Realm[];
