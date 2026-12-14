@@ -76,5 +76,11 @@ describe('groupPushes', () => {
     ]);
     expect(group(['x1', 'A1', 'A2'], false)).toEqual(['x1', 'push-A[A1,A2]']);
     expect(group(['A1', 'A2', 'x1'], true)).toEqual(['push-A[A1,A2]', 'x1']);
+    expect(group(['x1', 'x2', 'A1'], true)).toEqual([
+      'x1',
+      'x2',
+      'push-A[A1] next-page',
+    ]);
+    expect(group(['x1', 'x2', 'A1'], false)).toEqual(['x1', 'x2', 'A1']);
   });
 });

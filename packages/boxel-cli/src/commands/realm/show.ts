@@ -26,6 +26,8 @@ export async function readAtRevision(
   path: string,
   options: HistoryRequestOptions = {},
 ): Promise<HistoryCallResult<AtRevisionAnswer>> {
+  // realm-historian matches revision ids in lower case only.
+  revision = revision.toLowerCase();
   let result = await readRealmAtRevision(realmUrl, revision, path, options);
   if (
     result.ok &&

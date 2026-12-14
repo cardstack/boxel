@@ -466,9 +466,9 @@ export function pushIdOf(revision: RevisionSummary): string | undefined {
  * revisions from that one to its oldest, other writers' single revisions among
  * them. When another push's revisions come in the middle of it, as they do
  * when two pushes run at once, each push is listed in parts, in order. A push
- * with one revision on the page is listed as that revision. `hasMore` says
- * the page is not the end of the history, so a push whose last part reaches
- * the page's end may continue on the next page.
+ * with one revision on the page is listed as that revision, unless it is the
+ * page's last. `hasMore` says the page is not the end of the history, so a
+ * push whose last part reaches the page's end may continue on the next page.
  */
 export function groupPushes(
   revisions: RevisionSummary[],
@@ -492,7 +492,18 @@ export function groupPushes(
     let revision = revisions[index];
     let pushId = pushIdOf(revision);
     if (!isGrouped(pushId)) {
-      entries.push({ kind: 'revision', revision });
+      // A push's newest revision as the page's last may have older ones on
+      // the next page, so it is listed as a push that may continue there.
+      entries.push(
+        pushId && opts.hasMore && index === revisions.length - 1
+          ? {
+              kind: 'push',
+              pushId,
+              revisions: [{ revision, inPush: true }],
+              continues: 'next-page',
+            }
+          : { kind: 'revision', revision },
+      );
       index++;
       continue;
     }
