@@ -504,6 +504,12 @@ export async function awaitRealmIndexSettled(
     // `getRealmOwnerUserId()`, while `getRealmOwnerUsername()` strips the
     // sigil and the server and can never match an entry.
     initiatedBy?: { user: string; realmOwner: string };
+    // Narrows the lane to passes whose change set names one of these file
+    // URLs. A pass carries its change set in `args.changes`, and a pass that
+    // absorbs another merges the two sets, so the args name every file the
+    // pass indexes because its bytes moved — as opposed to the dependents it
+    // re-indexes, which it discovers only once it runs.
+    changedURLs?: string[];
   },
 ): Promise<boolean> {
   if (dbAdapter.kind !== 'pg') {
@@ -515,6 +521,7 @@ export async function awaitRealmIndexSettled(
 
   let jobTypes = opts?.jobTypes;
   let initiatedBy = opts?.initiatedBy;
+  let changedURLs = opts?.changedURLs;
 
   let hasSettled = async () => {
     // An absent `jobTypes` is no filter; an empty one is a filter that names
@@ -542,6 +549,21 @@ export async function awaitRealmIndexSettled(
         param(initiatedBy.realmOwner),
         `))`,
       );
+    }
+    if (changedURLs) {
+      if (changedURLs.length === 0) {
+        return true;
+      }
+      expression.push(`AND (`);
+      changedURLs.forEach((url, index) => {
+        expression.push(
+          ...(index > 0 ? ['OR'] : []),
+          `args->'changes' @> jsonb_build_array(jsonb_build_object('url',`,
+          param(url),
+          `::text))`,
+        );
+      });
+      expression.push(`)`);
     }
     expression.push(...jobTypeFilter(jobTypes));
     expression.push('LIMIT 1');
