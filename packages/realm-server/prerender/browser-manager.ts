@@ -115,6 +115,14 @@ export class BrowserManager {
     // merges it into its own `--disable-features` list.
     launchArgs.push(`--disable-features=${CHROME_DISABLED_UI_FEATURES}`);
 
+    // WebGL renders on SwiftShader, Chrome's software rasterizer, chosen
+    // explicitly. Captures such as the 3D model still need a WebGL context,
+    // and a headless Chrome from 159 on gives a page none at all unless a
+    // renderer is named: it no longer falls back to SwiftShader by itself.
+    // Naming SwiftShader also keeps captures deterministic: the same bytes
+    // rasterize to the same pixels whether or not the machine has a GPU.
+    launchArgs.push('--use-angle=swiftshader');
+
     let extraArgs =
       process.env.PUPPETEER_CHROME_ARGS?.split(/\s+/).filter(Boolean);
     if (extraArgs && extraArgs.length > 0) {
