@@ -46,6 +46,10 @@ const VIRTUAL_FILES = new Map([
     import NumberField from '@cardstack/base/number';
     import StringField from '@cardstack/base/string';
     import { BaseProduct } from './base-product';
+    import { FlashIcon } from './ui-icon';
+
+    // UI-only reference outside <schema> — must stay out of schemaDeps
+    export const ICON = FlashIcon;
 
     export class FlashDeal extends BaseProduct {
       static displayName = 'Flash Deal';
@@ -251,4 +255,153 @@ test('SchemaBxlPrerenderer transparently falls back to Chromium for legacy @fiel
   assert.equal(htmlRes.card.searchDoc._fromChromium, true);
   assert.equal(chromiumCalls.length, 2);
   assert.equal(chromiumCalls[1].visitType, 'prerender-html');
+});
+
+test('SchemaBxlPrerenderer compiles pure <schema> modules via prerenderModule with ZERO Chromium calls', async () => {
+  let chromiumModuleCalls = 0;
+  let events = [];
+
+  let innerChromiumStub = {
+    async prerenderModule() {
+      chromiumModuleCalls++;
+      throw new Error(
+        'Chromium prerenderModule MUST NOT be called for pure <schema> modules',
+      );
+    },
+    async runCommand() {
+      throw new Error('unexpected runCommand');
+    },
+    async prerenderVisit() {
+      throw new Error('unexpected prerenderVisit');
+    },
+  };
+
+  let prerenderer = createSchemaBxlPrerenderer(innerChromiumStub, {
+    enabled: true,
+    fetchText: async (url) => VIRTUAL_FILES.get(url) ?? null,
+    onEvent: (e) => events.push(e),
+  });
+
+  // 1. Pure `<schema>` card module with inheritance + UI-only import + ancestor runtime bomb
+  let modRes = await prerenderer.prerenderModule({
+    realm: REALM,
+    url: `${REALM}flash-deal.gts`,
+    auth: 'test-token',
+  });
+
+  assert.equal(chromiumModuleCalls, 0, 'zero Chromium prerenderModule calls');
+  assert.equal(modRes.status, 'ready');
+  assert.equal(modRes.isStaticSchema, true);
+  assert.ok(modRes.exports.includes('FlashDeal'));
+  assert.ok(modRes.exports.includes('ICON'));
+
+  // `schemaDeps` includes schema parent, excludes UI-only `./ui-icon.gts`
+  assert.ok(
+    modRes.schemaDeps.includes(`${REALM}base-product.gts`),
+    'schemaDeps includes parent schema module',
+  );
+  assert.ok(
+    !modRes.schemaDeps.includes(`${REALM}ui-icon.gts`),
+    'schemaDeps excludes UI-only template import',
+  );
+  assert.ok(
+    modRes.deps.includes(`${REALM}ui-icon.gts`),
+    'full deps still tracks UI-only import',
+  );
+
+  // Verify interned Definition + new `<schema>` IR fields
+  let entry = modRes.definitions.FlashDeal;
+  assert.equal(entry.type, 'definition');
+  let def = entry.definition;
+  assert.equal(def.type, 'card-def');
+  assert.equal(def.displayName, 'Flash Deal');
+  assert.ok(def.schemaHash && def.schemaHash.length > 0);
+  assert.deepEqual(def.extends, {
+    module: `${REALM}base-product`,
+    name: 'BaseProduct',
+  });
+  assert.ok(def.linkDependencies.includes('seller.cardTitle'));
+
+  // Resolve interned fields
+  let skuField = def.fieldDefs[def.fields.sku];
+  assert.equal(skuField.type, 'contains');
+  assert.equal(skuField.isPrimitive, true);
+  assert.equal(skuField.searchable, true);
+
+  let discountField = def.fieldDefs[def.fields.discountPct];
+  assert.deepEqual(discountField.default, { kind: 'literal', value: 25 });
+
+  let headlineField = def.fieldDefs[def.fields.headline];
+  assert.equal(headlineField.isComputed, true);
+  assert.ok(headlineField.computeVia.expr.includes('CONCAT'));
+  assert.ok(headlineField.computeVia.jq.length > 0);
+  assert.ok(headlineField.computeVia.deps.includes('sku'));
+  assert.ok(headlineField.computeVia.deps.includes('finalPrice'));
+  assert.ok(def.fieldHashes.headline && def.fieldHashes.headline.length === 16);
+
+  // 2. Pure `<schema> export fn` BXL library module (`pricing.gts`)
+  let fnModRes = await prerenderer.prerenderModule({
+    realm: REALM,
+    url: `${REALM}pricing.gts`,
+    auth: 'test-token',
+  });
+
+  assert.equal(chromiumModuleCalls, 0, 'still zero Chromium calls');
+  assert.equal(fnModRes.status, 'ready');
+  assert.equal(fnModRes.isStaticSchema, true);
+  assert.deepEqual(fnModRes.definitions, {});
+  assert.ok(fnModRes.exports.includes('applyPct'));
+  assert.ok(fnModRes.functions?.applyPct);
+  assert.equal(fnModRes.functions.applyPct.exported, true);
+  assert.deepEqual(
+    fnModRes.functions.applyPct.params.map((p) => p.name),
+    ['amount', 'pct'],
+  );
+  assert.ok(fnModRes.functions.applyPct.body.includes('ROUND'));
+});
+
+test('SchemaBxlPrerenderer falls back to Chromium prerenderModule for legacy @field modules', async () => {
+  let chromiumModuleCalls = [];
+  let events = [];
+
+  let innerChromiumStub = {
+    async prerenderModule(args) {
+      chromiumModuleCalls.push(args.url);
+      return {
+        id: args.url,
+        status: 'ready',
+        nonce: 'chromium-nonce',
+        isShimmed: false,
+        lastModified: 1,
+        createdAt: 1,
+        deps: [],
+        definitions: {},
+        exports: ['LegacyCard'],
+      };
+    },
+    async runCommand() {
+      return {};
+    },
+    async prerenderVisit() {
+      return {};
+    },
+  };
+
+  let prerenderer = createSchemaBxlPrerenderer(innerChromiumStub, {
+    enabled: true,
+    fetchText: async (url) => VIRTUAL_FILES.get(url) ?? null,
+    onEvent: (e) => events.push(e),
+  });
+
+  let res = await prerenderer.prerenderModule({
+    realm: REALM,
+    url: `${REALM}legacy-card.gts`,
+    auth: 'test-token',
+  });
+
+  assert.deepEqual(chromiumModuleCalls, [`${REALM}legacy-card.gts`]);
+  assert.equal(res.nonce, 'chromium-nonce');
+  assert.equal(events[0].outcome, 'fallback');
+  assert.equal(events[0].phase, 'module');
+  assert.equal(events[0].reason, 'no-schema-blocks');
 });

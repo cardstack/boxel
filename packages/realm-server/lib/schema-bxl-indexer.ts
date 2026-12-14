@@ -192,7 +192,7 @@ export class SchemaBxlIndexer {
     schema: CompiledClassSchema,
     rawCard: Record<string, unknown>,
     linkedDocs: Map<string, Record<string, unknown>>,
-    realmUrl: string,
+    _realmUrl: string,
     cardUrl: string,
   ): {
     searchDoc: Record<string, unknown>;
