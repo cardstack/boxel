@@ -19,7 +19,11 @@ import {
 } from './helpers/index.ts';
 import { secureSessionAuth } from './helpers/secure-session.ts';
 import { endConnectionsForHostURL } from '../lib/boxel-connect.ts';
-import { connectSite, issueConnectCode } from '../lib/connect-sessions.ts';
+import {
+  connectSite,
+  issueConnectCode,
+  type ConnectSite,
+} from '../lib/connect-sessions.ts';
 import { hostURLsLockKey } from '../lib/realm-host-urls.ts';
 
 // Boxel Connect (ADR 052) on one realm that anyone may read. It is served at
@@ -282,10 +286,7 @@ module(basename(import.meta.filename), function (hooks) {
     test('a connection issued while the switch is being turned off leaves no live row', async function (assert) {
       let found = await connectSite(db, new URL(`${SITE}/`));
       assert.true('ok' in found, 'the site is connectable');
-      if (!('ok' in found)) {
-        return;
-      }
-      let site = found.ok;
+      let site = (found as { ok: ConnectSite }).ok;
       let issued: Promise<string | undefined> | undefined;
       let settled = false;
       // Turning the switch off holds the realm's host-URL lock until it
