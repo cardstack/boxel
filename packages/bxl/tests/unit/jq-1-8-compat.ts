@@ -51,6 +51,14 @@ deepStrictEqual(jq('[path(..)]', [1, [2], { a: 3 }]), [
 deepStrictEqual(jq('delpaths([[]])', [1, 2]), [null]);
 deepStrictEqual(jq('delpaths([[-1], [0]])', [1, 2, 3]), [[2]]);
 deepStrictEqual(jq('delpaths([[0, 0], [0]])', [[1, 2], 2, 3]), [[2, 3]]);
+// An element outside the array deletes nothing, and a path inside a deleted
+// value is skipped.
+deepStrictEqual(jq('del(.[-4])', [1, 2, 3]), [[1, 2, 3]]);
+deepStrictEqual(jq('.[-5] |= empty', [1, 2]), [[1, 2]]);
+deepStrictEqual(jq('delpaths([[-5, "a"]])', [1, 2]), [[1, 2]]);
+deepStrictEqual(jq('delpaths([["a"], ["a", "x"]])', { a: 1 }), [{}]);
+deepStrictEqual(jq('delpaths([[0], [0, "x"]])', [1, 2]), [[2]]);
+deepStrictEqual(jq('del(.[0:2], .[1].x)', [1, { x: 1 }, 3]), [[3]]);
 
 // 4. `try`/`catch` hands the handler the error's value, not its message.
 deepStrictEqual(jq('try error({a: 1}) catch .a'), [1]);

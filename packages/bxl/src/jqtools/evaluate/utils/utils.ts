@@ -425,7 +425,8 @@ export function delPaths(value: any, paths: Path[]) {
     throw new JqEvaluateError(`Cannot delete fields from ${type}`);
   }
   const isArray = type === Type.array;
-  const normalizedPaths = paths.map((path) => {
+  // A path naming an element outside the array deletes nothing.
+  const normalizedPaths = paths.flatMap((path): Path[] => {
     const normalized: Path = normalizeLeadingSliceAccessors(
       isArray ? value.length : 0,
       path,
@@ -433,40 +434,42 @@ export function delPaths(value: any, paths: Path[]) {
     const accessor = normalized[0];
     if (isArray && typeof accessor === 'number') {
       const index = elementIndex(value.length, accessor);
-      if (index < 0) {
-        throw new JqEvaluateError('Out of bounds negative array index');
-      }
-      return [index, ...normalized.slice(1)];
+      if (index < 0 || index >= value.length) return [];
+      return [[index, ...normalized.slice(1)]];
     }
-    return normalized;
+    return [normalized];
   });
-  let clone = shallowClone(value);
-  // Deeper paths go first: deleting an element at this level shifts the
-  // indexes after it, which the deeper paths still name.
-  for (const [key, childPaths] of Object.entries(
-    getChildPaths(normalizedPaths),
-  )) {
-    if (isArray ? key in clone : Object.hasOwn(clone, key))
-      setOwn(clone, key, delPaths(clone[key], childPaths));
-  }
-  const deletedIndexes = new Set<number>();
+  // The keys this level deletes, so that paths inside them are skipped.
+  const deletedKeys = new Set<string | number>();
   for (const path of normalizedPaths) {
     if (path.length !== 1) continue;
     const accessor = path[0];
-    access(clone, accessor);
+    access(value, accessor);
     if (isSliceAccessor(accessor)) {
       const normalizedAccessor = normalizeSliceAccessor(value.length, accessor);
       for (const key of resolveNormalizedSliceAccessor(normalizedAccessor)) {
-        deletedIndexes.add(key);
+        deletedKeys.add(key);
       }
-    } else if (isArray) {
-      deletedIndexes.add(accessor as number);
     } else {
-      delete clone[accessor as string];
+      deletedKeys.add(accessor as string | number);
     }
   }
-  if (isArray && deletedIndexes.size > 0) {
-    clone = clone.filter((_item: unknown, i: number) => !deletedIndexes.has(i));
+  let clone = shallowClone(value);
+  // Deeper paths go before this level's deletions, which shift the indexes
+  // after them that the deeper paths still name.
+  for (const [key, childPaths] of Object.entries(
+    getChildPaths(normalizedPaths),
+  )) {
+    if (deletedKeys.has(isArray ? Number(key) : key)) continue;
+    if (isArray ? key in clone : Object.hasOwn(clone, key))
+      setOwn(clone, key, delPaths(clone[key], childPaths));
+  }
+  if (isArray) {
+    if (deletedKeys.size > 0) {
+      clone = clone.filter((_item: unknown, i: number) => !deletedKeys.has(i));
+    }
+  } else {
+    for (const key of deletedKeys) delete clone[key as string];
   }
   return clone;
 }
