@@ -27430,6 +27430,7 @@ export class Realm {
       realmURL,
       realmUsername,
       changes: [{ url: file, operation: 'update' }],
+      dependents: [],
       ignoreData: {},
       coalescedCallers: [],
       deferPrerenderHtml: false,
