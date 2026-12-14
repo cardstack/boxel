@@ -368,10 +368,17 @@ class BoxelDropdown extends Component<Signature> {
   repositionOnScroll = createModifier<{
     Args: { Named: { dropdown: Dropdown } };
     Element: HTMLElement;
-  }>((content, _positional, { dropdown }) => {
+  }>((_content, _positional, { dropdown }) => {
     let onScroll = (event: Event) => {
-      // scrolling inside the menu itself doesn't move the trigger
-      if (!(event.target instanceof Node && content.contains(event.target))) {
+      // only the document or a container holding the trigger can move it;
+      // the menu is wormholed outside the trigger's tree, so scrolling inside
+      // the menu itself never qualifies
+      let trigger = this.triggerElement;
+      if (
+        trigger &&
+        event.target instanceof Node &&
+        event.target.contains(trigger)
+      ) {
         dropdown.actions.reposition();
       }
     };

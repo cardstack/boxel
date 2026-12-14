@@ -238,6 +238,68 @@ module('Integration | Component | dropdown', function (hooks) {
     );
   });
 
+  test('an open menu ignores the scroll of a container that does not hold its trigger', async function (assert) {
+    let repositions = 0;
+    let registerAPI = (api: BoxelDropdownAPI) => {
+      let reposition = api.actions.reposition;
+      api.actions.reposition = (...args) => {
+        repositions++;
+        return reposition(...args);
+      };
+    };
+    await render(
+      <template>
+        {{! template-lint-disable no-inline-styles }}
+        <div data-test-scroller style='height: 10rem; overflow: auto'>
+          <div style='height: 40rem'>
+            <BoxelDropdown
+              @initiallyOpened={{true}}
+              @registerAPI={{registerAPI}}
+            >
+              <:trigger as |dd|>
+                <button {{dd}} data-test-dropdown-trigger>Open</button>
+              </:trigger>
+              <:content>
+                <div>Menu</div>
+              </:content>
+            </BoxelDropdown>
+          </div>
+        </div>
+        <div data-test-unrelated-scroller style='height: 5rem; overflow: auto'>
+          <div style='height: 20rem'></div>
+        </div>
+      </template>,
+    );
+    await waitFor('[data-test-boxel-dropdown-content]');
+    await settled();
+    repositions = 0;
+
+    for (let selector of [
+      '[data-test-unrelated-scroller]',
+      '[data-test-scroller]',
+    ]) {
+      let scroller = document.querySelector(selector) as HTMLElement;
+      let scrolled = new Promise((resolve) =>
+        scroller.addEventListener('scroll', resolve, { once: true }),
+      );
+      scroller.scrollTop = 20;
+      await scrolled;
+      await settled();
+      if (selector === '[data-test-unrelated-scroller]') {
+        assert.strictEqual(
+          repositions,
+          0,
+          'scrolling a container without the trigger did not reposition',
+        );
+      } else {
+        assert.true(
+          repositions > 0,
+          'scrolling the trigger’s container repositioned',
+        );
+      }
+    }
+  });
+
   test('closing after the trigger unmounts falls back to the previously focused element', async function (assert) {
     // Triggers can disappear while their dropdown is open — the operator-mode
     // overlay's is behind an {{#if}}. focus-trap throws when setReturnFocus
