@@ -822,7 +822,7 @@ module(basename(import.meta.filename), function (hooks) {
     assert.ok(
       manifest?.poster,
       `the rendered still landed on the file row (captureErrors: ${JSON.stringify(
-        (fileRow!.diagnostics as any)?.captureErrors,
+        fileRow!.diagnostics?.captureErrors,
       )})`,
     );
     assert.true(
