@@ -1,5 +1,6 @@
 import { createHash, randomBytes } from 'crypto';
 import {
+  dbAdapterQuerier,
   fetchEffectiveRealmPermissions,
   param,
   query,
@@ -7,7 +8,7 @@ import {
 } from '@cardstack/runtime-common';
 import { CONNECT_CODE_LIFETIME_SEC } from '@cardstack/runtime-common/connect-session';
 import { readConnectEnabled } from './boxel-connect.ts';
-import { hostKey } from './realm-host-urls.ts';
+import { hostKey, hostURLsLockKey } from './realm-host-urls.ts';
 
 // Boxel Connect (ADR 052), as the realm server sees it: which site a visitor
 // may connect on, the connection row consent records, and the single-use code
@@ -30,6 +31,7 @@ export const CONNECT_REFUSAL_TITLES: Record<ConnectRefusal, string> = {
 
 export interface ConnectSite {
   hostURLId: string;
+  realmId: string;
   realmURL: string;
   // The site's origin, which is its canonical host URL without the trailing
   // slash.
@@ -49,13 +51,14 @@ export async function connectSite(
     return { refused: 'connect-off' };
   }
   let rows = (await query(dbAdapter, [
-    `SELECT h.id, h.kind, h.path_prefix, h.is_canonical, h.connect_enabled, r.url`,
+    `SELECT h.id, h.realm_id, h.kind, h.path_prefix, h.is_canonical, h.connect_enabled, r.url`,
     `FROM realm_host_urls h JOIN realm_registry r ON r.id = h.realm_id`,
     `WHERE h.host =`,
     param(hostKey(page)),
     `ORDER BY length(h.path_prefix) DESC`,
   ])) as {
     id: string;
+    realm_id: string;
     kind: string;
     path_prefix: string;
     is_canonical: boolean;
@@ -82,6 +85,7 @@ export async function connectSite(
   return {
     ok: {
       hostURLId: row.id,
+      realmId: row.realm_id,
       realmURL: row.url.endsWith('/') ? row.url : `${row.url}/`,
       origin: page.origin,
     },
@@ -133,26 +137,35 @@ export async function issueConnectCode(
     nonceHash: string;
   },
 ): Promise<string | undefined> {
-  // Written only while the switch is still on, so a switch turned off after
-  // the check leaves no live row behind.
-  let [row] = (await query(dbAdapter, [
-    `INSERT INTO realm_connections (user_id, realm_url, host_url_id, device_id, device_label)`,
-    `SELECT`,
-    param(user),
-    `,`,
-    param(site.realmURL),
-    `, id,`,
-    param(deviceId),
-    `,`,
-    param(deviceLabel ?? null),
-    `FROM realm_host_urls WHERE id =`,
-    param(site.hostURLId),
-    `AND connect_enabled`,
-    `ON CONFLICT (user_id, realm_url, host_url_id, device_id) WHERE ended_at IS NULL`,
-    `DO UPDATE SET device_label = COALESCE(EXCLUDED.device_label, realm_connections.device_label)`,
-    `RETURNING id`,
-  ])) as { id: string }[];
-  if (!row) {
+  // Written under the lock that turning the switch off holds, which ends the
+  // host URL's live connections in the same transaction as it clears the
+  // switch. So the connection is either written before that end, and ended
+  // with the rest, or after the switch is off, and not written at all.
+  let connectionId = await dbAdapter.withWriteLock(
+    hostURLsLockKey(site.realmId),
+    async (txQuerier) => {
+      let q = txQuerier ?? dbAdapterQuerier(dbAdapter);
+      let [row] = (await q([
+        `INSERT INTO realm_connections (user_id, realm_url, host_url_id, device_id, device_label)`,
+        `SELECT`,
+        param(user),
+        `,`,
+        param(site.realmURL),
+        `, id,`,
+        param(deviceId),
+        `,`,
+        param(deviceLabel ?? null),
+        `FROM realm_host_urls WHERE id =`,
+        param(site.hostURLId),
+        `AND connect_enabled`,
+        `ON CONFLICT (user_id, realm_url, host_url_id, device_id) WHERE ended_at IS NULL`,
+        `DO UPDATE SET device_label = COALESCE(EXCLUDED.device_label, realm_connections.device_label)`,
+        `RETURNING id`,
+      ])) as { id: string }[];
+      return row?.id;
+    },
+  );
+  if (!connectionId) {
     return undefined;
   }
   let code = randomBytes(32).toString('base64url');
@@ -160,7 +173,7 @@ export async function issueConnectCode(
     `INSERT INTO realm_connect_codes (code_hash, connection_id, nonce_hash, origin, expires_at) VALUES (`,
     param(sha256Base64URL(code)),
     `,`,
-    param(row.id),
+    param(connectionId),
     `,`,
     param(nonceHash),
     `,`,

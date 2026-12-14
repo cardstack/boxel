@@ -19,7 +19,10 @@ import {
 import type { RealmResourceIdentifier } from '../realm-identifiers.ts';
 import type { TokenClaims } from '../realm.ts';
 import { presentsAsRenderSession } from '../render-session.ts';
-import { presentsAsConnectSession } from '../connect-session.ts';
+import {
+  presentsAsConnectSession,
+  unverifiedConnectClaims,
+} from '../connect-session.ts';
 import {
   runTokenContext,
   runTokenOf,
@@ -158,7 +161,14 @@ export type PresentedFamily = 'diagnostic' | 'render' | 'connect';
 // through, or one the provider's lookup refused) carries the reason Clear
 // refuses it with: such a token is refused for good wherever it is sent.
 export type CredentialFailure =
-  | { kind: 'expired'; message: string; expiredAt: unknown }
+  // `claims` are a connect session's, whose signature verified before its
+  // lifetime was found to have run out.
+  | {
+      kind: 'expired';
+      message: string;
+      expiredAt: unknown;
+      claims?: Record<string, unknown>;
+    }
   | { kind: 'invalid'; message: string }
   | { kind: 'error'; error: unknown }
   // A session that verified but that the realm won't take as one (a
@@ -376,12 +386,15 @@ export function requesterFromSession(
   try {
     session = deps.verifySession(token, (reason) => (rejected = reason));
   } catch (e: any) {
+    let failure =
+      rejected !== undefined
+        ? ({ kind: 'rejected', reason: rejected } as const)
+        : credentialFailureOf(e);
+    let claims = connect ? unverifiedConnectClaims(token) : undefined;
     return {
       kind: 'unidentified',
       failure:
-        rejected !== undefined
-          ? { kind: 'rejected', reason: rejected }
-          : credentialFailureOf(e),
+        failure.kind === 'expired' && claims ? { ...failure, claims } : failure,
       ...presented,
     };
   }

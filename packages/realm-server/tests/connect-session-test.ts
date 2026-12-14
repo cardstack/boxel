@@ -4,7 +4,13 @@ import { basename } from 'path';
 import { createHash, randomBytes, randomUUID } from 'crypto';
 import jwt from 'jsonwebtoken';
 import type { SuperTest, Test } from 'supertest';
-import { param, query, SupportedMimeType } from '@cardstack/runtime-common';
+import {
+  dbAdapterQuerier,
+  param,
+  query,
+  SupportedMimeType,
+  type Querier,
+} from '@cardstack/runtime-common';
 import { connectSessionSecret } from '@cardstack/runtime-common/connect-session';
 import { PostgresChangeJournal, type PgAdapter } from '@cardstack/postgres';
 import {
@@ -13,6 +19,8 @@ import {
 } from './helpers/index.ts';
 import { secureSessionAuth } from './helpers/secure-session.ts';
 import { endConnectionsForHostURL } from '../lib/boxel-connect.ts';
+import { connectSite, issueConnectCode } from '../lib/connect-sessions.ts';
+import { hostURLsLockKey } from '../lib/realm-host-urls.ts';
 
 // Boxel Connect (ADR 052) on one realm that anyone may read. It is served at
 // the root of `site.localhost`, its canonical host URL, with Connect on; at
@@ -271,6 +279,43 @@ module(basename(import.meta.filename), function (hooks) {
       assert.strictEqual(count, 0, 'no connection was recorded');
     });
 
+    test('a connection issued while the switch is being turned off leaves no live row', async function (assert) {
+      let found = await connectSite(db, new URL(`${SITE}/`));
+      assert.true('ok' in found, 'the site is connectable');
+      if (!('ok' in found)) {
+        return;
+      }
+      let site = found.ok;
+      let issued: Promise<string | undefined> | undefined;
+      let settled = false;
+      // Turning the switch off holds the realm's host-URL lock until it
+      // commits. A device that connects meanwhile waits for it, then sees the
+      // switch off.
+      await db.withWriteLock(hostURLsLockKey(site.realmId), async (tx) => {
+        issued = issueConnectCode(db, {
+          user: WRITER,
+          site,
+          deviceId: 'device',
+          nonceHash: 'nonce',
+        }).finally(() => {
+          settled = true;
+        });
+        await new Promise((resolve) => setTimeout(resolve, 300));
+        assert.false(settled, 'issuing waits for the switch change');
+        let q: Querier = tx ?? dbAdapterQuerier(db);
+        await endConnectionsForHostURL(q, site.hostURLId, 'switch-off');
+        await q([
+          `UPDATE realm_host_urls SET connect_enabled = false WHERE id =`,
+          param(site.hostURLId),
+        ]);
+      });
+      assert.strictEqual(await issued, undefined, 'no code is issued');
+      let [{ count }] = (await query(db, [
+        `SELECT COUNT(*)::int AS count FROM realm_connections WHERE ended_at IS NULL`,
+      ])) as { count: number }[];
+      assert.strictEqual(count, 0, 'no live connection survives');
+    });
+
     test('with Connect off for the server, the routes are not there', async function (assert) {
       process.env.BOXEL_CONNECT_ENABLED = 'false';
       assert.strictEqual((await issueCode(WRITER)).status, 404);
@@ -434,6 +479,65 @@ module(basename(import.meta.filename), function (hooks) {
       assert.notStrictEqual(row.ended_at, null, 'the row ended');
       assert.strictEqual(row.ended_reason, 'disconnected');
       assertDead(assert, await read(token), 'signed-out', 'ended');
+    });
+
+    test('an expired session is signed out unless it merely expired', async function (assert) {
+      let { token } = await connect();
+      let claims = claimsOf(token);
+      let expire = (overrides: Partial<Record<string, unknown>> = {}) =>
+        forgedSession(
+          { connection: claims.connection, jti: claims.jti, ...overrides },
+          { iat: Math.floor(Date.now() / 1000) - 4000 },
+        );
+      assertDead(
+        assert,
+        await read(expire({ jti: 'not-the-current-one' })),
+        'signed-out',
+        'expired and replaced',
+      );
+      assertDead(
+        assert,
+        await read(
+          jwt.sign(
+            {
+              user: WRITER,
+              realm: REALM,
+              connection: claims.connection,
+              jti: claims.jti,
+              iat: Math.floor(Date.now() / 1000) - 4000,
+              exp: Math.floor(Date.now() / 1000) - 400,
+            },
+            'not the realm secret',
+          ),
+        ),
+        'signed-out',
+        'expired and forged',
+      );
+      assertDead(assert, await read(expire()), 'sign-in-again', 'only expired');
+
+      await query(db, [
+        `UPDATE realm_host_urls SET connect_enabled = false WHERE id =`,
+        param(siteHostURLId),
+      ]);
+      assertDead(
+        assert,
+        await read(expire()),
+        'signed-out',
+        'expired, host URL off',
+      );
+      await query(db, [
+        `UPDATE realm_host_urls SET connect_enabled = true WHERE id =`,
+        param(siteHostURLId),
+      ]);
+      assertDead(assert, await read(expire()), 'sign-in-again', 'on again');
+
+      assert.strictEqual((await disconnect(token)).status, 204);
+      assertDead(
+        assert,
+        await read(expire()),
+        'signed-out',
+        'expired, disconnected',
+      );
     });
 
     test('an expired session still disconnects', async function (assert) {

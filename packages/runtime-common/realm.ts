@@ -16714,7 +16714,11 @@ export class Realm {
   // current session it is; and Connect must be on for the server. It never
   // assumes another user. A dead session is a 401 the site reads as
   // `sign-in-again` when it merely expired and `signed-out` otherwise; it is
-  // never answered as nobody.
+  // never answered as nobody. An expired session is judged like any other
+  // first (its connection live, its host URL on, its jti current) and is
+  // `sign-in-again` only when that all holds, so a visitor who disconnected,
+  // or a host URL that lost Connect, while the browser was closed reads as
+  // signed out.
   async #admitConnectSession(
     requester: Requester,
     requestContext: RequestContext,
@@ -16738,21 +16742,24 @@ export class Realm {
     if (!this.#connectEnabled()) {
       return dead('Connect is off for this server', 'signed-out');
     }
+    let expiredAt: unknown;
+    let verified: Record<string, unknown> | undefined;
     if (requester.kind === 'unidentified') {
       let failure = requester.failure;
-      return failure?.kind === 'expired'
-        ? dead(`it expired at ${failure.expiredAt}`, 'sign-in-again')
-        : dead(
-            `it did not verify: ${failure && 'message' in failure ? failure.message : (failure?.kind ?? 'unknown')}`,
-            'signed-out',
-          );
+      // The signature verified and only the lifetime ran out, so the claims
+      // are the realm's own and the rest is judged as for a live session.
+      if (failure?.kind !== 'expired' || !failure.claims) {
+        return dead(
+          `it did not verify: ${failure && 'message' in failure ? failure.message : (failure?.kind ?? 'unknown')}`,
+          'signed-out',
+        );
+      }
+      expiredAt = failure.expiredAt;
+      verified = failure.claims;
+    } else {
+      verified = requester.session as unknown as Record<string, unknown>;
     }
-    let claims = requester.session
-      ? acceptedConnectClaims(
-          requester.session as unknown as Record<string, unknown>,
-          this.url,
-        )
-      : undefined;
+    let claims = verified && acceptedConnectClaims(verified, this.url);
     if (!claims) {
       return dead(`it is not a session for ${this.url}`, 'signed-out');
     }
@@ -16781,6 +16788,9 @@ export class Realm {
         `it is not the current session of connection ${claims.connection}`,
         'signed-out',
       );
+    }
+    if (expiredAt !== undefined) {
+      return dead(`it expired at ${expiredAt}`, 'sign-in-again');
     }
     this.#record(requestContext, {
       connectSession: {
