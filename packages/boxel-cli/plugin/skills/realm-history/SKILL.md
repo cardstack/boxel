@@ -25,10 +25,12 @@ Two related concerns under one skill:
 
 Both history commands take `--json` for the realm's answer as-is, which is what an agent should parse.
 
+To page with `--json`: while the answer's `hasMore` is true, run the command again with `--before <nextBefore>`, or `--before <the last revision's id>` when `nextBefore` is absent. A page can hold no revisions and still have more after it, when every revision on it was one this profile may not see.
+
 ## Reading the history
 
 - **Newest first.** A write made in the last moments may not be recorded yet: it is listed above the revisions under **Not yet recorded**, with its author, channel and time, and becomes a revision within seconds. `Recorded through journal entry N` says how far recording has got.
-- **A push is one entry.** `boxel realm push` and `boxel realm sync` mark their writes with a push id. A push recorded as several revisions (a very large push, or one another writer's change landed in the middle of) is listed as one `Push <id>` entry holding its revisions, with the other writer's revision shown inside it, marked as made during the push.
+- **A push is one entry.** `boxel realm push` and `boxel realm sync` mark their writes with a push id. A push recorded as several revisions (a very large push, or one another writer's change landed in the middle of) is listed as one `Push <id>` entry holding its revisions, with the other writer's revision shown inside it, marked as made during the push. When two pushes ran at once, their revisions alternate, and each push is listed in parts, marked as continuing below or continued from above. A push the page cuts off is marked as possibly continuing on the next page.
 - **Replaced writes.** A write that a later write replaced before it was recorded shows as a change by its author whose content history did not keep (`content not kept`); there is no diff to show for it.
 - **Deleted files.** `boxel realm history <deleted-file>` lists its revisions ending in the delete (`D`). Read its content with `boxel realm show <earlier-revision> <deleted-file>`.
 

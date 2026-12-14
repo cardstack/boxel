@@ -52,13 +52,6 @@ export interface HistoryResult {
   error?: string;
 }
 
-interface HistoryCliOptions {
-  restore?: string;
-  message?: string;
-  yes?: boolean;
-  limit?: string;
-}
-
 type StepResult<T> = ({ ok: true } & T) | { ok: false; error: string };
 
 function errorMessage(e: unknown): string {
@@ -407,15 +400,26 @@ export function revisionLines(
   return lines;
 }
 
+// How many writes not yet recorded the text output lists; `--json` has all
+// the realm answered.
+const PENDING_SHOWN = 20;
+
 function pendingLines(
   pending: PendingWrite[],
   authors: Record<string, string>,
   truncated: boolean,
 ): string[] {
+  // The realm answers the oldest writes first, so when it cuts the list
+  // short, the newest writes are the ones left out.
   let lines = [
-    `${FG_MAGENTA}Not yet recorded${RESET} ${DIM}(${pending.length}${truncated ? '+' : ''} write${pending.length === 1 ? '' : 's'}, newest first)${RESET}`,
+    `${FG_MAGENTA}Not yet recorded${RESET} ${DIM}(${
+      truncated
+        ? `more than ${pending.length} writes; the newest are not listed, and the ones below are the latest of the oldest ${pending.length}`
+        : `${pending.length} write${pending.length === 1 ? '' : 's'}, newest first`
+    })${RESET}`,
   ];
-  for (let write of [...pending].reverse()) {
+  let shown = [...pending].reverse().slice(0, PENDING_SHOWN);
+  for (let write of shown) {
     lines.push(
       `  ${FG_MAGENTA}•${RESET} ${DIM}${[authorLabel(write.author, authors), write.channel, formatRelativeDate(new Date(write.occurredAt))].join(' · ')}${RESET}`,
     );
@@ -431,6 +435,11 @@ function pendingLines(
     if (write.paths.length === 0) {
       lines.push(`      ${DIM}(the whole realm)${RESET}`);
     }
+  }
+  if (pending.length > shown.length) {
+    lines.push(
+      `  ${DIM}and ${pending.length - shown.length} more; \`--json\` lists them${RESET}`,
+    );
   }
   return lines;
 }
@@ -449,11 +458,14 @@ function pushLines(
   let lines = [
     `${BOLD}Push ${entry.pushId.slice(0, 8)}${RESET} ${DIM}${[
       authorLabel(newest.author, authors),
-      `${members.length} revisions`,
+      `${members.length} revision${members.length === 1 ? '' : 's'}${entry.continued || entry.continues ? ' here' : ''}`,
       `${changes} change${changes === 1 ? '' : 's'}`,
       formatRelativeDate(new Date(newest.timestamp)),
     ].join(' · ')}${RESET}`,
   ];
+  if (entry.continued) {
+    lines.push(`  ${DIM}(continued: its newer revisions are above)${RESET}`);
+  }
   for (let { revision, inPush } of entry.revisions) {
     let [first, ...rest] = revisionLines(revision, authors, opts);
     let bar = inPush ? '│' : `${DIM}┆${RESET}`;
@@ -463,6 +475,11 @@ function pushLines(
     for (let line of rest) {
       lines.push(`  ${bar} ${line}`);
     }
+  }
+  if (entry.continues) {
+    lines.push(
+      `  ${DIM}(${entry.continues === 'below' ? 'continues below, after the revisions of another push' : 'may continue on the next page'})${RESET}`,
+    );
   }
   return lines;
 }
@@ -489,7 +506,7 @@ export function historyPageLines(
         : `No revisions recorded for ${page.path}.`,
     );
   }
-  for (let entry of groupPushes(page.revisions)) {
+  for (let entry of groupPushes(page.revisions, { hasMore: page.hasMore })) {
     lines.push(
       ...(entry.kind === 'push'
         ? pushLines(entry, page.authors, opts)
@@ -641,7 +658,8 @@ async function serverHistoryAction(
   let result = await readRealmHistory(target.realm, target.path, {
     limit,
     includeDiffs: opts.diff === true,
-    ...(opts.before ? { before: opts.before } : {}),
+    // realm-historian reads only lower-case revision ids.
+    ...(opts.before ? { before: opts.before.toLowerCase() } : {}),
   });
   if (!result.ok) bailout(result.error);
   let answer = result.answer;
