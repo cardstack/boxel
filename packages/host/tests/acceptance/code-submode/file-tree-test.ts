@@ -1100,10 +1100,14 @@ module('Acceptance | code submode | file-tree tests', function (hooks) {
     await triggerEvent(handle, 'dblclick');
 
     // 14rem is ~18% of the group here; half of it would be ~50%.
+    let share = leftPanel.offsetWidth / group.offsetWidth;
     assert.ok(
-      leftPanel.offsetWidth > group.offsetWidth * 0.1 &&
-        leftPanel.offsetWidth < group.offsetWidth * 0.25,
-      `file tree reopens near its 14rem default (${leftPanel.offsetWidth}px of ${group.offsetWidth}px), not at half`,
+      share > 0.1,
+      `file tree reopens (${leftPanel.offsetWidth}px of ${group.offsetWidth}px)`,
+    );
+    assert.ok(
+      share < 0.25,
+      `file tree reopens near its 14rem default, not at half (${leftPanel.offsetWidth}px of ${group.offsetWidth}px)`,
     );
   });
 
