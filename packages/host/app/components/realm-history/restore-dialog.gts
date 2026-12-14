@@ -1,0 +1,238 @@
+import { service } from '@ember/service';
+import Component from '@glimmer/component';
+import { tracked } from '@glimmer/tracking';
+
+import { Alert } from '@cardstack/pretui/components/alert';
+import { AlertDialog } from '@cardstack/pretui/components/alert-dialog';
+import { DiffBlock } from '@cardstack/pretui/components/diff-block';
+import { LoadingState } from '@cardstack/pretui/components/loading-state';
+import { restartableTask, dropTask } from 'ember-concurrency';
+
+import { OperationsError } from '@cardstack/runtime-common';
+
+import type RealmHistoryService from '@cardstack/host/services/realm-history';
+import type {
+  RevertOutcome,
+  RevertPlan,
+} from '@cardstack/host/services/realm-history';
+
+import { unifiedDiffLines } from './diff-lines';
+
+// ============================================================================
+// The guarded restore of a path to a revision: a dry run, a confirmation that
+// shows its plan and warnings, then the revert with the dry run's preview
+// token. When anything under the path changed after the preview, the realm
+// refuses the revert with a 409 and nothing is written; the dialog says so,
+// previews again, and asks again.
+//
+// Shared by every history view: a card's, a file's in code mode, and a
+// directory's deleted files.
+// ============================================================================
+
+interface Signature {
+  Args: {
+    realmURL: string;
+    // The card, file or directory to restore, by URL.
+    path: string;
+    revision: string;
+    // How the dialog names what it restores, such as a card's title.
+    subject?: string;
+    onRestored: (outcome: RevertOutcome) => void;
+    onClose: () => void;
+  };
+}
+
+const ACTION_LABELS = {
+  write: 'Restore',
+  create: 'Recreate',
+  delete: 'Remove',
+} as const;
+
+export default class RestoreDialog extends Component<Signature> {
+  @service declare private realmHistory: RealmHistoryService;
+
+  @tracked private plan: RevertPlan | undefined;
+  @tracked private conflict = false;
+  @tracked private error: string | undefined;
+
+  constructor(owner: unknown, args: Signature['Args']) {
+    super(owner as any, args);
+    this.preview.perform();
+  }
+
+  private preview = restartableTask(async () => {
+    this.error = undefined;
+    try {
+      this.plan = await this.realmHistory.dryRunRevert(
+        this.args.realmURL,
+        this.args.path,
+        this.args.revision,
+      );
+    } catch (e: unknown) {
+      this.plan = undefined;
+      this.error = e instanceof Error ? e.message : String(e);
+    }
+  });
+
+  private restore = dropTask(async () => {
+    let plan = this.readyPlan;
+    if (!plan) {
+      return;
+    }
+    this.error = undefined;
+    try {
+      let outcome = await this.realmHistory.revertHistory(
+        this.args.realmURL,
+        this.args.path,
+        this.args.revision,
+        plan.previewToken,
+      );
+      this.args.onRestored(outcome);
+    } catch (e: unknown) {
+      if (e instanceof OperationsError && e.status === 409) {
+        this.conflict = true;
+        await this.preview.perform();
+        return;
+      }
+      this.error = e instanceof Error ? e.message : String(e);
+    }
+  });
+
+  private get readyPlan() {
+    return this.plan?.kind === 'revert-plan' ? this.plan : undefined;
+  }
+
+  private get busy() {
+    return this.preview.isRunning || this.restore.isRunning || !this.readyPlan;
+  }
+
+  private get unavailable() {
+    let kind = this.plan?.kind;
+    return kind === 'revision-not-found' || kind === 'history-unavailable';
+  }
+
+  private get title() {
+    return this.args.subject
+      ? `Restore ${this.args.subject} to this version?`
+      : 'Restore this version?';
+  }
+
+  private actionLabel = (action: keyof typeof ACTION_LABELS) =>
+    ACTION_LABELS[action];
+
+  private diffLines = (diff: string) => unifiedDiffLines(diff);
+
+  private onConfirm = () => {
+    this.restore.perform();
+  };
+
+  private onOpenChange = (open: boolean) => {
+    if (!open) {
+      this.args.onClose();
+    }
+  };
+
+  <template>
+    <AlertDialog
+      @open={{true}}
+      @onOpenChange={{this.onOpenChange}}
+      @title={{this.title}}
+      @confirmLabel='Restore'
+      @tone='primary'
+      @busy={{this.busy}}
+      @size='l'
+      @onConfirm={{this.onConfirm}}
+      data-test-restore-dialog
+    >
+      {{#if this.conflict}}
+        <Alert
+          @tone='warning'
+          @title='Changed since the preview'
+          data-test-restore-conflict
+        >
+          Someone changed this after the plan below was made, so nothing was
+          restored. The plan has been updated; review it and restore again.
+        </Alert>
+      {{/if}}
+      {{#if this.error}}
+        <Alert @tone='danger' data-test-restore-error>{{this.error}}</Alert>
+      {{/if}}
+      {{#if this.preview.isRunning}}
+        <LoadingState @label='Planning the restore' />
+      {{else if this.unavailable}}
+        <p data-test-restore-unavailable>
+          This version can't be restored: history doesn't have it.
+        </p>
+      {{else if this.readyPlan}}
+        {{#let this.readyPlan as |plan|}}
+          <p class='intro'>
+            Restoring saves the earlier version as a new change. Nothing in the
+            history is removed.
+          </p>
+          {{#if plan.warnings.incomplete}}
+            <Alert @tone='info' data-test-restore-incomplete>
+              Links were checked against an index that is still catching up, so
+              some broken links may not be listed.
+            </Alert>
+          {{/if}}
+          {{#each plan.warnings.brokenLinks as |link|}}
+            <Alert @tone='warning' data-test-restore-broken-link>
+              {{link.from}}
+              will link to
+              {{link.to}}, which won't exist.
+            </Alert>
+          {{/each}}
+          {{#each plan.warnings.notRestorable as |entry|}}
+            <Alert @tone='warning' data-test-restore-not-restorable>
+              {{entry.path}}
+              can't be restored and stays as it is ({{entry.reason}}).
+            </Alert>
+          {{/each}}
+          {{#if plan.plan.length}}
+            <ul class='plan' data-test-restore-plan>
+              {{#each plan.plan as |change|}}
+                <li data-test-restore-plan-change={{change.path}}>
+                  <span class='action'>{{this.actionLabel change.action}}</span>
+                  <span class='path'>{{change.path}}</span>
+                  {{#if change.diff}}
+                    <DiffBlock
+                      @lines={{this.diffLines change.diff}}
+                      @filename={{change.path}}
+                      @maxLines={{12}}
+                      @lineNumbers={{true}}
+                    />
+                  {{/if}}
+                </li>
+              {{/each}}
+            </ul>
+          {{else}}
+            <p data-test-restore-nothing>
+              This already matches that version, so restoring changes nothing.
+            </p>
+          {{/if}}
+        {{/let}}
+      {{/if}}
+    </AlertDialog>
+    <style scoped>
+      .intro {
+        margin: 0 0 var(--boxel-sp-xs);
+      }
+      .plan {
+        list-style: none;
+        margin: var(--boxel-sp-xs) 0 0;
+        padding: 0;
+        display: flex;
+        flex-direction: column;
+        gap: var(--boxel-sp-sm);
+      }
+      .action {
+        font-weight: 600;
+        margin-right: var(--boxel-sp-xxs);
+      }
+      .path {
+        font-family: var(--boxel-monospace-font-family, monospace);
+        font-size: var(--boxel-font-size-sm);
+      }
+    </style>
+  </template>
+}

@@ -666,6 +666,10 @@ export default class OperatorModeOverlays extends Overlays {
         // A field overlay offers no Delete, so it asks the realm nothing.
         canDelete:
           !isField && this.operatorModeStateService.canDeleteCard(cardId),
+        canReadHistory:
+          !isField &&
+          !isFile &&
+          this.operatorModeStateService.canReadCardHistory(cardId),
         cardCrudFunctions: this.cardCrudFunctions,
         menuContext: 'interact',
         toolContext: this.toolContext,

@@ -181,6 +181,11 @@ export interface CreateListingModalPayload {
   declarationKind: 'card' | 'field';
 }
 
+// The card whose version history panel is open.
+export interface CardHistoryPayload {
+  cardId: string;
+}
+
 // Below types form a raw POJO representation of operator mode state.
 // This state differs from OperatorModeState in that it only contains cards that have been saved (i.e. have an ID).
 // This is because we don't have a way to serialize a stack configuration of linked cards that have not been saved yet.
@@ -294,6 +299,7 @@ export default class OperatorModeStateService extends Service {
   @tracked profileSettingsOpen = false;
   @tracked profileSettingsSection: ProfileSettingsSection | undefined;
   @tracked createListingModalPayload?: CreateListingModalPayload;
+  @tracked cardHistoryPayload?: CardHistoryPayload;
 
   // Per-card expanded-mode intent. Keyed by stack-item instance id so the
   // user's expand intent survives bury/pop cycles within a stack:
@@ -464,6 +470,14 @@ export default class OperatorModeStateService extends Service {
     this.createListingModalPayload = undefined;
   };
 
+  showCardHistory = (payload: CardHistoryPayload) => {
+    this.cardHistoryPayload = payload;
+  };
+
+  dismissCardHistory = () => {
+    this.cardHistoryPayload = undefined;
+  };
+
   setNewFileDropdownOpen = () => {
     this._state.newFileDropdownOpen = true;
     this.schedulePersist();
@@ -496,6 +510,7 @@ export default class OperatorModeStateService extends Service {
     this.profileSettingsOpen = false;
     this.profileSettingsSection = undefined;
     this.createListingModalPayload = undefined;
+    this.cardHistoryPayload = undefined;
     this.expandedStackItems.clear();
     this.recordedStackItems = new WeakSet();
     this.topCardIds = new Set();
@@ -649,6 +664,29 @@ export default class OperatorModeStateService extends Service {
     return (
       this.capabilities.canInvoke('delete', cardId.replace(/\.json$/, '')) ===
       true
+    );
+  }
+
+  // Whether to offer the user this card's version history. Reading history
+  // takes the realm's write permission, or a grant in its policy, which only
+  // the realm can tell, so for a card the user can't write the realm is
+  // asked, and this reads `false` until it answers. Advisory: the realm
+  // decides again on every history read.
+  canReadCardHistory(cardId: string): boolean {
+    if (!URL.canParse(cardId)) {
+      return false;
+    }
+    if (this.realm.canWrite(cardId)) {
+      return true;
+    }
+    if (!this.realm.namesPolicy(cardId)) {
+      return false;
+    }
+    return (
+      this.capabilities.canInvoke(
+        'readHistory',
+        cardId.replace(/\.json$/, ''),
+      ) === true
     );
   }
 

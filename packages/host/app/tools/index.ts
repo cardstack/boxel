@@ -57,6 +57,7 @@ import * as MigrateSkillToolModule from './migrate-skill';
 import * as MountHostURLToolModule from './mount-host-url';
 import * as OneShotLlmRequestToolModule from './one-shot-llm-request';
 import * as OpenAiAssistantRoomToolModule from './open-ai-assistant-room';
+import * as OpenCardHistoryToolModule from './open-card-history';
 import * as OpenCreateListingModalToolModule from './open-create-listing-modal';
 import * as OpenInInteractModeModule from './open-in-interact-mode';
 import * as OpenSecureWindowToolModule from './open-secure-window';
@@ -324,6 +325,11 @@ export function shimHostTools(virtualNetwork: VirtualNetwork) {
   );
   shimHostToolModule(
     virtualNetwork,
+    'open-card-history',
+    OpenCardHistoryToolModule,
+  );
+  shimHostToolModule(
+    virtualNetwork,
     'create-and-open-submission-workflow-card',
     CreateAndOpenSubmissionWorkflowCard,
   );
@@ -577,6 +583,7 @@ export const HostToolClasses: (typeof HostBaseTool<any, any>)[] = [
   OneShotLlmRequestToolModule.default,
   OpenAiAssistantRoomToolModule.default,
   OpenCreateListingModalToolModule.default,
+  OpenCardHistoryToolModule.default,
   CreateAndOpenSubmissionWorkflowCard.default,
   CreateSubmissionWorkflowToolModule.default,
   RetrySubmissionWorkflowToolModule.default,
