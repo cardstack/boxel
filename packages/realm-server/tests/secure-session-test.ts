@@ -46,7 +46,6 @@ import {
 } from '../synapse.ts';
 import { keepsMethodAndPathOnly } from '../lib/request-telemetry.ts';
 import {
-  ACCOUNT_SETUP_LIMIT,
   changePassword,
   DEVICE_SWEEP_DELAY_MS,
   SESSION_REVOCATION_DELAY_MS,
@@ -54,6 +53,7 @@ import {
   runDueDeviceSweeps,
   secureSignInConfigured,
 } from '../lib/secure-session.ts';
+import { ACCOUNT_SETUP_LIMIT } from '../lib/session-room.ts';
 import type { RealmHttpServer as Server } from '../server.ts';
 import {
   installSecretsKeyring,
@@ -770,6 +770,77 @@ module(basename(import.meta.filename), function () {
         201,
         'an account already set up signs in from a limited network',
       );
+    });
+
+    // An OpenID token the user's own device requests, which is what the app
+    // sends to `/_server-session`.
+    async function openIdTokenFor(userId: string, password: string) {
+      let requested = await fetch(
+        new URL(
+          `_matrix/client/v3/user/${encodeURIComponent(userId)}/openid/request_token`,
+          matrixURL,
+        ),
+        {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${await matrixLogin(userId, password)}`,
+            'Content-Type': 'application/json',
+          },
+          body: '{}',
+        },
+      );
+      return ((await requested.json()) as { access_token: string })
+        .access_token;
+    }
+
+    function serverSession(accessToken: string, address: string) {
+      return request
+        .post('/_server-session')
+        .set('X-Forwarded-For', address)
+        .send({ access_token: accessToken });
+    }
+
+    test('the first server sessions of accounts from one network are limited, and others are not', async function (assert) {
+      let busy = '203.0.113.20';
+      let store = new DBRateLimitStore(dbAdapter);
+      let taken = await store.take(
+        counterKey('account-setup', busy),
+        ACCOUNT_SETUP_LIMIT,
+        ACCOUNT_SETUP_LIMIT.burst,
+      );
+      assert.true(taken.admitted, 'the network has used its burst');
+
+      let fresh = await registerPasswordUser(dbAdapter, {
+        boxelAccount: false,
+      });
+      let refused = await serverSession(
+        await openIdTokenFor(fresh.userId, fresh.password),
+        busy,
+      );
+      assert.strictEqual(refused.status, 429, refused.text);
+      assert.strictEqual(refused.body.errors[0].code, 'rate-limited');
+      assert.ok(refused.headers['retry-after'], 'it says when to try again');
+      assert.notOk(
+        await fetchSessionRoom(dbAdapter, fresh.userId),
+        'nothing was set up',
+      );
+
+      let existing = await registerPasswordUser(dbAdapter);
+      let admitted = await serverSession(
+        await openIdTokenFor(existing.userId, existing.password),
+        busy,
+      );
+      assert.strictEqual(
+        admitted.status,
+        201,
+        'an account already set up is not limited',
+      );
+
+      let elsewhere = await serverSession(
+        await openIdTokenFor(fresh.userId, fresh.password),
+        '203.0.113.21',
+      );
+      assert.strictEqual(elsewhere.status, 201, elsewhere.text);
     });
 
     test('successful password sign-ins are never limited', async function (assert) {

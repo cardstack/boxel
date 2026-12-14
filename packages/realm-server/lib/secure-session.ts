@@ -1,14 +1,11 @@
 import { createHash, randomBytes, randomUUID } from 'crypto';
 import {
-  counterKey,
   fetchSessionRoom,
-  isRateLimitUnavailable,
   logger,
   param,
   query,
   revokeUserSessions,
   type DBAdapter,
-  type RateLimitStore,
 } from '@cardstack/runtime-common';
 import type { MatrixClient } from '@cardstack/runtime-common/matrix-client';
 import { isUserOfMatrixServer } from '@cardstack/runtime-common/matrix-server-name';
@@ -51,7 +48,13 @@ import {
 } from './google-account.ts';
 import { revokeUserOAuthGrants } from './oauth-provider/grants.ts';
 import { GOOGLE_CALLBACK_PATH } from './secure-origin.ts';
-import { ensureSessionRoom } from './session-room.ts';
+import {
+  AccountSetupRefused,
+  AccountSetupUnavailable,
+  ensureSessionRoom,
+  takeAccountSetup,
+  type AccountSetupLimit,
+} from './session-room.ts';
 import { withWorkspaceListLock } from './workspace-list.ts';
 import type { SignInLimiter } from './sign-in-limiter.ts';
 
@@ -137,9 +140,8 @@ export interface SecureSessionDeps {
   // through Google.
   createRealm?: CreateRealmDeps;
   // Limits how many accounts one network may set up for the first time
-  // (`takeAccountSetup`). `clientAddress` is the key the request's network is
-  // counted under; a request without one (no address header) is not limited.
-  accountSetupLimit?: { store: RateLimitStore; clientAddress?: string };
+  // (`takeAccountSetup`).
+  accountSetupLimit?: AccountSetupLimit;
 }
 
 export interface SignedInSession {
@@ -1341,34 +1343,22 @@ async function realmRegistered(
   return rows.length > 0;
 }
 
-// How many accounts one network (an IPv4 address, or an IPv6 /64) may set up
-// for the first time: a burst of 20, then one more a minute. Registration is
-// open to anyone, and setting an account up makes a realm, a user and a credit
-// grant. A shared address, such as a venue's, still fits a roomful of people
-// signing up together.
-export const ACCOUNT_SETUP_LIMIT = { burst: 20, refillPerMinute: 1 };
-
-async function takeAccountSetup(deps: SecureSessionDeps): Promise<void> {
-  let limit = deps.accountSetupLimit;
-  if (!limit?.clientAddress) {
-    return;
+// Takes an account setup from the network's budget, answering a refusal as
+// the secure session's errors.
+async function takeAccountSetupOrRefuse(deps: SecureSessionDeps) {
+  try {
+    await takeAccountSetup(deps.accountSetupLimit);
+  } catch (e) {
+    if (e instanceof AccountSetupRefused) {
+      throw new SecureSessionError(429, 'rate-limited', e.message, {
+        retryAfterMs: e.retryAfterMs,
+      });
+    }
+    if (e instanceof AccountSetupUnavailable) {
+      throw unavailable();
+    }
+    throw e;
   }
-  let outcome = await limit.store.take(
-    counterKey('account-setup', limit.clientAddress),
-    ACCOUNT_SETUP_LIMIT,
-  );
-  if (outcome.admitted) {
-    return;
-  }
-  if (isRateLimitUnavailable(outcome)) {
-    throw unavailable();
-  }
-  throw new SecureSessionError(
-    429,
-    'rate-limited',
-    'too many accounts were set up from this network; try again later',
-    { retryAfterMs: outcome.retryAfterSeconds * 1000 },
-  );
 }
 
 // The setup the app runs on a user's first sign-in to Boxel: their
@@ -1384,7 +1374,7 @@ async function setUpFirstSignIn(
   if (!deps.createRealm) {
     throw unavailable();
   }
-  await takeAccountSetup(deps);
+  await takeAccountSetupOrRefuse(deps);
   let account = await adminRequest(deps, userPath(user));
   let displayName: string =
     typeof account.body.displayname === 'string' && account.body.displayname
@@ -1437,6 +1427,7 @@ async function setUpFirstSignIn(
     );
   });
   await ensureLoggedIn(deps.matrixClient);
+  // The limit was taken above, before the realm was made.
   await ensureSessionRoom(deps, user, registrationToken);
 }
 
