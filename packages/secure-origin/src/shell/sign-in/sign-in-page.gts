@@ -102,8 +102,13 @@ export default class SignInPage extends Component {
 
   constructor(owner: Owner, args: object) {
     super(owner, args);
-    rememberReturn(appOrigins(this.config));
+    // Each helper reads the fragment and takes it out of the address bar, and
+    // each clears what the other kept when its own half is named. The connect
+    // goes first: an address naming `return` leaves its fragment for
+    // `rememberReturn` after forgetting any connect kept before, so an
+    // abandoned site's connect never outlives a later sign-in the app started.
     rememberConnect();
+    rememberReturn(appOrigins(this.config));
     // The window has no sign-out control; this ends its session from the
     // browser's console. Signed out here, the window shows its sign-in again.
     window.boxelSignOut = async () => {

@@ -1665,6 +1665,59 @@ module('Integration | sign-in', function (hooks) {
       assert.deepEqual(navigations, []);
     });
 
+    test('a connect left unfinished is replaced by the sign-in the app starts next in the tab', async function (assert) {
+      let originsMeta = document.createElement('meta');
+      originsMeta.name = 'boxel-app-origins';
+      originsMeta.content = 'https://app.test';
+      document.head.append(originsMeta);
+      try {
+        storeSession(SESSION);
+        let server = serve(NO_GOOGLE, PREVIEW, CODE, {
+          'GET _secure-session': () => json(200, { data: {} }),
+          'POST _secure-session/login-token': () =>
+            json(201, {
+              data: {
+                type: 'login-token',
+                attributes: {
+                  loginToken: 'a-login-token',
+                  expiresInMs: 120000,
+                },
+              },
+            }),
+        });
+        visitShell(`sign-in${connectFragment()}`);
+        await render(SignInPage);
+        await waitFor('[data-test-secure-connect-allow]');
+        assert.ok(
+          sessionStorage.getItem('boxel-secure-connect'),
+          'the connect is kept while it waits for consent',
+        );
+        // The visitor leaves the consent unanswered and, in the same tab,
+        // starts a sign-in from the app.
+        let target = 'https://app.test/some/path';
+        visitShell(`sign-in#return=${encodeURIComponent(target)}`);
+        await render(SignInPage);
+        await settled();
+        assert.strictEqual(
+          sessionStorage.getItem('boxel-secure-connect'),
+          null,
+          'the abandoned connect is forgotten',
+        );
+        assert
+          .dom('[data-test-secure-connect-allow]')
+          .doesNotExist('no consent for the abandoned site');
+        assert.deepEqual(navigations, [
+          { how: 'replace', url: `${target}#loginToken=a-login-token` },
+        ]);
+        assert.false(
+          server.requests.some((r) => r.path === '_connect-code'),
+          'no code is minted',
+        );
+      } finally {
+        originsMeta.remove();
+      }
+    });
+
     test('Cancel goes back to the page the visitor started on, with nothing', async function (assert) {
       storeSession(SESSION);
       let server = serve(NO_GOOGLE, PREVIEW, CODE, {
