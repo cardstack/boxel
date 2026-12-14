@@ -122,7 +122,7 @@ module(basename(import.meta.filename), function () {
         );
       });
 
-      test('an image carries a revalidating Cache-Control and a text file does not', async function (assert) {
+      test('a public image is painted from cache while it revalidates, and a text file revalidates first', async function (assert) {
         await upload('/cache-directive.png', pngBytes);
         await testRealm.write('cache-directive.md', '# Notes\n');
 
@@ -135,8 +135,8 @@ module(basename(import.meta.filename), function () {
 
         assert.strictEqual(
           image.headers['cache-control'],
-          'public, max-age=60, must-revalidate',
-          'an image is held briefly and revalidated',
+          'public, max-age=60, stale-while-revalidate=86400',
+          'an image is held briefly, then shown while it revalidates',
         );
         assert.strictEqual(
           text.headers['cache-control'],
@@ -175,6 +175,30 @@ module(basename(import.meta.filename), function () {
           'the 304 still carries the modification time',
         );
         assert.notOk(second.text, 'a 304 carries no body');
+      });
+
+      test('the validator is a quoted entity tag, matched in a list or without its quotes', async function (assert) {
+        await upload('/quoted.png', pngBytes);
+
+        let first = await request.get('/quoted.png').set('Accept', 'image/*');
+        let etag: string = first.headers['etag'];
+        assert.ok(/^"[^"]+"$/.test(etag), `the ETag ${etag} is quoted`);
+
+        for (let ifNoneMatch of [
+          `"some-other-version", ${etag}`,
+          `W/${etag}`,
+          etag.slice(1, -1),
+        ]) {
+          let conditional = await request
+            .get('/quoted.png')
+            .set('Accept', 'image/*')
+            .set('If-None-Match', ifNoneMatch);
+          assert.strictEqual(
+            conditional.status,
+            304,
+            `If-None-Match: ${ifNoneMatch} answers 304`,
+          );
+        }
       });
 
       // A prerender tab revalidates every file a render fetches, so a rewrite
