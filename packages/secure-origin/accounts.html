@@ -1,0 +1,32 @@
+<!doctype html>
+<!--
+  The account list the app's account menu frames: the other accounts this
+  browser can switch to, drawn here so their sessions stay on this origin
+  (`src/security/account-frame.js`). It is drawn in the dark theme of the
+  menu it sits in.
+-->
+<html lang="en" data-theme="dark">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="referrer" content="no-referrer" />
+    <meta name="color-scheme" content="dark" />
+    <meta name="boxel-realm-server-url" content="%REALM_SERVER_URL%" />
+    <meta name="boxel-app-origins" content="%APP_ORIGINS%" />
+    <title>Boxel</title>
+    <link
+      rel="stylesheet"
+      href="/__SECURE_ORIGIN_BASE__/variables.css"
+      vite-ignore
+    />
+    <link
+      rel="stylesheet"
+      href="/__SECURE_ORIGIN_BASE__/theme.css"
+      vite-ignore
+    />
+    <link rel="stylesheet" href="./src/shell/global.css" />
+    <link rel="stylesheet" href="./src/accounts/frame.css" />
+    <script type="module" src="./src/accounts/main.ts"></script>
+  </head>
+  <body></body>
+</html>
