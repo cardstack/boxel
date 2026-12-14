@@ -15,9 +15,14 @@ import { module, test } from 'qunit';
 
 import type FileUploadService from '@cardstack/host/services/file-upload';
 
+import { FileChooserLastRealm } from '@cardstack/host/utils/local-storage-keys';
+
 import { testRealmURL, visitOperatorMode } from '../helpers';
 
-import { setupInteractSubmodeTests } from '../helpers/interact-submode-setup';
+import {
+  setupInteractSubmodeTests,
+  testRealm2URL,
+} from '../helpers/interact-submode-setup';
 
 module('Acceptance | file chooser tests', function (hooks) {
   setupInteractSubmodeTests(hooks, {
@@ -490,6 +495,15 @@ module('Acceptance | file chooser tests', function (hooks) {
 module('Acceptance | file chooser keyboard tests', function (hooks) {
   setupInteractSubmodeTests(hooks, {
     setRealm() {},
+  });
+
+  // The chooser persists its last-picked workspace; keep it from leaking
+  // between tests.
+  hooks.beforeEach(function () {
+    window.localStorage.removeItem(FileChooserLastRealm);
+  });
+  hooks.afterEach(function () {
+    window.localStorage.removeItem(FileChooserLastRealm);
   });
 
   async function moveCursorToDirectory(path: string) {
@@ -1033,6 +1047,41 @@ module('Acceptance | file chooser keyboard tests', function (hooks) {
         'Base Workspace',
         'reopens on the workspace last picked in the dialog',
       );
+    assert.ok(
+      window.localStorage.getItem(FileChooserLastRealm),
+      'the pick is saved to localStorage',
+    );
+    await click('[data-test-choose-file-modal-cancel-button]');
+  });
+
+  test('the dialog opens on the workspace saved from an earlier visit', async function (assert) {
+    window.localStorage.setItem(FileChooserLastRealm, testRealm2URL);
+    await visitOperatorMode({
+      stacks: [[{ id: `${testRealmURL}FileLinkCard/empty`, format: 'edit' }]],
+    });
+    await click(
+      '[data-test-links-to-editor="attachment"] [data-test-add-new="attachment"]',
+    );
+    assert
+      .dom('[data-test-choose-file-modal-realm-chooser]')
+      .hasAttribute('data-test-realm-name', 'Test Workspace A');
+    await click('[data-test-choose-file-modal-cancel-button]');
+  });
+
+  test('a saved workspace that no longer exists falls back to the current one', async function (assert) {
+    window.localStorage.setItem(
+      FileChooserLastRealm,
+      'http://test-realm/gone/',
+    );
+    await visitOperatorMode({
+      stacks: [[{ id: `${testRealmURL}FileLinkCard/empty`, format: 'edit' }]],
+    });
+    await click(
+      '[data-test-links-to-editor="attachment"] [data-test-add-new="attachment"]',
+    );
+    assert
+      .dom('[data-test-choose-file-modal-realm-chooser]')
+      .hasAttribute('data-test-realm-name', 'Test Workspace B');
     await click('[data-test-choose-file-modal-cancel-button]');
   });
 

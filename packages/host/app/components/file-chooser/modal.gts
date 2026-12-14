@@ -35,6 +35,7 @@ import type LoaderService from '@cardstack/host/services/loader-service';
 import type OperatorModeStateService from '@cardstack/host/services/operator-mode-state-service';
 import type RealmService from '@cardstack/host/services/realm';
 import type StoreService from '@cardstack/host/services/store';
+import { FileChooserLastRealm } from '@cardstack/host/utils/local-storage-keys';
 
 import FileChooser, { type FileChooserRealm } from './panel';
 
@@ -42,6 +43,14 @@ import type { FileDef } from '@cardstack/base/file-api';
 
 interface Signature {
   Args: {};
+}
+
+function readLastPickedRealm(): string | undefined {
+  try {
+    return window.localStorage.getItem(FileChooserLastRealm) ?? undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 function fileName(path: LocalPath): string {
@@ -64,7 +73,8 @@ export default class FileChooserModal extends Component<Signature> {
   @tracked fileTypeName?: string;
   @tracked acceptTypes?: string;
   @tracked initialRealmURL?: string;
-  // Survives resetState(): the point is to outlive a single open of the dialog.
+  // Survives resetState(), and is also saved to localStorage so it outlives a
+  // reload; the field keeps working when storage is blocked.
   private lastPickedRealmURL?: string;
 
   @service declare private realm: RealmService;
@@ -107,12 +117,12 @@ export default class FileChooserModal extends Component<Signature> {
     this.fileTypeName = opts?.fileTypeName;
     this.acceptTypes = undefined;
     this.selectedFiles = [];
-    // Reopen on the workspace last picked in this dialog (for this session),
-    // as long as it is still known; otherwise the workspace being worked in.
+    // Reopen on the workspace last picked in this dialog, as long as it is
+    // still known; otherwise the workspace being worked in.
+    let lastPicked = this.lastPickedRealmURL ?? readLastPickedRealm();
     this.initialRealmURL =
-      this.lastPickedRealmURL &&
-      this.lastPickedRealmURL in this.realm.allRealmsInfo
-        ? this.lastPickedRealmURL
+      lastPicked && lastPicked in this.realm.allRealmsInfo
+        ? lastPicked
         : this.operatorModeStateService.realmURL?.toString();
 
     if (opts?.fileType) {
@@ -258,6 +268,11 @@ export default class FileChooserModal extends Component<Signature> {
   @action
   private handleRealmChange(realm: FileChooserRealm) {
     this.lastPickedRealmURL = realm.id;
+    try {
+      window.localStorage.setItem(FileChooserLastRealm, realm.id);
+    } catch {
+      // Storage can be blocked; the in-memory pick still lasts the session.
+    }
     // Stage cleared on workspace switch — the previous pick lived in a
     // different realm.
     this.selectedFiles = [];
