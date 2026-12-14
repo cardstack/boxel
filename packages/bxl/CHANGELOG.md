@@ -93,12 +93,16 @@ versions may change syntax behavior until `1.0.0`.
   used to iterate every slice as an array, so `.s[0:3]`, `.s | .[:3]` and
   `Name[#1..#4]` failed on text with "string … is not iterable". A
   positional selector or `[* …]` filter after a slice
-  (`"Line Item"[0:3][#first]`) works too.
+  (`"Line Item"[0:3][#first]`) works too. Two results change to match jq:
+  a slice of a missing collection is `null` rather than `[]`, and a slice
+  after `[]` slices each item on its own (`.items[].tags[0:1]` yields one
+  slice per item) rather than collecting every item's slice into one array.
 - `sub` and `gsub` follow jq 1.8.1 and build their result in one pass over
   the matches. They no longer exhaust the stack on long text (a few hundred
   characters of prose was enough), a `^` anchor matches only at the start
   (`"aaa" | gsub("^a"; "")` is `"aa"`), and a replacement that emits several
-  values yields one result per value.
+  values yields one result per value. `match` accepts a repeated flag, as
+  jq does.
 - An overlay marked unavailable under a path no longer refuses a read the
   stored document can answer itself, such as a link edge under a linked
   card's unavailable fields; an `assert` over one stays a hard check.

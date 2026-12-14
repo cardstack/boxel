@@ -495,6 +495,7 @@ for (const [bxl, input, expected] of [
   ['.s | .[0:3]', { s: '' }, ''],
   ['.items[0:2]', { items: [1, 2, 3] }, [1, 2]],
   ['.items[1:].sku', { items: [{ sku: 'a' }, { sku: 'b' }] }, ['b']],
+  ['.items[0:2]', {}, null],
 ] as const) {
   deepStrictEqual(
     evaluateBxl(bxl, input).value,
@@ -502,5 +503,13 @@ for (const [bxl, input, expected] of [
     `#10 ${bxl} on ${JSON.stringify(input)}`,
   );
 }
+
+deepStrictEqual(
+  evaluateBxl('.items[].tags[0:1]', {
+    items: [{ tags: ['x', 'y'] }, { tags: ['p'] }],
+  }).outputs,
+  [['x'], ['p']],
+  '#10 a slice after [] slices each item on its own',
+);
 
 console.log('BXL compiler bug regressions: all checks passed');

@@ -115,8 +115,8 @@ deepStrictEqual(
 // 6. gsub replaces every occurrence and exposes named captures to the
 //    replacement. It builds its result in one pass over the matches, so
 //    long text doesn't exhaust the stack, a `^` anchor matches only at the
-//    start of the input, and a replacement that emits several values
-//    yields one result per value.
+//    start of the input, a replacement that emits several values yields
+//    one result per value, and a flag the caller repeats is accepted.
 deepStrictEqual(outputs('"abc123def456ghi" | gsub("[0-9]"; "")'), [
   'abcdefghi',
 ]);
@@ -138,6 +138,9 @@ deepStrictEqual(outputs('"aaa" | gsub("^a"; "")'), ['aa']);
 deepStrictEqual(outputs('"abab" | gsub("b"; "X", "Y")'), ['aXaX', 'aYaY']);
 deepStrictEqual(outputs('"ab" | gsub(""; "-")'), ['-a-b-']);
 deepStrictEqual(outputs('"abab" | sub("b"; "X")'), ['aXab']);
+deepStrictEqual(outputs('"AaA" | gsub("a"; "X"; "gi")'), ['XXX']);
+deepStrictEqual(outputs('"AaA" | gsub("a"; "X"; "g")'), ['AXA']);
+deepStrictEqual(outputs('[("aa" | match("a"; "gg") | .offset)]'), [[0, 1]]);
 
 // 7. strftime honours the `-` no-padding flag and names format errors.
 const march4 = 1741046400; // 2025-03-04T00:00:00Z

@@ -76,6 +76,8 @@ contributed upstream:
   several values it yields every combination across matches, where jq
   1.7+ yields one result per value. jq 1.8.1's builds the result in one
   `reduce` over `match`.
+- `_match_impl/3` drops repeated flags before building its `RegExp`, which
+  refuses them. jq accepts them, and jq 1.8.1's `gsub/3` passes `g` twice.
 
 ## Additions (new files, no upstream equivalent)
 
