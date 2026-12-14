@@ -307,6 +307,57 @@ module(basename(import.meta.filename), function (hooks) {
     await updater.incrementalIndexing();
   });
 
+  test("a writer's pass over cards holds their reads only until it has outlived the hold", async function (assert) {
+    let { queue, waiters } = makeStubQueue();
+    let updater = new RealmIndexUpdater({
+      realm: makeStubRealm(),
+      dbAdapter: {} as DBAdapter,
+      queue,
+    });
+    let writer = '@test-writer:localhost';
+    let holdsForMs = 300;
+
+    let { settled } = await updater.enqueueUpdate(
+      [new URL(`${realmURL}Person/mango.json`)],
+      { initiatedBy: writer },
+    );
+    settled.catch(() => {});
+
+    let held = updater.incrementalIndexingInitiatedBy(writer, { holdsForMs });
+    assert.notStrictEqual(
+      held,
+      undefined,
+      'a pass younger than the hold holds',
+    );
+    let outcome = await Promise.race([
+      held!.then(() => 'released'),
+      new Promise((resolve) =>
+        setTimeout(() => resolve('still held'), holdsForMs * 10),
+      ),
+    ]);
+    assert.strictEqual(
+      outcome,
+      'released',
+      'the hold ends once the pass is as old as the hold, though the pass has not landed',
+    );
+    // Clear of the hold's own deadline, which a timer can reach a millisecond
+    // before the clock does.
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    assert.notStrictEqual(
+      updater.incrementalIndexingInitiatedBy(writer),
+      undefined,
+      'the pass is still in flight',
+    );
+    assert.strictEqual(
+      updater.incrementalIndexingInitiatedBy(writer, { holdsForMs }),
+      undefined,
+      'a pass older than the hold holds no later read',
+    );
+
+    waiters[0].rejectFromResult(serializedWorkerError);
+    await updater.incrementalIndexing();
+  });
+
   test('an instance-only pass is outside the write-path gate', async function (assert) {
     let { queue, waiters } = makeStubQueue();
     let updater = new RealmIndexUpdater({

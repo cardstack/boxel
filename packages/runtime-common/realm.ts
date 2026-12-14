@@ -23034,14 +23034,16 @@ export class Realm {
   //     realms' work in a saturated worker pool; past the budget the read
   //     proceeds on the current generation and the index event that follows
   //     the swap refreshes the client.
-  //   - Bounded once per module pass, not once per read. A pass over changed
-  //     modules re-indexes every card built on them, which in a large realm
-  //     outlasts the budget many times over, and nothing it writes is visible
-  //     until it commits. So such a pass holds the writer's reads only until
-  //     it is one budget old: the reads in a short pass still see the cards
-  //     it re-rendered, and the reads after that serve the current
-  //     generation at once instead of each paying the budget to serve it
-  //     anyway.
+  //   - Bounded once per pass, not once per read. A pass re-indexes every
+  //     card that depends on what it changed — every card built on a changed
+  //     module, every card that links to a changed card — which in a large
+  //     realm outlasts the budget many times over, and it can wait in the
+  //     writer's lane behind their earlier passes for as long again. Nothing
+  //     it writes is visible until it commits. So a pass holds the writer's
+  //     reads only until it is one budget old, counted from when it was
+  //     registered: the reads in a short pass still see the cards it
+  //     re-rendered, and the reads after that serve the current generation
+  //     at once instead of each paying the budget to serve it anyway.
   //
   // A prerender-originated request skips the gate entirely: its tab holds a
   // render slot that the pending job may itself be waiting on, so any wait
@@ -23049,8 +23051,8 @@ export class Realm {
   //
   // Every read that arrives while incremental indexing is pending emits one
   // `realm:read-index-gate` key=value line (`outcome=` skipped-prerender /
-  // skipped-not-writer / skipped-module-pass-past-hold / settled /
-  // module-pass-hold-expired / budget-expired, with `waitMs=` and the
+  // skipped-not-writer / skipped-pass-past-hold / settled /
+  // pass-hold-expired / budget-expired, with `waitMs=` and the
   // requester principal on the waited outcomes) — the skipped outcomes count
   // reads an unscoped gate would have parked, the waited ones measure what
   // the requester-scoped hold actually costs. Steady-state reads (nothing
@@ -23087,13 +23089,13 @@ export class Realm {
     if (requester !== undefined) {
       pending = this.#realmIndexUpdater.incrementalIndexingInitiatedBy(
         requester,
-        { modulePassHoldsForMs: this.#readIndexDrainBudgetMs },
+        { holdsForMs: this.#readIndexDrainBudgetMs },
       );
       if (!pending) {
         emit(
           'info',
           this.#realmIndexUpdater.incrementalIndexingInitiatedBy(requester)
-            ? 'skipped-module-pass-past-hold'
+            ? 'skipped-pass-past-hold'
             : 'skipped-not-writer',
         );
         return;
@@ -23116,9 +23118,9 @@ export class Realm {
       scope === 'own' &&
       this.#realmIndexUpdater.incrementalIndexingInitiatedBy(requester!)
     ) {
-      // The wait ended because a module pass of the requester's outlived its
-      // hold, not because it landed: the read serves the current generation.
-      emit('info', 'module-pass-hold-expired', fragment);
+      // The wait ended because a pass of the requester's outlived its hold,
+      // not because it landed: the read serves the current generation.
+      emit('info', 'pass-hold-expired', fragment);
     } else if (settled) {
       emit('info', 'settled', fragment);
     } else {

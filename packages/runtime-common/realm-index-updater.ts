@@ -425,24 +425,26 @@ export class RealmIndexUpdater {
   // read fresher-than-requested, never wrong, because the production index
   // rows stay live (and consistent) until the pass's swap lands.
   //
-  // `modulePassHoldsForMs` bounds how long a pass over changed modules counts,
-  // measured from when the pass was registered rather than from this call. A
-  // module pass re-indexes every card built on the module, which in a large
-  // realm runs for many minutes, and a reader sees none of it until the pass
-  // commits. Counted for its whole length, every read the writer makes would
-  // wait out its own budget and then serve the old row anyway; bounded from
-  // the pass's start, the reads in a short pass still see its rows, and once
-  // a pass has outlived the bound no read waits on it again.
+  // `holdsForMs` bounds how long each pass counts, measured from when the
+  // pass was registered rather than from this call. A pass can run for many
+  // minutes — a module's fan-out re-indexes every card built on the module,
+  // a card's re-indexes every card that links to it — and it can sit queued
+  // in the writer's lane behind their earlier passes for as long again. A
+  // reader sees none of it until the pass commits. Counted for its whole
+  // length, every read the writer makes would wait out its own budget and
+  // then serve the old row anyway; bounded from the pass's registration, the
+  // reads in a short pass still see its rows, and once a pass has outlived
+  // the bound no read waits on it again.
   incrementalIndexingInitiatedBy(
     user: string,
-    opts?: { modulePassHoldsForMs?: number },
+    opts?: { holdsForMs?: number },
   ): Promise<void> | undefined {
-    let holdsFor = opts?.modulePassHoldsForMs;
+    let holdsFor = opts?.holdsForMs;
     let now = Date.now();
     let pending = [...this.#incrementalIndexingDeferreds.entries()]
       .filter(([, { initiatedBy }]) => initiatedBy === user)
-      .flatMap(([deferred, { changesModules, registeredAt }]) => {
-        if (!changesModules || holdsFor === undefined) {
+      .flatMap(([deferred, { registeredAt }]) => {
+        if (holdsFor === undefined) {
           return [deferred.promise];
         }
         let until = registeredAt + holdsFor;
