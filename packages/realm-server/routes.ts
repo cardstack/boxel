@@ -121,8 +121,9 @@ import {
   handleHostURLHomePageCheck,
   handleListHostURLs,
   handleMountHostURL,
-  handleSetCanonicalHostURL,
   handleUnmountHostURL,
+  handleUpdateHostURL,
+  handleConnectStatus,
 } from './handlers/handle-host-urls.ts';
 import handleUnlistedRealmPathRequest from './handlers/handle-unlisted-realm-path.ts';
 import handlePrerenderProxy from './handlers/handle-prerender-proxy.ts';
@@ -396,6 +397,9 @@ export type CreateRoutesArgs = {
   // Boxel's OAuth provider (see `lib/oauth-provider/`). Unset, the provider
   // is off and none of its routes are served.
   oauthProvider?: OAuthProviderService;
+  // Boxel Connect (`lib/boxel-connect.ts`). Unset, a host URL's Connect switch
+  // can't be turned on and no site reports Connect as available.
+  connectEnabled?: boolean;
 };
 
 export function createRoutes(args: CreateRoutesArgs) {
@@ -1314,12 +1318,17 @@ export function createRoutes(args: CreateRoutesArgs) {
   router.patch(
     '/_host-urls/:id',
     jwtMiddleware(args.realmSecretSeed, args.dbAdapter),
-    handleSetCanonicalHostURL(args),
+    handleUpdateHostURL(args),
   );
   router.delete(
     '/_host-urls/:id',
     jwtMiddleware(args.realmSecretSeed, args.dbAdapter),
     handleUnmountHostURL(args),
+  );
+  // Whether Boxel Connect is available on a site (`lib/boxel-connect.ts`).
+  router.get(
+    '/_connect-status',
+    checksItself('no credential', handleConnectStatus(args)),
   );
   router.post(
     '/_unlisted-realm-path',

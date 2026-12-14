@@ -31,9 +31,11 @@ import { normalizeRealmURL } from '../utils/realm-url.ts';
 import { domainHostFromKey } from '../lib/domain-host.ts';
 import {
   announceHostURLChanges,
+  hostKey,
   hostURLOfRow,
 } from '../lib/realm-host-urls.ts';
 import { renderAgainAfterHostURLChange } from '../lib/host-url-rerender.ts';
+import { endConnectionsForHostURL } from '../lib/boxel-connect.ts';
 import type {
   AcceptedHostURL,
   HostURLKind,
@@ -54,7 +56,8 @@ import {
 //   GET    /_host-urls/home-page-check?realm=<realm URL>
 //                                         whether the realm can be mounted
 //   POST   /_host-urls                    mount: add a host URL
-//   PATCH  /_host-urls/:id                mark a host URL canonical
+//   PATCH  /_host-urls/:id                mark a host URL canonical, or turn
+//                                         its Connect switch on or off
 //   DELETE /_host-urls/:id                unmount: remove a host URL
 //
 // A host URL is a JSON:API resource of type `host-url`:
@@ -62,7 +65,13 @@ import {
 //   { "type": "host-url", "id": "<uuid>",
 //     "attributes": { "realmURL": "...", "url": "...",
 //                     "kind": "boxel-space" | "site-name" | "custom-domain",
-//                     "isCanonical": true } }
+//                     "isCanonical": true, "connect": false } }
+//
+// `connect` is the host URL's Connect switch (`lib/boxel-connect.ts`). It can
+// be on only while the realm server's Connect flag is on, and only on the
+// realm's canonical host URL when that host URL is a whole origin (its path
+// prefix is `/`). Moving the canonical mark away from a host URL, or removing
+// it, turns its switch off.
 //
 // Only an administrator of the realm, a user whose own permission row grants
 // `write`, may use them. A grant in the realm's policy does not admit them
@@ -82,6 +91,7 @@ interface HostURLRow {
   host: string;
   path_prefix: string;
   is_canonical: boolean;
+  connect_enabled: boolean;
 }
 
 interface RealmRow {
@@ -293,7 +303,7 @@ export function handleMountHostURL(
             `,`,
             param(realm.administrator),
             `) ON CONFLICT (host, path_prefix) DO NOTHING`,
-            `RETURNING id, realm_id, kind, host, path_prefix, is_canonical`,
+            `RETURNING id, realm_id, kind, host, path_prefix, is_canonical, connect_enabled`,
           ])) as unknown as HostURLRow[];
           if (rows.length === 0) {
             let isThisRealms = existing.some(
@@ -342,7 +352,11 @@ export function handleMountHostURL(
   };
 }
 
-export function handleSetCanonicalHostURL(
+// Marks a host URL canonical (`isCanonical: true`), turns its Connect switch
+// on or off (`connect`), or both. Both changes are made in one transaction,
+// the canonical mark first, so a request can move the mark and turn the
+// switch on at its new host URL at once.
+export function handleUpdateHostURL(
   args: CreateRoutesArgs,
 ): (ctxt: Koa.Context, next: Koa.Next) => Promise<void> {
   let { dbAdapter, hostURLResolver } = args;
@@ -353,10 +367,20 @@ export function handleSetCanonicalHostURL(
         return;
       }
       let attributes = resourceAttributes(body);
-      if (!attributes || attributes.isCanonical !== true) {
+      let markCanonical = attributes?.isCanonical === true;
+      let connect =
+        typeof attributes?.connect === 'boolean'
+          ? attributes.connect
+          : undefined;
+      if (
+        !attributes ||
+        (attributes.isCanonical !== undefined && !markCanonical) ||
+        (attributes.connect !== undefined && connect === undefined) ||
+        (!markCanonical && connect === undefined)
+      ) {
         await sendResponseForBadRequest(
           ctxt,
-          `The request body must be a ${HOST_URL_TYPE} resource with the attribute isCanonical set to true. To stop a host URL being canonical, mark another one canonical.`,
+          `The request body must be a ${HOST_URL_TYPE} resource with the attribute isCanonical set to true, the boolean attribute connect, or both. To stop a host URL being canonical, mark another one canonical.`,
         );
         return;
       }
@@ -365,47 +389,177 @@ export function handleSetCanonicalHostURL(
         return;
       }
       let { realm, hostURL } = target;
+      if (connect === true && !args.connectEnabled) {
+        await sendResponseForUnprocessableEntity(
+          ctxt,
+          'Boxel Connect is not available on this server',
+        );
+        return;
+      }
       let outcome = await changeHostURLs(
         dbAdapter,
         realm.id,
         async (q): Promise<Outcome<HostURLRow[]>> => {
-          await q([
-            `UPDATE realm_host_urls SET is_canonical = false WHERE is_canonical AND realm_id =`,
-            param(realm.id),
-            `AND id <>`,
-            param(hostURL.id),
-          ]);
-          let updated = await q([
-            `UPDATE realm_host_urls SET is_canonical = true WHERE id =`,
-            param(hostURL.id),
-            `RETURNING id`,
-          ]);
-          if (updated.length === 0) {
+          if (markCanonical) {
+            // A host URL that stops being canonical can't keep its Connect
+            // switch on.
+            for (let row of await hostURLsOf(q, realm.id)) {
+              if (row.id !== hostURL.id && row.connect_enabled) {
+                await endConnectionsForHostURL(q, row.id, 'not-canonical');
+              }
+            }
+            await q([
+              `UPDATE realm_host_urls SET is_canonical = false, connect_enabled = false WHERE is_canonical AND realm_id =`,
+              param(realm.id),
+              `AND id <>`,
+              param(hostURL.id),
+            ]);
+            let updated = await q([
+              `UPDATE realm_host_urls SET is_canonical = true WHERE id =`,
+              param(hostURL.id),
+              `RETURNING id`,
+            ]);
+            if (updated.length === 0) {
+              return { status: 404, message: 'Host URL not found' };
+            }
+          }
+          let rows = await hostURLsOf(q, realm.id);
+          let row = rows.find(({ id }) => id === hostURL.id);
+          if (!row) {
             return { status: 404, message: 'Host URL not found' };
           }
-          return { ok: await hostURLsOf(q, realm.id) };
+          if (connect !== undefined && connect !== row.connect_enabled) {
+            if (connect) {
+              let refused = connectRefusal(row);
+              if (refused) {
+                return { status: 422, message: refused };
+              }
+            } else {
+              await endConnectionsForHostURL(q, row.id, 'switch-off');
+            }
+            await q([
+              `UPDATE realm_host_urls SET connect_enabled =`,
+              param(connect),
+              `WHERE id =`,
+              param(row.id),
+            ]);
+            row.connect_enabled = connect;
+          }
+          return { ok: rows };
         },
       );
       if ('status' in outcome) {
-        await sendResponseForNotFound(ctxt, outcome.message);
+        await sendResponseForError(
+          ctxt,
+          outcome.status,
+          statusText(outcome.status),
+          outcome.message,
+        );
         return;
       }
-      // Each host's entries name the realm's canonical host URL, so every
-      // host of the realm changed.
-      await announceHostURLChanges(
-        dbAdapter,
-        hostURLResolver,
-        outcome.ok.map((row) => row.host),
-      );
+      if (markCanonical) {
+        // Each host's entries name the realm's canonical host URL, so every
+        // host of the realm changed.
+        await announceHostURLChanges(
+          dbAdapter,
+          hostURLResolver,
+          outcome.ok.map((row) => row.host),
+        );
+      }
       let row = outcome.ok.find(({ id }) => id === hostURL.id)!;
       await sendDocument(ctxt, 200, {
         data: serialize(row, realm.url, args.serverURL),
       });
     } catch (error) {
-      log.error('Error marking a host URL canonical:', error);
+      log.error('Error updating a host URL:', error);
       await sendResponseForSystemError(ctxt, 'Internal server error', error);
     }
   };
+}
+
+// Why a host URL's Connect switch can't be turned on, or undefined when it
+// can: only the realm's canonical host URL, and only when it is a whole
+// origin. A Boxel Space host URL is a path on a shared origin, so it never is.
+function connectRefusal(row: HostURLRow): string | undefined {
+  if (!row.is_canonical) {
+    return 'Connect can be turned on only for the realm’s canonical host URL. Mark this host URL canonical first.';
+  }
+  if (row.kind === 'boxel-space' || row.path_prefix !== '/') {
+    return 'Connect can be turned on only for a host URL that is a whole site, such as a site name or a custom domain, not for a path in a Boxel Space.';
+  }
+  return undefined;
+}
+
+// Whether Connect is available on a site, for the Boxel bar a page there
+// shows. Anyone may ask. It is available only when the realm server's flag is
+// on and the site's origin is a realm's canonical, whole-origin host URL with
+// its Connect switch on; the answer then names the realm, and otherwise says
+// nothing more.
+//
+//   GET /_connect-status?site=<origin>
+//     → { "available": true, "realm": "<realm URL>" } | { "available": false }
+export function handleConnectStatus(
+  args: CreateRoutesArgs,
+): (ctxt: Koa.Context, next: Koa.Next) => Promise<void> {
+  return async function (ctxt: Koa.Context) {
+    try {
+      let site = ctxt.query.site;
+      let siteURL: URL | undefined;
+      try {
+        siteURL = typeof site === 'string' ? new URL(site) : undefined;
+      } catch {
+        siteURL = undefined;
+      }
+      if (!siteURL) {
+        await sendResponseForBadRequest(
+          ctxt,
+          'The site query parameter must be a URL',
+        );
+        return;
+      }
+      let realm = args.connectEnabled
+        ? await connectRealmOf(args, siteURL)
+        : undefined;
+      await setContextResponse(
+        ctxt,
+        new Response(
+          JSON.stringify(
+            realm ? { available: true, realm } : { available: false },
+          ),
+          {
+            status: 200,
+            headers: {
+              'content-type': SupportedMimeType.JSON,
+              'cache-control': 'no-store',
+            },
+          },
+        ),
+      );
+    } catch (error) {
+      log.error('Error reading the Connect status of a site:', error);
+      await sendResponseForSystemError(ctxt, 'Internal server error', error);
+    }
+  };
+}
+
+// The URL of the realm whose canonical host URL is the site's whole origin
+// with its Connect switch on, if there is one. Host URLs are served with the
+// realm server's protocol (`hostURLOfRow`), so a site on another protocol
+// has none.
+async function connectRealmOf(
+  { dbAdapter, serverURL }: CreateRoutesArgs,
+  siteURL: URL,
+): Promise<string | undefined> {
+  if (siteURL.protocol !== new URL(serverURL).protocol) {
+    return undefined;
+  }
+  let [row] = (await query(dbAdapter, [
+    `SELECT r.url FROM realm_host_urls h JOIN realm_registry r ON r.id = h.realm_id`,
+    `WHERE h.host =`,
+    param(hostKey(siteURL)),
+    `AND h.path_prefix = '/' AND h.is_canonical AND h.connect_enabled`,
+  ])) as unknown as { url: string }[];
+  return row?.url;
 }
 
 export function handleUnmountHostURL(
@@ -435,6 +589,9 @@ export function handleUnmountHostURL(
               message:
                 'This host URL is canonical. Mark another host URL canonical before you remove this one.',
             };
+          }
+          if (row.connect_enabled) {
+            await endConnectionsForHostURL(q, row.id, 'unmounted');
           }
           await q([`DELETE FROM realm_host_urls WHERE id =`, param(row.id)]);
           // A removed site name is free for anyone to claim. Only the claim
@@ -582,7 +739,7 @@ async function administeredHostURL(
     return undefined;
   }
   let [row] = (await query(args.dbAdapter, [
-    `SELECT h.id, h.realm_id, h.kind, h.host, h.path_prefix, h.is_canonical, r.url AS realm_url`,
+    `SELECT h.id, h.realm_id, h.kind, h.host, h.path_prefix, h.is_canonical, h.connect_enabled, r.url AS realm_url`,
     `FROM realm_host_urls h JOIN realm_registry r ON r.id = h.realm_id`,
     `WHERE h.id =`,
     param(id),
@@ -600,7 +757,7 @@ async function administeredHostURL(
 
 async function hostURLsOf(q: Querier, realmId: string): Promise<HostURLRow[]> {
   return (await q([
-    `SELECT id, realm_id, kind, host, path_prefix, is_canonical FROM realm_host_urls WHERE realm_id =`,
+    `SELECT id, realm_id, kind, host, path_prefix, is_canonical, connect_enabled FROM realm_host_urls WHERE realm_id =`,
     param(realmId),
     `ORDER BY created_at, id`,
   ])) as unknown as HostURLRow[];
@@ -769,6 +926,7 @@ function serialize(row: HostURLRow, realmURL: string, serverURL: string) {
       url: hostURLOfRow(row, serverURL),
       kind: row.kind,
       isCanonical: Boolean(row.is_canonical),
+      connect: Boolean(row.connect_enabled),
     },
   };
 }
