@@ -129,10 +129,15 @@ type PanelHeights = {
   recentPanel: number;
 };
 
-const defaultLeftPanelWidth =
-  ((14.0 * parseFloat(getComputedStyle(document.documentElement).fontSize)) /
-    (document.documentElement.clientWidth - 40 - 36)) *
-  100;
+// 14rem as a percentage of the layout width, at the current window size
+function leftPanelDefaultWidth() {
+  return (
+    ((14.0 * parseFloat(getComputedStyle(document.documentElement).fontSize)) /
+      (document.documentElement.clientWidth - 40 - 36)) *
+    100
+  );
+}
+const defaultLeftPanelWidth = leftPanelDefaultWidth();
 const defaultPanelWidths: PanelWidths = {
   // 14rem as a fraction of the layout width
   leftPanel: defaultLeftPanelWidth,
@@ -255,9 +260,11 @@ export default class CodeSubmode extends Component<Signature> {
           // would make one instance's final layout the next one's starting
           // point, with nothing but a page load to clear it.
           { ...defaultPanelWidths };
+    // Capped at half the group: reopening takes at most half from the others,
+    // so a larger minimum in a narrow window would leave the tree closed.
     this.leftPanelMinSize = this.defaultPanelWidths.leftPanel
       ? undefined
-      : defaultLeftPanelWidth;
+      : Math.min(leftPanelDefaultWidth(), 50);
     this.defaultPanelHeights =
       persistedDefaultPanelHeights && sum(persistedDefaultPanelHeights) <= 100
         ? persistedDefaultPanelHeights
@@ -1148,7 +1155,7 @@ export default class CodeSubmode extends Component<Signature> {
                 </ResizablePanelGroup>
               </div>
             </ResizablePanel>
-            <ResizeHandle class='handle' />
+            <ResizeHandle class='handle' data-test-file-tree-resize-handle />
             {{#if this.codePath}}
               <ResizablePanel
                 @defaultSize={{this.defaultPanelWidths.codeEditorPanel}}
