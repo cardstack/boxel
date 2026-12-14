@@ -989,8 +989,8 @@ export const builtinNativeFilters: Record<string, NativeFilter> = {
       yield logb(assertNumber(input));
     },
     *'ltrimstr/1'(input: unknown, left: unknown) {
-      // Blank stays blank, so a following `// "default"` still applies. (jq
-      // 1.8 raises an error here, and jq 1.6 and BXL before answered "".)
+      // Blank stays blank, so a following `// "default"` still applies. jq
+      // 1.8 raises an error here.
       if (input === null || input === undefined) {
         yield null;
         return;
@@ -1093,8 +1093,8 @@ export const builtinNativeFilters: Record<string, NativeFilter> = {
       yield roundHalfAwayFromZero(assertNumber(input));
     },
     *'rtrimstr/1'(input: unknown, right: unknown) {
-      // Blank stays blank, so a following `// "default"` still applies. (jq
-      // 1.8 raises an error here, and jq 1.6 and BXL before answered "".)
+      // Blank stays blank, so a following `// "default"` still applies. jq
+      // 1.8 raises an error here.
       if (input === null || input === undefined) {
         yield null;
         return;

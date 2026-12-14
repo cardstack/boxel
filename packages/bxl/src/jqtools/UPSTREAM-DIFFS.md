@@ -101,9 +101,9 @@ named, and `tests/unit/jq-1-8-compat.ts` checks each against jq's answer.
 
 Two deliberate differences from jq 1.8 remain:
 
-- `ltrimstr`/`rtrimstr` answer `null` for `null`, as jq 1.7 does. jq 1.8
-  raises an error, and jq 1.6 answered `""`, which defeats a following
-  `// "default"`. Other non-strings raise an error, as in jq 1.8.
+- `ltrimstr`/`rtrimstr` answer `null` for `null`, as jq 1.6 and 1.7 do, so a
+  following `// "default"` still applies. jq 1.8 raises an error. Other
+  non-strings raise an error, as in jq 1.8.
 - `tonumber` accepts surrounding spaces (`" 1 " | tonumber` is `1`), which
   suits spreadsheet-style data people type. jq 1.8 rejects them.
 
