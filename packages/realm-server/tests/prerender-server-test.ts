@@ -552,6 +552,12 @@ module(basename(import.meta.filename), function () {
         card.deps?.includes(`${realmURL.href}pet`),
         `${realmURL.href}pet is a dep`,
       );
+      assert.ok(
+        (card.deps as string[]).find((d) =>
+          d.match(/^@cardstack\/base\/card-api\.gts\..*glimmer-scoped\.css$/),
+        ),
+        `glimmer scoped css from ${baseCardRef.module} is a dep`,
+      );
       assert.ok(res.body.meta?.timing?.totalMs >= 0, 'has timing');
       assert.ok(res.body.meta?.pool?.pageId, 'has pool.pageId');
       assert.false(res.body.meta?.pool?.evicted, 'pool.evicted defaults false');

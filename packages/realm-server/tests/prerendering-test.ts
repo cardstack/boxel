@@ -6370,12 +6370,13 @@ module(basename(import.meta.filename), function () {
             result.deps?.includes(`${realmURL2}cat`),
             `${realmURL2}cat is a dep`,
           );
-          // The visit's deps are its meta step's, which leaves scoped CSS out
-          // so the stylesheets never ride the meta payload to the index row.
-          assert.deepEqual(
-            result.deps?.filter((d) => d.endsWith('.glimmer-scoped.css')),
-            [],
-            'scoped CSS is not a dep',
+          assert.ok(
+            result.deps?.find((d) =>
+              d.match(
+                /^@cardstack\/base\/card-api\.gts\..*glimmer-scoped\.css$/,
+              ),
+            ),
+            `glimmer scoped css from ${baseCardRef.module} is a dep`,
           );
         });
 
@@ -10689,6 +10690,19 @@ module(basename(import.meta.filename), function () {
       assert.ok(index.card?.searchDoc, 'index visit builds the search doc');
       assert.ok(index.card?.types?.length, 'index visit reports types');
       assert.ok(index.card?.deps?.length, 'index visit reports deps');
+      // The index visit's deps go to the index row, which keeps no scoped CSS;
+      // the prerender-html visit reports the stylesheets its renders loaded.
+      assert.deepEqual(
+        index.card?.deps?.filter((dep) => dep.endsWith('.glimmer-scoped.css')),
+        [],
+        'index visit reports no scoped CSS deps',
+      );
+      assert.true(
+        (html.card?.deps ?? []).some((dep) =>
+          dep.endsWith('.glimmer-scoped.css'),
+        ),
+        'prerender-html visit reports scoped CSS deps',
+      );
       assert.ok(index.card?.iconHTML, 'index visit renders the card icon');
       assert.ok(
         index.fileRender?.iconHTML,
