@@ -2474,6 +2474,47 @@ module(basename(import.meta.filename), function (hooks) {
     );
   });
 
+  test('a pass whose journal read never reached the realm server puts the run back to waiting on its batch’s backoff, rather than ending it', async function (assert) {
+    await switchOn(BATCHED);
+    let run = await pendAgain(
+      await waitOnBatch(await newRun(BATCHED, { trigger: 'nightly' })),
+    );
+
+    let result = await attempt(run, {
+      reservationId: 8,
+      answer: (input) => ({
+        state: 'waiting',
+        journalUnreachable: true,
+        ...(input.replayFrom ? { replayedFrom: input.replayFrom } : {}),
+      }),
+    });
+
+    assert.deepEqual(result, {
+      state: 'waiting',
+      reason: 'journal-unreachable',
+    });
+    let held = await getAutomationRun(dbAdapter, run.id);
+    assert.deepEqual(
+      [held?.state, held?.overlayBaseAttempt],
+      ['waiting', 7],
+      'the run waits with the base its batch left',
+    );
+    assert.deepEqual(
+      (await heldLines(run.id)).map((line) => line.data?.reason),
+      ['journal-unreachable'],
+      'the run’s log says why the pass was held',
+    );
+    let [batch] = await query(dbAdapter, [
+      'SELECT unreadable_count, retry_at IS NOT NULL AS backing_off FROM ai_batches WHERE run_id =',
+      param(run.id),
+    ]);
+    assert.deepEqual(
+      [Number(batch.unreadable_count), batch.backing_off],
+      [1, true],
+      'the tick waits out the batch’s backoff before the next pass',
+    );
+  });
+
   test('a pause leaves a waiting run as it is, and a pass that starts while its automation is paused or waiting for a key approval is held rather than ended', async function (assert) {
     await switchOn(BATCHED);
     let waiting = await waitOnBatch(

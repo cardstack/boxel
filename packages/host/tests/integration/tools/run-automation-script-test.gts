@@ -44,6 +44,7 @@ import { watchedScriptOutcome } from '@cardstack/host/tools/run-automation';
 import RunRealmCodeTool, {
   BatchNotReadableYet,
   clickRequiredCallsIn,
+  JournalNotReachable,
   runAutomationScript,
   type AutomationRealmIO,
   type AutomationRunOptions,
@@ -1874,6 +1875,49 @@ return 'done';`);
 
     assert.strictEqual(tries, 2);
     assert.deepEqual(JSON.parse(result.scriptResult), ['bug', 'bug']);
+  });
+
+  test('a later pass asks again for a journal whose read never reached the realm server, and gives up within its share of the time limit for the worker to put the run back to waiting', async function (assert) {
+    let first = batchingPass(LABELS_SCRIPT);
+    await first.done;
+    let [batch] = first.submitted;
+    let tries = 0;
+    let recovered = batchingPass(LABELS_SCRIPT, {
+      replayFrom: '2026-11-13T11:30:00.000Z',
+      read: async () => {
+        tries++;
+        if (tries < 2) {
+          throw new JournalNotReachable('Failed to fetch');
+        }
+        return {
+          entries: batch.journal,
+          batch: {
+            id: 'batch_1',
+            late: false,
+            state: 'completed',
+            requests: ['one', 'two'].map((ticket, index) => ({
+              customId: String(index),
+              body: bodyFor(ticket),
+              answer: chatAnswer('{"label":"bug"}'),
+            })),
+          },
+        };
+      },
+    });
+    let result = await recovered.done;
+    assert.strictEqual(tries, 2);
+    assert.deepEqual(JSON.parse(result.scriptResult), ['bug', 'bug']);
+
+    let unreachableTries = 0;
+    let { done } = batchingPass(LABELS_SCRIPT, {
+      replayFrom: '2026-11-13T11:30:00.000Z',
+      read: async () => {
+        unreachableTries++;
+        throw new JournalNotReachable('Failed to fetch');
+      },
+    });
+    await assert.rejects(done, /Failed to fetch/);
+    assert.strictEqual(unreachableTries, 2, 'it asks once more, then gives up');
   });
 
   test('a later pass that can’t read its completed batch within its share of the time limit fails with that, for the worker to put the run back to waiting', async function (assert) {

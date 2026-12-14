@@ -135,6 +135,9 @@ export const BATCH_UNREADABLE_REASON = 'batch-unreadable';
 // Why a run went back to waiting after its pass found its batch still being
 // answered and not yet due.
 export const BATCH_NOT_DUE_REASON = 'batch-not-due';
+// Why a run went back to waiting after its pass's read of the run's journal
+// never got the realm server's answer.
+export const JOURNAL_UNREACHABLE_REASON = 'journal-unreachable';
 // Why a run that waited on a batch ended when its script changed meanwhile.
 export const SCRIPT_CHANGED_REASON = 'script-changed';
 // Why a run ended when its tab answered that its script finished, or that it
@@ -1001,6 +1004,21 @@ async function attemptRun(
     return await hold(
       BATCH_UNREADABLE_REASON,
       "the run's batch completed, and its results couldn't be read from OpenRouter",
+      { atAdmission: false },
+    );
+  }
+  if (outcome.state === 'waiting' && outcome.journalUnreachable) {
+    // The pass's tab couldn't reach the realm server for the run's journal,
+    // as a connection reset leaves it. Nothing the pass staged lands; the
+    // tick starts the pass again on the same backoff as an unreadable batch,
+    // so a failure that persists doesn't take a tab every minute.
+    let [latest] = (await listAIBatchesForRun(dbAdapter, runId)).slice(-1);
+    if (latest) {
+      await recordAIBatchUnreadable(dbAdapter, latest.batchId);
+    }
+    return await hold(
+      JOURNAL_UNREACHABLE_REASON,
+      "the run's tab couldn't reach the realm server to read the run's journal",
       { atAdmission: false },
     );
   }
