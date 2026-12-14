@@ -1293,6 +1293,8 @@ export default class StoreService extends Service implements StoreInterface {
       // too. Bypassing the autosave queue would otherwise leave `lastSaved` and
       // `lastSaveError` reporting only whatever the queue last did.
       let stateKey = instance.id ?? instance[localIdSymbol];
+      // Nothing waits before this save, so it is saving from here.
+      this.initOrGetAutoSaveState(instance).isSaving = true;
       return (await this.trackingSaveState(instance, stateKey, () =>
         this.persistAndUpdate(instance, {
           realm: opts?.realm,

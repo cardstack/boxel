@@ -317,35 +317,40 @@ export default class InteractSubmode extends Component {
         },
       );
       instance = new CardKlass() as CardDef;
-      if (!throughPolicy) {
-        await this.store.addWithoutWaiting(instance, addOpts);
-      }
+      await (throughPolicy
+        ? this.store.addWithoutPersisting(instance, addOpts)
+        : this.store.addWithoutWaiting(instance, addOpts));
     }
     let localId = instance[localIdSymbol];
-    let created: string | undefined = localId;
-    let canEdit = true;
-    if (throughPolicy) {
-      let saved = await this.store.add(instance, addOpts);
-      // A create the realm refused still opens, to show its error, but names
-      // no card for a field to link.
-      if (isCardInstance(saved) && saved.id) {
-        canEdit = await this.operatorModeStateService.canEditCardOnceAnswered(
-          saved.id,
-        );
-      } else {
-        created = undefined;
-        canEdit = false;
-      }
-    }
+    // A card created through a grant opens to read while its create runs,
+    // so the stack shows it saving rather than nothing, and to edit only
+    // once the realm says a grant lets the user save edits to it.
     let newItem = new StackItem({
       id: localId,
-      format: opts?.cardModeAfterCreation ?? (canEdit ? 'edit' : 'isolated'),
+      format:
+        opts?.cardModeAfterCreation ?? (throughPolicy ? 'isolated' : 'edit'),
       request: new Deferred(),
       stackIndex,
       type: 'card',
     });
     this.addToStack(newItem);
-    return created;
+    if (!throughPolicy) {
+      return localId;
+    }
+    let saved = await this.store.add(instance, addOpts);
+    // A create the realm refused stays open, showing its error, but names no
+    // card for a field to link.
+    if (!isCardInstance(saved) || !saved.id) {
+      return undefined;
+    }
+    if (
+      !opts?.cardModeAfterCreation &&
+      (await this.operatorModeStateService.canEditCardOnceAnswered(saved.id)) &&
+      this.allStackItems.includes(newItem)
+    ) {
+      this.operatorModeStateService.setItemFormat(newItem, 'edit');
+    }
+    return localId;
   };
 
   private viewCard = (
