@@ -2476,6 +2476,11 @@ class Compiler {
     for (const binding of [...compiledBindings].reverse()) {
       source = `(${binding.value.source}) as $${binding.name} | ${source}`;
     }
+    // Parenthesized, the bindings stay inside the LET: `E as $x | body`
+    // binds all of E up to the nearest `,` or `|`, so `1 + LET(...)` would
+    // otherwise bind `1 + ...`, and an operator after the LET would join
+    // its body.
+    source = `(${source})`;
 
     return {
       source,

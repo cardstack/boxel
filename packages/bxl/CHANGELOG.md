@@ -74,6 +74,16 @@ versions may change syntax behavior until `1.0.0`.
   accepted; `strftime` supports the `-` no-padding flag for
   `%d %m %H %I %M %S %j` and reports a bad directive as a format error.
 
+- **jq 1.8.2 semantics.** `if` without `else` keeps the value (`else .`)
+  instead of dropping it. `|= empty` deletes the path instead of writing
+  `null`. `catch` receives an `error(value)`'s value itself. `E as $x | body`
+  binds all of `E` up to the nearest `,` or `|` (`1 + 2 as $x` binds 3), jq
+  1.8.0's rule; a program that relied on the old rule computes a different
+  value. `last(empty)` and `nth` past the end yield nothing. `ltrimstr` and
+  `rtrimstr` answer `null` for `null` instead of `""`. A fractional index
+  names its integer part's element, programs may use CRLF line breaks, and
+  `$__loc__` is defined.
+
 - **A `card(…)` reference is recognised by identity, not shape.** An object
   shaped like `{"kind": "card-reference", "id": …}` no longer writes a link;
   only a `card(…)` the program wrote does. Because the marker doesn't
