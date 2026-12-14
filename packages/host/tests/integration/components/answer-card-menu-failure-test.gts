@@ -87,8 +87,8 @@ module('Integration | ai-assistant card menu failure', function (hooks) {
       },
     );
     await click('[data-test-answer-card-options]');
-    await waitFor('[role="menuitem"]');
-    await click('[role="menuitem"]');
+    await waitFor('[data-test-pretui-menu-panel] [role="menuitem"]');
+    await click('[data-test-pretui-menu-panel] [role="menuitem"]');
 
     let toasts = getService('action-failures').toasts.items;
     assert.strictEqual(toasts.length, 1, 'one failure toast is shown');
