@@ -23,8 +23,7 @@ import type { Requester } from './requester.ts';
 export type Level = 'read' | 'write' | 'administer';
 
 // How a call came in: over HTTP, or through the connector's `/mcp` resource
-// (ADR 057). Clear records it on the clearance, and `policyRouteFor` names
-// a policy gate record's route by it.
+// (ADR 057). Clear records it on the clearance.
 export type Transport = 'http' | 'mcp';
 
 // Only a server's Clear makes a clearance. The brand keeps a literal from

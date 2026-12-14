@@ -164,7 +164,7 @@ so a free function with a host is the plain shape.
 - **A free function over a host the transport builds for each call
   (chosen).** The connector gets the realm's decision without an HTTP entry,
   and a test runs Clear against a fake host.
-- **One public method on `Realm`.** Rejected after it was built: it took the
+- **One public method on `Realm`.** Rejected: it took the
   call as it came in (a request, or an `/mcp` entry) and chose and bound the
   route itself, so the HTTP shape decided what every in-process caller
   passed, and its steps could be tested only through a realm.
@@ -178,7 +178,7 @@ so a free function with a host is the plain shape.
 - **One `Clearance` for both servers, widened with a target.** Rejected: the
   gate's inputs, the deferred seal and the admitted anonymous caller would be
   empty for every realm-server call.
-- **Two unrelated clearance types.** Rejected after it was built: the shared
+- **Two unrelated clearance types.** Rejected: the shared
   fields were declared twice, and a procedure had two shapes.
 - **A base type that each server's clearance extends (chosen).**
 - **Clear's steps write the request context, and the clearance is read back

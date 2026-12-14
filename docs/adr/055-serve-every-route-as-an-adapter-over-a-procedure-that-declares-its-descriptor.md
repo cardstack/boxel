@@ -138,13 +138,12 @@ its call names its target rather than being about the realm that serves it
   network.
 - **Repeat the checks in the in-process caller.** Rejected: a second copy
   drifts and can skip a check.
-- **Each adapter clears and runs the procedure itself.** Rejected after it
-  was built: each wrote the same three steps its own way, and `/mcp` held
+- **Each adapter clears and runs the procedure itself.** Rejected: each wrote the same three steps its own way, and `/mcp` held
   Clear before the procedure only by the order of two statements.
 - **A posture computed from the input inside the descriptor.** Rejected: the
   registration and the route listing read a descriptor without any input.
 - **A procedure resolves what Clear judges from its input (`callOf`).**
-  Rejected after it was built: the target is the server's, the same for every
+  Rejected: the target is the server's, the same for every
   procedure, so the codec reads it.
 - **A brand on the clearance without the lint.** Rejected: a cast still makes
   one; the brand stops only a literal.
