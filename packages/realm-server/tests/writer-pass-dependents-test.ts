@@ -365,6 +365,22 @@ module(basename(import.meta.filename), function (hooks) {
       'the second save left the pets to a fan-out of its own',
     );
 
+    // A third save while the second save's fan-out still waits its turn joins
+    // that pending pass rather than queueing a third.
+    let third = await save('/person-1', 'Countess of Lovelace');
+    assert.strictEqual(third.status, 200, `the third save: ${third.text}`);
+    let [, , thirdPass] = await indexJobsIn(dbAdapter, ownLane);
+    assert.strictEqual(
+      thirdPass?.result?.phaseTimings?.dependentsJobId,
+      fanOuts[1]?.id,
+      "the third save left the pets to the second save's pending fan-out",
+    );
+    assert.strictEqual(
+      (await indexJobsIn(dbAdapter, fanOutLane)).length,
+      2,
+      'the fan-out lane holds no third pass',
+    );
+
     prerenderer.release();
     await waitUntil(
       async () =>
@@ -375,7 +391,7 @@ module(basename(import.meta.filename), function (hooks) {
     );
     assert.deepEqual(
       await ownerNames(dbAdapter, realmURL, 'pet'),
-      Array.from({ length: PET_COUNT }, () => 'Ada King'),
+      Array.from({ length: PET_COUNT }, () => 'Countess of Lovelace'),
       'every pet reads the card as the last save left it',
     );
   });

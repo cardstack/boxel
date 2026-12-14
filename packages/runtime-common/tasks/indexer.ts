@@ -1148,15 +1148,13 @@ const incrementalIndex: Task<
     let pass: IncrementalResult;
     try {
       pass = await IndexRunner.incremental(currentRun, {
-        changes: [
-          ...changes,
-          ...parseDependents(args.dependents)
-            .filter((url) => !changed.has(url))
-            .map((url) => ({ url, operation: 'update' as const })),
-        ].map(({ operation, url }) => ({
+        changes: changes.map(({ operation, url }) => ({
           operation,
           url: new URL(url),
         })),
+        dependents: parseDependents(args.dependents)
+          .filter((url) => !changed.has(url))
+          .map((url) => new URL(url)),
       });
     } catch (err) {
       if (!(err instanceof PassHandedOff)) {

@@ -738,8 +738,15 @@ export class IndexRunner {
     current: IndexRunner,
     {
       changes,
+      dependents = [],
     }: {
       changes: { url: URL; operation: 'update' | 'delete' }[];
+      // Cards to re-index because something they depend on changed (see
+      // `IncrementalArgs.dependents`). The pass visits them, but they are not
+      // its changes: a setup-phase failure records errors only for the
+      // changes, since a dependent's own file is unchanged and its row still
+      // describes it.
+      dependents?: URL[];
     },
   ): Promise<IncrementalResult> {
     current.#dependencyResolver.reset();
@@ -832,7 +839,7 @@ export class IndexRunner {
     // prerender-server affinity rather than leaking them.
     try {
       try {
-        await current.batch.invalidate(urls, {
+        await current.batch.invalidate([...urls, ...dependents], {
           leavesDependents: current.#leavesDependents(),
         });
         discoverMs = Date.now() - discoverStart;

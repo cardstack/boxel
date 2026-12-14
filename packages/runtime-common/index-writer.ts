@@ -3362,13 +3362,26 @@ export class Batch {
 
   // Enqueues, in the commit's transaction, the pass over the dependents this
   // pass left (see `LeavesDependents`). It runs at this pass's priority, in
-  // the lane the pass named, and on behalf of the writers this pass's job
-  // names, so a wait for a writer's own indexing waits for it too. Only a
-  // batch in a queue job leaves dependents, so the job row is there to read.
+  // the lane the pass named, and records the writers this pass's job names in
+  // `initiated_by`, so a wait on the job table scoped to one of them
+  // (`awaitRealmIndexSettled`'s `initiatedBy`) covers it. No request awaits
+  // it. Only a batch in a queue job leaves dependents, so the job row is there
+  // to read.
+  //
+  // A pass the lane has not claimed yet takes the dependents instead of a new
+  // job, so a writer saving the same card again and again while their fan-out
+  // runs queues one pass behind it rather than one per save.
   async #enqueueLeftDependents(
     leavesDependents: LeavesDependents,
   ): Promise<number> {
     let urls = [...this.#leftDependents].sort();
+    let joined = await this.#joinPendingDependentsPass(leavesDependents, urls);
+    if (joined !== undefined) {
+      this.#log.info(
+        `${jobIdentity(this.jobInfo)} commit of ${this.realmURL.href} left ${urls.length} dependent(s) to pending job ${joined} in ${leavesDependents.lane.concurrencyGroup}`,
+      );
+      return joined;
+    }
     let rows = (await this.#query([
       'INSERT INTO jobs (args, job_type, concurrency_group, lane_family, priority, timeout, initiated_by) VALUES',
       ...addExplicitParens(
@@ -3400,6 +3413,88 @@ export class Batch {
       `${jobIdentity(this.jobInfo)} commit of ${this.realmURL.href} left ${urls.length} dependent(s) to job ${jobId} in ${leavesDependents.lane.concurrencyGroup}`,
     );
     return jobId;
+  }
+
+  // Merges `urls` into the dependents of the newest pass waiting unclaimed in
+  // `leavesDependents.lane`, and returns its id; undefined when the lane has
+  // none. A pass indexing an automation run's commit indexes nothing else
+  // (see `RunIndexing`), so it is never joined. The row is locked before its
+  // reservation is read, in a statement of its own: a worker claiming it
+  // locks the row too, so either this sees the claim's reservation, or the
+  // claim waits for this commit and runs the merged args.
+  async #joinPendingDependentsPass(
+    leavesDependents: LeavesDependents,
+    urls: string[],
+  ): Promise<number | undefined> {
+    let [pending] = (await this.#query([
+      `SELECT id, args, initiated_by, priority FROM jobs WHERE`,
+      ...every([
+        [`status = 'unfulfilled'`],
+        [`job_type = 'incremental-index'`],
+        ['concurrency_group =', param(leavesDependents.lane.concurrencyGroup)],
+        [`(args->'runIndexing' IS NULL OR args->'runIndexing' = 'null')`],
+      ]),
+      'ORDER BY id DESC LIMIT 1 FOR UPDATE',
+    ] as Expression)) as {
+      id: number | string;
+      args: Record<string, unknown>;
+      initiated_by: string[] | null;
+      priority: number;
+    }[];
+    if (!pending) {
+      return undefined;
+    }
+    let [reserved] = (await this.#query([
+      `SELECT 1 FROM job_reservations WHERE`,
+      ...every([
+        ['job_id =', param(pending.id)],
+        ['locked_until > NOW()'],
+        ['completed_at IS NULL'],
+      ]),
+    ] as Expression)) as unknown[];
+    if (reserved) {
+      return undefined;
+    }
+    let ours = leavesDependents.jobArgs(urls);
+    let theirDependents = Array.isArray(pending.args.dependents)
+      ? pending.args.dependents.filter(
+          (url): url is string => typeof url === 'string',
+        )
+      : [];
+    let args = {
+      ...pending.args,
+      dependents: [...new Set([...theirDependents, ...urls])],
+      // One write that announces is enough for the pass to announce.
+      realmEvents:
+        pending.args.realmEvents !== false || ours.realmEvents !== false,
+    };
+    let [ourJob] = (await this.#query([
+      'SELECT initiated_by FROM jobs WHERE id =',
+      param(this.jobInfo!.jobId),
+    ])) as { initiated_by: string[] | null }[];
+    let initiatedBy = [
+      ...new Set([
+        ...(pending.initiated_by ?? []),
+        ...(ourJob?.initiated_by ?? []),
+      ]),
+    ];
+    await this.#query([
+      'UPDATE jobs SET',
+      ...separatedByCommas([
+        ['args = CAST(', param(JSON.stringify(args)), 'AS jsonb)'],
+        ['priority = GREATEST(priority,', param(this.jobInfo!.priority), ')'],
+        initiatedBy.length > 0
+          ? [
+              'initiated_by = CAST(',
+              param(JSON.stringify(initiatedBy)),
+              'AS jsonb)',
+            ]
+          : ['initiated_by = NULL'],
+      ]),
+      'WHERE id =',
+      param(pending.id),
+    ] as Expression);
+    return Number(pending.id);
   }
 
   // Deletes the rows this batch staged, now that its commit has promoted
