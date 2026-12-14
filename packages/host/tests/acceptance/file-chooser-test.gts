@@ -11,6 +11,7 @@ import {
 } from '@ember/test-helpers';
 
 import { getService } from '@universal-ember/test-support';
+import window from 'ember-window-mock';
 import { module, test } from 'qunit';
 
 import type FileUploadService from '@cardstack/host/services/file-upload';
@@ -495,15 +496,6 @@ module('Acceptance | file chooser tests', function (hooks) {
 module('Acceptance | file chooser keyboard tests', function (hooks) {
   setupInteractSubmodeTests(hooks, {
     setRealm() {},
-  });
-
-  // The chooser persists its last-picked workspace; keep it from leaking
-  // between tests.
-  hooks.beforeEach(function () {
-    window.localStorage.removeItem(FileChooserLastRealm);
-  });
-  hooks.afterEach(function () {
-    window.localStorage.removeItem(FileChooserLastRealm);
   });
 
   async function moveCursorToDirectory(path: string) {

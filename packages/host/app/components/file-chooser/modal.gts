@@ -11,6 +11,7 @@ import { tracked } from '@glimmer/tracking';
 import { eq } from '@cardstack/pretui/helpers';
 import { task } from 'ember-concurrency';
 import onKeyMod from 'ember-keyboard/modifiers/on-key';
+import window from 'ember-window-mock';
 import pluralize from 'pluralize';
 
 import {
@@ -22,11 +23,13 @@ import {
 import {
   Deferred,
   RealmPaths,
+  ri,
   isCardErrorJSONAPI,
   loadCardDef,
   type CodeRef,
   type FileChooserOpts,
   type LocalPath,
+  type RealmIdentifier,
 } from '@cardstack/runtime-common';
 
 import ModalContainer from '@cardstack/host/components/modal-container';
@@ -45,9 +48,10 @@ interface Signature {
   Args: {};
 }
 
-function readLastPickedRealm(): string | undefined {
+function readLastPickedRealm(): RealmIdentifier | undefined {
   try {
-    return window.localStorage.getItem(FileChooserLastRealm) ?? undefined;
+    let stored = window.localStorage.getItem(FileChooserLastRealm);
+    return stored ? ri(stored) : undefined;
   } catch {
     return undefined;
   }
@@ -75,7 +79,7 @@ export default class FileChooserModal extends Component<Signature> {
   @tracked initialRealmURL?: string;
   // Survives resetState(), and is also saved to localStorage so it outlives a
   // reload; the field keeps working when storage is blocked.
-  private lastPickedRealmURL?: string;
+  private lastPickedRealm?: RealmIdentifier;
 
   @service declare private realm: RealmService;
   @service declare private operatorModeStateService: OperatorModeStateService;
@@ -119,7 +123,7 @@ export default class FileChooserModal extends Component<Signature> {
     this.selectedFiles = [];
     // Reopen on the workspace last picked in this dialog, as long as it is
     // still known; otherwise the workspace being worked in.
-    let lastPicked = this.lastPickedRealmURL ?? readLastPickedRealm();
+    let lastPicked = this.lastPickedRealm ?? readLastPickedRealm();
     this.initialRealmURL =
       lastPicked && Object.hasOwn(this.realm.allRealmsInfo, lastPicked)
         ? lastPicked
@@ -267,7 +271,7 @@ export default class FileChooserModal extends Component<Signature> {
 
   @action
   private handleRealmChange(realm: FileChooserRealm) {
-    this.lastPickedRealmURL = realm.id;
+    this.lastPickedRealm = realm.id;
     try {
       window.localStorage.setItem(FileChooserLastRealm, realm.id);
     } catch {
