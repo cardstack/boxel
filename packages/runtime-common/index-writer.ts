@@ -310,6 +310,10 @@ function errorDocDiagnostics(diagnostics: Diagnostics): Diagnostics {
   return withoutQueueClaim(diagnostics);
 }
 
+function withoutScopedCSS(deps: string[]): string[] {
+  return deps.filter((dep) => !isScopedCSSRequest(dep));
+}
+
 // The HTML half of a fused-visit index entry, in the shape the
 // prerendered_html writer consumes. A fused visit produces one combined
 // index+render diagnostics blob; the whole blob rides on both channels'
@@ -704,6 +708,10 @@ export class Batch {
   // CSS content hashes this batch has already interned into the `scoped_css`
   // table, so a stylesheet shared by many rows in one pass is written once.
   #internedScopedCSSHashes = new Set<string>();
+  // Each inline scoped-CSS dep this batch has rewritten, keyed to its hashed
+  // form. Rows of one card type share most of their stylesheets, and decoding
+  // and hashing one is synchronous work, so each URL is hashed once a batch.
+  #hashedScopedCSSDeps = new Map<string, string>();
   // Pending-table column lists, read once per batch (see `#pendingColumns`).
   #pendingColumnNames = new Map<string, Promise<string[]>>();
   #nodeResolvedInvalidations: string[] | undefined;
@@ -2066,13 +2074,22 @@ export class Batch {
     // over from an earlier write may hold any spelling. Normalizing here keeps
     // one canonical form on disk; dependency invalidation already searches both
     // the real and prefix forms.
+    //
+    // `boxel_index` keeps no scoped-CSS deps. The meta route leaves them out
+    // of an index visit's deps, but they still arrive here: an unsplit pass
+    // unions the HTML visit's deps into the entry, a render error carries the
+    // render's own, and a row written before the rule carries them in its
+    // last known good deps. The row has no use for them: invalidation matches
+    // deps against the URL of a changed file, which is never a stylesheet's,
+    // and HTML serving reads stylesheets from `prerendered_html`. The HTML
+    // half below is built from `entry`, so `prerendered_html.deps` keeps them.
     if (preparedEntry.deps) {
-      preparedEntry.deps = await this.internScopedCSSDeps(
+      preparedEntry.deps = withoutScopedCSS(
         this.virtualNetwork.unresolveURLs(preparedEntry.deps),
       );
     }
     if (preparedEntry.last_known_good_deps) {
-      preparedEntry.last_known_good_deps = await this.internScopedCSSDeps(
+      preparedEntry.last_known_good_deps = withoutScopedCSS(
         this.virtualNetwork.unresolveURLs(preparedEntry.last_known_good_deps),
       );
     }
@@ -2082,9 +2099,10 @@ export class Batch {
       );
     }
     if (preparedEntry.error_doc?.deps) {
-      preparedEntry.error_doc.deps = await this.internScopedCSSDeps(
-        preparedEntry.error_doc.deps,
-      );
+      preparedEntry.error_doc = {
+        ...preparedEntry.error_doc,
+        deps: withoutScopedCSS(preparedEntry.error_doc.deps),
+      };
     }
 
     // Strip jsonb-illegal code points from the entire row before persisting.
@@ -6081,6 +6099,10 @@ export class Batch {
       ) {
         return dep;
       }
+      let hashed = this.#hashedScopedCSSDeps.get(dep);
+      if (hashed !== undefined) {
+        return hashed;
+      }
       let parsed: ReturnType<typeof parseScopedCSSRequest>;
       try {
         parsed = parseScopedCSSRequest(dep);
@@ -6095,7 +6117,9 @@ export class Batch {
         this.#internedScopedCSSHashes.add(hash);
         toInsert.push({ hash, css: parsed.css });
       }
-      return encodeHashedScopedCSSRequest(parsed.fromFile, hash);
+      hashed = encodeHashedScopedCSSRequest(parsed.fromFile, hash);
+      this.#hashedScopedCSSDeps.set(dep, hashed);
+      return hashed;
     });
     // Modest chunks: each value carries a whole stylesheet, and a from-scratch
     // pass interns at most one row per distinct stylesheet in the realm.

@@ -3021,7 +3021,8 @@ export function fileEntryFromResult(
 // `getInstance`/`getFile` expose `deps` for the dependency graph
 // (`getCardDependencies`), which is boxel_index's; the scoped-CSS URLs needed
 // to serve HTML come from `ph.deps` where HTML is served — the search
-// selects, searchFiles, and retrieve-scoped-css.
+// selects, searchFiles, retrieve-scoped-css, and the card-error document's
+// stylesheets (`getInstanceRenderDeps`).
 const PRERENDERED_HTML_SELECTS = [
   'isolated_html',
   'head_html',
