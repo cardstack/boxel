@@ -1282,10 +1282,13 @@ export class IndexQueryEngine {
       if (filter) {
         // Compiling recurses once per filter level, so the depth is bounded
         // here as well as in `assertQuery`, which a query-backed field's query
-        // never passes through. A policy-scoped search nests the caller's
-        // filter and its grants' filters, each held to `MAX_FILTER_DEPTH`,
-        // under another `every` and `any` (`composePolicyScopedFilter`), so
-        // the engine leaves room above the request bound.
+        // never passes through. A policy-scoped search runs deeper filters
+        // than a request may send: a grant's filter, held to
+        // `MAX_FILTER_DEPTH` when its policy compiles, gains up to six levels
+        // where `withoutMisreadings` guards a comparison and one where its
+        // paths narrow it, and `composePolicyScopedFilter` nests it, and the
+        // caller's, under another `every` and `any`. That is at most 19
+        // levels, so the engine allows twice the request bound.
         let maxDepth = 2 * MAX_FILTER_DEPTH;
         if (filterNestsDeeperThan(filter, maxDepth)) {
           throw new InvalidQueryError(
