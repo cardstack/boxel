@@ -48,12 +48,43 @@ interface Signature {
   Args: {};
 }
 
-function readLastPickedRealm(): RealmIdentifier | undefined {
+// One stable string per kind of chooser, so each kind reopens where it was
+// last used.
+function chooserKind(opts?: FileChooserOpts): string {
+  return JSON.stringify([
+    opts?.fileType ?? null,
+    opts?.fileFieldFilter ?? null,
+  ]);
+}
+
+// The saved workspaces live in one JSON map, kind -> realm id, under a single
+// key so that clearing that key forgets all of them.
+function readSavedRealms(): Record<string, string> {
   try {
-    let stored = window.localStorage.getItem(FileChooserLastRealm);
-    return stored ? ri(stored) : undefined;
+    let parsed = JSON.parse(
+      window.localStorage.getItem(FileChooserLastRealm) ?? '{}',
+    );
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+      ? parsed
+      : {};
   } catch {
-    return undefined;
+    return {};
+  }
+}
+
+function readLastPickedRealm(kind: string): RealmIdentifier | undefined {
+  let saved = readSavedRealms()[kind];
+  return typeof saved === 'string' ? ri(saved) : undefined;
+}
+
+function saveLastPickedRealm(kind: string, realm: RealmIdentifier) {
+  try {
+    window.localStorage.setItem(
+      FileChooserLastRealm,
+      JSON.stringify({ ...readSavedRealms(), [kind]: realm }),
+    );
+  } catch {
+    // Storage can be blocked; the dialog then opens on the current workspace.
   }
 }
 
@@ -77,6 +108,7 @@ export default class FileChooserModal extends Component<Signature> {
   @tracked fileTypeName?: string;
   @tracked acceptTypes?: string;
   @tracked initialRealmURL?: string;
+  private kind = chooserKind();
   @service declare private realm: RealmService;
   @service declare private operatorModeStateService: OperatorModeStateService;
   @service declare private store: StoreService;
@@ -117,9 +149,10 @@ export default class FileChooserModal extends Component<Signature> {
     this.fileTypeName = opts?.fileTypeName;
     this.acceptTypes = undefined;
     this.selectedFiles = [];
-    // Reopen on the workspace last picked in this dialog, as long as it is
-    // still known; otherwise the workspace being worked in.
-    let lastPicked = readLastPickedRealm();
+    // Reopen on the workspace last picked for this kind of chooser, as long as
+    // it is still known; otherwise the workspace being worked in.
+    this.kind = chooserKind(opts);
+    let lastPicked = readLastPickedRealm(this.kind);
     this.initialRealmURL =
       lastPicked && Object.hasOwn(this.realm.allRealmsInfo, lastPicked)
         ? lastPicked
@@ -268,11 +301,7 @@ export default class FileChooserModal extends Component<Signature> {
   @action
   private handleRealmChange(realm: FileChooserRealm) {
     // Kept only in storage, so signing out (which clears storage) forgets it.
-    try {
-      window.localStorage.setItem(FileChooserLastRealm, realm.id);
-    } catch {
-      // Storage can be blocked; the dialog then opens on the current workspace.
-    }
+    saveLastPickedRealm(this.kind, realm.id);
     // Stage cleared on workspace switch — the previous pick lived in a
     // different realm.
     this.selectedFiles = [];

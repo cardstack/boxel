@@ -23,10 +23,7 @@ import {
 
 import { testRealmURL, visitOperatorMode } from '../helpers';
 
-import {
-  setupInteractSubmodeTests,
-  testRealm2URL,
-} from '../helpers/interact-submode-setup';
+import { setupInteractSubmodeTests } from '../helpers/interact-submode-setup';
 
 module('Acceptance | file chooser tests', function (hooks) {
   setupInteractSubmodeTests(hooks, {
@@ -1057,9 +1054,11 @@ module('Acceptance | file chooser keyboard tests', function (hooks) {
       ([, realm]) => realm.info.name === 'Base Workspace',
     )?.[0];
     assert.ok(baseRealmId, 'the base workspace is a known realm');
-    assert.strictEqual(
-      window.localStorage.getItem(FileChooserLastRealm),
-      baseRealmId,
+    assert.deepEqual(
+      Object.values(
+        JSON.parse(window.localStorage.getItem(FileChooserLastRealm) ?? '{}'),
+      ),
+      [baseRealmId],
       'the picked workspace id is saved to localStorage',
     );
     await click('[data-test-choose-file-modal-cancel-button]');
@@ -1077,34 +1076,83 @@ module('Acceptance | file chooser keyboard tests', function (hooks) {
     await click('[data-test-choose-file-modal-cancel-button]');
   });
 
-  test('the dialog opens on the workspace saved from an earlier visit', async function (assert) {
-    window.localStorage.setItem(FileChooserLastRealm, testRealm2URL);
-    await visitOperatorMode({
-      stacks: [[{ id: `${testRealmURL}FileLinkCard/empty`, format: 'edit' }]],
-    });
-    await click(
-      '[data-test-links-to-editor="attachment"] [data-test-add-new="attachment"]',
-    );
-    assert
-      .dom('[data-test-choose-file-modal-realm-chooser]')
-      .hasAttribute('data-test-realm-name', 'Test Workspace A');
-    await click('[data-test-choose-file-modal-cancel-button]');
-  });
-
   test('a saved workspace that no longer exists falls back to the current one', async function (assert) {
-    window.localStorage.setItem(
-      FileChooserLastRealm,
-      'http://test-realm/gone/',
-    );
     await visitOperatorMode({
       stacks: [[{ id: `${testRealmURL}FileLinkCard/empty`, format: 'edit' }]],
     });
-    await click(
-      '[data-test-links-to-editor="attachment"] [data-test-add-new="attachment"]',
+    let addButton =
+      '[data-test-links-to-editor="attachment"] [data-test-add-new="attachment"]';
+    await click(addButton);
+    await click('[data-test-choose-file-modal-realm-chooser]');
+    await click('[data-test-boxel-menu-item-text="Base Workspace"]');
+    await click('[data-test-choose-file-modal-cancel-button]');
+
+    let saved = JSON.parse(
+      window.localStorage.getItem(FileChooserLastRealm) ?? '{}',
     );
+    for (let kind of Object.keys(saved)) {
+      saved[kind] = 'http://test-realm/gone/';
+    }
+    window.localStorage.setItem(FileChooserLastRealm, JSON.stringify(saved));
+
+    await click(addButton);
     assert
       .dom('[data-test-choose-file-modal-realm-chooser]')
       .hasAttribute('data-test-realm-name', 'Test Workspace B');
+    await click('[data-test-choose-file-modal-cancel-button]');
+  });
+
+  test('each kind of chooser remembers its own workspace', async function (assert) {
+    await visitOperatorMode({
+      stacks: [[{ id: `${testRealmURL}FileLinkCard/empty`, format: 'edit' }]],
+    });
+    let addButton =
+      '[data-test-links-to-editor="attachment"] [data-test-add-new="attachment"]';
+    let openOtherKind = () =>
+      (globalThis as any)._CARDSTACK_FILE_CHOOSER.chooseFile({
+        fileFieldFilter: { kind: 'another-kind' },
+      });
+
+    await click(addButton);
+    await click('[data-test-choose-file-modal-realm-chooser]');
+    await click('[data-test-boxel-menu-item-text="Base Workspace"]');
+    await click('[data-test-choose-file-modal-cancel-button]');
+
+    openOtherKind();
+    await waitFor('[data-test-choose-file-modal-realm-chooser]');
+    assert
+      .dom('[data-test-choose-file-modal-realm-chooser]')
+      .hasAttribute(
+        'data-test-realm-name',
+        'Test Workspace B',
+        'a pick for one kind does not move another kind',
+      );
+    await click('[data-test-choose-file-modal-cancel-button]');
+
+    await click(addButton);
+    assert
+      .dom('[data-test-choose-file-modal-realm-chooser]')
+      .hasAttribute('data-test-realm-name', 'Base Workspace');
+    await click('[data-test-choose-file-modal-cancel-button]');
+  });
+
+  test('Escape in the workspace search closes only the dropdown', async function (assert) {
+    await visitOperatorMode({
+      stacks: [[{ id: `${testRealmURL}FileLinkCard/empty`, format: 'edit' }]],
+    });
+    await click(
+      '[data-test-links-to-editor="attachment"] [data-test-add-new="attachment"]',
+    );
+    await click('[data-test-choose-file-modal-realm-chooser]');
+    assert.dom('[data-test-realm-dropdown-search]').exists();
+
+    await triggerKeyEvent(
+      '[data-test-realm-dropdown-search]',
+      'keydown',
+      'Escape',
+    );
+    assert.dom('[data-test-realm-dropdown-search]').doesNotExist();
+    assert.dom('[data-test-choose-file-modal]').exists('the dialog stays open');
     await click('[data-test-choose-file-modal-cancel-button]');
   });
 

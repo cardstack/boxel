@@ -112,7 +112,7 @@ export default class RealmDropdown extends Component<Signature> {
               aria-label='Search workspaces'
               data-test-realm-dropdown-search
               {{focusAfterDropdownOpens}}
-              {{on 'keydown' (fn this.selectFirstMatchOnEnter dd.close)}}
+              {{on 'keydown' (fn this.handleSearchKeydown dd.close)}}
               {{ignoredByPasswordManagers}}
             />
           </div>
@@ -229,7 +229,14 @@ export default class RealmDropdown extends Component<Signature> {
     this.searchTerm = '';
   }
 
-  @action selectFirstMatchOnEnter(close: () => void, event: KeyboardEvent) {
+  @action handleSearchKeydown(close: () => void, event: KeyboardEvent) {
+    // Escape closes just the dropdown. Without this it also reaches a host
+    // dialog's global Escape shortcut (e.g. the file chooser's Cancel button).
+    if (event.key === 'Escape') {
+      event.stopPropagation();
+      close();
+      return;
+    }
     if (event.key !== 'Enter') {
       return;
     }
