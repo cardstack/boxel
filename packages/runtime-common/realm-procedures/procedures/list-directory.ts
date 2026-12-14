@@ -29,6 +29,7 @@ import { join, type LocalPath } from '../../paths.ts';
 import type { Kind } from '../../realm.ts';
 import type { Clearance } from '../clearance.ts';
 import { defineProcedure } from '../contract.ts';
+import { PERMISSIONS_PATH_READ } from '../permissions-path.ts';
 import type {
   RealmDescriptor,
   RealmProcedure,
@@ -70,6 +71,16 @@ export const listDirectory: RealmProcedure<
   DirectoryListing | undefined,
   Reads
 > = defineProcedure(LIST_DIRECTORY, list);
+
+// The same listing, at the level an HTTP read of the realm's permissions path
+// asks for (ADR 055 §1.2: a level that depends on what the call names is a
+// second procedure value). Route choice serves it for that path; `/mcp` names
+// a directory, never the endpoint's URL, and runs `listDirectory`.
+export const listPermissionsPathDirectory: RealmProcedure<
+  ListDirectoryInput,
+  DirectoryListing | undefined,
+  Reads
+> = defineProcedure(PERMISSIONS_PATH_READ, list);
 
 async function list(
   { url: directory }: ListDirectoryInput,

@@ -696,9 +696,11 @@ import type {
 } from './realm-procedures/procedure.ts';
 import {
   listDirectory,
+  listPermissionsPathDirectory,
   type DirectoryListing,
   type ListDirectoryInput,
 } from './realm-procedures/procedures/list-directory.ts';
+import { PERMISSIONS_PATH_READ } from './realm-procedures/permissions-path.ts';
 import {
   decideAccess,
   type AccessDecisionHost,
@@ -4039,11 +4041,7 @@ const PERMISSIONS_PATH_CATCH_ALL: Record<EntryMode, RouteDescriptor> = {
     level: 'administer',
     posture: ACL_ONLY,
   },
-  get: {
-    name: 'permissions-path.read',
-    level: 'administer',
-    posture: ACL_ONLY,
-  },
+  get: PERMISSIONS_PATH_READ,
   write: {
     name: 'permissions-path.write',
     level: 'administer',
@@ -4416,6 +4414,9 @@ export class Realm {
   // keyed by the handler the router holds, which the pipeline answers
   // through `executeProcedure` instead of running.
   #served = new WeakMap<RouteHandler, ServedAnswer>();
+  // A served route's answer for the permissions path, where it has one (see
+  // `#chooseRoute`).
+  #servedOnPermissionsPath = new WeakMap<RouteHandler, ServedRoute>();
   // Refusals `#execute` read from a refusal class the work threw.
   #thrownRefusals = new WeakSet<Refusal>();
   // What the realm's procedures read of it (`#hostForProcedures`).
@@ -5334,7 +5335,11 @@ export class Realm {
       .get(
         '.*/',
         SupportedMimeType.DirectoryListing,
-        this.serve(listDirectory, directoryListingCodec),
+        this.#serveWithPermissionsPath(
+          listDirectory,
+          listPermissionsPathDirectory,
+          directoryListingCodec,
+        ),
       );
 
     // Realm discovery: a `HEAD` on any path, in any `Accept` bucket without a
@@ -12217,8 +12222,9 @@ export class Realm {
     // request to it, including one a catch-all route takes for a card or a
     // file, asks for administer as they do: a creation write is refused, and
     // anything else reaches the route that claims it, or the file serve. A
-    // route served from a procedure never claims it: the procedure asks for
-    // its own level on every transport, so the file serve answers here.
+    // route served from a procedure asks for its procedure's own level on
+    // every transport, so it answers here only through a procedure of its own
+    // that asks for administer, and the file serve answers for one without.
     if (localPath === PERMISSIONS_PATH) {
       let matched = this.#router.lookupRoute(request);
       if (matched && matched.registered.path === `/${PERMISSIONS_PATH}`) {
@@ -12237,7 +12243,21 @@ export class Realm {
         };
       }
       let descriptor = PERMISSIONS_PATH_CATCH_ALL[entryModeOf(request.method)];
-      if (matched && !this.#served.has(matched.handler)) {
+      if (matched && this.#served.has(matched.handler)) {
+        let served = this.#servedOnPermissionsPath.get(matched.handler);
+        if (served) {
+          return {
+            kind: 'route',
+            descriptor: served.descriptor,
+            matched: {
+              ...matched,
+              handler: served.handle,
+              descriptor: served.descriptor,
+            },
+            route: matched.registered,
+          };
+        }
+      } else if (matched) {
         return {
           kind: 'route',
           descriptor,
@@ -24566,6 +24586,23 @@ export class Realm {
       },
     );
     return { descriptor, handle };
+  }
+
+  // Serves `procedure` as a route, and `onPermissionsPath`, which does the same
+  // work at the level an HTTP request to the realm's permissions path asks
+  // for, as its answer there (`#chooseRoute`). Only route choice reads the
+  // path: `/mcp` runs `procedure` for whatever the call names.
+  #serveWithPermissionsPath<I, O>(
+    procedure: RealmProcedure<I, O>,
+    onPermissionsPath: RealmProcedure<I, O>,
+    codec: RealmCodec<I, O>,
+  ): ServedRoute {
+    let served = this.serve(procedure, codec);
+    this.#servedOnPermissionsPath.set(
+      served.handle,
+      this.serve(onPermissionsPath, codec),
+    );
+    return served;
   }
 
   // Runs one of the realm's procedures for a call from outside the realm's

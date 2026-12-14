@@ -2020,78 +2020,94 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function (hooks) {
     });
 
     // Over HTTP the permissions path belongs to the permissions routes, and
-    // a request to it asks for administer: the directory listing, served from
-    // a procedure, never claims it, so a reader is refused whichever their
-    // credential. `/mcp` names a directory, never that URL, so the listing
-    // asks for its own level there, as for any directory.
-    test('keeps the permissions path for an administrator over HTTP, and lists it at read through /mcp', async function (assert) {
+    // a request to it asks for administer: the directory listing answers it
+    // through a listing procedure of its own at that level, so a reader is
+    // refused whichever their credential, and the owner gets the listing of a
+    // directory that exists. `/mcp` names a directory, never that URL, so the
+    // listing asks for its own level there, as for any directory (ADR 057
+    // §1.1).
+    test('lists the permissions path only for an administrator over HTTP, and at read through /mcp', async function (assert) {
       let target = started.realms.private;
       let origin = new URL(target.url).origin;
       let url = `${target.url}_permissions/`;
-      let list = async (token: string) =>
-        (
-          await target.handle(
-            new Request(url, {
-              headers: {
-                Accept: SupportedMimeType.DirectoryListing,
-                Authorization: `Bearer ${token}`,
-                [CLIENT_IP_HEADER]: '127.0.0.1',
-              },
-            }),
-          )
-        )?.status;
+      let send = async (token: string) =>
+        await target.handle(
+          new Request(url, {
+            headers: {
+              Accept: SupportedMimeType.DirectoryListing,
+              Authorization: `Bearer ${token}`,
+              [CLIENT_IP_HEADER]: '127.0.0.1',
+            },
+          }),
+        );
+      let list = async (token: string) => (await send(token))?.status;
+      let owner = realmSession(target, OWNER, ['read', 'write', 'realm-owner']);
       assert.strictEqual(
-        await list(realmSession(target, READER, ['read'])),
-        403,
-        "a reader's realm session is refused the listing",
-      );
-      assert.strictEqual(
-        await list(
-          realmSession(target, OWNER, ['read', 'write', 'realm-owner']),
-        ),
+        await list(owner),
         404,
-        'the owner is admitted, and the realm holds no such directory',
+        'the owner is admitted, and the realm holds no such directory yet',
       );
 
-      let mcp = buildRegistry(origin).find(
-        (resource) => resourcePath(resource) === MCP_RESOURCE_PATH,
-      ) as OAuthResource;
-      let access = inProcessRealmAccess(
-        inProcessHostFor(started.dbAdapter, origin, async () => target),
-      );
-      for (let scope of ['boxel:read', 'boxel:write']) {
-        let { token } = await insertBoxelApiAccessToken(
-          started.dbAdapter,
-          READER,
-          scope,
-          { origin },
-        );
-        let lookup = await resolveOAuthAccessToken(
-          started.dbAdapter,
-          token,
-          oauthIssuer(origin),
-        );
-        if (!lookup.ok) {
-          throw new Error(`${scope}: the token did not resolve`);
-        }
+      await target.write('_permissions/scratch.json', '{}');
+      try {
+        let listed = await send(owner);
         assert.strictEqual(
-          await list(token),
+          listed?.status,
+          200,
+          'the owner gets the listing of the directory',
+        );
+        assert.true(
+          (await listed!.text()).includes('scratch.json'),
+          'the listing names the file in it',
+        );
+        assert.strictEqual(
+          await list(realmSession(target, READER, ['read'])),
           403,
-          `a reader's ${scope} token is refused the listing by the route`,
+          "a reader's realm session is refused the listing",
         );
-        let connector = await access.listDirectory(
-          { url },
-          {
-            scopes: lookup.caller.scopes,
-            oauthCaller: lookup.caller,
-            requester: requesterFromOAuthCaller(lookup.caller, mcp),
-          },
+
+        let mcp = buildRegistry(origin).find(
+          (resource) => resourcePath(resource) === MCP_RESOURCE_PATH,
+        ) as OAuthResource;
+        let access = inProcessRealmAccess(
+          inProcessHostFor(started.dbAdapter, origin, async () => target),
         );
-        assert.strictEqual(
-          isRealmRefusal(connector) ? connector.refused : 'listed',
-          'not-found',
-          `a reader's ${scope} token is admitted to the listing through /mcp, and the realm holds no such directory`,
-        );
+        for (let scope of ['boxel:read', 'boxel:write']) {
+          let { token } = await insertBoxelApiAccessToken(
+            started.dbAdapter,
+            READER,
+            scope,
+            { origin },
+          );
+          let lookup = await resolveOAuthAccessToken(
+            started.dbAdapter,
+            token,
+            oauthIssuer(origin),
+          );
+          if (!lookup.ok) {
+            throw new Error(`${scope}: the token did not resolve`);
+          }
+          assert.strictEqual(
+            await list(token),
+            403,
+            `a reader's ${scope} token is refused the listing by the route`,
+          );
+          let connector = await access.listDirectory(
+            { url },
+            {
+              scopes: lookup.caller.scopes,
+              oauthCaller: lookup.caller,
+              requester: requesterFromOAuthCaller(lookup.caller, mcp),
+            },
+          );
+          assert.strictEqual(
+            isRealmRefusal(connector) ? connector.refused : 'listed',
+            'listed',
+            `a reader's ${scope} token gets the listing through /mcp`,
+          );
+        }
+      } finally {
+        await target.delete('_permissions/scratch.json');
       }
     });
 
