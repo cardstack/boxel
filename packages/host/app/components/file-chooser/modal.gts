@@ -121,7 +121,7 @@ export default class FileChooserModal extends Component<Signature> {
     // still known; otherwise the workspace being worked in.
     let lastPicked = this.lastPickedRealmURL ?? readLastPickedRealm();
     this.initialRealmURL =
-      lastPicked && lastPicked in this.realm.allRealmsInfo
+      lastPicked && Object.hasOwn(this.realm.allRealmsInfo, lastPicked)
         ? lastPicked
         : this.operatorModeStateService.realmURL?.toString();
 
