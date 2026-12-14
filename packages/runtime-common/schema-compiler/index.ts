@@ -266,6 +266,7 @@ interface ParsedModuleShell {
     hasLegacyDecorators: boolean;
   }>;
   schemaBlocks: EmbeddedTagSpan[];
+  masked: string;
 }
 
 function parseModuleShellAst(source: string): ParsedModuleShell {
@@ -485,6 +486,7 @@ function parseModuleShellAst(source: string): ParsedModuleShell {
     declarations,
     classes,
     schemaBlocks,
+    masked,
   };
 }
 
