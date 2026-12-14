@@ -168,43 +168,11 @@ class BoxelDropdown extends Component<Signature> {
     }
   }
 
-  // ember-basic-dropdown only repositions on window scroll and on scroll
-  // ancestors it finds by walking up from the trigger's parent, and that walk
-  // skips every non-positioned ancestor when the parent is absolutely
-  // positioned. A capturing listener on window sees every element's scroll
-  // (scroll doesn't bubble), so any container the trigger sits in is covered.
-  private stopRepositioning: (() => void) | null = null;
-
-  private startRepositioning(dropdown: Dropdown) {
-    this.stopRepositioning?.();
-    let onScroll = (event: Event) => {
-      let content = document.getElementById(
-        `ember-basic-dropdown-content-${dropdown.uniqueId}`,
-      );
-      // scrolling inside the menu itself doesn't move the trigger
-      if (!(event.target instanceof Node && content?.contains(event.target))) {
-        dropdown.actions.reposition();
-      }
-    };
-    window.addEventListener('scroll', onScroll, true);
-    this.stopRepositioning = () => {
-      window.removeEventListener('scroll', onScroll, true);
-      this.stopRepositioning = null;
-    };
-  }
-
-  willDestroy() {
-    super.willDestroy();
-    this.stopRepositioning?.();
-  }
-
-  @action onOpen(dropdown: Dropdown) {
+  @action onOpen() {
     this.syncTheme();
-    this.startRepositioning(dropdown);
   }
 
   @action onClose() {
-    this.stopRepositioning?.();
     this.args.onClose?.();
   }
 
@@ -272,6 +240,7 @@ class BoxelDropdown extends Component<Signature> {
         @onMouseLeave={{fn this.onMouseLeave dd}}
         data-test-boxel-dropdown-content
         class={{cn 'boxel-dropdown__content' @contentClass}}
+        {{this.repositionOnScroll dropdown=dd}}
         {{focusTrap
           isActive=dd.isOpen
           focusTrapOptions=(hash
@@ -387,6 +356,28 @@ class BoxelDropdown extends Component<Signature> {
       }
     </style>
   </template>
+
+  // ember-basic-dropdown only repositions on window scroll and on scroll
+  // ancestors it finds by walking up from the trigger's parent, and that walk
+  // skips every non-positioned ancestor when the parent is absolutely
+  // positioned. A capturing listener on window sees every element's scroll
+  // (scroll doesn't bubble), so any container the trigger sits in is covered.
+  // The content only renders while the menu is open, however it opened
+  // (including @initiallyOpened, which never calls onOpen), so its modifier's
+  // lifetime is the listener's.
+  repositionOnScroll = createModifier<{
+    Args: { Named: { dropdown: Dropdown } };
+    Element: HTMLElement;
+  }>((content, _positional, { dropdown }) => {
+    let onScroll = (event: Event) => {
+      // scrolling inside the menu itself doesn't move the trigger
+      if (!(event.target instanceof Node && content.contains(event.target))) {
+        dropdown.actions.reposition();
+      }
+    };
+    window.addEventListener('scroll', onScroll, true);
+    return () => window.removeEventListener('scroll', onScroll, true);
+  });
 
   dropdownModifier = createModifier<DropdownTriggerSignature>(function (
     element: DropdownTriggerElement,

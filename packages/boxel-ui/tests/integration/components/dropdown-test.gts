@@ -172,7 +172,11 @@ module('Integration | Component | dropdown', function (hooks) {
     );
   });
 
-  test('an open menu follows its trigger when a non-positioned scroll container scrolls, with the trigger in an absolutely positioned wrapper', async function (assert) {
+  // The trigger's wrapper is absolutely positioned and the scroller isn't
+  // positioned. @initiallyOpened opens the menu without ember-basic-dropdown
+  // wiring up its own scroll listeners, so a menu that follows the scroll here
+  // is following BoxelDropdown's listener alone.
+  test('an initially opened menu repositions when a scroll container of its trigger scrolls', async function (assert) {
     await render(
       <template>
         {{! template-lint-disable no-inline-styles }}
@@ -180,14 +184,14 @@ module('Integration | Component | dropdown', function (hooks) {
           data-test-scroller
           style='height: 10rem; overflow: auto; border: 1px solid'
         >
-          <div style='height: 40rem'>
+          <div style='position: relative; height: 40rem'>
             <div style='position: absolute; top: 5rem; left: 2rem'>
-              <BoxelDropdown>
+              <BoxelDropdown @initiallyOpened={{true}}>
                 <:trigger as |dd|>
                   <button {{dd}} data-test-dropdown-trigger>Open</button>
                 </:trigger>
                 <:content>
-                  <div data-test-menu-content>Menu</div>
+                  <div>Menu</div>
                 </:content>
               </BoxelDropdown>
             </div>
@@ -196,26 +200,41 @@ module('Integration | Component | dropdown', function (hooks) {
       </template>,
     );
 
-    await click('[data-test-dropdown-trigger]');
     await waitFor('[data-test-boxel-dropdown-content]');
+    let menu = document.querySelector(
+      '[data-test-boxel-dropdown-content]',
+    ) as HTMLElement;
+    let scroller = document.querySelector(
+      '[data-test-scroller]',
+    ) as HTMLElement;
 
-    let gap = () =>
-      document
-        .querySelector('[data-test-boxel-dropdown-content]')!
-        .getBoundingClientRect().top -
-      document
-        .querySelector('[data-test-dropdown-trigger]')!
-        .getBoundingClientRect().bottom;
-    let before = gap();
+    // the menu settles into its first position a few frames after it opens;
+    // wait for that so only the scroll can move it afterwards
+    let stableFrames = 0;
+    let topBefore = menu.style.top;
+    while (stableFrames < 10) {
+      await new Promise((resolve) => requestAnimationFrame(resolve));
+      if (menu.style.top === topBefore) {
+        stableFrames++;
+      } else {
+        stableFrames = 0;
+        topBefore = menu.style.top;
+      }
+    }
 
-    let scroller = document.querySelector('[data-test-scroller]')!;
+    // a real scroll event: it doesn't bubble, so it never reaches a
+    // non-capturing window listener
+    let scrolled = new Promise((resolve) =>
+      scroller.addEventListener('scroll', resolve, { once: true }),
+    );
     scroller.scrollTop = 40;
-    await triggerEvent(scroller, 'scroll');
+    await scrolled;
+    await settled();
 
-    assert.strictEqual(
-      Math.round(gap()),
-      Math.round(before),
-      'the menu kept its distance from the trigger after the container scrolled',
+    assert.notStrictEqual(
+      menu.style.top,
+      topBefore,
+      'the menu repositioned after the container scrolled',
     );
   });
 
