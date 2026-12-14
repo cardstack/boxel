@@ -1820,7 +1820,11 @@ module('Acceptance | operator mode tests', function (hooks) {
             [{ id: `${testRealmURL}Person/fadhlan`, format: 'isolated' }],
           ],
         });
-        let page = window.location.href;
+        // The page to come back to, as the app names it: its query rewritten
+        // by URLSearchParams, and no fragment.
+        let page = new URL(window.location.href);
+        page.searchParams.delete('loginToken');
+        page.hash = '';
         await click('[data-test-profile-icon-button]');
         await click('[data-test-add-account-button]');
 
@@ -1832,7 +1836,7 @@ module('Acceptance | operator mode tests', function (hooks) {
         );
         let fragment = new URLSearchParams(url.hash.slice(1));
         assert.strictEqual(fragment.get('switch'), 'add');
-        assert.strictEqual(fragment.get('return'), page);
+        assert.strictEqual(fragment.get('return'), page.href);
       });
 
       test('a tab another tab switched to another account blocks itself and offers to reload', async function (assert) {
