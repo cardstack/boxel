@@ -435,27 +435,47 @@ export class RealmIndexUpdater {
   // then serve the old row anyway; bounded from the pass's registration, the
   // reads in a short pass still see its rows, and once a pass has outlived
   // the bound no read waits on it again.
+  //
+  // A pass cannot land before the writer's older passes in its lane, since a
+  // lane runs one pass at a time: a save made while an earlier pass of the
+  // writer's runs is queued behind it. So the bound runs from when the
+  // oldest pass still pending in that lane registered, not from the pass's
+  // own registration. A writer who keeps saving while one long pass runs
+  // would otherwise have every read in the budget after each save wait out
+  // the rest of it, for a pass that could not land in time.
+  //
+  // Settles with whether every pass it waited on landed, rather than the
+  // hold of one ending first.
   incrementalIndexingInitiatedBy(
     user: string,
     opts?: { holdsForMs?: number },
-  ): Promise<void> | undefined {
+  ): Promise<boolean> | undefined {
     let holdsFor = opts?.holdsForMs;
     let now = Date.now();
-    let pending = [...this.#incrementalIndexingDeferreds.entries()]
-      .filter(([, { initiatedBy }]) => initiatedBy === user)
-      .flatMap(([deferred, { registeredAt }]) => {
-        if (holdsFor === undefined) {
-          return [deferred.promise];
-        }
-        let until = registeredAt + holdsFor;
-        return until > now
-          ? [settledBy(deferred.promise, until).then(() => undefined)]
-          : [];
-      });
+    let passes = [...this.#incrementalIndexingDeferreds.entries()].filter(
+      ([, { initiatedBy }]) => initiatedBy === user,
+    );
+    // The earliest registration still pending in each of the writer's lanes:
+    // their own lane, and their fan-out lane for passes over modules.
+    let laneStartedAt = new Map<boolean, number>();
+    for (let [, { changesModules, registeredAt }] of passes) {
+      let lane = changesModules === true;
+      laneStartedAt.set(
+        lane,
+        Math.min(laneStartedAt.get(lane) ?? registeredAt, registeredAt),
+      );
+    }
+    let pending = passes.flatMap(([deferred, { changesModules }]) => {
+      if (holdsFor === undefined) {
+        return [deferred.promise.then(() => true)];
+      }
+      let until = laneStartedAt.get(changesModules === true)! + holdsFor;
+      return until > now ? [settledBy(deferred.promise, until)] : [];
+    });
     if (pending.length === 0) {
       return undefined;
     }
-    return Promise.all(pending).then(() => undefined);
+    return Promise.all(pending).then((landed) => landed.every(Boolean));
   }
 
   // Awaits only the incremental passes that can move what a staging

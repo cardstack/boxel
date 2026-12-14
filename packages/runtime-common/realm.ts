@@ -1368,13 +1368,14 @@ async function readFormBody(request: Request): Promise<string | undefined> {
 // of both.
 //
 // The tradeoff is narrower than full read-your-write loss. The writer's own
-// next card read still waits: the deferred job is tagged with the writer
-// (`initiatedBy`), and card/file reads drain the requester's own indexing
-// (`drainRequestersOwnIndexing`, bounded by READ_INDEX_DRAIN_BUDGET_MS). What
-// goes eventually-consistent is search — `searchEntriesResponse` has no drain,
-// so _search/_federated-search can miss the write until the job lands — plus
-// anonymous readers, other users' sessions, and any read that exhausts the
-// drain budget.
+// next card read still waits, for a while: the deferred job is tagged with
+// the writer (`initiatedBy`), and card/file reads drain the requester's own
+// indexing (`drainRequestersOwnIndexing`), but only until the writer's lane
+// has had a pass pending for READ_INDEX_DRAIN_BUDGET_MS. What goes
+// eventually-consistent is search — `searchEntriesResponse` has no drain, so
+// _search/_federated-search can miss the write until the job lands — plus
+// anonymous readers, other users' sessions, and the writer's own reads once
+// that hold has ended, which serve the previous row until the pass lands.
 export const SKIP_INDEX_WAIT_HEADER = 'x-boxel-skip-index-wait';
 function isSkipIndexWaitRequest(request: Request): boolean {
   return (request.headers.get(SKIP_INDEX_WAIT_HEADER) ?? '').length > 0;
@@ -23040,8 +23041,9 @@ export class Realm {
   //     realm outlasts the budget many times over, and it can wait in the
   //     writer's lane behind their earlier passes for as long again. Nothing
   //     it writes is visible until it commits. So a pass holds the writer's
-  //     reads only until it is one budget old, counted from when it was
-  //     registered: the reads in a short pass still see the cards it
+  //     reads only until it is one budget old, counted from when the oldest
+  //     pass still pending in its lane registered, since it cannot land
+  //     before that one: the reads in a short pass still see the cards it
   //     re-rendered, and the reads after that serve the current generation
   //     at once instead of each paying the budget to serve it anyway.
   //
@@ -23084,13 +23086,19 @@ export class Realm {
       return;
     }
     let requester = requestContext.authenticatedUser;
-    let pending: Promise<void> | undefined;
+    let pending: Promise<unknown> | undefined;
     let scope: 'own' | 'all';
+    // Whether the requester's passes the read held on all landed; false when
+    // a hold ended first.
+    let landed: boolean | undefined;
     if (requester !== undefined) {
-      pending = this.#realmIndexUpdater.incrementalIndexingInitiatedBy(
+      let own = this.#realmIndexUpdater.incrementalIndexingInitiatedBy(
         requester,
         { holdsForMs: this.#readIndexDrainBudgetMs },
       );
+      pending = own?.then((value) => {
+        landed = value;
+      });
       if (!pending) {
         emit(
           'info',
@@ -23113,13 +23121,10 @@ export class Realm {
     let fragment =
       ` scope=${scope} waitMs=${Date.now() - waitStartedAt}` +
       (requester !== undefined ? ` user=${requester}` : '');
-    if (
-      settled &&
-      scope === 'own' &&
-      this.#realmIndexUpdater.incrementalIndexingInitiatedBy(requester!)
-    ) {
+    if (settled && landed === false) {
       // The wait ended because a pass of the requester's outlived its hold,
-      // not because it landed: the read serves the current generation.
+      // not because it landed: the read serves the current generation. A
+      // pass the requester registered during the wait does not count here.
       emit('info', 'pass-hold-expired', fragment);
     } else if (settled) {
       emit('info', 'settled', fragment);

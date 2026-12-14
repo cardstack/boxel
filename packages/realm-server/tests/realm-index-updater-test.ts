@@ -358,6 +358,57 @@ module(basename(import.meta.filename), function (hooks) {
     await updater.incrementalIndexing();
   });
 
+  test("a save queued behind a writer's long pass holds no read, while a pass in their other lane keeps its own hold", async function (assert) {
+    let { queue, waiters } = makeStubQueue();
+    let updater = new RealmIndexUpdater({
+      realm: makeStubRealm(),
+      dbAdapter: {} as DBAdapter,
+      queue,
+      definitionPhase: async () => {},
+    });
+    let writer = '@test-writer:localhost';
+    let holdsForMs = 300;
+
+    let first = await updater.enqueueUpdate(
+      [new URL(`${realmURL}Person/mango.json`)],
+      { initiatedBy: writer },
+    );
+    first.settled.catch(() => {});
+    await new Promise((resolve) => setTimeout(resolve, holdsForMs + 50));
+
+    let second = await updater.enqueueUpdate(
+      [new URL(`${realmURL}Person/van-gogh.json`)],
+      { initiatedBy: writer },
+    );
+    second.settled.catch(() => {});
+    assert.strictEqual(
+      updater.incrementalIndexingInitiatedBy(writer, { holdsForMs }),
+      undefined,
+      'a save queued behind a pass already past its hold holds no read',
+    );
+
+    let modulePass = await updater.enqueueUpdate(
+      [new URL(`${realmURL}person.gts`)],
+      { initiatedBy: writer },
+    );
+    modulePass.settled.catch(() => {});
+    let held = updater.incrementalIndexingInitiatedBy(writer, { holdsForMs });
+    assert.notStrictEqual(
+      held,
+      undefined,
+      "a pass in the writer's fan-out lane, which runs beside their own lane, holds for its own budget",
+    );
+    assert.false(
+      await held!,
+      'and reports that its hold ended before it landed',
+    );
+
+    for (let waiter of waiters) {
+      waiter.rejectFromResult(serializedWorkerError);
+    }
+    await updater.incrementalIndexing();
+  });
+
   test('an instance-only pass is outside the write-path gate', async function (assert) {
     let { queue, waiters } = makeStubQueue();
     let updater = new RealmIndexUpdater({

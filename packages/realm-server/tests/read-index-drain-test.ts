@@ -195,32 +195,6 @@ module(basename(import.meta.filename), function () {
       }
     });
 
-    test("the writer's read proceeds on the current index generation once the budget expires", async function (assert) {
-      let warm = await getPersonAs('hassan', ['read', 'write']);
-      assert.strictEqual(warm.status, 200, `warm-up GET: ${warm.text}`);
-
-      let restore = stubUpdaterGates(testRealm, {
-        initiatedBy: (user) => (user === 'hassan' ? NEVER : undefined),
-        all: () => NEVER,
-      });
-      try {
-        let startedAt = Date.now();
-        let response = await getPersonAs('hassan', ['read', 'write']);
-        let elapsed = Date.now() - startedAt;
-        assert.strictEqual(response.status, 200, `HTTP 200: ${response.text}`);
-        assert.true(
-          elapsed >= DRAIN_BUDGET_MS - 50,
-          `read held for the drain budget (took ${elapsed}ms)`,
-        );
-        assert.true(
-          elapsed < DRAIN_BUDGET_MS + NO_WAIT_CEILING_MS,
-          `read was released by the budget, not the gate (took ${elapsed}ms)`,
-        );
-      } finally {
-        restore();
-      }
-    });
-
     // End-to-end (no stubs): the authenticated write handlers must tag their
     // deferred indexing jobs with the writer, or this same-user
     // write-then-read sees the pre-write schema. Only an authenticated flow
@@ -565,6 +539,39 @@ module(basename(import.meta.filename), function () {
         assert.true(
           elapsed >= GATE_RESOLVE_MS - 20,
           `unidentified read held for pending indexing (took ${elapsed}ms)`,
+        );
+      } finally {
+        restore();
+      }
+    });
+
+    // A signed-in writer's own passes each hold their reads for at most one
+    // budget, so the budget itself binds a read whose requester is unknown,
+    // which waits on every pending pass.
+    test('an unidentified read proceeds on the current index generation once the budget expires', async function (assert) {
+      let warm = await request
+        .get('/person-1')
+        .set('Accept', 'application/vnd.card+json');
+      assert.strictEqual(warm.status, 200, `warm-up GET: ${warm.text}`);
+
+      let restore = stubUpdaterGates(testRealm, {
+        all: () => NEVER,
+      });
+      try {
+        let startedAt = Date.now();
+        let response = await request
+          .get('/person-1')
+          .set('Accept', 'application/vnd.card+json')
+          .set('Authorization', 'Bearer not-a-real-token');
+        let elapsed = Date.now() - startedAt;
+        assert.strictEqual(response.status, 200, `HTTP 200: ${response.text}`);
+        assert.true(
+          elapsed >= DRAIN_BUDGET_MS - 50,
+          `read held for the drain budget (took ${elapsed}ms)`,
+        );
+        assert.true(
+          elapsed < DRAIN_BUDGET_MS + NO_WAIT_CEILING_MS,
+          `read was released by the budget, not the gate (took ${elapsed}ms)`,
         );
       } finally {
         restore();
