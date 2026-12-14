@@ -57,6 +57,7 @@ import {
   setupRealmServerEndpoints,
   realmConfigCardJSON,
 } from '../helpers';
+import { setupFeatureFlag } from '../helpers/feature-flags';
 import { setupMockMatrix } from '../helpers/mock-matrix';
 import {
   getPlaygroundSelections,
@@ -1789,6 +1790,29 @@ module('Acceptance | operator mode tests', function (hooks) {
       );
 
       assert.dom('[data-test-secure-sign-in-landing]').exists();
+    });
+
+    module('with the account switcher on', function (hooks) {
+      setupFeatureFlag(hooks, 'ACCOUNT_SWITCHER');
+
+      test('the profile button opens the account menu', async function (assert) {
+        await visitOperatorMode({
+          submode: 'interact',
+          codePath: `${testRealmURL}employee.gts`,
+        });
+        await click('[data-test-profile-icon-button]');
+
+        assert.dom('[data-test-account-menu]').exists();
+        assert.dom('[data-test-account-box-id]').hasText('@testuser:localhost');
+        assert.dom('[data-test-subscription-data="plan"]').hasText('Starter');
+        assert.dom('[data-test-monthly-credit-meter]').exists();
+        assert.dom('[data-test-settings-button]').exists();
+        assert.dom('[data-test-signout-button]').hasText('Sign out');
+
+        await click('[data-test-upgrade-plan-button]');
+        assert.dom('[data-test-account-menu]').doesNotExist();
+        assert.dom('[data-test-choose-subscription-plan-modal]').exists();
+      });
     });
   });
 
