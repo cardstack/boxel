@@ -115,6 +115,10 @@ import handleRealmAuth from './handlers/handle-realm-auth.ts';
 import handleRealmEventRooms from './handlers/handle-realm-event-rooms.ts';
 import handleSetRealmCatalog from './handlers/handle-set-realm-catalog.ts';
 import handleDelegateSession from './handlers/handle-delegate-session.ts';
+import {
+  handleConnectCode,
+  handleConnectPreview,
+} from './handlers/handle-connect.ts';
 import handleWorkerRequest from './handlers/handle-worker-request.ts';
 import handleGetBoxelClaimedDomainRequest from './handlers/handle-get-boxel-claimed-domain.ts';
 import handleClaimBoxelDomainRequest from './handlers/handle-claim-boxel-domain.ts';
@@ -609,6 +613,18 @@ export function createRoutes(args: CreateRoutesArgs) {
       expiredWithinSeconds: Number.POSITIVE_INFINITY,
     }),
     handleEndSecureSession(args),
+  );
+  // Boxel Connect (ADR 052): the secure window's consent for a site, asked
+  // with the window's own session.
+  router.post(
+    '/_connect-preview',
+    jwtMiddleware(args.realmSecretSeed, args.dbAdapter),
+    handleConnectPreview(args),
+  );
+  router.post(
+    '/_connect-code',
+    jwtMiddleware(args.realmSecretSeed, args.dbAdapter),
+    handleConnectCode(args),
   );
   router.post(
     `${SECURE_SESSION_PATH}/login-token`,

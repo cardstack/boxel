@@ -1,17 +1,19 @@
-import type { Querier } from '@cardstack/runtime-common';
+import { param, type Querier } from '@cardstack/runtime-common';
 
 // Boxel Connect: a visitor signed in to Boxel connects to a realm from the
 // realm's own site, its canonical whole-origin host URL (ADR 033), once the
-// realm's administrator turns the Connect switch on for that host URL.
+// realm's administrator turns the Connect switch on for that host URL
+// (ADR 052).
 //
 // The realm server reads one flag for all of it. Off, the switch can't be
-// turned on and no site reports Connect as available.
+// turned on, no site reports Connect as available, and no realm accepts a
+// connect session.
 
 export const CONNECT_ENABLED_VAR = 'BOXEL_CONNECT_ENABLED';
 
 // On only where the flag is exactly `true`.
 export function readConnectEnabled(
-  env: Record<string, string | undefined>,
+  env: Record<string, string | undefined> = process.env,
 ): boolean {
   return env[CONNECT_ENABLED_VAR] === 'true';
 }
@@ -22,12 +24,20 @@ export type EndedConnectionsReason =
   | 'not-canonical'
   | 'unmounted';
 
-// Ends every live connection made from a host URL. It runs in the
-// transaction that turns the host URL's switch off, moves the canonical mark
-// away from it, or removes it, so the change and the end commit together.
-// Nothing stores a connection yet, so there is nothing to end.
+// Ends every live connection made from a host URL, recording why. It runs in
+// the transaction that turns the host URL's switch off, moves the canonical
+// mark away from it, or removes it, so the change and the end commit
+// together. A realm already refuses their sessions once the host URL loses
+// Connect; this records that they ended.
 export async function endConnectionsForHostURL(
-  _q: Querier,
-  _hostURLId: string,
-  _reason: EndedConnectionsReason,
-): Promise<void> {}
+  q: Querier,
+  hostURLId: string,
+  reason: EndedConnectionsReason,
+): Promise<void> {
+  await q([
+    `UPDATE realm_connections SET ended_at = now(), ended_reason =`,
+    param(reason),
+    `WHERE ended_at IS NULL AND host_url_id =`,
+    param(hostURLId),
+  ]);
+}

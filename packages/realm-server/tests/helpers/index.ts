@@ -1,3 +1,4 @@
+import { readConnectEnabled } from '../../lib/boxel-connect.ts';
 import fsExtra from 'fs-extra';
 const {
   writeFileSync,
@@ -638,6 +639,7 @@ export function makeTestReconciler(
           ...(dynamicMountDeps.history
             ? { history: dynamicMountDeps.history }
             : {}),
+          connectEnabled: readConnectEnabled,
         },
         // Mounted as the server mounts a realm from its registry row.
         publishedMount.realm,
@@ -1960,6 +1962,7 @@ export async function createRealm({
       mediaCacheAdapter,
       cardDocumentCache,
       ...(history ? { history } : {}),
+      connectEnabled: readConnectEnabled,
       ...(realmFor
         ? {
             realmFor,

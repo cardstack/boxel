@@ -211,6 +211,9 @@ export type ServeIndexHandlers = {
   retrieveIndexHTML: () => Promise<string>;
 };
 
+// The path, relative to a host URL, its host app answers a connect code on.
+const CONNECT_RETURN_PATH = '_boxel-connect/return';
+
 const log = logger('realm-server');
 const headLog = logger('realm-server:head');
 const isolatedLog = logger('realm-server:isolated');
@@ -503,6 +506,25 @@ export function createServeIndex(deps: ServeIndexDeps): ServeIndexHandlers {
     // (see below). `resolveHostURLs` has already made `requestURL` name the
     // realm's URL, and `translateAtHostURLs` translates the response back.
     let hostURL = requestHostURL(ctxt);
+
+    // Boxel Connect's return page (ADR 052): the site's host app takes the
+    // connect code from the address there. It is no card's page, so it is
+    // answered with the app itself, never by a route of the realm.
+    if (
+      hostURL &&
+      (ctxt.method === 'GET' || ctxt.method === 'HEAD') &&
+      (ctxt.header.accept ?? '').toLowerCase().includes('text/html') &&
+      requestURL.href === new URL(CONNECT_RETURN_PATH, hostURL.realmURL).href
+    ) {
+      ctxt.type = 'html';
+      ctxt.set('Cache-Control', 'no-store');
+      ctxt.set('Referrer-Policy', 'no-referrer');
+      ctxt.body = injectHeadHTML(
+        await retrieveIndexHTML(),
+        `<title>Boxel</title>\n${defaultIconLinks().join('\n')}`,
+      );
+      return;
+    }
 
     // The request's route lookups, one set per realm, so the searches the
     // request makes share their definition reads.
