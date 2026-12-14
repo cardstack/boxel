@@ -218,7 +218,7 @@ module(basename(import.meta.filename), function () {
       let refused = await update(site.id, { connect: true });
       assert.strictEqual(refused.status, 422, 'HTTP 422 status');
       assert.ok(
-        refused.body.errors[0].detail.includes('canonical'),
+        refused.body.errors[0].includes('canonical'),
         'the refusal names the canonical host URL',
       );
 
@@ -251,7 +251,7 @@ module(basename(import.meta.filename), function () {
       let refused = await update(space.id, { connect: true });
       assert.strictEqual(refused.status, 422, 'HTTP 422 status');
       assert.ok(
-        refused.body.errors[0].detail.includes('whole site'),
+        refused.body.errors[0].includes('whole site'),
         'the refusal says it must be a whole site',
       );
       assert.deepEqual(
