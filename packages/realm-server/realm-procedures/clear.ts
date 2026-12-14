@@ -248,6 +248,20 @@ function credentialRefusal(
       AuthenticationErrorMessages.TokenInvalid,
     );
   }
+  // A command session is good in the realms its command was given, so it
+  // speaks for its user neither where the call names no realm nor in a realm
+  // the command wasn't given.
+  if (
+    limits.commandRealms &&
+    (target.kind === 'caller' || !limits.commandRealms.includes(target.realm))
+  ) {
+    return refusal(
+      requester,
+      'final',
+      { code: 'authentication-required' },
+      AuthenticationErrorMessages.TokenInvalid,
+    );
+  }
   // A delegated or diagnostic session only reads.
   if ((via === 'delegated' || via === 'diagnostic') && level !== 'read') {
     return refusal(
@@ -257,7 +271,10 @@ function credentialRefusal(
       `a ${via} session may only read`,
     );
   }
-  if (posture.ownSessionOnly && (via !== 'session' || limits.realmAuthority)) {
+  if (
+    posture.ownSessionOnly &&
+    (via !== 'session' || limits.realmAuthority || limits.commandRealms)
+  ) {
     return refusal(
       requester,
       'final',

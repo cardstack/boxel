@@ -10,6 +10,7 @@ import { TrackedMap } from 'tracked-built-ins';
 
 import {
   CAPABILITY_CHECK_CAP,
+  getCardDirectoryName,
   identifyCard,
   isResolvedCodeRef,
   rri,
@@ -143,6 +144,8 @@ export default class CapabilitiesService
   // Cleared the moment it takes them, not when their requests answer, so a
   // pair enrolled while a request is in flight schedules a flush of its own.
   #scheduled = false;
+  // The flush scheduled last, settled once its requests have answered.
+  #flushed: Promise<void> = Promise.resolve();
   // Which session a request was asked for. A request that answers after the
   // session ended belongs to its caller, not to whoever signed in next.
   #generation = 0;
@@ -190,6 +193,22 @@ export default class CapabilitiesService
     opts?: { realm?: string },
   ): KeyReadiness | undefined =>
     this.#read(operation, target, opts, true) as KeyReadiness | undefined;
+
+  // Settles once the realm has answered `canInvoke` for this pair, for a
+  // caller that decides something once, such as the format a card it just
+  // created opens in, and wants that decision and every later read of the
+  // pair to see the same answer. A pair already being asked about by an
+  // earlier request may settle before that request answers, so a caller
+  // reads `canInvoke` afterwards and treats `undefined` as no.
+  async answered(
+    operation: string,
+    target: Target,
+    opts?: { realm?: string },
+  ): Promise<void> {
+    if (this.canInvoke(operation, target, opts) === undefined) {
+      await this.#flushed;
+    }
+  }
 
   #read(
     operation: string,
@@ -305,7 +324,7 @@ export default class CapabilitiesService
     if (!this.#scheduled) {
       this.#scheduled = true;
       let token = waiter.beginAsync();
-      Promise.resolve()
+      this.#flushed = Promise.resolve()
         .then(() => this.#flush())
         .finally(() => waiter.endAsync(token));
     }
@@ -460,6 +479,35 @@ export default class CapabilitiesService
       paths === 'every' ||
       (Array.isArray(paths) && paths.some((path) => path.endsWith('/')))
     );
+  }
+
+  // The directories a create of `type` may be aimed at under `paths`, as
+  // `grantedPaths` answers them for a create: relative to the realm, each
+  // with a trailing slash, and the realm root as ''. A grant names where a
+  // card lands, which is beneath its type's directory in the directory the
+  // create is aimed at, so a grant on that type directory is the directory
+  // above it. A path that names one file is no directory to aim at.
+  grantedCreateDirectories(
+    paths: GrantedPathsAnswer['paths'] | undefined,
+    type: ResolvedCodeRef,
+  ): string[] {
+    if (paths === 'every') {
+      return [''];
+    }
+    if (!Array.isArray(paths)) {
+      return [];
+    }
+    let typeDirectory = `${getCardDirectoryName(type)}/`;
+    let aimedAt = paths
+      .filter((path) => path.endsWith('/'))
+      .map((path) =>
+        path === typeDirectory
+          ? ''
+          : path.endsWith(`/${typeDirectory}`)
+            ? path.slice(0, -typeDirectory.length)
+            : path,
+      );
+    return [...new Set(aimedAt)];
   }
 
   async #post(

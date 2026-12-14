@@ -60,6 +60,10 @@ interface WorkflowContext {
   workflowCardUrl: string | null;
   workflowCardRealm: string;
   branchName: string;
+  // The realms besides the listing's own that the submitter's tab found the
+  // listing's files in. The collect command holds a session only for the
+  // listing's realm and these.
+  realms: string[] | null;
   // CreateListingPRHandler requires type === 'pr-listing-create', so retry
   // hands it a synthesized event with that shape.
   syntheticCreateEvent: BotTriggerEventContent;
@@ -170,6 +174,7 @@ export class PrListingWorkflowHandler implements BotCommandHandler {
       workflowCardUrl,
       workflowCardRealm,
       branchName,
+      realms: optionalStringList(input.realms),
       syntheticCreateEvent: {
         ...eventContent,
         input: { ...(input as Record<string, unknown>), branchName },
@@ -243,6 +248,7 @@ export class PrListingWorkflowHandler implements BotCommandHandler {
       workflowCardUrl,
       workflowCardRealm,
       branchName,
+      realms: optionalStringList(input.realms),
       syntheticCreateEvent: {
         type: PR_LISTING_CREATE,
         realm: realmURL,
@@ -319,6 +325,7 @@ export class PrListingWorkflowHandler implements BotCommandHandler {
         listingId: ctx.listingId,
         listingRealm: ctx.realmURL,
       },
+      realms: ctx.realms,
     });
     requireReady(result, 'collect-submission-files');
 
@@ -727,6 +734,17 @@ function requireSubmissionBranchName(branchName: string): string {
     throw new Error(`'${branchName}' is not a submission branch name`);
   }
   return branchName;
+}
+
+// A list of strings, or null for anything else: the realms a trigger names
+// are each held to the submitter's own permissions, so a malformed list only
+// names fewer.
+function optionalStringList(value: unknown): string[] | null {
+  if (!Array.isArray(value)) return null;
+  let strings = value.filter(
+    (entry): entry is string => typeof entry === 'string' && entry.length > 0,
+  );
+  return strings.length ? strings : null;
 }
 
 function optionalString(value: unknown): string | null {

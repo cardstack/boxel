@@ -836,11 +836,13 @@ export default class CodeSubmode extends Component<Signature> {
       this.isCreateModalOpen = false;
       if (url) {
         await this.operatorModeStateService.updateCodePath(url);
-        // The store saves edits only in a realm this session may write, so a
-        // card created through a policy grant is previewed to read.
-        this.setCardPreviewFormat(
-          this.realm.canWrite(url.href) ? 'edit' : 'isolated',
-        );
+        // Previewed to edit only where the store saves its edits: in a realm
+        // this session may write, or under an `update` grant on the card.
+        let canEdit =
+          await this.operatorModeStateService.canEditCardOnceAnswered(
+            url.href.replace(/\.json$/, ''),
+          );
+        this.setCardPreviewFormat(canEdit ? 'edit' : 'isolated');
       }
     },
   );
@@ -997,7 +999,11 @@ export default class CodeSubmode extends Component<Signature> {
 
   @provide(PermissionsContextName)
   get permissions() {
-    return this.realm.permissions(this.readyFile.url);
+    // A card's preview may edit it where an update grant covers it; the
+    // source itself stays read-only (`isReadOnly`).
+    return this.isCard
+      ? this.operatorModeStateService.cardPermissions(this.readyFile.url)
+      : this.realm.permissions(this.readyFile.url);
   }
 
   get itemToDeleteId() {

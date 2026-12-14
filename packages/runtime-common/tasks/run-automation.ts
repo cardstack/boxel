@@ -51,6 +51,8 @@ import { chargeAutomationRun } from '../automation-run-charge.ts';
 import {
   addAutomationRunTabTime,
   finishAutomationRun,
+  automationRunHoldsOnRefusal,
+  cancelRunPauseSparedForSubmit,
   getAutomationRun,
   returnAutomationRunToWaiting,
   recordAutomationRunAdmitted,
@@ -64,6 +66,7 @@ import {
   type AutomationRunOutcome,
 } from '../automation-runs.ts';
 import type { DBAdapter } from '../db.ts';
+import { isSessionRevoked } from '../db-queries/user-queries.ts';
 import type { MeteredCharges } from '../metered-charges.ts';
 import type { DefinitionLookup } from '../definition-lookup.ts';
 import { dbAdapterQuerier, param, query } from '../expression.ts';
@@ -119,7 +122,7 @@ export type MintRunToken = (args: {
   now?: number;
 }) => string;
 
-// The realms a run's cards' modules load from, which its token lets it read.
+// The base and catalog realms, which every run's token lets it read.
 // Each realm resolves the prefix form through its own mappings.
 export const RUN_READ_REALMS = ['@cardstack/base/', '@cardstack/catalog/'];
 
@@ -134,6 +137,10 @@ export const BATCH_UNREADABLE_REASON = 'batch-unreadable';
 export const BATCH_NOT_DUE_REASON = 'batch-not-due';
 // Why a run that waited on a batch ended when its script changed meanwhile.
 export const SCRIPT_CHANGED_REASON = 'script-changed';
+// Why a run ended when its tab answered that its script finished, or that it
+// sent a batch to wait on, and the host's report through the tab's run
+// channel didn't confirm it.
+export const SCRIPT_END_UNCONFIRMED_REASON = 'script-end-unconfirmed';
 
 // How many times a commit is sent again when a write was staged while it
 // started (`overlay-changed`).
@@ -361,6 +368,26 @@ async function attemptRun(
   let run = start.run;
   let fail = (reason: string, message: string) =>
     finish(ctx, tag, runId, attempt, { state: 'error', reason, message });
+  // A delivery whose body was too large to send to the tab ends its run
+  // before anything else, so its run always says the body was too large
+  // (ADR 028 §1.5), and a redelivery of the same body ends the same way.
+  if (input.webhookPayloadChars !== undefined) {
+    return await fail(
+      WEBHOOK_PAYLOAD_TOO_LARGE_REASON,
+      `The webhook delivery's body is ${input.webhookPayloadChars} characters, more than the ${MAX_WEBHOOK_PAYLOAD_CHARS} a run takes, so the script didn't run`,
+    );
+  }
+  // The page answered how the script ended, and the host's own report
+  // through the tab's run channel didn't confirm it. Page code in the run's
+  // tab can write the page's answer while the script runs, so nothing the
+  // run staged lands, or becomes the base of a later pass (ADR 025 §1.4). A
+  // channel that couldn't be read, or a prerender server that sends no
+  // report, ends a run here too, so the message says only what is known.
+  let failUnconfirmedEnd = (claimed: string) =>
+    fail(
+      SCRIPT_END_UNCONFIRMED_REASON,
+      `The run's tab answered that its script ${claimed}, and Boxel couldn't confirm it, so nothing the run wrote was saved`,
+    );
   // An earlier run's commit decided for every realm together lands before
   // this run reads anything, so this run never works from realms missing
   // those writes, and its own writes never land under the older ones.
@@ -446,15 +473,6 @@ async function attemptRun(
     );
   }
 
-  // A delivery whose body was too large to send to the tab ends its run
-  // before anything else, so a redelivery of the same body ends the same way.
-  if (input.webhookPayloadChars !== undefined) {
-    return await fail(
-      WEBHOOK_PAYLOAD_TOO_LARGE_REASON,
-      `The webhook delivery's body is ${input.webhookPayloadChars} characters, more than the ${MAX_WEBHOOK_PAYLOAD_CHARS} a run takes, so the script didn't run`,
-    );
-  }
-
   // A webhook delivery's run needs the delivery's payload, which only its
   // job carries. A job without one (made again by something other than the
   // delivery) would run the script on nothing, so the run ends as lost, as
@@ -473,6 +491,17 @@ async function attemptRun(
   let realmURL = ensureTrailingSlash(ctx.virtualNetwork.toURLHref(run.realm));
   // A later pass of a run that waited on a batch (ADR 030 §1.2).
   let waited = run.overlayBaseAttempt !== null;
+  // What the job of the run's next pass carries, should this attempt wait
+  // the run or put it back to waiting: what this job carries.
+  let nextPassJobInput: AutomationJobInput = {
+    runId,
+    scheduledAt: input.scheduledAt,
+    dryRun: input.dryRun,
+    ...(input.triggerKind ? { triggerKind: input.triggerKind } : {}),
+    ...(input.webhookPayload !== undefined
+      ? { webhookPayload: input.webhookPayload }
+      : {}),
+  };
   let [limits, declaration] = await Promise.all([
     // A later pass is held to the caps its first pass was admitted with, as
     // every call the run makes is: a card edited while the run waits changes
@@ -517,7 +546,9 @@ async function attemptRun(
     if (atAdmission) {
       admitted(reason);
     }
-    let held = await returnAutomationRunToWaiting(dbAdapter, runId, attempt);
+    let held = await returnAutomationRunToWaiting(dbAdapter, runId, attempt, {
+      jobInput: nextPassJobInput,
+    });
     if (!held) {
       // A pause this attempt's own refusal made may already have put the
       // run back to waiting, keeping this attempt as its last.
@@ -588,6 +619,9 @@ async function attemptRun(
     }
     return refused;
   }
+  // A run that waited through a pause acts as whoever resumed its
+  // automation from here on (ADR 030 §1.5).
+  run = identity.run;
 
   let { caps } = limits;
   let runLimitSeconds = Math.min(caps.seconds, MAX_RUN_SECONDS);
@@ -665,6 +699,9 @@ async function attemptRun(
     commit: true,
     now: mintedAt,
   });
+  // No earlier than the token's own issue time, which is in whole seconds:
+  // a revocation after it refuses the token's calls.
+  let tokenIssuedBy = Math.floor(Date.now() / 1000);
   let redact = (text: string) => text.split(token).join('[REDACTED]');
 
   // The script: read with the run's token, so the read is the run's own and
@@ -897,6 +934,36 @@ async function attemptRun(
   emitAutomationRunEvent(() =>
     scriptEvent(ids, tabStartedAt, tabMs, answered, answer),
   );
+  if (waited) {
+    // A call the pass made was refused for a key approval, or for the person
+    // the run acts as losing direct write or their sessions, and the realm server put the run back to waiting rather than ending it
+    // (`holdWaitedAutomationRunOnRefusal`), which stopped the script. Nothing
+    // the pass staged lands, whatever the tab answered.
+    let current = await getAutomationRun(dbAdapter, runId);
+    if (current?.state === 'waiting' && current.attempt === attempt) {
+      log.info(`${tag} held: a call its pass made was refused`);
+      return { state: 'waiting' };
+    }
+  }
+  if (
+    waited &&
+    (await isSessionRevoked(dbAdapter, run.actsAs, tokenIssuedBy)) &&
+    (await automationRunHoldsOnRefusal(dbAdapter, runId))
+  ) {
+    // The sessions of the person the run acts as were revoked while the pass
+    // ran, so the realm server refused the pass's calls, and would refuse
+    // its commit: its tab stopped the script, or the script caught the
+    // refusal. The run waits with its batch's results rather than ending
+    // (ADR 030 §1.5); its next pass's admission refuses the revocation, and
+    // pauses its automation or ends it. A pass that has sent a `callApi`
+    // call or an AI request isn't held, since its next pass would send it
+    // again (ADR 030 §1.6): it ends as a first pass does.
+    return await hold(
+      'session-revoked',
+      'Boxel revoked the sessions of the person the run acts as while its pass ran',
+      { atAdmission: false },
+    );
+  }
   if (
     waited &&
     result?.status === 'ready' &&
@@ -938,18 +1005,18 @@ async function attemptRun(
     );
   }
   if (outcome.state === 'waiting') {
+    if (result?.scriptEnded !== 'waiting') {
+      return await failUnconfirmedEnd('sent its AI requests as a batch');
+    }
     // The pass sent the AI requests its script waits on as one batch: the
     // run waits on it, keeping what the pass staged as the base of its next
     // pass (ADR 030 §1.2).
-    let waiting = await waitAutomationRun(dbAdapter, runId, attempt, {
+    let waiting = await waitAutomationRun(
+      dbAdapter,
       runId,
-      scheduledAt: input.scheduledAt,
-      dryRun: input.dryRun,
-      ...(input.triggerKind ? { triggerKind: input.triggerKind } : {}),
-      ...(input.webhookPayload !== undefined
-        ? { webhookPayload: input.webhookPayload }
-        : {}),
-    });
+      attempt,
+      nextPassJobInput,
+    );
     if (!waiting) {
       log.info(`${tag} left alone: another attempt owns the run, or it ended`);
       return { state: 'left', reason: 'superseded' };
@@ -970,6 +1037,9 @@ async function attemptRun(
       scriptErrorText(outcome.message, outcome.line),
     );
   }
+  if (result?.scriptEnded !== 'complete') {
+    return await failUnconfirmedEnd('finished');
+  }
   if (dryRun) {
     // A Preview stops before the commit. Its finish keeps a copy of what it
     // staged as the batch it shows, discards the overlay, and nothing
@@ -987,6 +1057,36 @@ async function attemptRun(
       `${tag} recorded no script end: another attempt owns the run, or it ended`,
     );
   }
+  // A first pass a pause left running for its batch submit, whose submit
+  // didn't become a batch, is canceled as the pause would have canceled it.
+  if (!waited) {
+    let canceled = await cancelRunPauseSparedForSubmit(
+      dbAdapter,
+      runId,
+      attempt,
+    );
+    if (canceled) {
+      await ctx.reportRunChange?.(runId);
+      log.info(
+        `${tag} canceled: its automation was paused while its batch submit was in flight, and the submit didn't become a batch`,
+      );
+      return { state: 'left', reason: 'canceled' };
+    }
+  }
+  // A commit refused because the sessions of the person the run acts as
+  // were revoked after the check above holds a run that has waited, as a
+  // refused call does (ADR 030 §1.5): the realms refuse that before the
+  // commit is claimed, so nothing has landed.
+  let holdIfRevoked = async () =>
+    waited &&
+    (await isSessionRevoked(dbAdapter, run.actsAs, tokenIssuedBy)) &&
+    (await automationRunHoldsOnRefusal(dbAdapter, runId))
+      ? await hold(
+          'session-revoked',
+          'Boxel revoked the sessions of the person the run acts as before its commit',
+          { atAdmission: false },
+        )
+      : undefined;
   return await commit(
     ctx,
     tag,
@@ -996,6 +1096,7 @@ async function attemptRun(
     realmURL,
     commitToken,
     writeRealms,
+    holdIfRevoked,
   );
 }
 
@@ -1040,6 +1141,12 @@ async function commit(
   // The worker's commit token, which only the commit routes admit.
   commitToken: string,
   writeRealms: string[],
+  // Holds the run when a refusal before the commit's claim came from the
+  // revoked sessions of the person it acts as. Answers how the attempt ends
+  // when it held the run; anything else, the commit's refusal ends it.
+  holdIfRevoked: () => Promise<
+    AutomationAttemptResult | undefined
+  > = async () => undefined,
 ): Promise<AutomationAttemptResult> {
   let staged = new Set(
     await stagedRunOverlayRealms(ctx.dbAdapter, { runId: run.id, attempt }),
@@ -1049,9 +1156,16 @@ async function commit(
     .filter((url) => staged.has(url));
   if (others.length === 0) {
     let answer = await commitRealm(ctx, ids, realmURL, commitToken, true);
-    return answer.ok
-      ? await finish(ctx, tag, run.id, attempt, { state: 'complete' })
-      : await finishAfterCommit(ctx, tag, run.id, attempt, answer.outcome);
+    if (answer.ok) {
+      return await finish(ctx, tag, run.id, attempt, { state: 'complete' });
+    }
+    if (answer.status === 401) {
+      let held = await holdIfRevoked();
+      if (held?.state === 'waiting') {
+        return held;
+      }
+    }
+    return await finishAfterCommit(ctx, tag, run.id, attempt, answer.outcome);
   }
   let order = [...others, realmURL];
   for (let realm of order) {
@@ -1062,6 +1176,10 @@ async function commit(
       realm === realmURL,
     );
     if (!checked.ok) {
+      let held = await holdIfRevoked();
+      if (held?.state === 'waiting') {
+        return held;
+      }
       await logRunPlatformLine(ctx.dbAdapter, run.id, {
         kind: 'commit',
         level: 'error',
@@ -1312,9 +1430,7 @@ type RealmCommitAnswer =
   | { ok: false; outcome: AutomationRunOutcome; status?: number };
 
 // Asks one realm whether it would commit the run's files now, again while
-// the request can't be sent. A realm that answers 404 serves no check route
-// (it runs a revision that predates the route), and its commit makes the
-// same checks, so it counts as willing.
+// the request can't be sent.
 async function checkRealmCommit(
   ctx: Pick<AutomationAttemptContext, 'dbAdapter' | 'virtualNetwork'>,
   realmURL: string,
@@ -1347,12 +1463,9 @@ async function checkRealmCommit(
         },
       };
     }
-    // A 404 also comes from a realm that's gone, so it counts as willing
-    // only from a realm this server still serves, unarchived.
-    if (
-      response.ok ||
-      (response.status === 404 && (await servesUnarchived(ctx, realmURL)))
-    ) {
+    // Every realm confirms before any realm writes (ADR 026 §1.6), so only
+    // an answer that it would commit counts as willing.
+    if (response.ok) {
       await response.body?.cancel();
       return { ok: true };
     }
@@ -1363,7 +1476,9 @@ async function checkRealmCommit(
         outcome: {
           state: 'error',
           reason: 'commit-failed',
-          message: `Boxel serves no workspace at ${realmURL}, so Boxel saved nothing in any realm`,
+          message: (await servesUnarchived(ctx, realmURL))
+            ? `The workspace at ${realmURL} didn't answer whether it would take the run's writes (404), so Boxel saved nothing in any realm`
+            : `Boxel serves no workspace at ${realmURL}, so Boxel saved nothing in any realm`,
         },
       };
     }

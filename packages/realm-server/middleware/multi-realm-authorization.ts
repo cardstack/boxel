@@ -1,4 +1,5 @@
 import type Koa from 'koa';
+import { tagGuard } from '../lib/route-guards.ts';
 import type {
   AnonymousCaller,
   DBAdapter,
@@ -7,6 +8,7 @@ import type {
 } from '@cardstack/runtime-common';
 import {
   acceptedDiagnosticClaim,
+  acceptedCommandSessionClaim,
   acceptedRenderSessionClaim,
   DIAGNOSTIC_SESSION_LOG_CHANNEL,
   isSessionRevoked,
@@ -17,6 +19,7 @@ import {
   registeredRealmURL,
   parseSearchRequestPayload,
   presentsAsDiagnosticSession,
+  presentsAsCommandSession,
   presentsAsRenderSession,
   query,
   SearchRequestError,
@@ -53,6 +56,7 @@ import {
   presentedCredential,
   refuseOAuthToken,
   refusePresentation,
+  tabTokenResource,
   type BoxelApi,
 } from '../lib/oauth-provider/boxel-api.ts';
 import {
@@ -64,6 +68,7 @@ import { verifyOAuthTabToken } from '../lib/oauth-tab-token.ts';
 import { oauthTabTokenOf } from '@cardstack/runtime-common/oauth-tab-token';
 import {
   retrieveDiagnosticSessionClaim,
+  retrieveCommandSessionClaim,
   retrieveRenderSessionClaim,
   retrieveTokenClaim,
 } from '../utils/jwt.ts';
@@ -148,7 +153,7 @@ export function multiRealmAuthorization(
     unreadableRealms?: UnreadableRealms;
   } = {},
 ): (ctxt: Koa.Context, next: Koa.Next) => Promise<void> {
-  return async function (ctxt: Koa.Context, next: Koa.Next) {
+  let guard = async function (ctxt: Koa.Context, next: Koa.Next) {
     let request = await fetchRequestFromContext(ctxt);
     let realmList: string[];
     try {
@@ -226,6 +231,9 @@ export function multiRealmAuthorization(
     // through for a token sent outside the header.
     let oauthCaller: OAuthCaller | undefined;
     let tabPurpose: OAuthTabPurpose | undefined;
+    // The resource whose scopes bound the caller: the Boxel API, or the one
+    // a tab token names.
+    let callerResource = boxelApi?.resource;
     if (boxelApi) {
       let presented = await presentedCredential(ctxt, { readFormBody: false });
       if (
@@ -251,34 +259,48 @@ export function multiRealmAuthorization(
         oauthCaller = result.caller;
       }
       // A tab token arrives as a session does, and is judged as the OAuth
-      // caller whose grant it names, after the same grant checks. Without the
-      // Boxel API it fails as a session on its signature.
+      // caller whose grant it names, after the same grant checks against the
+      // resource it names, on that resource's route map. Without the Boxel
+      // API it fails as a session on its signature.
       let tabToken =
         presented.kind === 'session'
           ? oauthTabTokenOf(ctxt.get('Authorization'))
           : undefined;
       if (tabToken) {
-        let verified = verifyOAuthTabToken(tabToken, realmSecretSeed);
+        let verified = verifyOAuthTabToken(
+          tabToken,
+          realmSecretSeed,
+          boxelApi.resource.id,
+        );
         if (!verified.ok) {
           log.info(`tab token refused: ${verified.reason}, Boxel API`);
           refuseOAuthToken(ctxt, boxelApi);
           return;
         }
         let { grantId, user, scopes, purpose } = verified.context;
+        let resource = tabTokenResource(boxelApi, verified.context.resource);
+        if (!resource) {
+          log.info(
+            `tab token refused: names resource ${verified.context.resource}, which no tab token may name`,
+          );
+          refuseOAuthToken(ctxt, boxelApi);
+          return;
+        }
         let result = await resolveOAuthGrant(
           boxelApi.dbAdapter,
           { grantId, user, scopes },
-          boxelApi.resource.id,
+          resource.id,
         );
         if (!result.ok) {
           refuseOAuthToken(ctxt, boxelApi);
           return;
         }
-        if (!admitOAuthCaller(ctxt, boxelApi, result.caller)) {
+        if (!admitOAuthCaller(ctxt, boxelApi, result.caller, resource)) {
           return;
         }
         oauthCaller = result.caller;
         tabPurpose = purpose;
+        callerResource = resource;
       }
     }
 
@@ -295,7 +317,7 @@ export function multiRealmAuthorization(
       // cutoff, never `isSessionRevoked` (ADR 021 §1.9).
       requester = requesterFromOAuthCaller(
         oauthCaller,
-        boxelApi!.resource,
+        callerResource!,
         tabPurpose ? { purpose: tabPurpose } : undefined,
       );
     } else if (!authorization) {
@@ -308,7 +330,9 @@ export function multiRealmAuthorization(
           ? retrieveDiagnosticSessionClaim(authorization, realmSecretSeed)
           : presentsAsRenderSession(presented)
             ? retrieveRenderSessionClaim(authorization, realmSecretSeed)
-            : retrieveTokenClaim(authorization, realmSecretSeed);
+            : presentsAsCommandSession(presented)
+              ? retrieveCommandSessionClaim(authorization, realmSecretSeed)
+              : retrieveTokenClaim(authorization, realmSecretSeed);
         if (await isSessionRevoked(dbAdapter, session.user, session.iat)) {
           throw new AuthenticationError(
             AuthenticationErrorMessages.SessionRevoked,
@@ -353,11 +377,22 @@ export function multiRealmAuthorization(
         return;
       }
 
+      // A command session reads as its user in the realms its command was
+      // given, which the clearance holds it to; a malformed one
+      // authenticates no one.
+      if (session.commandSession && !acceptedCommandSessionClaim(session)) {
+        await sendResponseForUnauthorizedRequest(
+          ctxt,
+          AuthenticationErrorMessages.TokenInvalid,
+        );
+        return;
+      }
+
       // Only the session's own claim makes a request a realm-authority
       // requester. A render tab marks every request it sends, but what it
-      // renders is not always the realm's: a capture a user asks for, or a
-      // command, renders on that user's ordinary session and is scoped as
-      // them.
+      // renders is not always the realm's: a capture a user asks for renders
+      // on that user's ordinary session, and a command on its command
+      // sessions, and each is scoped as its user.
       requester = requesterFromSessionClaim(session);
     }
 
@@ -414,6 +449,10 @@ export function multiRealmAuthorization(
 
     await next();
   };
+  return tagGuard(guard, {
+    guard: 'multiRealmAuthorization',
+    options: { unreadableRealms, admitsOAuthTokens: boxelApi !== undefined },
+  });
 }
 
 // Whether a search could be opened to a request that authenticated nobody at

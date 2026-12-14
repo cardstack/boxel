@@ -42,6 +42,7 @@ import {
   setContextResponse,
 } from '../middleware/index.ts';
 import type { OAuthCaller } from '../lib/oauth-provider/lookup.ts';
+import type { BoxelApi } from '../lib/oauth-provider/boxel-api.ts';
 import type { CreateRoutesArgs } from '../routes.ts';
 
 // One entry of the response's `captures` array — one shape across both paths so
@@ -201,7 +202,12 @@ export default function handleCapture({
   matrixClient,
   mediaCacheAdapter,
   captureSyncWaitMs = CAPTURE_SYNC_WAIT_BUDGET_MS,
-}: CreateRoutesArgs): (ctxt: Koa.Context, next: Koa.Next) => Promise<void> {
+  boxelApi,
+}: CreateRoutesArgs & {
+  // The Boxel API, whose controller admitted any OAuth caller here: its
+  // capture's tab tokens name it.
+  boxelApi?: BoxelApi;
+}): (ctxt: Koa.Context, next: Koa.Next) => Promise<void> {
   return async function (ctxt: Koa.Context, _next: Koa.Next) {
     let request = await fetchRequestFromContext(ctxt);
     let body: any;
@@ -459,6 +465,10 @@ export default function handleCapture({
             ? {
                 user: userId,
                 grantId: oauthCaller.grantId,
+                // Only the Boxel API's controller admits an OAuth caller
+                // here. Without one wired in, the job names no resource,
+                // which reads as the Boxel API all the same.
+                resource: boxelApi?.resource.id ?? null,
                 scopes: [...oauthCaller.scopes],
               }
             : null,

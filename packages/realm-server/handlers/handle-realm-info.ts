@@ -1,5 +1,9 @@
 import type Koa from 'koa';
-import type { DBAdapter, RealmInfo } from '@cardstack/runtime-common';
+import type {
+  DBAdapter,
+  RealmHostURL,
+  RealmInfo,
+} from '@cardstack/runtime-common';
 import {
   logger,
   sanitizeConsumingRealmHeader,
@@ -11,6 +15,7 @@ import { setContextResponse } from '../middleware/index.ts';
 import { getMultiRealmAuthorization } from '../middleware/multi-realm-authorization.ts';
 import { resolveRealmsForFederatedRequest } from '../lib/realm-routing.ts';
 import type { RealmRegistryReconciler } from '../lib/realm-registry-reconciler.ts';
+import { hostURLsOfRealms } from '../lib/realm-host-urls.ts';
 import { getPublicReadableRealms } from '../utils/realm-readability.ts';
 
 const log = logger('realm-server');
@@ -18,9 +23,11 @@ const log = logger('realm-server');
 export default function handleRealmInfo({
   dbAdapter,
   reconciler,
+  serverURL,
 }: {
   dbAdapter: DBAdapter;
   reconciler: RealmRegistryReconciler;
+  serverURL: string;
 }): (ctxt: Koa.Context) => Promise<void> {
   return async function (ctxt: Koa.Context) {
     let { realmList } = getMultiRealmAuthorization(ctxt);
@@ -34,6 +41,22 @@ export default function handleRealmInfo({
       }),
     ]);
 
+    // Anyone who may read a realm's info may see its host URLs: a realm is
+    // mounted only when a visitor who isn't signed in can read its home page
+    // (ADR 033 §1.6, §1.9). When they can't be read, the realms' info is
+    // still served, listing none, so the rest of the info doesn't fail with
+    // them.
+    let hostURLs = new Map<string, RealmHostURL[]>();
+    try {
+      hostURLs = await hostURLsOfRealms(
+        dbAdapter,
+        realmInstances.flatMap((realm) => (realm ? [realm.url] : [])),
+        serverURL,
+      );
+    } catch (error) {
+      log.warn(`Failed to read host URLs for realm info: ${error}`);
+    }
+
     let data: { id: string; type: 'realm-info'; attributes: RealmInfo }[] = [];
 
     for (let i = 0; i < realmList.length; i++) {
@@ -46,7 +69,11 @@ export default function handleRealmInfo({
         // The detailed variant: this endpoint feeds the host's workspace
         // chooser, which renders each realm's index counts and timestamps.
         let info = await realm.getDetailedRealmInfo();
-        data.push({ id: realmURL, type: 'realm-info', attributes: info });
+        data.push({
+          id: realmURL,
+          type: 'realm-info',
+          attributes: { ...info, hostURLs: hostURLs.get(realm.url) ?? [] },
+        });
       } catch (error) {
         log.warn(`Failed to fetch realm info for ${realmURL}: ${error}`);
       }

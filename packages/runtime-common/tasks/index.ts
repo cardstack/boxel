@@ -46,6 +46,11 @@ export interface PrerenderAuthOptions {
   // a command, or a capture answered to its requester — which runs as that
   // user.
   realmAuthority?: true;
+  // Mints command sessions (`command-session.ts`), each good only in its own
+  // realm and naming every realm `permissions` names. Set for the tab of a
+  // command a user runs, which holds sessions for the realms the command was
+  // given and no others.
+  commandSession?: true;
 }
 
 // The session a prerender tab authenticates as, one token per realm

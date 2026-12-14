@@ -65,7 +65,9 @@ export function requesterFromOAuthCaller(
 // - a diagnostic session scoped to its card's realm is good for that realm
 //   alone, and one scoped to the owner's read set carries no bound;
 // - a session carrying the realm-authority claim, which a render session
-//   does, reads what the realm ACL grants it and reaches no policy grant.
+//   does, reads what the realm ACL grants it and reaches no policy grant;
+// - a command session reads as its user only in the realms its command was
+//   given (`commandRealms`).
 //
 // A session signed in on the secure origin carries the `secure_sessions` row
 // its claim names, so the realm server's Clear can ask whether it is live.
@@ -85,6 +87,10 @@ export function requesterFromSessionClaim(
     if (claim.diagnostic.scope === 'realm') {
       limits.boundRealm = ensureTrailingSlash(claim.diagnostic.realm);
     }
+  } else if (claim.commandSession) {
+    limits.commandRealms = claim.commandSession.realms.map((realm) =>
+      ensureTrailingSlash(realm),
+    );
   }
   return {
     kind: 'user',

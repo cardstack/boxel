@@ -19,10 +19,11 @@
 //
 // The procedure admits nobody itself: the realm server's Clear does, as the
 // descriptor below asks (`clear.ts`). A caller who isn't a user, a delegated
-// session, a credential good for one realm, and an OAuth token whose scopes
-// read no realm are refused there, before the procedure runs. Revocation is
-// settled earlier still: the provider's lookup applies a grant's, and the
-// session middleware a session's, when the requester is built.
+// session, a credential good for one realm, a command session, and an OAuth
+// token whose scopes read no realm are refused there, before the procedure
+// runs. Revocation is settled earlier still: the provider's lookup applies a
+// grant's, and the session middleware a session's, when the requester is
+// built.
 
 import {
   ensureTrailingSlash,

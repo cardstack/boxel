@@ -75,8 +75,9 @@ export interface RealmsClearance {
   // served to every viewer, so it reads what the ACL grants it and no more.
   scoped: string[];
   // The realms nothing is served from: an archived realm, which is sealed
-  // whatever its policy says; a realm a render cannot read; a realm whose
-  // policy admitted no caller who isn't signed in.
+  // whatever its policy says; a realm a render cannot read; a realm a command
+  // session's command wasn't given and that not everyone may read; a realm
+  // whose policy admitted no caller who isn't signed in.
   failed: string[];
   // Who the request's credential was verified for, where it carried one.
   principal?: SearchPrincipal;
@@ -94,6 +95,9 @@ export async function authorizeRealms(
   let { dbAdapter } = host;
   let publishedRealmURLs = await getPublishedRealmURLs(dbAdapter, realms);
   let readableRealms: Set<string>;
+  // Realms the credential itself keeps from its user: none is a policy's to
+  // admit.
+  let outsideCredential = new Set<string>();
   let principal: SearchPrincipal | undefined;
   let anonymousCallers: Map<string, AnonymousCaller> | undefined;
 
@@ -179,6 +183,33 @@ export async function authorizeRealms(
     unauthorizedRealms = unauthorizedRealms.filter(
       (realmURL) => !readableRealms.has(realmURL),
     );
+    // A command session reads as its user only in the realms its command was
+    // given. Any other realm it reads as a caller who isn't signed in would:
+    // one anyone may read, and no other, since a policy admits by who is
+    // asking and the session is not its user's to present there.
+    if (limits.commandRealms) {
+      let given = new Set(limits.commandRealms);
+      let outside = realms.filter((realmURL) => !given.has(realmURL));
+      if (outside.length > 0) {
+        let readableByAnyone = buildReadableRealms(
+          await fetchUserPermissions(dbAdapter, {
+            userId: '*',
+            onlyOwnRealms: false,
+          }),
+          publishedRealmURLs,
+        );
+        for (let realmURL of outside) {
+          if (readableByAnyone.has(realmURL)) {
+            continue;
+          }
+          outsideCredential.add(realmURL);
+          readableRealms.delete(realmURL);
+          if (!unauthorizedRealms.includes(realmURL)) {
+            unauthorizedRealms.push(realmURL);
+          }
+        }
+      }
+    }
     // A delegated session is never a policy's to admit. Its user reads the
     // realm it is bound to outright, or the session is refused, as the realm
     // refuses a delegated session whose user no longer reads it, so no realm
@@ -241,6 +272,7 @@ export async function authorizeRealms(
     scoped = unreadable.filter(
       (realmURL) =>
         !archived.has(realmURL) &&
+        !outsideCredential.has(realmURL) &&
         (!anonymousCallers || anonymousCallers.has(realmURL)),
     );
   }

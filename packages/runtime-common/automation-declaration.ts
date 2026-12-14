@@ -93,7 +93,7 @@ export interface AutomationRealmDeclaration {
 }
 
 // The realms every run reads, whatever its card declares: the base and
-// catalog realms its cards' modules load from (ADR 026 §1.2).
+// catalog realms (ADR 026 §1.2).
 export const ALWAYS_READABLE_REALMS: readonly RealmIdentifier[] = [
   ri('@cardstack/base/'),
   ri('@cardstack/catalog/'),

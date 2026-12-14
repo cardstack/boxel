@@ -38,6 +38,7 @@ import type { PgAdapter } from '@cardstack/postgres';
 
 import handleCapture from '../handlers/handle-capture.ts';
 import type { CreateRoutesArgs } from '../routes.ts';
+import type { BoxelApi } from '../lib/oauth-provider/boxel-api.ts';
 import { jwtMiddleware } from '../middleware/index.ts';
 import { createJWT } from '../utils/jwt.ts';
 import { FakeMediaCacheAdapter } from './helpers/fake-media-cache-adapter.ts';
@@ -250,9 +251,12 @@ module(basename(import.meta.filename), function () {
         jobArgs.runAs,
         oauthCaptureReader('@someone:localhost'),
       );
+      // No Boxel API is wired in here, so the job names no resource, which
+      // its tab tokens read as the Boxel API.
       assert.deepEqual(jobArgs.oauth, {
         user: '@someone:localhost',
         grantId: 'grant-1',
+        resource: null,
         scopes: ['boxel:read'],
       });
       assert.strictEqual(
@@ -263,6 +267,59 @@ module(basename(import.meta.filename), function () {
       for (let entry of response.body.data.attributes.captures ?? []) {
         assert.strictEqual(entry.url, null, 'no served URL is answered');
       }
+    });
+
+    test('an OAuth app’s capture job names the Boxel API, whose controller admitted it', async function (assert) {
+      let dbAdapter = makeDbAdapter();
+      let { queue, published } = makeQueue({
+        status: 'ready',
+        base64: 'iVBORw0KGgo=',
+        width: 800,
+        height: 600,
+        contentType: 'image/png',
+      } as unknown as PgPrimitive);
+      let boxelApi = {
+        resource: { id: 'http://example.test' },
+      } as unknown as BoxelApi;
+      let app = new Koa();
+      let router = new Router();
+      router.post(
+        '/_capture',
+        async (ctxt, next) => {
+          ctxt.state.oauthCaller = {
+            user: '@someone:localhost',
+            userId: '1',
+            grantId: 'grant-1',
+            clientId: 'boxel-cli',
+            scopes: ['boxel:read'],
+            grantCreatedAt: 0,
+          };
+          await next();
+        },
+        handleCapture({ ...buildArgs(dbAdapter, queue), boxelApi }),
+      );
+      app.use(router.routes());
+      let realmURL = 'http://example.test/';
+
+      await supertest(app.callback())
+        .post('/_capture')
+        .send({
+          data: {
+            type: 'capture',
+            attributes: {
+              realmURL,
+              cardId: `${realmURL}Person/example-card`,
+              format: 'isolated',
+            },
+          },
+        })
+        .expect(201);
+
+      let jobArgs = published[0]?.args as Record<string, unknown>;
+      assert.strictEqual(
+        (jobArgs.oauth as { resource?: unknown } | null)?.resource,
+        'http://example.test',
+      );
     });
 
     test('threads a valid captureSpec into the enqueued job', async function (assert) {

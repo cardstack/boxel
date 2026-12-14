@@ -4,6 +4,9 @@ export interface NewCardArgs {
   ref: CodeRef;
   relativeTo: string | undefined;
   realmURL: string;
+  // The directory in the realm the card is created in, where a grant names
+  // where it may be; the realm root otherwise.
+  localDir?: string;
 }
 
 // A selected search result's card/file classification, threaded alongside the

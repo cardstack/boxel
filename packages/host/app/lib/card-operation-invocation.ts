@@ -256,15 +256,19 @@ export async function invokeOnType(
     realm: string;
     relationships?: Record<string, unknown>;
     skipIndexWait?: boolean;
+    clientRequestId?: string;
   },
 ): Promise<{ base: BaseOperation; answer: unknown }> {
   let declarations = operationsModule.getDeclaredOperations(type);
   let bucket = (
     operationsModule.operations as (
       target: unknown,
-      opts?: { skipIndexWait?: boolean },
+      opts?: { skipIndexWait?: boolean; clientRequestId?: string },
     ) => OperationsBucket
-  )(type, opts.skipIndexWait ? { skipIndexWait: true } : undefined);
+  )(type, {
+    ...(opts.skipIndexWait ? { skipIndexWait: true } : {}),
+    ...(opts.clientRequestId ? { clientRequestId: opts.clientRequestId } : {}),
+  });
   let base = baseOf(name, declarations);
   if (declarations[name] && base === 'query') {
     throw new Error(

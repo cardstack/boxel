@@ -308,7 +308,7 @@ type TrackedCreateOptions = CreateOptions &
   HydrateTimingOptions;
 type TrackedAddOptions = AddOptions &
   DependencyTrackingOptions &
-  HydrateTimingOptions;
+  HydrateTimingOptions & { clientRequestId?: string };
 
 // How many times a search the realm-server shed (a 429 from its search
 // admission gate) is retried before the shed surfaces as an error. Three
@@ -1096,7 +1096,7 @@ export default class StoreService extends Service implements StoreInterface {
   // This method creates a new instance in the store and return the new card ID
   async create(
     doc: LooseSingleCardDocument,
-    opts?: TrackedCreateOptions,
+    opts?: TrackedCreateOptions & { clientRequestId?: string },
   ): Promise<string | CardErrorJSONAPI> {
     let adoptsFrom = doc.data.meta?.adoptsFrom;
     let waiterLabel = `create ${
@@ -1116,6 +1116,7 @@ export default class StoreService extends Service implements StoreInterface {
         opts: {
           localDir: opts?.localDir,
           dependencyTrackingContext: opts?.dependencyTrackingContext,
+          clientRequestId: opts?.clientRequestId,
         },
       });
       if (isCardInstance(cardOrError)) {
@@ -1133,7 +1134,9 @@ export default class StoreService extends Service implements StoreInterface {
   // that can answer with a persistence error.
   async add<T extends CardDef>(
     instanceOrDoc: T | LooseSingleCardDocument,
-    opts?: TrackedCreateOptions,
+    // `clientRequestId` names the save's request, as the AI assistant's tools
+    // do to mark their writes as the assistant's.
+    opts?: TrackedCreateOptions & { clientRequestId?: string },
   ): Promise<T | CardErrorJSONAPI> {
     return await this.addInternal<T>(instanceOrDoc, opts);
   }
@@ -1262,6 +1265,7 @@ export default class StoreService extends Service implements StoreInterface {
         realm: opts?.realm,
         localDir: opts?.localDir,
         skipIndexWait: opts?.skipIndexWait,
+        clientRequestId: opts?.clientRequestId,
       });
     } else if (!opts?.doNotPersist) {
       // An existing card in a realm the user cannot write to is left alone:
@@ -1294,6 +1298,7 @@ export default class StoreService extends Service implements StoreInterface {
           realm: opts?.realm,
           localDir: opts?.localDir,
           skipIndexWait: opts?.skipIndexWait,
+          clientRequestId: opts?.clientRequestId,
         }),
       )) as T | CardErrorJSONAPI;
     }
@@ -4240,6 +4245,8 @@ export default class StoreService extends Service implements StoreInterface {
       noCache?: boolean;
       localDir?: string;
       dependencyTrackingContext?: RuntimeDependencyTrackingContext;
+      // Sent with the save of a new card.
+      clientRequestId?: string;
       // Answer a card the realm cannot serve right now with the realm's answer
       // (the awaiting-index error, or the 503 it turns a read away with)
       // rather than an instance built from its stored source. For a caller
@@ -4278,6 +4285,7 @@ export default class StoreService extends Service implements StoreInterface {
           let maybeError = await this.persistAndUpdate(newInstance, {
             realm,
             localDir: opts?.localDir,
+            clientRequestId: opts?.clientRequestId,
           });
           if (!isCardInstance(maybeError)) {
             return maybeError;
@@ -4637,6 +4645,12 @@ export default class StoreService extends Service implements StoreInterface {
   // only use-case for this function is determining if a preview instance in
   // catalog realm (which is a read-only), st a card can be mutable without
   // persisting to the server
+  //
+  // A saved card in a realm the user may not write is still saved where the
+  // realm's policy grants an `update` on it: the answer that decides whether
+  // the host offers an edit form for it (`canEditCard`). The realm judges
+  // each save against the grant. An edit made before the realm has answered
+  // stays in memory, as in any realm the user may not write.
   private useEphemeralState(instance: CardDef | undefined): boolean {
     if (!instance) {
       return false;
@@ -4646,8 +4660,12 @@ export default class StoreService extends Service implements StoreInterface {
       // if a proper cannot derived, I just revert to the default behavior of auto-save
       return false;
     }
-    let permissionToWrite = this.realm.permissions(realmURL.href).canWrite;
-    return !permissionToWrite;
+    if (this.realm.permissions(realmURL.href).canWrite) {
+      return false;
+    }
+    return !(
+      instance.id && this.operatorModeStateService.hasUpdateGrant(instance.id)
+    );
   }
 
   private doAutoSave(

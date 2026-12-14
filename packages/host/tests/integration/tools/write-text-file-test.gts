@@ -4,6 +4,7 @@ import type { RenderingTestContext } from '@ember/test-helpers';
 import { getService } from '@universal-ember/test-support';
 import { module, test } from 'qunit';
 
+import { aiToolContext } from '@cardstack/host/lib/host-base-tool';
 import type NetworkService from '@cardstack/host/services/network';
 
 import RealmService from '@cardstack/host/services/realm';
@@ -18,6 +19,7 @@ import {
   withCachedRealmSetup,
 } from '../../helpers';
 import { setupMockMatrix } from '../../helpers/mock-matrix';
+import { recordWrites } from '../../helpers/record-writes';
 import { setupRenderingTest } from '../../helpers/setup';
 
 let fetch: NetworkService['fetch'];
@@ -36,7 +38,7 @@ class StubRealmService extends RealmService {
 
   realmOf(input: URL | string) {
     let str = input instanceof URL ? input.href : input;
-    if (str === testRealmURL) {
+    if (str.startsWith(testRealmURL)) {
       return testRealmURL;
     }
     if (str.startsWith(testRealmPrefix)) {
@@ -79,6 +81,31 @@ module('Integration | tools | write-text-file', function (hooks) {
     let response = await fetch(new URL('test.txt', testRealmURL));
     let content = await response.text();
     assert.strictEqual(content, 'Hello!');
+  });
+
+  test('marks a file the AI assistant writes with its room and tool call', async function (assert) {
+    let recorded = recordWrites();
+    try {
+      let tool = new WriteTextFileTool(
+        aiToolContext(getService('tool-service').toolContext, {
+          roomId: '!room:localhost',
+          toolCallId: 'call-7',
+        }),
+      );
+      await tool.execute({
+        path: 'ai.txt',
+        content: 'From the assistant',
+        realm: testRealmURL,
+      });
+    } finally {
+      recorded.stop();
+    }
+    assert.deepEqual(recorded.writeHeadersOf(`${testRealmURL}ai.txt`), {
+      channel: 'ai-assistant',
+      agent: null,
+      room: '!room:localhost',
+      toolCall: 'call-7',
+    });
   });
 
   test('writes a text file into a realm registered in prefix form', async function (assert) {

@@ -43,8 +43,28 @@ fi
 
 # --- Clean up stale Synapse containers ---
 # Stop any boxel-synapse-* containers whose environment has no running processes.
+# A starting stack's Synapse can be up before any of its processes carry its
+# slug, so skip the stack being started and any container younger than the
+# grace period (another stack may be starting at the same time).
+GRACE_SECONDS="${SYNAPSE_CLEANUP_GRACE_SECONDS:-600}"
+case "$GRACE_SECONDS" in ''|*[!0-9]*) GRACE_SECONDS=600 ;; esac
+NOW="$(date +%s)"
 for CONTAINER in $(docker ps --format '{{.Names}}' | grep '^boxel-synapse-'); do
   SLUG="${CONTAINER#boxel-synapse-}"
+  if [ -n "$ENV_SLUG" ] && [ "$SLUG" = "$ENV_SLUG" ]; then
+    continue
+  fi
+  STARTED_AT="$(docker inspect -f '{{.State.StartedAt}}' "$CONTAINER" 2>/dev/null || true)"
+  STARTED_AT="${STARTED_AT%%.*}"
+  # GNU date reads an empty string as midnight, so never pass it one
+  STARTED=""
+  if [ -n "$STARTED_AT" ]; then
+    STARTED="$(date -u -d "$STARTED_AT" +%s 2>/dev/null || date -j -u -f '%Y-%m-%dT%H:%M:%S' "${STARTED_AT%Z}" +%s 2>/dev/null || true)"
+  fi
+  # an unreadable start time keeps the container: removing a live Synapse costs more than keeping a stale one
+  if [ -z "$STARTED" ] || [ $((NOW - STARTED)) -lt "$GRACE_SECONDS" ]; then
+    continue
+  fi
   # Check if any process is using this environment's slug (realm server, host, etc.)
   if ! ps ax -o command 2>/dev/null | grep -q "${SLUG}\.localhost"; then
     echo "Removing stale Synapse container: $CONTAINER (no running services for $SLUG)"

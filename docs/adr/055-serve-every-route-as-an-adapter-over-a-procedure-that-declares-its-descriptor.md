@@ -69,12 +69,14 @@ response, or throw a refusal. A refusal the policy gate throws while the
 procedure works MUST be caught at the procedure's boundary and returned as a
 `Refusal`.
 
-### 1.4. Until the pipeline hands over a clearance
+### 1.4. The clearance an adapter hands over
 
-While the realm's request pipeline records its decisions on a
-`RequestContext`, an adapter for a realm route MUST build the procedure's
-clearance with `clearanceOf` (`realm-procedures/clearance.ts`). An adapter
-MUST answer a refusal the procedure returns with the response the route gave
+An adapter for a realm route MUST hand the procedure the clearance Clear
+granted the call (`Cleared.outcome`), which the realm holds for the call's
+request context. It MUST NOT build one with `clearanceOf`
+(`realm-procedures/clearance.ts`): that is a view of what the context
+records, and it cannot be asked again (`Clearance.ask`). An adapter MUST
+answer a refusal the procedure returns with the response the route gave
 before it moved.
 
 ## 2. Rationale

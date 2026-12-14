@@ -130,6 +130,13 @@ export function renderSessionOf(auth: string): RenderSession {
 // `<key>#oauth:<user>:<grant>` on a realm affinity, and `user:<id>#oauth:<grant>`
 // on a user affinity (a command's), so its context never serves a render or
 // command that holds the user's own sessions, or another grant's tokens.
+//
+// A command that holds the user's own sessions holds them only for the realm
+// it runs against and the realms its caller named, and is keyed
+// `user:<id>#realms:<hash>` by that set of realms. A command's modules run as
+// page code that can outlast the command in its tab, so a tab serves only
+// commands that hold sessions for the same realms, and code one realm's
+// command leaves behind never meets a session for a realm it wasn't given.
 export function toAffinityKey({
   affinityType,
   affinityValue,
@@ -141,9 +148,13 @@ export function toAffinityKey({
   }
   if (affinityType !== 'realm') {
     let session = renderSessionOf(auth);
-    return session.kind === 'oauth-tab'
-      ? `${key}${SESSION_SEPARATOR}${OAUTH_TAB_SESSION_PREFIX}${session.grant}`
-      : key;
+    if (session.kind === 'oauth-tab') {
+      return `${key}${SESSION_SEPARATOR}${OAUTH_TAB_SESSION_PREFIX}${session.grant}`;
+    }
+    if (session.kind === 'user') {
+      return `${key}${SESSION_SEPARATOR}${REALMS_SESSION_PREFIX}${realmSetHash(auth)}`;
+    }
+    return key;
   }
   let session = renderSessionOf(auth);
   switch (session.kind) {
@@ -172,6 +183,17 @@ const SESSION_SEPARATOR = '#';
 const AUTHORITY_SESSION_PREFIX = 'authority:';
 const RUN_SESSION_PREFIX = 'run:';
 const OAUTH_TAB_SESSION_PREFIX = 'oauth:';
+const REALMS_SESSION_PREFIX = 'realms:';
+
+// Names the set of realms an auth bundle holds sessions for, whatever order
+// it lists them in.
+function realmSetHash(auth: string): string {
+  let realms = Object.keys(JSON.parse(auth) as Record<string, string>).sort();
+  return createHash('sha256')
+    .update(JSON.stringify(realms))
+    .digest('hex')
+    .slice(0, 16);
+}
 
 // Whether an affinity key is an automation run's. The pool holds a run
 // affinity to one tab, and its runs take turns on it: a run can hold its tab
@@ -244,6 +266,17 @@ export function isAffinityOfRealm(
   realmKey: string,
 ): boolean {
   return realmAffinityKeyOf(affinityKey) === realmKey;
+}
+
+// Whether an affinity key is a user's command tab, keyed by the set of realms
+// its sessions cover. The manager routes a user's commands by the bare user
+// key, so a render server reports these under it.
+export function isUserRealmSetAffinityKey(affinityKey: string): boolean {
+  let parsed = fromAffinityKey(affinityKey);
+  return (
+    parsed?.affinityType === 'user' &&
+    parsed.session?.startsWith(REALMS_SESSION_PREFIX) === true
+  );
 }
 
 // Whether `affinityKey` renders under realm authority: the renders a realm

@@ -221,7 +221,7 @@ export default class Workspace extends Component<Signature> {
                   >{{this.workspace.name}}</span>
                 </button>
               </RealmURLTooltip>
-              {{#if this.workspace.hasPublishedRealms}}
+              {{#if this.workspace.isHosted}}
                 <HostedPill class='desk-live' data-test-workspace-hosted />
               {{/if}}
             </div>
@@ -268,7 +268,7 @@ export default class Workspace extends Component<Signature> {
                 {{/each}}
               </span>
             </div>
-            {{#if this.workspace.hasPublishedRealms}}
+            {{#if this.workspace.isHosted}}
               <div class='desk-host-line'>
                 <span class='desk-host-dot' aria-hidden='true'></span>
                 <span>Hosted at</span>
@@ -276,19 +276,19 @@ export default class Workspace extends Component<Signature> {
                     UI Button, which is for standalone actions. }}
                 <a
                   class='desk-host-link'
-                  href={{this.workspace.primaryPublishedURL}}
+                  href={{this.workspace.primarySiteURL}}
                   target='_blank'
                   rel='noopener noreferrer'
-                  title={{this.workspace.primaryPublishedURL}}
+                  title={{this.workspace.primarySiteURL}}
                   data-test-desk-host-link={{@realmIdentifier}}
                 ><span
                     class='desk-host-url'
-                  >{{this.workspace.displayPublishedURL}}</span>
+                  >{{this.workspace.displaySiteURL}}</span>
                   <span aria-hidden='true'>↗</span><span class='boxel-sr-only'>
                     (opens in a new tab)</span></a>
                 {{! The other sites in a menu, which stays on screen where a
                     tooltip can't. }}
-                {{#if (gt this.workspace.publishedRealmURLs.length 1)}}
+                {{#if (gt this.workspace.siteURLs.length 1)}}
                   <PretMenu
                     @items={{this.extraHostMenuItems}}
                     @label='More hosted sites'
@@ -299,10 +299,10 @@ export default class Workspace extends Component<Signature> {
                       <Button
                         class='desk-host-more'
                         @appearance='link'
-                        aria-label={{this.extraPublishedLabel}}
+                        aria-label={{this.extraSiteLabel}}
                         {{on 'click' toggle}}
                         data-test-desk-host-more={{@realmIdentifier}}
-                      >+{{this.extraPublishedCount}}</Button>
+                      >+{{this.extraSiteCount}}</Button>
                     </:trigger>
                   </PretMenu>
                 {{/if}}
@@ -444,7 +444,7 @@ export default class Workspace extends Component<Signature> {
         </div>
 
         {{#unless (eq @variant 'desk')}}
-          {{#if this.workspace.hasPublishedRealms}}
+          {{#if this.workspace.isHosted}}
             {{! A tile wears its site's address as a chin; a row folds it
                 to a globe beside the menu. }}
             <div class='host-menu'>
@@ -472,11 +472,11 @@ export default class Workspace extends Component<Signature> {
                     />
                     <span
                       class='host-trigger-url'
-                    >{{this.workspace.displayPublishedURL}}</span>
-                    {{#if (gt this.workspace.publishedRealmURLs.length 1)}}
+                    >{{this.workspace.displaySiteURL}}</span>
+                    {{#if (gt this.workspace.siteURLs.length 1)}}
                       <span
                         class='host-trigger-more'
-                      >+{{this.extraPublishedCount}}</span>
+                      >+{{this.extraSiteCount}}</span>
                     {{/if}}
                   </button>
                 </:trigger>
@@ -1383,27 +1383,27 @@ export default class Workspace extends Component<Signature> {
     return Boolean(this.args.isSelected && this.args.selectionActive);
   }
 
-  private get extraPublishedCount() {
-    return Math.max(this.workspace.publishedRealmURLs.length - 1, 0);
+  private get extraSiteCount() {
+    return Math.max(this.workspace.siteURLs.length - 1, 0);
   }
 
   // Starts with the visible "+N", so the name contains what's on screen.
-  private get extraPublishedLabel() {
-    return `+${this.extraPublishedCount} more hosted ${pluralize('site', this.extraPublishedCount)}`;
+  private get extraSiteLabel() {
+    return `+${this.extraSiteCount} more hosted ${pluralize('site', this.extraSiteCount)}`;
   }
 
   private get hostTriggerLabel() {
-    return `Hosted at ${this.workspace.displayPublishedURL}`;
+    return `Hosted at ${this.workspace.displaySiteURL}`;
   }
 
   private get hostMenuItems(): MenuEntry[] {
-    return this.siteMenuItems(this.workspace.publishedRealmURLs);
+    return this.siteMenuItems(this.workspace.siteURLs);
   }
 
   // A desk links its primary site beside the "+N", so its menu holds the
   // other sites alone, as many as the "+N" says.
   private get extraHostMenuItems(): MenuEntry[] {
-    return this.siteMenuItems(this.workspace.publishedRealmURLs.slice(1));
+    return this.siteMenuItems(this.workspace.siteURLs.slice(1));
   }
 
   private siteMenuItems(urls: string[]): MenuEntry[] {
@@ -1413,7 +1413,7 @@ export default class Workspace extends Component<Signature> {
         label: 'Launch in new window',
         items: urls.map((url) => ({
           label: urlDisplayText(url),
-          onSelect: () => this.workspace.openPublishedRealm(url),
+          onSelect: () => this.workspace.openSite(url),
         })),
       },
     ];

@@ -2,13 +2,38 @@ import QUnit from 'qunit';
 const { module, test } = QUnit;
 import { basename } from 'path';
 import { SupportedMimeType } from '@cardstack/runtime-common';
-import { AI_BATCHES_PATH } from '../../lib/openrouter-batches.ts';
 import {
+  AI_BATCH_CALLBACK_PATH,
+  AI_BATCHES_PATH,
+} from '../../lib/openrouter-batches.ts';
+import {
+  MCP_RESOURCE_PATH,
+  OAUTH_SIGN_IN_TOKEN_PATH,
   OPENROUTER_PASSTHROUGH_PATH,
+  PLATFORM_SECRETS_PATH,
   REQUEST_FORWARD_PATH,
+  SECURE_SESSION_PATH,
+  SECURE_SESSIONS_PATH,
   USER_KEYS_PATH,
 } from '../../lib/request-telemetry.ts';
+import {
+  OAUTH_AUTHORIZATION_PATH,
+  OAUTH_INTERACTION_PATH,
+} from '../../lib/oauth-provider/authorization.ts';
+import { OAUTH_CONNECTIONS_PATH } from '../../lib/oauth-provider/connections.ts';
+import {
+  OAUTH_REGISTRATION_PATH,
+  OAUTH_TOKEN_PATH,
+} from '../../lib/oauth-provider/provider.ts';
+import type { RouteDescription, RouteGuard } from '../../lib/route-guards.ts';
+import {
+  boxelApiResource,
+  buildRegistry,
+  type OAuthRouteMethod,
+} from '../../lib/oauth-provider/registry.ts';
+import { admitsRoute } from '@cardstack/runtime-common/oauth-route-admission';
 import { setupCatalogTestSubset } from '../helpers/catalog-test-subset.ts';
+import { testOAuthSecureOriginURL } from '../helpers/oauth-provider.ts';
 import {
   prepareCredentials,
   REALM_KINDS,
@@ -20,35 +45,42 @@ import {
 
 // The refusal matrix for the realm server's own routes. The realm server has
 // no one pipeline: each route is guarded by a middleware chain or by a check
-// in its handler, and the matrix samples a route for each of those (its
-// posture), at each level the session middleware's routes check, sent with
-// every credential. A route that names a realm is sent once for each kind of
-// realm. See `harness.ts`.
+// in its handler, and the matrix samples a route for each of those with each
+// set of options, at each level an OAuth token is admitted at (its posture),
+// sent with every credential. A route that names a realm is sent once for
+// each kind of realm. The last test fails when a posture has no sample. See
+// `harness.ts`.
+
+// The origin of the secure origin's pages, which the routes behind its
+// sign-in and connections pages answer only.
+const SECURE_ORIGIN = testOAuthSecureOriginURL.origin;
 
 interface ServerProbe extends Probe {
-  // The guard the route sits behind, which the probe stands for.
-  posture: string;
+  // The route the probe lands on, as `RealmServer.routeDescriptions()` names
+  // it: its method (`*` for a route registered for every method) and path
+  // pattern.
+  lands: string;
 }
 
 // Routes that name no realm.
 const SERVER_PROBES: ServerProbe[] = [
   {
-    posture: 'jwtMiddleware',
     label: 'GET /_user-realms (read)',
+    lands: 'GET /_user-realms',
     method: 'GET',
     path: '/_user-realms',
     accept: SupportedMimeType.JSONAPI,
   },
   {
-    posture: 'jwtMiddleware',
     label: 'GET /_archived-realms (read)',
+    lands: 'GET /_archived-realms',
     method: 'GET',
     path: '/_archived-realms',
     accept: SupportedMimeType.JSONAPI,
   },
   {
-    posture: 'jwtMiddleware',
     label: 'POST /_create-realm (write)',
+    lands: 'POST /_create-realm',
     method: 'POST',
     path: '/_create-realm',
     accept: SupportedMimeType.JSONAPI,
@@ -56,15 +88,15 @@ const SERVER_PROBES: ServerProbe[] = [
     body: 'not json',
   },
   {
-    posture: 'jwtMiddleware',
     label: `GET ${USER_KEYS_PATH} (no OAuth scope maps it)`,
+    lands: `GET ${USER_KEYS_PATH}`,
     method: 'GET',
     path: USER_KEYS_PATH,
     accept: SupportedMimeType.JSONAPI,
   },
   {
-    posture: 'jwtMiddleware',
     label: 'POST /_prerender-module (render)',
+    lands: 'POST /_prerender-module',
     method: 'POST',
     path: '/_prerender-module',
     accept: SupportedMimeType.JSONAPI,
@@ -72,83 +104,258 @@ const SERVER_PROBES: ServerProbe[] = [
     body: 'not json',
   },
   {
-    posture: 'jwtMiddleware, any expiry',
     label: 'DELETE /_secure-session',
+    lands: 'DELETE /_secure-session',
     method: 'DELETE',
     path: '/_secure-session',
     accept: SupportedMimeType.JSONAPI,
   },
   {
-    posture: 'jwtMiddleware, expired within a secure session',
     label: 'DELETE /_secure-sessions',
+    lands: 'DELETE /_secure-sessions',
     method: 'DELETE',
     path: '/_secure-sessions?client=nope',
     accept: SupportedMimeType.JSONAPI,
   },
   {
-    posture: 'jwtMiddleware, command tab tokens',
     label: `POST ${OPENROUTER_PASSTHROUGH_PATH}`,
+    lands: `POST ${OPENROUTER_PASSTHROUGH_PATH}`,
     method: 'POST',
     path: OPENROUTER_PASSTHROUGH_PATH,
     contentType: SupportedMimeType.JSON,
     body: 'not json',
   },
   {
-    posture: 'requestForwardSession',
     label: `POST ${REQUEST_FORWARD_PATH}`,
+    lands: `POST ${REQUEST_FORWARD_PATH}`,
     method: 'POST',
     path: REQUEST_FORWARD_PATH,
     contentType: SupportedMimeType.JSON,
     body: '{}',
   },
   {
-    posture: 'grafanaAuthorization',
     label: 'POST /_grafana-reindex',
+    lands: 'POST /_grafana-reindex',
     method: 'POST',
     path: '/_grafana-reindex',
   },
   {
-    posture: 'operatorAuthorization',
     label: 'GET /_system-keys',
+    lands: 'GET /_system-keys',
     method: 'GET',
     path: '/_system-keys',
     accept: SupportedMimeType.JSON,
   },
   {
-    posture: 'request signature',
     label: 'POST /_delegate-session',
+    lands: 'POST /_delegate-session',
     method: 'POST',
     path: '/_delegate-session',
     contentType: SupportedMimeType.JSON,
     body: '{}',
   },
   {
-    posture: 'monitoring token',
     label: 'GET /_queue-status',
+    lands: 'GET /_queue-status',
     method: 'GET',
     path: '/_queue-status',
   },
   {
-    posture: 'webhook signature',
     // The owner's incoming webhook, which the webhook signature credential
     // signs for.
     label: 'POST /_webhooks/:path',
+    lands: 'POST /_webhooks/:webhookPath',
     method: 'POST',
     path: '/_webhooks/refusal-matrix',
     contentType: SupportedMimeType.JSON,
     body: '{}',
   },
   {
-    posture: 'run token in the handler',
     label: `POST ${AI_BATCHES_PATH}`,
+    lands: `POST ${AI_BATCHES_PATH}`,
     method: 'POST',
     path: AI_BATCHES_PATH,
     contentType: SupportedMimeType.JSON,
     body: '{}',
   },
   {
-    posture: 'no credential',
+    label: `POST ${OAUTH_SIGN_IN_TOKEN_PATH} (sign in as you)`,
+    lands: `POST ${OAUTH_SIGN_IN_TOKEN_PATH}`,
+    method: 'POST',
+    path: OAUTH_SIGN_IN_TOKEN_PATH,
+    contentType: SupportedMimeType.JSON,
+    body: 'not json',
+  },
+  {
+    label: 'GET /_data-keys',
+    lands: 'GET /_data-keys',
+    method: 'GET',
+    path: '/_data-keys',
+    accept: SupportedMimeType.JSON,
+  },
+  {
+    label: `GET ${PLATFORM_SECRETS_PATH}`,
+    lands: `GET ${PLATFORM_SECRETS_PATH}`,
+    method: 'GET',
+    path: PLATFORM_SECRETS_PATH,
+    accept: SupportedMimeType.JSON,
+  },
+  {
+    label: 'POST /_diagnostic-render-token',
+    lands: 'POST /_diagnostic-render-token',
+    method: 'POST',
+    path: '/_diagnostic-render-token',
+    contentType: SupportedMimeType.JSON,
+    body: 'not json',
+  },
+  {
+    label: 'POST /_server-session',
+    lands: 'POST /_server-session',
+    method: 'POST',
+    path: '/_server-session',
+    contentType: SupportedMimeType.JSON,
+    body: 'not json',
+  },
+  {
+    label: `POST ${SECURE_SESSION_PATH} (password)`,
+    lands: `POST ${SECURE_SESSION_PATH}`,
+    method: 'POST',
+    path: SECURE_SESSION_PATH,
+    contentType: SupportedMimeType.JSON,
+    body: 'not json',
+    origin: SECURE_ORIGIN,
+  },
+  {
+    label: `POST ${SECURE_SESSION_PATH}/google`,
+    lands: `POST ${SECURE_SESSION_PATH}/google`,
+    method: 'POST',
+    path: `${SECURE_SESSION_PATH}/google`,
+    contentType: SupportedMimeType.JSON,
+    body: 'not json',
+    origin: SECURE_ORIGIN,
+  },
+  {
+    label: `POST ${SECURE_SESSIONS_PATH}/password-change`,
+    lands: `POST ${SECURE_SESSIONS_PATH}/password-change`,
+    method: 'POST',
+    path: `${SECURE_SESSIONS_PATH}/password-change`,
+    contentType: SupportedMimeType.JSON,
+    body: 'not json',
+    origin: SECURE_ORIGIN,
+  },
+  {
+    // A delivery without a `stripe-signature` header is answered 500 for
+    // every credential: the handler throws on the missing header.
+    label: 'POST /_stripe-webhook',
+    lands: 'POST /_stripe-webhook',
+    method: 'POST',
+    path: '/_stripe-webhook',
+    contentType: SupportedMimeType.JSON,
+    body: '{}',
+  },
+  {
+    label: `POST ${AI_BATCH_CALLBACK_PATH}`,
+    lands: `POST ${AI_BATCH_CALLBACK_PATH}`,
+    method: 'POST',
+    path: AI_BATCH_CALLBACK_PATH,
+    contentType: SupportedMimeType.JSON,
+    body: '{}',
+  },
+  {
+    label: 'POST /_client-telemetry',
+    lands: 'POST /_client-telemetry',
+    method: 'POST',
+    path: '/_client-telemetry',
+    contentType: SupportedMimeType.JSON,
+    body: 'not json',
+  },
+  {
+    label: 'POST /_post-deployment',
+    lands: 'POST /_post-deployment',
+    method: 'POST',
+    path: '/_post-deployment',
+  },
+  {
+    label: 'GET /_invite-check',
+    lands: 'GET /_invite-check',
+    method: 'GET',
+    path: '/_invite-check',
+  },
+  {
+    label: 'POST /_worker-request',
+    lands: 'POST /_worker-request',
+    method: 'POST',
+    path: '/_worker-request',
+    contentType: SupportedMimeType.JSON,
+    body: '{}',
+  },
+  {
+    label: `POST ${MCP_RESOURCE_PATH}`,
+    lands: `POST ${MCP_RESOURCE_PATH}`,
+    method: 'POST',
+    path: MCP_RESOURCE_PATH,
+    contentType: SupportedMimeType.JSON,
+    body: 'not json',
+  },
+  {
+    label: `GET ${OAUTH_AUTHORIZATION_PATH}`,
+    lands: `GET ${OAUTH_AUTHORIZATION_PATH}`,
+    method: 'GET',
+    path: OAUTH_AUTHORIZATION_PATH,
+  },
+  {
+    label: `POST ${OAUTH_TOKEN_PATH}`,
+    lands: `POST ${OAUTH_TOKEN_PATH}`,
+    method: 'POST',
+    path: OAUTH_TOKEN_PATH,
+    contentType: 'application/x-www-form-urlencoded',
+    body: 'grant_type=nope',
+  },
+  {
+    label: `GET ${OAUTH_INTERACTION_PATH}/:uid`,
+    lands: `GET ${OAUTH_INTERACTION_PATH}/:uid`,
+    method: 'GET',
+    path: `${OAUTH_INTERACTION_PATH}/nope`,
+  },
+  {
+    label: `POST ${OAUTH_REGISTRATION_PATH}`,
+    lands: `POST ${OAUTH_REGISTRATION_PATH}`,
+    method: 'POST',
+    path: OAUTH_REGISTRATION_PATH,
+    contentType: SupportedMimeType.JSON,
+    body: 'not json',
+  },
+  {
+    label: `GET ${OAUTH_CONNECTIONS_PATH}`,
+    lands: `GET ${OAUTH_CONNECTIONS_PATH}`,
+    method: 'GET',
+    path: OAUTH_CONNECTIONS_PATH,
+    accept: SupportedMimeType.JSON,
+    origin: SECURE_ORIGIN,
+  },
+  {
+    // Without the secure origin's `Origin`, refused before Google is asked.
+    label: `GET ${SECURE_SESSION_PATH}/google`,
+    lands: `GET ${SECURE_SESSION_PATH}/google`,
+    method: 'GET',
+    path: `${SECURE_SESSION_PATH}/google`,
+  },
+  {
+    label: `GET ${OAUTH_AUTHORIZATION_PATH}/:uid`,
+    lands: `GET ${OAUTH_AUTHORIZATION_PATH}/:uid`,
+    method: 'GET',
+    path: `${OAUTH_AUTHORIZATION_PATH}/nope`,
+  },
+  {
+    // A ticket that was never issued, so spending it spends nothing.
+    label: `GET ${OAUTH_INTERACTION_PATH}/:uid/finish`,
+    lands: `GET ${OAUTH_INTERACTION_PATH}/:uid/finish`,
+    method: 'GET',
+    path: `${OAUTH_INTERACTION_PATH}/nope/finish?ticket=nope`,
+  },
+  {
     label: 'GET /_catalog-realms',
+    lands: 'GET /_catalog-realms',
     method: 'GET',
     path: '/_catalog-realms',
     accept: SupportedMimeType.JSONAPI,
@@ -158,25 +365,25 @@ const SERVER_PROBES: ServerProbe[] = [
 // Routes that name a realm, sent once for each kind of realm.
 const REALM_SCOPED_SERVER_PROBES: ServerProbe[] = [
   {
-    posture: 'jwtMiddleware',
     // The realm server looks the realm up in its registry, then checks that
     // the caller administers it.
     label: 'GET /_host-urls (realm-owner)',
+    lands: 'GET /_host-urls',
     method: 'GET',
     path: '/_host-urls?realm=<realm-encoded>',
     accept: SupportedMimeType.JSONAPI,
   },
   {
     // Names the realm's published copy; the realm's administrators read it.
-    posture: 'jwtMiddleware',
+    lands: 'GET /_publish-progress',
     label: 'GET /_publish-progress (realm-owner of the source realm)',
     method: 'GET',
     path: '/_publish-progress?published_realm_url=<published-encoded>',
     accept: SupportedMimeType.JSONAPI,
   },
   {
-    posture: 'multiRealmAuthorization',
     label: 'QUERY /_federated-info',
+    lands: '* /_federated-info',
     method: 'QUERY',
     path: '/_federated-info',
     accept: SupportedMimeType.JSONAPI,
@@ -184,8 +391,8 @@ const REALM_SCOPED_SERVER_PROBES: ServerProbe[] = [
     body: (realmURL) => JSON.stringify({ realms: [realmURL] }),
   },
   {
-    posture: 'multiRealmAuthorization',
     label: 'QUERY /_federated-search',
+    lands: '* /_federated-search',
     method: 'QUERY',
     path: '/_federated-search',
     accept: SupportedMimeType.CardJson,
@@ -193,12 +400,77 @@ const REALM_SCOPED_SERVER_PROBES: ServerProbe[] = [
     body: (realmURL) => JSON.stringify({ realms: [realmURL] }),
   },
   {
-    posture: 'session in the handler',
     label: 'GET /_download-realm',
+    lands: 'GET /_download-realm',
     method: 'GET',
     path: '/_download-realm?realm=<realm-encoded>',
   },
 ];
+
+const OAUTH_ROUTE_METHODS: OAuthRouteMethod[] = [
+  'GET',
+  'HEAD',
+  'QUERY',
+  'POST',
+  'PUT',
+  'PATCH',
+  'DELETE',
+];
+
+// The Boxel API's scopes, in the order the registry declares them: each maps
+// more than the one before it, so the first that maps a route is the level an
+// OAuth token is admitted to it at.
+const BOXEL_API_SCOPES = boxelApiResource(
+  buildRegistry('http://localhost'),
+  'http://localhost',
+).scopes;
+
+// The first Boxel API scope that maps the route, or `none`.
+function oauthLevelOf(route: RouteDescription): string {
+  let methods = route.methods.includes('*')
+    ? OAUTH_ROUTE_METHODS
+    : route.methods;
+  let admitting = methods.flatMap((method) => {
+    let admitted = admitsRoute(
+      BOXEL_API_SCOPES,
+      { scopes: [] },
+      { method, path: route.path },
+    );
+    return admitted.admitted ? [] : admitted.scopes;
+  });
+  return (
+    BOXEL_API_SCOPES.find(({ name }) => admitting.includes(name))?.name ??
+    'none'
+  );
+}
+
+// A route's posture as the matrix tells postures apart: the guards its chain
+// runs, the options each is built with, and the level an OAuth token is
+// admitted to it at.
+function postureOf(route: RouteDescription): string {
+  let guards = route.guards.length
+    ? route.guards.map(describeGuard).join(' + ')
+    : 'no guard';
+  return `${guards} · OAuth ${oauthLevelOf(route)}`;
+}
+
+function describeGuard({ guard, options = {} }: RouteGuard): string {
+  let set = Object.entries(options).filter(([, value]) => value !== undefined);
+  let shown = set.length
+    ? ` ${set
+        .map(
+          ([name, value]) =>
+            `${name}: ${value === Infinity ? 'Infinity' : JSON.stringify(value)}`,
+        )
+        .join(', ')}`
+    : '';
+  return `${guard}${shown}`;
+}
+
+// A route as a probe's `lands` names it.
+function routeKey(route: RouteDescription): string {
+  return `${route.methods.join(',')} ${route.path}`;
+}
 
 module(`refusal-matrix/${basename(import.meta.filename)}`, function (hooks) {
   setupCatalogTestSubset(hooks);
@@ -241,4 +513,37 @@ module(`refusal-matrix/${basename(import.meta.filename)}`, function (hooks) {
       });
     });
   }
+
+  test('every realm-server route has a guard, and every posture a sample route', async function (assert) {
+    let { realmServer } = matrix.current();
+    let routes = realmServer.routeDescriptions();
+    assert.deepEqual(
+      routes.filter((route) => route.guards.length === 0).map(routeKey),
+      [],
+      'every route is registered behind a tagged guard (see `lib/route-guards.ts`)',
+    );
+    let sampled = new Set<string>();
+    for (let probe of [...SERVER_PROBES, ...REALM_SCOPED_SERVER_PROBES]) {
+      // Asks the router where the probe's request goes, so a route added or
+      // changed later that captures it fails here rather than leaving the
+      // probe sampling some other posture.
+      let route = realmServer.routeFor(probe.method, probe.path.split('?')[0]);
+      assert.strictEqual(
+        route ? routeKey(route) : undefined,
+        probe.lands,
+        `${probe.label} is dispatched to the route it says it lands on`,
+      );
+      if (route) {
+        sampled.add(postureOf(route));
+      }
+    }
+    let unsampled = [
+      ...new Set(
+        routes
+          .map((route) => postureOf(route))
+          .filter((posture) => !sampled.has(posture)),
+      ),
+    ].sort();
+    assert.deepEqual(unsampled, [], 'no posture is left without a sample');
+  });
 });

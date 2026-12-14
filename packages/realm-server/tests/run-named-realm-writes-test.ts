@@ -36,16 +36,21 @@ import {
   createJWT,
   createVirtualNetwork,
   realmSecretSeed,
+  automationFixture,
   setupPermissionedRealmsCached,
 } from './helpers/index.ts';
+import { startStubVendor, type StubVendor } from './helpers/stub-vendor.ts';
+import { configureOutbound, resetOutbound } from '../lib/outbound/client.ts';
 import { nodeStreamToBuffer } from '../stream.ts';
+import { SupportedMimeType } from '@cardstack/runtime-common';
 
 // ============================================================================
 // Writes in another realm an automation's card gives `write` (ADR 026 §1.6).
 // The realm stages a run's writes there in the run's overlay, under that
 // realm, with the same refusals as the automation's own realm, and the run
-// reads what it staged. The `writes` cap counts every realm's files
-// together. Each realm commits its own files as one batch, the automation's
+// reads what it staged. It refuses the run's `callApi` calls, which go only
+// through the automation's own realm. The `writes` cap counts every realm's
+// files together. Each realm commits its own files as one batch, the automation's
 // own realm last: it refuses to commit while another realm's staged files
 // haven't landed, and a realm commits only once every realm that claimed
 // before it has landed.
@@ -60,6 +65,63 @@ const OWNER = '@owner:localhost';
 const OWN_WRITER = '@own-writer:localhost';
 const SOURCE = 'application/vnd.card+source';
 const JSONAPI = 'application/vnd.api+json';
+const OPERATIONS = SupportedMimeType.BoxelOperations;
+
+// An outside service, and a card type in the roster realm with an operation
+// that calls it. An automation in the own realm declares that operation, so
+// a run's call is one its own realm would meter and send.
+const VENDOR_PORT = 4545;
+const DIRECTORY_AUTOMATION = 'automation/directory';
+const directoryModule = `
+  import { CardDef } from "@cardstack/base/card-api";
+  import { operation } from "@cardstack/base/operations";
+
+  export class Directory extends CardDef {
+    @operation static lookup = {
+      base: 'callApi',
+      url: 'http://127.0.0.1:${VENDOR_PORT}/status/200',
+    };
+  }
+`;
+
+// A person in the automation's realm, and a card in the roster and calendar
+// realms that links to one, so a run's read in one realm meets a card it staged in the
+// other.
+const personModule = `
+  import { CardDef, field, contains } from "@cardstack/base/card-api";
+  import StringField from "@cardstack/base/string";
+
+  export class Person extends CardDef {
+    @field name = contains(StringField);
+  }
+`;
+const palModule = `
+  import { CardDef, field, linksTo } from "@cardstack/base/card-api";
+  import { Person } from "${ownURL.href}person";
+
+  export class Pal extends CardDef {
+    @field pal = linksTo(Person);
+  }
+`;
+const palDocument = JSON.stringify({
+  data: {
+    type: 'card',
+    attributes: {},
+    relationships: {
+      pal: { links: { self: `${ownURL.href}people/ada` } },
+    },
+    meta: { adoptsFrom: { module: '../pal', name: 'Pal' } },
+  },
+});
+function personDocument(name: string) {
+  return JSON.stringify({
+    data: {
+      type: 'card',
+      attributes: { name },
+      meta: { adoptsFrom: { module: '../person', name: 'Person' } },
+    },
+  });
+}
 
 module(basename(import.meta.filename), function (hooks) {
   let own: Realm;
@@ -77,7 +139,23 @@ module(basename(import.meta.filename), function (hooks) {
           [OWN_WRITER]: ['read', 'write'],
           '@node-test_realm:localhost': ['read', 'realm-owner'],
         },
-        fileSystem: { 'notes.txt': 'own notes' },
+        fileSystem: {
+          'notes.txt': 'own notes',
+          'person.gts': personModule,
+          'people/ada.json': personDocument('Ada'),
+          ...automationFixture({
+            path: DIRECTORY_AUTOMATION,
+            operations: [
+              {
+                type: {
+                  module: `${rosterURL.href}directory`,
+                  name: 'Directory',
+                },
+                names: ['lookup'],
+              },
+            ],
+          }),
+        },
       },
       {
         realmURL: rosterURL.href,
@@ -85,7 +163,12 @@ module(basename(import.meta.filename), function (hooks) {
           [OWNER]: ['read', 'write'],
           '@node-test_realm:localhost': ['read', 'realm-owner'],
         },
-        fileSystem: { 'people.txt': 'Ada\n' },
+        fileSystem: {
+          'people.txt': 'Ada\n',
+          'directory.gts': directoryModule,
+          'pal.gts': palModule,
+          'pals/cy.json': palDocument,
+        },
       },
       {
         realmURL: calendarURL.href,
@@ -93,7 +176,11 @@ module(basename(import.meta.filename), function (hooks) {
           [OWNER]: ['read', 'write'],
           '@node-test_realm:localhost': ['read', 'realm-owner'],
         },
-        fileSystem: { 'closures.txt': '2026-12-25\n' },
+        fileSystem: {
+          'closures.txt': '2026-12-25\n',
+          'pal.gts': palModule,
+          'pals/cy.json': palDocument,
+        },
       },
     ],
     onRealmSetup(args) {
@@ -103,13 +190,29 @@ module(basename(import.meta.filename), function (hooks) {
     },
   });
 
+  let vendor: StubVendor;
+  hooks.before(async function () {
+    vendor = await startStubVendor({ port: VENDOR_PORT });
+  });
+  hooks.after(async function () {
+    await vendor.close();
+  });
+  hooks.beforeEach(function () {
+    configureOutbound({ devAllowlist: ['127.0.0.1', 'localhost'] });
+    vendor.requests.length = 0;
+  });
+  hooks.afterEach(function () {
+    resetOutbound();
+  });
+
   // A run of an automation in the own realm whose card names the roster
   // realm with `write` and the calendar realm with `read`.
-  async function startRun(writesCap = 100) {
+  async function startRun(writesCap = 100, automation?: string) {
     return await createAutomationRunToken(dbAdapter, own, OWNER, {
       grantedRealms: [rosterURL.href, calendarURL.href],
       writeRealms: [rosterURL.href],
       writesCap,
+      automation,
     });
   }
 
@@ -190,6 +293,20 @@ module(basename(import.meta.filename), function (hooks) {
     return createJWT(realm, OWNER, ['read', 'write']);
   }
 
+  async function readAs(
+    realm: Realm,
+    token: string,
+    path: string,
+    accept: string,
+  ) {
+    let response = (await realm.handle(
+      new Request(`${realm.url}${path}`, {
+        headers: { Accept: accept, Authorization: `Bearer ${token}` },
+      }),
+    ))!;
+    return { status: response.status, text: await body(response) };
+  }
+
   test('a run stages a write in a realm the card gives write, reads it back, and nobody else sees it', async function (assert) {
     let { token, run } = await startRun();
     let staged = await stage(roster, token, 'people.txt', 'Ada\nGrace\n');
@@ -208,14 +325,106 @@ module(basename(import.meta.filename), function (hooks) {
     ]);
   });
 
+  test('a run’s read in another realm of a card linking to one it staged in its own realm answers the staged card, or is refused', async function (assert) {
+    let linkedName = (text: string) =>
+      (
+        (JSON.parse(text).included ?? []) as {
+          id: string;
+          attributes?: { name?: string };
+        }[]
+      ).find((r) => r.id.endsWith('people/ada'))?.attributes?.name;
+    // The roster realm is one the card gives write, the calendar realm one
+    // it gives only read.
+    let realms: [string, Realm][] = [
+      ['write', roster],
+      ['read', calendar],
+    ];
+    let { token } = await startRun();
+    for (let [access, realm] of realms) {
+      let html = await readAs(
+        realm,
+        token,
+        'pals/cy',
+        SupportedMimeType.CardHtml,
+      );
+      assert.strictEqual(
+        html.status,
+        200,
+        `${access}: before the run stages, its html read is answered: ${html.text}`,
+      );
+    }
+
+    let staged = await stage(
+      own,
+      token,
+      'people/ada.json',
+      personDocument('Ada Lovelace'),
+    );
+    assert.strictEqual(staged.status, 204);
+
+    for (let [access, realm] of realms) {
+      let runRead = await readAs(
+        realm,
+        token,
+        'pals/cy',
+        SupportedMimeType.CardJson,
+      );
+      assert.strictEqual(runRead.status, 200, `${access}: ${runRead.text}`);
+      assert.strictEqual(
+        linkedName(runRead.text),
+        'Ada Lovelace',
+        `${access}: the run’s read includes the linked card as the run staged it in its own realm`,
+      );
+      let ordinary = await readAs(
+        realm,
+        session(realm),
+        'pals/cy',
+        SupportedMimeType.CardJson,
+      );
+      assert.strictEqual(
+        linkedName(ordinary.text),
+        'Ada',
+        `${access}: everyone else’s read includes the own realm’s version`,
+      );
+
+      let refused = await readAs(
+        realm,
+        token,
+        'pals/cy',
+        SupportedMimeType.CardHtml,
+      );
+      assert.strictEqual(
+        refused.status,
+        406,
+        `${access}: the html indexing made from the committed linked card is refused: ${refused.text}`,
+      );
+      assert.ok(
+        refused.text.includes('people/ada'),
+        `${access}: the refusal names the card the run staged: ${refused.text}`,
+      );
+      assert.strictEqual(
+        (
+          await readAs(
+            realm,
+            session(realm),
+            'pals/cy',
+            SupportedMimeType.CardHtml,
+          )
+        ).status,
+        200,
+        `${access}: an ordinary reader still gets the html`,
+      );
+    }
+  });
+
   test('a realm the card gives only read refuses the run’s write', async function (assert) {
     let { token } = await startRun();
     let refused = await stage(calendar, token, 'closures.txt', 'none\n');
     assert.strictEqual(refused.status, 403);
   });
 
-  test('a realm the card gives write refuses what the run’s own realm refuses', async function (assert) {
-    let { token } = await startRun();
+  test('a realm the card gives write refuses what the run’s own realm refuses, and any removal', async function (assert) {
+    let { token, run } = await startRun();
     for (let path of ['realm.json', 'thing.gts']) {
       let refused = await stage(roster, token, path, '{}');
       assert.strictEqual(refused.status, 403, `${path} is refused`);
@@ -226,14 +435,76 @@ module(basename(import.meta.filename), function (hooks) {
         headers: { Accept: SOURCE, Authorization: `Bearer ${token}` },
       }),
     ))!;
-    assert.true(
-      removal.status >= 400,
-      `a delete is refused (${removal.status})`,
+    let refusal = await removal.text();
+    assert.strictEqual(removal.status, 403, refusal);
+    assert.ok(
+      refusal.includes(
+        "it may remove files only in its automation's own realm",
+      ),
+      refusal,
     );
-    assert.deepEqual(await read(roster, session(roster), 'people.txt'), {
-      status: 200,
-      text: 'Ada\n',
+    assert.deepEqual(
+      await read(roster, token, 'people.txt'),
+      { status: 200, text: 'Ada\n' },
+      'the run still reads the file',
+    );
+    assert.deepEqual(await overlayRows(run.id), [], 'nothing is staged');
+  });
+
+  test('a realm the card gives write refuses the run’s callApi, and nothing is sent, counted or reported', async function (assert) {
+    // The run's automation declares the operation, so its own realm would
+    // send the call and count it.
+    let { token, run } = await startRun(100, DIRECTORY_AUTOMATION);
+    let reported: unknown[] = [];
+    let originals = [own, roster].map((realm) => {
+      let original = realm.broadcastAutomationEvent;
+      realm.broadcastAutomationEvent = async (event) => {
+        reported.push(event);
+        await original.call(realm, event);
+      };
+      return () => (realm.broadcastAutomationEvent = original);
     });
+    try {
+      let response = (await roster.handle(
+        new Request(`${roster.url}_operations`, {
+          method: 'POST',
+          headers: {
+            Accept: OPERATIONS,
+            'Content-Type': OPERATIONS,
+            Authorization: `Bearer ${token}`,
+          },
+          body: JSON.stringify({
+            'boxel:operations': [
+              {
+                op: 'invoke',
+                'boxel:name': 'lookup',
+                data: {
+                  meta: {
+                    adoptsFrom: {
+                      module: `${roster.url}directory`,
+                      name: 'Directory',
+                    },
+                  },
+                },
+              },
+            ],
+          }),
+        }),
+      ))!;
+      let body = await response.json();
+      let error = body.errors?.[0] ?? body['boxel:results']?.[0]?.error;
+      assert.strictEqual(response.status, 403, JSON.stringify(body));
+      assert.strictEqual(error?.code, 'run-call-not-own-realm');
+    } finally {
+      originals.forEach((restore) => restore());
+    }
+
+    let row = (await getAutomationRun(dbAdapter, run.id))!;
+    assert.strictEqual(row.state, 'running', 'the run goes on');
+    assert.strictEqual(row.callApiCalls, 0, 'the call is not counted');
+    assert.strictEqual(row.callApiResponseBytes, 0);
+    assert.strictEqual(vendor.requests.length, 0, 'nothing is sent');
+    assert.deepEqual(reported, [], 'no automation event is sent');
   });
 
   test('the writes cap counts the files staged in every realm together', async function (assert) {

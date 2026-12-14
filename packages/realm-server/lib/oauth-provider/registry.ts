@@ -55,44 +55,6 @@ export interface OAuthResource extends Omit<OAuthResourceDefinition, 'path'> {
 
 export { MCP_RESOURCE_PATH };
 
-// `/mcp` is one route for every tool, so each scope maps it, and each tool
-// names the scope it needs where it is defined (ADR 021 §1.3).
-const MCP_ROUTES: readonly OAuthRoute[] = [
-  { on: 'server', method: 'POST', path: MCP_RESOURCE_PATH },
-];
-
-const MCP: OAuthResourceDefinition = {
-  path: MCP_RESOURCE_PATH,
-  name: 'Boxel workspaces',
-  description:
-    'Lets the app find, read and change cards and files in your workspaces.',
-  coverage:
-    'This covers every workspace you can open, including shared ones and ones you create later.',
-  scopes: [
-    {
-      name: 'boxel:read',
-      description: 'See the cards and files in your workspaces.',
-      label: 'Read',
-      caution: false,
-      routes: MCP_ROUTES,
-      realmPermission: 'read',
-    },
-    {
-      name: 'boxel:write',
-      // A tool that names this scope may do only what this sentence tells
-      // the user, which leaves out archiving, publishing and deleting a
-      // workspace.
-      description:
-        'Create, change and delete cards and files, upload files, and create workspaces.',
-      label: 'Change',
-      caution: true,
-      routes: MCP_ROUTES,
-      realmPermission: 'write',
-    },
-  ],
-  clients: 'open',
-};
-
 // The Boxel API: the realm and realm-server routes Boxel's own apps call,
 // starting with boxel-cli. Its controllers are `jwtMiddleware`,
 // `multiRealmAuthorization` and `Realm.#admitOAuthToken` (ADR 021 §1.5).
@@ -126,7 +88,11 @@ function server(method: OAuthRouteMethod, path: string): OAuthRoute {
   return { on: 'server', method, path };
 }
 
-const BOXEL_API_READ_ROUTES: readonly OAuthRoute[] = [
+// What a prerender tab reads with a tab token (`oauth-tab-token.ts`): a
+// realm's reads, and the federated reads a tab makes across realms through
+// `multiRealmAuthorization`. Every resource whose grants may start a tab's
+// work maps them, so its tab tokens meet its own route map (ADR 021 §1.5).
+const TAB_READ_ROUTES: readonly OAuthRoute[] = [
   // Realm reads.
   ...ROUTE_METHODS_READ.map((method) =>
     realm(method, '/_info', SupportedMimeType.RealmInfo),
@@ -173,7 +139,7 @@ const BOXEL_API_READ_ROUTES: readonly OAuthRoute[] = [
   // The file and module serve, for whatever no router route claimed.
   realm('GET', '*', '*'),
   realm('HEAD', '*', '*'),
-  // Realm-server reads.
+  // The federated reads.
   ...[
     '/_federated-search',
     '/_federated-info',
@@ -182,6 +148,11 @@ const BOXEL_API_READ_ROUTES: readonly OAuthRoute[] = [
   ].flatMap((path) =>
     (['GET', 'QUERY', 'POST'] as const).map((method) => server(method, path)),
   ),
+];
+
+const BOXEL_API_READ_ROUTES: readonly OAuthRoute[] = [
+  ...TAB_READ_ROUTES,
+  // Realm-server reads.
   server('GET', '/_archived-realms'),
   server('GET', '/_publish-progress'),
   // The caller's own workspace list and display name.
@@ -274,6 +245,49 @@ const BOXEL_API_SIGN_IN_AS_YOU_ROUTES: readonly OAuthRoute[] = [
 
 // The scope that lets a token sign in to Boxel as its user.
 export const SIGN_IN_AS_YOU_SCOPE = 'boxel:sign-in-as-you';
+
+// `/mcp` is one route for every tool, so each scope maps it, and each tool
+// names the scope it needs where it is defined (ADR 021 §1.3). Each scope
+// also maps what a tab reads, which only a tab token an `/mcp` grant bounds
+// reaches: no controller but `/mcp`'s own looks up an `/mcp` access token, so
+// one is refused on every other route (§1.5). A capture's tab tokens read
+// only, so no write route is mapped.
+const MCP_ROUTES: readonly OAuthRoute[] = [
+  server('POST', MCP_RESOURCE_PATH),
+  ...TAB_READ_ROUTES,
+];
+
+const MCP: OAuthResourceDefinition = {
+  path: MCP_RESOURCE_PATH,
+  name: 'Boxel workspaces',
+  description:
+    'Lets the app find, read and change cards and files in your workspaces.',
+  coverage:
+    'This covers every workspace you can open, including shared ones and ones you create later.',
+  scopes: [
+    {
+      name: 'boxel:read',
+      description: 'See the cards and files in your workspaces.',
+      label: 'Read',
+      caution: false,
+      routes: MCP_ROUTES,
+      realmPermission: 'read',
+    },
+    {
+      name: 'boxel:write',
+      // A tool that names this scope may do only what this sentence tells
+      // the user, which leaves out archiving, publishing and deleting a
+      // workspace.
+      description:
+        'Create, change and delete cards and files, upload files, and create workspaces.',
+      label: 'Change',
+      caution: true,
+      routes: MCP_ROUTES,
+      realmPermission: 'write',
+    },
+  ],
+  clients: 'open',
+};
 
 const BOXEL_API: OAuthResourceDefinition = {
   path: '',

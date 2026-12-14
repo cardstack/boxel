@@ -234,6 +234,47 @@ module(basename(import.meta.filename), function (hooks) {
     assert.strictEqual((await runState(token))!.status, 401);
   });
 
+  test('a run that has waited on a batch, whose person loses direct write mid-pass, goes back to waiting at its next call rather than ending', async function (assert) {
+    let { token, run } = await createAutomationRunToken(
+      dbAdapter,
+      realm,
+      OWNER,
+    );
+    // This pass is a later one: an earlier pass's batch left its base, and
+    // its wait left the job input the next pass starts from.
+    await dbAdapter.execute(
+      `UPDATE automation_runs SET overlay_base_attempt = attempt WHERE id = $1`,
+      { bind: [run.id] },
+    );
+    await dbAdapter.execute(
+      `INSERT INTO automation_run_journals (run_id, entries, chars, job_input) VALUES ($1, '[]'::jsonb, 0, '{}'::jsonb)`,
+      { bind: [run.id] },
+    );
+    assert.strictEqual((await read(token))!.status, 200);
+    await dbAdapter.execute(
+      `UPDATE realm_user_permissions SET write = false WHERE realm_url = $1 AND username = $2`,
+      { bind: [realmURL.href, OWNER] },
+    );
+
+    let refused = (await read(token))!;
+    assert.strictEqual(refused.status, 403);
+    assert.strictEqual(
+      JSON.parse(await refused.text()).errors[0].code,
+      'not-a-direct-writer',
+    );
+    let row = await getAutomationRun(dbAdapter, run.id);
+    assert.deepEqual(
+      [row?.state, row?.errorReason, row?.overlayBaseAttempt],
+      ['waiting', null, run.attempt],
+      'the run waits with the base its batch left',
+    );
+    assert.strictEqual(
+      (await runState(token))!.status,
+      401,
+      'the run-state check answers that the run is not running, which stops the script',
+    );
+  });
+
   test('the tab’s run-state check ends a run whose person lost direct write, though its script makes no call', async function (assert) {
     let { token, run } = await createAutomationRunToken(
       dbAdapter,

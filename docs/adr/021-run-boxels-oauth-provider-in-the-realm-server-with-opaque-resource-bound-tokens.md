@@ -237,15 +237,21 @@ realm's own render of code a caller may have written, such as indexing it,
 MUST hold only read-only render sessions in a tab that never changes hands
 (ADR 051).
 
-A tab token names the user and the OAuth grant, never the OAuth token or its
+A tab token names the user, the OAuth grant and the resource the grant was
+checked against when the work started, never the OAuth token or its
 hash. It MUST be signed under a key no other verifier accepts, and MUST expire
 when the work it was minted for is given up on. Each call that carries one
 MUST be judged as the OAuth caller its grant names, after the lookup's grant
-checks, read on that call. It MUST then meet the route map, the scope ceiling
-and §1.6 as an OAuth token does. A realm that can't admit a tab token, because it can't verify it (such as one
-another realm server minted) or the grant it names fails the grant checks
-there, MUST judge it as a session that doesn't verify, which gains nothing a
-request with no credential lacks. A tab token for work that only reads, such as
+checks against the resource it names, read on that call. It MUST then meet
+that resource's route map and scope ceiling, and §1.6, as an OAuth token
+does. The Boxel API's controllers MUST be the controllers of a tab token,
+whatever resource it names. A resource whose grants may start a tab's work
+MUST map the routes the tab reaches; where no controller of those routes looks
+up that resource's access tokens, only its tab tokens reach them. A realm MUST
+judge a tab token it can't admit as a session that doesn't verify: one it
+can't verify (such as one another realm server minted), one naming a resource
+the realm has no map for, or one whose grant fails the grant checks there. Such
+a token gains nothing a request with no credential lacks. A tab token for work that only reads, such as
 a capture, MUST allow reading only, whatever its grant allows. A realm-server
 route MUST refuse a tab token, except the federated reads a tab makes through
 `multiRealmAuthorization`, and the routes that spend AI credits (§1.6), which
@@ -419,7 +425,7 @@ boxel-cli calls realm and realm-server routes directly, so the Boxel API's
 controllers accept OAuth tokens where they accept session tokens. Coming out
 with the same user keeps realm permissions the only source of authority (ADR
 006). Binding each token to one resource bounds what a stolen token reaches:
-an `/mcp` token is refused on every realm route, and only Boxel's own apps get
+an `/mcp` access token is refused on every realm route, and only Boxel's own apps get
 a token for the whole API.
 
 The resources ship with the provider, and each needs a controller in code that
@@ -491,9 +497,10 @@ code the caller may have written, so whatever the tab holds can reach the
 caller. With the user's sessions there, an OAuth token would buy a day-long
 session that administers every realm the user can reach and that
 disconnecting the app doesn't end. A tab token reaches no further than the
-OAuth token behind it: the same routes, scopes and permissions, ended by the
-same disconnect. What code in the tab can do until it expires, the caller
-could already do with the token. A render's search is served markup a live
+grant behind it: the same scopes and realm permissions, on the routes its
+resource maps, ended by the same disconnect. What code in the tab can do
+until it expires, the grant's own resource already lets the caller do or
+read. A render's search is served markup a live
 caller isn't, because that markup becomes stored HTML the embedding card's
 own declarations govern. A tab marks every request it sends as a render's,
 and an access token's caller sets their own headers, so neither is trusted
@@ -643,6 +650,13 @@ it, and the provider warns before it does.
 - **One tab token for every realm.** The host looks up a session by realm, and
   a token for any realm would be sent to any URL the tab takes for a realm,
   including realms on other servers.
+- **A tab token that names no resource, admitted on any resource its grant
+  holds.** Which route map and ceiling apply would depend on what the grant
+  holds rather than on the work that minted the token, and a grant holding
+  two resources would reach the wider of the two.
+- **Judging every tab token by the Boxel API's route map.** An `/mcp` grant's
+  tab would reach whatever the Boxel API's scope of the same name maps, by a
+  coincidence of scope names, not by what `/mcp`'s consent describes.
 - **Only `/mcp` accepts OAuth tokens.** boxel-cli could not sign in with
   OAuth, since it calls realm and realm-server routes directly.
 - **One resource derived from the server's URL.** A second resource would need

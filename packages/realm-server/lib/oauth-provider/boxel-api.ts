@@ -41,6 +41,14 @@ export interface BoxelApi {
   dbAdapter: DBAdapter;
   issuer: string;
   resource: OAuthResource;
+  // The resources a tab token may name (`oauth-tab-token.ts`): every one the
+  // registry declares, the Boxel API among them, but a test's. A tab token
+  // meets the route map of the resource it names, and its grant is checked
+  // against it, wherever the Boxel API's controllers accept one. Every
+  // resource is one on purpose: what a resource's tab tokens reach is decided
+  // in its route map, so one that maps no route a tab calls reaches nothing
+  // (ADR 021 §1.5).
+  tabResources: readonly OAuthResource[];
 }
 
 export function boxelApi(
@@ -51,7 +59,24 @@ export function boxelApi(
     dbAdapter,
     issuer: oauthIssuer(issuer),
     resource: boxelApiResource(registry, issuer),
+    tabResources: registry.filter((resource) => !resource.testOnly),
   };
+}
+
+// The resource a verified tab token names, when it is one a tab token may
+// name; otherwise undefined, and the token is refused.
+export function tabTokenResource(
+  api: BoxelApi,
+  id: string,
+): OAuthResource | undefined {
+  return api.tabResources.find((resource) => resource.id === id);
+}
+
+// How a refusal's log and telemetry name the resource whose route map refused
+// a caller, by its identifier: `Boxel API` for the Boxel API, and any other
+// by its URL.
+export function resourceLabel(api: BoxelApi, resource: string): string {
+  return resource === api.resource.id ? 'Boxel API' : resource;
 }
 
 // The kind of credential a request presents. `session` is one of Boxel's
@@ -120,18 +145,21 @@ export function refuseOAuthToken(ctxt: Koa.Context, api: BoxelApi) {
 }
 
 // The route-map check (§1.3) for a verified caller on a realm-server route,
-// matched as the router selected it, after any method override. Answers the
-// request and returns false when the caller is refused: `401 invalid_token`
-// on a route no scope maps, `403 insufficient_scope` on one the caller's
-// scopes don't reach. On admission, the token goes no further than here: the
-// `Authorization` header is removed, parsed and raw, so the route can't
-// forward or log it.
+// matched as the router selected it, after any method override, against the
+// map of `resource`: the Boxel API's, or for a tab token the one it names.
+// Answers the request and returns false when the caller is refused: `401
+// invalid_token` on a route no scope maps, `403 insufficient_scope` on one
+// the caller's scopes don't reach. On admission, the token goes no further
+// than here: the `Authorization` header is removed, parsed and raw, so the
+// route can't forward or log it.
 export function admitOAuthCaller(
   ctxt: Koa.Context,
   api: BoxelApi,
   caller: OAuthCaller,
+  resource: OAuthResource = api.resource,
 ): boolean {
-  let admitted = admitsRoute(api.resource.scopes, caller, {
+  let label = resourceLabel(api, resource.id);
+  let admitted = admitsRoute(resource.scopes, caller, {
     method: ctxt.method,
     path: String(ctxt._matchedRoute ?? ''),
   });
@@ -141,8 +169,8 @@ export function admitOAuthCaller(
         caller,
         clientIdForLogs(caller.clientId),
         'route-not-mapped',
-        'Boxel API',
-        `token refused: route not mapped, Boxel API, client ${caller.clientId}`,
+        label,
+        `token refused: route not mapped, ${label}, client ${caller.clientId}`,
       );
       refuseOAuthToken(ctxt, api);
       return false;
@@ -151,8 +179,8 @@ export function admitOAuthCaller(
       caller,
       clientIdForLogs(caller.clientId),
       'insufficient-scope',
-      'Boxel API',
-      `token refused: insufficient scope, Boxel API, client ${caller.clientId}`,
+      label,
+      `token refused: insufficient scope, ${label}, client ${caller.clientId}`,
     );
     let scopes = stepUpScopes(caller.scopes, admitted.scopes);
     ctxt.status = 403;
@@ -178,7 +206,9 @@ export function admitOAuthCaller(
 
 // What a realm needs to be one of the Boxel API's controllers, since it can't
 // read the registry (§1.3): the realm-route part of the map, the challenge it
-// answers with, and the lookup to call, once per request.
+// answers with, and the lookup to call, once per request; and for tab tokens,
+// the realm-route part of each tab resource's map, and the grant check
+// against the resource a token names.
 export function boxelApiForRealms(api: BoxelApi): RealmOAuthResource {
   return {
     resource: api.resource.id,
@@ -186,15 +216,23 @@ export function boxelApiForRealms(api: BoxelApi): RealmOAuthResource {
     challenge: (options) => bearerChallenge(api.issuer, api.resource, options),
     resolve: (token) =>
       resolveOAuthAccessToken(api.dbAdapter, token, api.resource.id),
-    refused: (caller, reason) =>
+    tabResources: Object.fromEntries(
+      api.tabResources.map((resource) => [
+        resource.id,
+        realmRouteScopes(resource.scopes),
+      ]),
+    ),
+    refused: (caller, reason, resource) => {
+      let label = resourceLabel(api, resource);
       logCallerRefused(
         caller,
         clientIdForLogs(caller.clientId),
         reason,
-        'Boxel API',
-        `token refused: ${reason.replaceAll('-', ' ')}, Boxel API realm route, client ${caller.clientId}`,
-      ),
-    resolveGrant: (tabToken) =>
-      resolveOAuthGrant(api.dbAdapter, tabToken, api.resource.id),
+        label,
+        `token refused: ${reason.replaceAll('-', ' ')}, ${label} realm route, client ${caller.clientId}`,
+      );
+    },
+    resolveGrant: ({ resource, ...tabToken }) =>
+      resolveOAuthGrant(api.dbAdapter, tabToken, resource),
   };
 }

@@ -35,6 +35,7 @@ import { answerRefusal } from '../realm-procedures/http.ts';
 import type { ServerOperationDescriptor } from '../realm-procedures/procedure.ts';
 import { normalizeRealmURL } from '../utils/realm-url.ts';
 import { pseudonym } from '../lib/oauth-provider/events.ts';
+import { tagGuard } from '../lib/route-guards.ts';
 import {
   requesterOfRequest,
   sendResponseForBadRequest,
@@ -66,7 +67,7 @@ export function cleared(
   deps: ClearedDeps,
   readTarget: TargetReader,
 ): (ctxt: Koa.Context, next: Koa.Next) => Promise<void> {
-  return async function (ctxt: Koa.Context, next: Koa.Next) {
+  let guard = async function (ctxt: Koa.Context, next: Koa.Next) {
     // Read first: a route wired without the middleware that identifies its
     // caller has a wiring fault, and throws as one.
     let requester = requesterOfRequest(ctxt);
@@ -106,6 +107,18 @@ export function cleared(
     };
     await next();
   };
+  // What Clear admits by: the descriptor's level, target and posture, and
+  // whether the route admits OAuth callers. The operation's name is left
+  // out, so two operations cleared alike share a posture.
+  return tagGuard(guard, {
+    guard: 'cleared',
+    options: {
+      level: descriptor.level,
+      target: descriptor.target,
+      ...descriptor.posture,
+      admitsOAuthTokens: deps.oauthResource !== undefined,
+    },
+  });
 }
 
 // The clearance `cleared` granted the request, for the operation

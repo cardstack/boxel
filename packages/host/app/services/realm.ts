@@ -609,14 +609,17 @@ class RealmResource {
       return;
     }
     let { info, isPublic } = await this.fetchInfoFromServer();
-    // `_info` always returns the full RealmInfo attribute set (unset fields
-    // come back as explicit `null`), so assigning onto the existing object
-    // can't strand a stale key. Preserve client-managed publish state:
-    // publish()/unpublish() own `lastPublishedAt`, and `_info` may not yet
-    // reflect a just-published realm, so a rename refresh must not clobber it.
+    // Assigning onto the existing object keeps the fields only the federated
+    // `/_info` batch serves (`createdAt`, `updatedAt`, `hostURLs`), which
+    // this realm's own `_info` leaves out. `hostURLs` is kept explicitly as
+    // well, because the dashboard counts the realm as hosted from it.
+    // Preserve client-managed publish state: publish()/unpublish() own
+    // `lastPublishedAt`, and `_info` may not yet reflect a just-published
+    // realm, so a rename refresh must not clobber it.
     Object.assign(this.info, info, {
       isPublic,
       lastPublishedAt: this.info.lastPublishedAt,
+      hostURLs: this.info.hostURLs,
     });
   });
 
@@ -977,8 +980,12 @@ export default class RealmService extends Service {
       await this.bulkInfoPromise;
     }
 
+    // A realm whose info came from its own lean `_info`, as one loaded before
+    // sign-in does, is fetched again: only the batch serves its timestamps
+    // and host URLs, and the batch always sets `hostURLs`.
     let missingRealmUrls = uniqueRealmUrls.filter((realmURL) => {
-      return !this.knownRealm(realmURL, { tracked: false })?.info;
+      let info = this.knownRealm(realmURL, { tracked: false })?.info;
+      return !info || info.hostURLs === undefined;
     });
     if (missingRealmUrls.length === 0) {
       return;
@@ -1156,11 +1163,22 @@ export default class RealmService extends Service {
 
   private applyRealmInfo(realmURL: string, info: RealmInfo, isPublic: boolean) {
     let resource = this.getOrCreateRealmResource(realmURL);
-    let isIndexing = resource.info?.isIndexing ?? false;
+    if (resource.info) {
+      // Loaded already, from the realm's own lean `_info`: fill in only the
+      // fields that info lacks, which the batch alone serves. The rest stays,
+      // since the app may have changed it since, as publish() does.
+      let current = resource.info as Record<string, unknown>;
+      for (let [key, value] of Object.entries(info)) {
+        if (current[key] === undefined) {
+          current[key] = value;
+        }
+      }
+      return;
+    }
     resource.info = new TrackedObject({
       url: realmURL,
       ...info,
-      isIndexing,
+      isIndexing: false,
       isPublic,
     });
   }
@@ -1225,9 +1243,9 @@ export default class RealmService extends Service {
     }
   }
 
-  // Forgets the sessions a tab was handed in memory (an automation run's
-  // token, or an OAuth app's tab tokens), and every realm holding one, so
-  // none outlives the command's answer. Such a tab holds no other session, so
+  // Forgets the sessions a tab was handed in memory (a command's, such as an
+  // automation run's token, or an OAuth app's tab tokens), and every realm
+  // holding one, so none outlives the command's answer. Such a tab holds no other session, so
   // every realm holding a session got it from them. Does nothing in a tab
   // whose sessions are in storage.
   dropInMemorySessions(): void {
@@ -1418,6 +1436,13 @@ export default class RealmService extends Service {
       !resource.canRead &&
       !resource.canWrite
     );
+  };
+
+  // Whether the user's session with the realm says the realm names a policy,
+  // which judges them wherever their permissions fall short. Fixed when the
+  // session is minted, like the claim it reads.
+  namesPolicy = (url: string): boolean => {
+    return this.knownRealm(url)?.claims?.policy === true;
   };
 
   url = (url: string): string | undefined => {

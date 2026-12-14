@@ -23,6 +23,7 @@ import {
   setupRealmCacheTeardown,
   assertMessages,
   percySnapshot,
+  setRealmAuthNamesPolicy,
   testRealmURL,
   visitOperatorMode,
   type TestContextWithSave,
@@ -52,6 +53,54 @@ function refuseDeleteChecksIn(realmURL: string) {
           checks: checks.map((check) => ({
             ...check,
             allowed: check.operation !== 'delete',
+          })),
+        }),
+        { headers: { 'content-type': 'application/json' } },
+      );
+    },
+    { prepend: true },
+  );
+}
+
+// Answers what `testRealmURL` tells the user about their grants as a policy
+// would that grants a create of any type under each of `create`, and an update
+// of any card under each of `update`. Anything else is refused.
+function answerGrantsInTestRealm({
+  create,
+  update = [],
+}: {
+  create: string[];
+  update?: string[];
+}) {
+  getService('network').mount(
+    async (req) => {
+      if (req.method !== 'POST' || req.url !== `${testRealmURL}_capabilities`) {
+        return null;
+      }
+      let body = (await req.json()) as {
+        checks?: { operation: string; target: unknown; directory?: string }[];
+        grantedPaths?: { operation: string }[];
+      };
+      return new Response(
+        JSON.stringify({
+          checks: (body.checks ?? []).map((check) => ({
+            ...check,
+            allowed:
+              check.operation === 'update'
+                ? typeof check.target === 'string' &&
+                  update.some((path) =>
+                    (check.target as string).startsWith(
+                      `${testRealmURL}${path}`,
+                    ),
+                  )
+                : check.operation === 'create' &&
+                  create.some((path) =>
+                    (check.directory ?? '').startsWith(path),
+                  ),
+          })),
+          grantedPaths: (body.grantedPaths ?? []).map((question) => ({
+            ...question,
+            paths: question.operation === 'create' ? create : update,
           })),
         }),
         { headers: { 'content-type': 'application/json' } },
@@ -637,6 +686,146 @@ module(
           'Escape',
         );
         await waitFor('[data-test-card-chooser-modal]', { count: 0 });
+      });
+
+      test<TestContextWithSave>('a linksTo field creates a card in a read-only realm where a grant names a directory', async function (assert) {
+        answerGrantsInTestRealm({ create: ['blog/'] });
+        let saved: { url: string; doc: SingleCardDocument }[] = [];
+        this.onSave((url, doc) => {
+          if (typeof doc !== 'string') {
+            saved.push({ url: url.href, doc });
+          }
+        });
+        await visitOperatorMode({
+          stacks: [
+            [
+              {
+                id: `${testRealm2URL}Person/hassan`,
+                format: 'isolated',
+              },
+            ],
+          ],
+        });
+
+        await click('[data-test-stack-card-index="0"] [data-test-edit-button]');
+        await click('[data-test-add-new="friends"]');
+        await waitFor(`[data-test-item-button-create-new="${testRealmURL}"]`);
+        await click(`[data-test-item-button-create-new="${testRealmURL}"]`);
+
+        await waitUntil(() =>
+          saved.some(({ url }) => url.startsWith(`${testRealmURL}blog/Pet/`)),
+        );
+        let petURL = saved.find(({ url }) =>
+          url.startsWith(`${testRealmURL}blog/Pet/`),
+        )!.url;
+        assert
+          .dom(
+            '[data-test-stack-card-index="1"] [data-test-card-format="isolated"]',
+          )
+          .exists(
+            'it opens to read, since no grant lets the user save edits to it',
+          );
+        // Hassan already has one friend, so the new card is the second.
+        let friendLink = () =>
+          saved
+            .filter(({ url }) =>
+              url.startsWith(`${testRealm2URL}Person/hassan`),
+            )
+            .map(
+              ({ doc }) =>
+                (
+                  doc.data.relationships?.['friends.1'] as
+                    | { links?: { self?: string | null } }
+                    | undefined
+                )?.links?.self,
+            )
+            .filter(Boolean)
+            .pop();
+        await waitUntil(() => friendLink());
+        assert.strictEqual(
+          friendLink(),
+          petURL.replace(/\.json$/, ''),
+          'the new card is linked from the friends field',
+        );
+      });
+
+      test('a card edited through an update grant links a card a grant creates, which opens to edit', async function (assert) {
+        answerGrantsInTestRealm({
+          create: ['blog/'],
+          update: ['Person/', 'blog/'],
+        });
+        setRealmAuthNamesPolicy(testRealmURL, true);
+        // What the host sends for each write to the realm. The realm refuses a
+        // card created as a side-load of another write from a caller it admits
+        // only by a grant, so no write may carry one.
+        let writes: {
+          method: string;
+          url: string;
+          doc: SingleCardDocument;
+        }[] = [];
+        getService('network').mount(
+          async (req) => {
+            if (
+              (req.method === 'POST' || req.method === 'PATCH') &&
+              req.url.startsWith(testRealmURL) &&
+              !req.url.includes('/_')
+            ) {
+              writes.push({
+                method: req.method,
+                url: req.url,
+                doc: (await req.clone().json()) as SingleCardDocument,
+              });
+            }
+            return null;
+          },
+          { prepend: true },
+        );
+        await visitOperatorMode({
+          stacks: [
+            [{ id: `${testRealmURL}Person/fadhlan`, format: 'isolated' }],
+          ],
+        });
+
+        // The edit button shows once the realm answers that the grant reaches
+        // the card.
+        await waitFor(
+          '[data-test-stack-card-index="0"] [data-test-edit-button]',
+        );
+        await click('[data-test-stack-card-index="0"] [data-test-edit-button]');
+        await click('[data-test-add-new="friends"]');
+        await waitFor(`[data-test-item-button-create-new="${testRealmURL}"]`);
+        await click(`[data-test-item-button-create-new="${testRealmURL}"]`);
+
+        await waitFor(
+          '[data-test-stack-card-index="1"] [data-test-card-format="edit"]',
+        );
+        let petCreate = writes.find(
+          ({ method, doc }) => method === 'POST' && !doc.data.id,
+        );
+        assert.ok(petCreate, 'the new card is created on its own');
+        let fadhlanLink = () =>
+          writes
+            .filter(
+              ({ doc }) => doc.data.id === `${testRealmURL}Person/fadhlan`,
+            )
+            .map(({ doc }) => doc)
+            .pop();
+        await waitUntil(() => fadhlanLink()?.data.relationships?.['friends.1']);
+        let doc = fadhlanLink()!;
+        let petId = (
+          doc.data.relationships!['friends.1'] as {
+            links: { self: string };
+          }
+        ).links.self;
+        assert.true(
+          petId.startsWith(`${testRealmURL}blog/Pet/`),
+          `the card links the new card by its id, ${petId}`,
+        );
+        assert.deepEqual(
+          (doc.included ?? []).filter((resource) => 'lid' in resource),
+          [],
+          'and sends no card to create alongside its own save',
+        );
       });
 
       test('the delete item is not present in "..." menu of stack item', async function (assert) {

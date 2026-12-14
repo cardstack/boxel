@@ -30,6 +30,7 @@ import {
   revokeUserSessions,
   VirtualNetwork,
   type AutomationRun,
+  type DefinitionLookup,
 } from '@cardstack/runtime-common';
 import {
   recordAutomationRunAdmitted,
@@ -177,6 +178,8 @@ module(basename(import.meta.filename), function () {
     let sent: { url: string; method: string; body: string; auth: string }[];
     let fetchStub: sinon.SinonStub;
     let submitAnswer: { status: number; body: unknown } | 'network-error';
+    // Runs as each submit is sent, before OpenRouter's answer.
+    let onSubmitSent: (() => Promise<void>) | undefined;
     // How many submit records the realm server held as each submit was sent.
     let submitRecordsAtSend: number[];
     let statusAnswer: { status: number; body: unknown };
@@ -266,6 +269,7 @@ module(basename(import.meta.filename), function () {
         await insertAutomationModels(dbAdapter, [MODEL]);
 
         sent = [];
+        onSubmitSent = undefined;
         submitRecordsAtSend = [];
         statusQueue = [];
         submitAnswer = {
@@ -324,6 +328,7 @@ module(basename(import.meta.filename), function () {
               });
               if (method === 'POST') {
                 submitRecordsAtSend.push((await submitRecords()).length);
+                await onSubmitSent?.();
               }
               let answer =
                 method === 'POST'
@@ -1245,7 +1250,7 @@ module(basename(import.meta.filename), function () {
       assert.deepEqual(
         [row?.state, row?.errorReason],
         ['error', 'not-a-direct-writer'],
-        'the refused submit ended the run',
+        'the refused submit ended the run: its first pass has submitted a batch, but the run has never waited',
       );
       let status = await request
         .get('/_ai-batches/batch_123')
@@ -1259,6 +1264,37 @@ module(basename(import.meta.filename), function () {
         sent.length,
         sentBefore,
         'nothing more went to OpenRouter',
+      );
+    });
+
+    test('a pause that lands during a first pass’s batch submit, which OpenRouter then refuses, cancels the pass, and it commits nothing', async function (assert) {
+      await switchOn();
+      let { run, token } = await runningRun();
+      onSubmitSent = async () => {
+        await pauseAutomation(
+          dbAdapter,
+          { automationId: AUTOMATION, user: PAYER },
+          {
+            matrixServerName: 'localhost',
+            virtualNetwork: new VirtualNetwork(),
+          },
+        );
+        assert.strictEqual(
+          (await getAutomationRun(dbAdapter, run.id))?.state,
+          'running',
+          'the pause leaves the pass running while its submit is in flight',
+        );
+      };
+      submitAnswer = { status: 400, body: { error: 'bad batch' } };
+
+      let response = await submit(token, twoRequests());
+
+      assert.strictEqual(response.status, 400, response.text);
+      let canceled = await getAutomationRun(dbAdapter, run.id);
+      assert.deepEqual(
+        [canceled?.state, canceled?.canceledBy, canceled?.committedAt ?? null],
+        ['canceled', PAYER, null],
+        'the pause cancels the pass once its submit leaves it nothing to wait on',
       );
     });
 
@@ -2360,6 +2396,9 @@ module(basename(import.meta.filename), function () {
           '/_ai-batches',
           handleSubmitAIBatch({
             dbAdapter,
+            // The test realm indexes no automation card, so the caps
+            // snapshot answers for the opt-in.
+            definitionLookup: {} as DefinitionLookup,
             realmSecretSeed,
             virtualNetwork,
             matrixServerName: 'localhost',

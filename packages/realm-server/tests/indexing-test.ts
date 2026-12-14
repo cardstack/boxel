@@ -6412,7 +6412,7 @@ module(basename(import.meta.filename), function () {
             instanceErrors: realm.realmIndexUpdater.stats.instanceErrors,
           },
           {
-            filesIndexed: 2,
+            filesIndexed: 3,
             fileErrors: 0,
             instancesIndexed: 1,
             instanceErrors: 0,

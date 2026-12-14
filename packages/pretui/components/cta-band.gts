@@ -21,16 +21,17 @@ import type { BlockHeadingLevel } from '../internal/blocks';
 // `structure.gts` is in the report.
 //
 // Built to be exemplary rather than elaborate: the entire visual range is
-// the kit's grid — `@tone` picks the hue and sets `--pretui-tone` /
-// `--pretui-tone-on`, `@appearance` picks the recipe, and the recipes are
-// written once and read those two properties. Thirty-five dresses, zero
-// hand-authored pairs, and the resolved axes are reflected as `data-tone` /
-// `data-appearance` so a consumer styles by attribute rather than by arg.
+// the kit's grid — `@tone` picks the hue and sets `--pretui-tone`,
+// `--pretui-tone-on` and `--pretui-tone-ink`, `@appearance` picks the
+// recipe, and the recipes are written once and read those three properties.
+// Thirty-five dresses, zero hand-authored pairs, and the resolved axes are
+// reflected as `data-tone` / `data-appearance` so a consumer styles by
+// attribute rather than by arg.
 //
 // BETTER THAN THE INSPIRATION:
 //   · The only component in the corpus that did not even ATTEMPT a token —
 //     `background: #14141a`, `color: #fff`, `#b7b4ab` raw, so it was a dark
-//     surface that could never follow a theme → there is not one colour
+//     surface that could never follow a theme → there is not one color
 //     literal outside a `var()` fallback here, and the dark band is
 //     `@tone='neutral' @appearance='accent'`, which a theme re-dresses and
 //     dark mode inverts for free.
@@ -111,10 +112,9 @@ export class CtaBand extends Component<CtaBandSignature> {
           <p class='pretui-cta-lead'>{{@lead}}</p>
         {{/if}}
         {{#if (has-block 'actions')}}
-          <div
-            class='pretui-cta-actions'
-            data-test-pretui-cta-actions
-          >{{yield to='actions'}}</div>
+          <div class='pretui-cta-actions' data-test-pretui-cta-actions>{{yield
+              to='actions'
+            }}</div>
         {{/if}}
         {{yield}}
       </div>
@@ -126,7 +126,10 @@ export class CtaBand extends Component<CtaBandSignature> {
           container-type: inline-size;
           display: block;
           border-radius: var(--radius-surface, 10px);
-          padding: var(--pretui-cta-pad, var(--space-9, 45px) var(--space-6, 19px));
+          padding: var(
+            --pretui-cta-pad,
+            var(--space-9, 45px) var(--space-6, 19px)
+          );
           color: var(--pretui-band-ink, var(--foreground));
         }
         .pretui-cta-inner {
@@ -176,68 +179,120 @@ export class CtaBand extends Component<CtaBandSignature> {
           margin-top: var(--space-1, 3px);
         }
 
-        /* ── Axis 1: tone sets two custom properties. Nothing
+        /* ── Axis 1: tone sets three custom properties: the fill, the
+           text on the fill, and the ink for text on a surface. Nothing
            else in this stylesheet knows a hue. ── */
         .pretui-cta[data-tone='neutral'] {
+          --pretui-tone-ink: var(--foreground);
           --pretui-tone: var(--foreground);
-          --pretui-tone-on: var(--pretui-on-neutral, var(--background));
+          --pretui-tone-on: var(--background);
         }
         .pretui-cta[data-tone='primary'] {
+          --pretui-tone-ink: var(--primary-ink);
           --pretui-tone: var(--primary);
           --pretui-tone-on: var(--primary-foreground);
         }
         .pretui-cta[data-tone='info'] {
-          --pretui-tone: var(--pretui-info, var(--boxel-blue));
-          --pretui-tone-on: var(--pretui-on-info, var(--background));
+          --pretui-tone-ink: var(--info-ink);
+          --pretui-tone: var(--info);
+          --pretui-tone-on: var(--info-foreground);
         }
         .pretui-cta[data-tone='success'] {
-          --pretui-tone: var(--success, var(--boxel-success));
-          --pretui-tone-on: var(--pretui-on-success, var(--background));
+          --pretui-tone-ink: var(--success-ink);
+          --pretui-tone: var(--success);
+          --pretui-tone-on: var(--success-foreground);
         }
         .pretui-cta[data-tone='warning'] {
-          --pretui-tone: var(--warning, var(--boxel-warning));
-          --pretui-tone-on: var(--pretui-on-warning, var(--background));
+          --pretui-tone-ink: var(--warning-ink);
+          --pretui-tone: var(--warning);
+          --pretui-tone-on: var(--warning-foreground);
         }
         .pretui-cta[data-tone='danger'] {
+          --pretui-tone-ink: var(--destructive-ink);
           --pretui-tone: var(--destructive);
           --pretui-tone-on: var(--destructive-foreground);
         }
         .pretui-cta[data-tone='attention'] {
-          --pretui-tone: var(--pretui-attention, var(--boxel-fuschia));
-          --pretui-tone-on: var(--pretui-on-attention, var(--background));
+          --pretui-tone-ink: var(--attention-ink);
+          --pretui-tone: var(--attention);
+          --pretui-tone-on: var(--attention-foreground);
         }
 
-        /* ── Axis 2: the recipes. Written once, reading the two
-           properties above — Law 2 generalised. `--pretui-band-ink` and
+        /* ── Axis 2: the recipes. Written once, reading the three
+           properties above — Law 2 generalized. `--pretui-band-ink` and
            `--pretui-band-ink-quiet` are what the type reads, so the eyebrow
            and lead follow the recipe without a second set of rules. ── */
         .pretui-cta[data-appearance='accent'] {
-          background: var(--pretui-tone);
+          background-color: var(--pretui-tone);
           --pretui-band-ink: var(--pretui-tone-on);
-          --pretui-band-ink-quiet: color-mix(
-            in oklch,
-            var(--pretui-tone-on) 72%,
-            var(--pretui-tone)
-          );
-          box-shadow: 0 0 0 1px
-              color-mix(in oklch, var(--pretui-tone) 70%, var(--border)),
+          --pretui-band-ink-quiet: var(--pretui-tone-on);
+          box-shadow:
+            0 0 0 1px color-mix(in oklch, var(--pretui-tone) 70%, var(--border)),
             var(--pretui-edge-highlight, inset 0 1px 0 rgb(255 255 255 / 0.14));
         }
-        .pretui-cta[data-appearance='filled'] {
-          background: color-mix(in oklch, var(--pretui-tone) 15%, var(--card));
-          --pretui-band-ink: color-mix(
-            in oklch,
-            var(--pretui-tone) 60%,
-            var(--foreground)
+        /* The tints mix into the card with its hue dropped, so a theme
+           whose card has a hue of its own can't pull every tone toward it.
+           The headline mixes the ink toward --foreground for 4.5:1 on the
+           tint, then raises chroma at that lightness. The eyebrow and lead
+           take a little ink over a hue-less muted gray, firmed with
+           --foreground: 10% on light tints, which keeps them lighter than
+           the headline, and 25% on dark, whose tints are lighter than the
+           card --muted-foreground is guaranteed on. */
+        .pretui-cta:is(
+          [data-appearance='filled'],
+          [data-appearance='filled-outlined']
+        ) {
+          --pretui-band-ink: oklch(
+            from
+              color-mix(in oklch, var(--pretui-tone-ink) 80%, var(--foreground))
+              l calc(c * 1.5) h
           );
+          --_pretui-cta-quiet-firm: 10%;
           --pretui-band-ink-quiet: color-mix(
             in oklch,
-            var(--pretui-tone) 30%,
-            var(--muted-foreground)
+            var(--pretui-tone-ink) 30%,
+            oklch(
+              from
+                color-mix(
+                  in oklch,
+                  var(--muted-foreground),
+                  var(--foreground) var(--_pretui-cta-quiet-firm)
+                )
+                l 0 none
+            )
+          );
+        }
+        @container style(--boxel-color-scheme: dark) {
+          .pretui-cta:is(
+            [data-appearance='filled'],
+            [data-appearance='filled-outlined']
+          ) {
+            --_pretui-cta-quiet-firm: 25%;
+          }
+        }
+        /* The style query reads ancestors, so a band that sets the scheme
+           on itself is matched here. */
+        .pretui-cta:is(.dark, [data-theme='dark']):is(
+            [data-appearance='filled'],
+            [data-appearance='filled-outlined']
+          ) {
+          --_pretui-cta-quiet-firm: 25%;
+        }
+        .pretui-cta[data-theme='light']:is(
+            [data-appearance='filled'],
+            [data-appearance='filled-outlined']
+          ) {
+          --_pretui-cta-quiet-firm: 10%;
+        }
+        .pretui-cta[data-appearance='filled'] {
+          background-color: color-mix(
+            in oklch,
+            var(--pretui-tone) 15%,
+            oklch(from var(--card) l 0 none)
           );
         }
         .pretui-cta[data-appearance='outlined'] {
-          background: var(--card);
+          background-color: var(--card);
           --pretui-band-ink: color-mix(
             in oklch,
             var(--pretui-tone) 55%,
@@ -248,22 +303,16 @@ export class CtaBand extends Component<CtaBandSignature> {
             color-mix(in oklch, var(--pretui-tone) 45%, var(--border));
         }
         .pretui-cta[data-appearance='filled-outlined'] {
-          background: color-mix(in oklch, var(--pretui-tone) 12%, var(--card));
-          --pretui-band-ink: color-mix(
+          background-color: color-mix(
             in oklch,
-            var(--pretui-tone) 60%,
-            var(--foreground)
-          );
-          --pretui-band-ink-quiet: color-mix(
-            in oklch,
-            var(--pretui-tone) 30%,
-            var(--muted-foreground)
+            var(--pretui-tone) 12%,
+            oklch(from var(--card) l 0 none)
           );
           box-shadow: 0 0 0 1px
             color-mix(in oklch, var(--pretui-tone) 40%, var(--border));
         }
         .pretui-cta[data-appearance='plain'] {
-          background: transparent;
+          background-color: transparent;
           --pretui-band-ink: var(--foreground);
           --pretui-band-ink-quiet: var(--muted-foreground);
         }

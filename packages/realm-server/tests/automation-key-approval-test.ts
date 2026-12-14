@@ -181,10 +181,14 @@ module(basename(import.meta.filename), function () {
         trigger.webhookPath === null ? { ...trigger, count: null } : trigger,
       ),
     });
-    assert.notStrictEqual(rescheduled.versionKey, current.versionKey);
+    assert.strictEqual(
+      rescheduled.capability.key,
+      current.capability.key,
+      'a schedule change keeps the capability',
+    );
     assert.true(
       approvalMatches(current, rescheduled),
-      'the version key is not compared',
+      'a schedule change matches',
     );
     let noCapability: AutomationVersionKey = { capability: null };
     assert.false(approvalMatches(noCapability, current), 'an approval');

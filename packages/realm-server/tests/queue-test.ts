@@ -717,6 +717,28 @@ module(basename(import.meta.filename), function () {
         );
       });
 
+      test('a job queued without realms is the twin of one whose realms is null, and not of one that names realms', async function (assert) {
+        await runner.destroy();
+
+        let first = await publishRunCommand(dedupedArgs);
+        let twin = await publishRunCommand({ ...dedupedArgs, realms: null });
+        let namingRealms = await publishRunCommand({
+          ...dedupedArgs,
+          realms: ['http://localhost:4201/other/'],
+        });
+
+        assert.strictEqual(
+          twin.id,
+          first.id,
+          'a null realms names no further realm, as an absent one does',
+        );
+        assert.notStrictEqual(
+          namingRealms.id,
+          first.id,
+          'an invocation naming realms gets its own job',
+        );
+      });
+
       test('an enqueue without a dedupeKey never joins, even when args are identical', async function (assert) {
         await runner.destroy();
 

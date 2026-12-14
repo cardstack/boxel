@@ -173,7 +173,9 @@ export default class OperatorModeStackItem extends Component<Signature> {
   @provide(PermissionsContextName)
   get permissions(): Permissions | undefined {
     if (this.url) {
-      return this.realm.permissions(this.url);
+      return this.isFileCard
+        ? this.realm.permissions(this.url)
+        : this.operatorModeStateService.cardPermissions(this.url);
     } else if (this.card?.[realmURL]) {
       return this.realm.permissions(this.card[realmURL]?.href);
     }
@@ -634,7 +636,9 @@ export default class OperatorModeStackItem extends Component<Signature> {
     const items = this.actionFailures.menuItems(
       this.card
         ? this.realmExtensions.menuItems(this.card, {
-            canEdit: this.url ? this.realm.canWrite(this.url as string) : false,
+            canEdit: this.url
+              ? this.operatorModeStateService.canEditCard(this.url as string)
+              : false,
             canDelete: this.url
               ? this.operatorModeStateService.canDeleteCard(this.url as string)
               : false,
@@ -748,7 +752,9 @@ export default class OperatorModeStackItem extends Component<Signature> {
       !this.isBuried &&
       !this.isEditing &&
       !this.isFileCard &&
-      this.realm.canWrite(this.card[realmURL].href)
+      (this.card.id
+        ? this.operatorModeStateService.canEditCard(this.card.id)
+        : this.realm.canWrite(this.card[realmURL].href))
     );
   }
 

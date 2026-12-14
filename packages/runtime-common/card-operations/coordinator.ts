@@ -1836,6 +1836,10 @@ function targetRead(
   } catch {
     return undefined;
   }
+  if (entry.op === 'delete' && entry.rawSource) {
+    // Whether the path holds a file is all a verbatim removal asks.
+    return { path: localPath, form: 'meta' };
+  }
   if (entry.op !== 'update' || entry.content === undefined) {
     return { path: cardSourcePath(localPath), form: 'text' };
   }

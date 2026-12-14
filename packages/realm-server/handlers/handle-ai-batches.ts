@@ -1,7 +1,7 @@
 import type Koa from 'koa';
 import {
   automationRunForCall,
-  endAutomationRunNotADirectWriter,
+  stopAutomationRunNotADirectWriter,
   runActsAsDirectWriter,
   getAIBatch,
   getAIBatchRequests,
@@ -22,10 +22,12 @@ import {
   recordAIBatchSubmit,
   recordAIBatchSubmitReported,
   dropAIBatchSubmit,
+  cancelRunPauseSparedForSubmit,
   type AIBatch,
   type AIBatchRequest,
   type AutomationRun,
   type DBAdapter,
+  type DefinitionLookup,
   type ReportRunChange,
   type VirtualNetwork,
 } from '@cardstack/runtime-common';
@@ -70,7 +72,10 @@ import { readPlatformSecret } from '../lib/platform-secrets.ts';
 import { verifyRunToken } from '../lib/run-token.ts';
 import { aiBatchSubmitsEnabled } from '../lib/ai-batch-submits-config.ts';
 import { runTokenOf } from '@cardstack/runtime-common/run-token';
-import { countRunCall } from '@cardstack/runtime-common/automation-run-limits';
+import {
+  countRunCall,
+  readRunDeclaration,
+} from '@cardstack/runtime-common/automation-run-limits';
 import {
   boxelCreditsText,
   creditsText,
@@ -182,7 +187,12 @@ async function readWebhookSigningSecret(
   }
 }
 
-export function handleSubmitAIBatch(args: AIBatchHandlerArgs) {
+export function handleSubmitAIBatch(
+  args: AIBatchHandlerArgs & {
+    // Reads the automation's card, whose `batchedAI` a submit needs on.
+    definitionLookup: DefinitionLookup;
+  },
+) {
   return async function (ctxt: Koa.Context, _next: Koa.Next) {
     let { dbAdapter, virtualNetwork } = args;
     let caller = await batchCaller(ctxt, args);
@@ -204,7 +214,30 @@ export function handleSubmitAIBatch(args: AIBatchHandlerArgs) {
       );
       return;
     }
-    if (!automation.capsSnapshot.batchedAI) {
+    // The automation opts in through its card (ADR 030 §1.1), and its payer
+    // agreed to it in the caps snapshot. The snapshot keeps `batchedAI` on
+    // after the card turns it off, so the card is read too: a pass that
+    // started before the card turned batching off can't submit a batch. A
+    // card whose declaration no longer reads pauses the automation as
+    // `invalid-declaration`, which leaves running passes to finish: the card
+    // no longer says it opts in, so their submits are refused. A deleted card
+    // removes the automation, which cancels its runs.
+    let card = automation.capsSnapshot.batchedAI
+      ? await readRunDeclaration({
+          dbAdapter,
+          definitionLookup: args.definitionLookup,
+          virtualNetwork,
+          automationId: run.automationId,
+        })
+      : undefined;
+    let cardBroken =
+      automation.state === 'paused' &&
+      automation.pauseReason === 'invalid-declaration';
+    if (
+      !automation.capsSnapshot.batchedAI ||
+      cardBroken ||
+      (card?.ok && !card.declaration.batchedAI)
+    ) {
       await sendResponseForForbiddenRequest(
         ctxt,
         "This automation hasn't turned on batched AI, so its runs can't submit batches",
@@ -354,6 +387,21 @@ export function handleSubmitAIBatch(args: AIBatchHandlerArgs) {
       return;
     }
     let submitKnown = () => closeSubmitRecord(dbAdapter, reservationId, 'drop');
+    // A submit that sent nothing, or that OpenRouter refused, leaves a first
+    // pass that a pause left running only for this submit with no batch to
+    // wait on: it is canceled now, while the submit's record still says it
+    // was spared for it, as the pause would have canceled it (ADR 030 §1.5).
+    let submitRefused = async () => {
+      let canceled = await cancelRunPauseSparedForSubmit(
+        dbAdapter,
+        run.id,
+        attempt,
+      );
+      if (canceled) {
+        await args.reportRunChange?.(run.id);
+      }
+      await submitKnown();
+    };
     let submitReported = () =>
       closeSubmitRecord(dbAdapter, reservationId, 'reported');
 
@@ -371,7 +419,7 @@ export function handleSubmitAIBatch(args: AIBatchHandlerArgs) {
     });
     if (answer.kind === 'not-sent') {
       await release();
-      await submitKnown();
+      await submitRefused();
       return;
     }
     if (answer.kind === 'unknown') {
@@ -408,7 +456,7 @@ export function handleSubmitAIBatch(args: AIBatchHandlerArgs) {
       // balance can't cover it, a 400 for a body it won't take): nothing was
       // submitted, so nothing is recorded or reserved.
       await release();
-      await submitKnown();
+      await submitRefused();
       log.warn(
         `OpenRouter refused a batch for run ${run.id} with status ${status}`,
       );
@@ -918,13 +966,13 @@ async function batchCaller(
     ))
   ) {
     if (
-      await endAutomationRunNotADirectWriter(dbAdapter, run.id, token.attempt)
+      await stopAutomationRunNotADirectWriter(dbAdapter, run.id, token.attempt)
     ) {
       await reportRunChange?.(run.id);
     }
     await sendResponseForForbiddenRequest(
       ctxt,
-      "The person this run acts as is not a direct writer of the automation's workspace, so the run has ended",
+      "The person this run acts as is not a direct writer of the automation's workspace, so the run has stopped",
     );
     return undefined;
   }
