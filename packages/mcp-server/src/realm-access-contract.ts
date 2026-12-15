@@ -223,6 +223,45 @@ export function realmAccessContract<C extends McpCaller>(
       },
   };
 
+  // A workspace's indexing errors, where the implementation serves them. The
+  // findings are the route's to test; these hold whatever a workspace
+  // stores. The filter to one write's index pass is refused until an
+  // implementation serves it, so a caller is never answered unfiltered when
+  // it asked for one write.
+  if (served.has('indexingErrors')) {
+    tests['indexingErrors: a filter to one write is refused not-implemented'] =
+      async (assert) => {
+        let at = unique();
+        let realm = workspaceURL(at, 'own');
+        let caller = await harness.userWith([
+          { url: realm, permission: 'read' },
+        ]);
+        for (let filter of [{ touchedBy: 'client-request-1' }, { waitMs: 1 }]) {
+          let outcome = await harness
+            .access()
+            .indexingErrors({ realm, ...filter }, caller);
+          assert.ok(isRealmRefusal(outcome), JSON.stringify(outcome));
+          assert.strictEqual(
+            (outcome as { refused: string }).refused,
+            'not-implemented',
+            `${Object.keys(filter)[0]} is refused not-implemented`,
+          );
+        }
+      };
+    tests["indexingErrors: a workspace this server doesn't hold is not found"] =
+      async (assert) => {
+        let caller = await harness.userWith([]);
+        let outcome = await harness
+          .access()
+          .indexingErrors({ realm: `${unique()}nowhere/` }, caller);
+        assert.ok(isRealmRefusal(outcome), JSON.stringify(outcome));
+        assert.strictEqual(
+          (outcome as { refused: string }).refused,
+          'not-found',
+        );
+      };
+  }
+
   // The searches, where the implementation serves them. Each is asked as
   // the connector asks it; the cards a search finds are the route's to
   // test, so these hold only what holds whatever a workspace stores.

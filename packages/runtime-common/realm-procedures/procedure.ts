@@ -12,6 +12,10 @@ import type {
   MissingCard,
   StagedCardRead,
 } from './procedures/read-card.ts';
+import type {
+  IndexingErrorRow,
+  StaleRenderingRow,
+} from './procedures/indexing-errors.ts';
 import type { Refusal } from './refusal.ts';
 
 // What a realm procedure declares about itself, beside its code: its name,
@@ -99,6 +103,31 @@ export interface RealmProcedureHost {
   // A card document's body as a run reads it (ADR 027 §1.3): each linked card
   // it staged as it staged it, and each it staged the removal of left out.
   withStagedCards(run: AutomationRunCall, body: string): Promise<string>;
+  // Whether the run has staged a file or a removal in this realm; never for
+  // a run that may only read it.
+  runHasStaged(run: AutomationRunCall): Promise<boolean>;
+  // The wait a report on the realm's index takes before reading it, and
+  // whether indexing was still in flight when it stopped waiting (see
+  // `Realm.#drainForIndexReport`).
+  drainForIndexReport(
+    wait: IndexReportWait,
+  ): Promise<{ indexPending: boolean }>;
+  // The realm's index rows that failed to index or carry a finding, and its
+  // renderings whose transient render failures used up their retries, each
+  // ordered by type and URL.
+  indexingErrorRows(): Promise<IndexingErrorRow[]>;
+  staleRenderingRows(): Promise<StaleRenderingRow[]>;
+}
+
+// What the wait before a report on the realm's index is scoped by: `user` is
+// the user the call acts as; `anonymous` is a caller that presented no
+// credential, which has no pass of its own to wait on. A call with neither, a
+// realm-internal dispatch, waits on every pass. `skipWait` answers from the
+// index as it stands.
+export interface IndexReportWait {
+  user: string | undefined;
+  anonymous: boolean;
+  skipWait: boolean;
 }
 
 // A realm procedure, as `executeProcedure` runs it: its descriptor and its
