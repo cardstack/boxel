@@ -291,6 +291,15 @@ export default class FileChooserModal extends Component<Signature> {
     this.pickTask.perform(selectedRealm, this.selectedFiles, []);
   }
 
+  // Enter on a footer button (Cancel, Upload, Add) activates only that button;
+  // it must not also reach the Add button's document-level Enter shortcut.
+  @action
+  private keepEnterInFooter(event: Event) {
+    if ((event as KeyboardEvent).key === 'Enter') {
+      event.stopPropagation();
+    }
+  }
+
   @action
   private cancel() {
     this.pickTask.perform(undefined, [], []);
@@ -576,7 +585,8 @@ export default class FileChooserModal extends Component<Signature> {
             </FieldContainer>
           </:content>
           <:footer>
-            <div class='footer'>
+            {{! template-lint-disable no-invalid-interactive }}
+            <div class='footer' {{on 'keydown' this.keepEnterInFooter}}>
               <div
                 class='boxel-sr-only'
                 role='status'
