@@ -36,7 +36,7 @@ import {
 } from '../lib/realm-host-urls.ts';
 import { renderAgainAfterHostURLChange } from '../lib/host-url-rerender.ts';
 import { endConnectionsForHostURL } from '../lib/boxel-connect.ts';
-import type { Requester } from '@cardstack/runtime-common/realm-procedures/requester';
+import type { AdmittedRequester } from '../realm-procedures/procedure.ts';
 import { callerTarget, type ServeCodec } from '../realm-procedures/http.ts';
 import {
   CONNECT_STATUS_FAILURE,
@@ -505,7 +505,7 @@ function connectRefusal(row: HostURLRow): string | undefined {
 export const connectStatusCodec: ServeCodec<
   ConnectStatusInput,
   ConnectStatus,
-  Requester
+  AdmittedRequester<'user-or-anonymous'>
 > = {
   target: callerTarget,
   async input(ctxt) {

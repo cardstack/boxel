@@ -14,10 +14,13 @@
 
 import { param, query } from '@cardstack/runtime-common';
 import { defineProcedure } from '@cardstack/runtime-common/realm-procedures/contract';
-import type { Requester } from '@cardstack/runtime-common/realm-procedures/requester';
 import { hostKey } from '../../lib/realm-host-urls.ts';
 import type { ServerClearance } from '../clearance.ts';
-import type { ServerDescriptor, ServerProcedure } from '../procedure.ts';
+import type {
+  AdmittedRequester,
+  ServerDescriptor,
+  ServerProcedure,
+} from '../procedure.ts';
 import type { RealmServerDeps } from '../server.ts';
 
 export interface ConnectStatusInput {
@@ -37,7 +40,7 @@ export type ConnectStatus =
   | { available: false };
 
 // The call names nothing but its caller, who may be anyone.
-export const connectStatusDescriptor: ServerDescriptor = {
+export const connectStatusDescriptor: ServerDescriptor<'user-or-anonymous'> = {
   name: 'connectStatus',
   level: 'read',
   target: 'caller',
@@ -54,13 +57,13 @@ export const CONNECT_STATUS_FAILURE = {
 export const connectStatus: ServerProcedure<
   ConnectStatusInput,
   ConnectStatus,
-  Requester,
+  'user-or-anonymous',
   Reads
 > = defineProcedure(connectStatusDescriptor, connectStatusRun);
 
 async function connectStatusRun(
   { site }: ConnectStatusInput,
-  _clearance: ServerClearance<Requester>,
+  _clearance: ServerClearance<AdmittedRequester<'user-or-anonymous'>>,
   { dbAdapter, serverURL, connectEnabled }: Reads,
 ): Promise<ConnectStatus> {
   if (!connectEnabled || site.protocol !== new URL(serverURL).protocol) {
