@@ -112,6 +112,41 @@ export class RunJournal {
     return entry;
   }
 
+  // Calls this pass sent and recorded with `reserve`, by key, in the order
+  // sent. A call's answer waits here until every call alike sent before it
+  // has its answer, so calls alike are recorded in the order the script made
+  // them, however their answers arrive.
+  private reserved = new Map<
+    string,
+    { outcome?: { value: string } | { error: string } }[]
+  >();
+
+  // Holds a call's place in the journal when it is sent, and answers the
+  // function that records it once its answer arrives.
+  reserve(
+    method: RealmRunnerCallMethod,
+    args: string,
+  ): (outcome: { value: string } | { error: string }) => void {
+    let key = journalKey(method, args);
+    let slots = this.reserved.get(key);
+    if (!slots) {
+      slots = [];
+      this.reserved.set(key, slots);
+    }
+    let slot: { outcome?: { value: string } | { error: string } } = {};
+    slots.push(slot);
+    let list = slots;
+    return (outcome) => {
+      slot.outcome = outcome;
+      while (list[0]?.outcome) {
+        this.record({ method, args, ...list.shift()!.outcome! });
+      }
+      if (list.length === 0 && this.reserved.get(key) === list) {
+        this.reserved.delete(key);
+      }
+    };
+  }
+
   // Records a call this pass sent, and what it was answered.
   record(entry: RunJournalEntry): void {
     if (!this.recording) {
