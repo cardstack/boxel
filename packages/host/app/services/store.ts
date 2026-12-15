@@ -98,6 +98,7 @@ import {
   type PrerenderedHtmlFormat,
   type ResolvedCodeRef,
   humanReadable,
+  resolveRRIReference,
   now,
   nowDate,
   type RealmIdentifier,
@@ -2343,24 +2344,22 @@ export default class StoreService extends Service implements StoreInterface {
     ownRealmSearch: boolean,
   ): Promise<SearchEntryResults> {
     let ownRealm = ownRealmSearch ? ensureTrailingSlash(realms[0]!) : undefined;
-    let searchURL: URL;
+    let searchURL: string;
     if (ownRealm) {
-      searchURL = new URL('_search', ownRealm);
+      // The realm may be spelled in prefix form, which `new URL` rejects; the
+      // network resolves a registered prefix when it sends the request.
+      searchURL = resolveRRIReference('_search', rri(ownRealm));
     } else {
       let realmServerURLs = this.realmServer.getRealmServersForRealms(realms);
       // TODO remove this assertion after multi-realm server/federated identity is supported
       this.realmServer.assertOwnRealmServer(realmServerURLs);
       let [realmServerURL] = realmServerURLs;
-      searchURL = new URL('_federated-search', realmServerURL);
+      searchURL = new URL('_federated-search', realmServerURL).href;
     }
     let send = (init: RequestInit) =>
       ownRealm
-        ? this.network.authedFetch(searchURL.href, init)
-        : this.realmServer.maybeAuthedFetchForRealms(
-            searchURL.href,
-            realms,
-            init,
-          );
+        ? this.network.authedFetch(searchURL, init)
+        : this.realmServer.maybeAuthedFetchForRealms(searchURL, realms, init);
     let response: Response;
     let firstSentAt = Date.now();
     let shedRetries = 0;

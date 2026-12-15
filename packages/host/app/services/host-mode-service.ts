@@ -13,6 +13,7 @@ import {
   normalizeRoutingPath,
   resolveHostRoute,
   resolveRedirectTarget,
+  resolveRRIReference,
   rri,
   sanitizeHeadHTML,
   type CardErrorJSONAPI,
@@ -837,9 +838,14 @@ export default class HostModeService extends Service {
     // A connected visitor's head is read from the realm itself with their
     // connect session; no realm-server route takes it.
     let ownRealm = this.boxelConnect.searchesOwnRealm([realmRoot]);
-    let searchURL: URL;
+    let searchURL: string;
     if (ownRealm) {
-      searchURL = new URL('_search', ensureTrailingSlash(realmRoot));
+      // The realm may be spelled in prefix form, which `new URL` rejects; the
+      // network resolves a registered prefix when it sends the request.
+      searchURL = resolveRRIReference(
+        '_search',
+        rri(ensureTrailingSlash(realmRoot)),
+      );
     } else {
       let realmServerURLs = this.realmServer.getRealmServersForRealms([
         realmRoot,
@@ -854,7 +860,7 @@ export default class HostModeService extends Service {
       ) {
         realmServerURL = hostModeOrigin;
       }
-      searchURL = new URL('_federated-search', realmServerURL);
+      searchURL = new URL('_federated-search', realmServerURL).href;
     }
     let cardJsonURL = cardURL.endsWith('.json') ? cardURL : `${cardURL}.json`;
     // The head markup is the `head` rendering of the card's `entry`:
@@ -885,8 +891,8 @@ export default class HostModeService extends Service {
       }),
     };
     let response = ownRealm
-      ? await this.network.authedFetch(searchURL.toString(), init)
-      : await fetch(searchURL.toString(), init);
+      ? await this.network.authedFetch(searchURL, init)
+      : await fetch(searchURL, init);
 
     if (!response.ok) {
       return undefined;

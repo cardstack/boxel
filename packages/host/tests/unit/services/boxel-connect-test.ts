@@ -525,6 +525,40 @@ module('Unit | Service | boxel-connect', function (hooks) {
     assert.notOk(doc.meta.incomplete);
   });
 
+  test('a split search reaches a realm spelled in prefix form at its own _search and keeps its part', async function (assert) {
+    holdSession();
+    window.location.href = PAGE;
+    let { connect, network } = services(this.owner);
+    network.virtualNetwork.addRealmMapping('@elsewhere/realm/', OTHER_REALM);
+    mountSite(network, {
+      searchAnswers: {
+        [SITE_REALM]: titledAnswer([[`${SITE_REALM}b`, 'Bravo']]),
+        [OTHER_REALM]: titledAnswer([[`${OTHER_REALM}a`, 'Alpha']]),
+      },
+    });
+    await connect.start();
+
+    let store = this.owner.lookup('service:store') as any;
+    let doc = await store.fetchSearchEntryDoc({}, [
+      '@elsewhere/realm/',
+      SITE_REALM,
+    ]);
+    assert.deepEqual(
+      requests
+        .filter((r) => r.method === 'QUERY')
+        .map((r) => r.url)
+        .sort(),
+      [`${OTHER_REALM}_search`, `${SITE_REALM}_search`].sort(),
+      'the prefix-form realm is searched at its own _search',
+    );
+    assert.deepEqual(
+      doc.data.map((entry: { id: string }) => entry.id),
+      [`${OTHER_REALM}a`, `${SITE_REALM}b`],
+      'both parts are present',
+    );
+    assert.notOk(doc.meta.incomplete);
+  });
+
   test('another realm’s failure leaves its part out of a split search and marks it incomplete', async function (assert) {
     holdSession();
     window.location.href = PAGE;
