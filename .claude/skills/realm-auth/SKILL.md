@@ -266,7 +266,7 @@ path). In order:
    otherwise, which no policy turns into an admission), and the user it reads
    as must still have read, unless it is the realm's own Matrix account;
    otherwise it is refused as that user's read would be
-   (`CoarsePermissionInsufficient`), so a declined search answers with no rows.
+   (the `acl-insufficient` decline), so a declined search answers with no rows.
    The
    public path refuses a write presented with a render session the same way it
    refuses a diagnostic session's, and never takes one as a principal.
