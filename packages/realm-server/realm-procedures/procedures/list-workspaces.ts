@@ -31,21 +31,16 @@ import {
   type RealmAction,
   type ReachableRealm,
 } from '@cardstack/runtime-common';
-import {
-  readWorkspaceList,
-  type WorkspaceListDeps,
-} from '../../lib/workspace-list.ts';
+import { readWorkspaceList } from '../../lib/workspace-list.ts';
+import { defineProcedure } from '@cardstack/runtime-common/realm-procedures/contract';
+import type { UserRequester } from '@cardstack/runtime-common/realm-procedures/requester';
 import { ceilingReaches } from '../clear.ts';
-import type {
-  ServerOperationDescriptor,
-  ServerProcedure,
-} from '../procedure.ts';
+import type { ServerClearance } from '../clearance.ts';
+import type { ServerDescriptor, ServerProcedure } from '../procedure.ts';
+import type { RealmServerDeps } from '../server.ts';
 
 // The call names nothing but its caller.
 export type ListWorkspacesInput = Record<string, never>;
-
-// What the procedure reads the list and the permissions with.
-export type ListWorkspacesHost = WorkspaceListDeps;
 
 export interface WorkspaceList {
   realms: string[];
@@ -58,21 +53,46 @@ export interface WorkspaceList {
 // The call names nothing but its caller, who must be a user: Clear refuses
 // a credential that is not the user's own with this server, and an OAuth
 // token whose ceiling reads nothing.
-export const listWorkspacesDescriptor: ServerOperationDescriptor = {
+// How a failure to read the list (the homeserver or the database didn't
+// answer) is worded to the caller and named in the log line, by the route and
+// by `/mcp` alike.
+export const LIST_WORKSPACES_FAILURE = {
+  answer: 'Your workspace list could not be read. Try again.',
+  log: 'read the workspace list',
+};
+
+export const listWorkspacesDescriptor: ServerDescriptor = {
   name: 'listWorkspaces',
   level: 'read',
   target: 'caller',
   posture: { callers: 'user' },
 };
 
-// Undefined when this server keeps no list for the user: a user of another
-// homeserver, or the Matrix admin account (`readWorkspaceList`). That is not
-// a refusal, and the route answers it 404.
+// What the procedure reads the list and the permissions with: the
+// database, and the Matrix client with the admin credentials the list is
+// read under.
+type Reads = Pick<
+  RealmServerDeps,
+  'dbAdapter' | 'matrixClient' | 'matrixAdminUsername' | 'matrixAdminPassword'
+>;
+
+// The procedure, as `execute` runs it for the route and for the connector
+// alike. Undefined when this server keeps no list for the user: a
+// user of another homeserver, or the Matrix admin account
+// (`readWorkspaceList`). That is not a refusal, and the route answers it
+// 404.
 export const listWorkspaces: ServerProcedure<
   ListWorkspacesInput,
   WorkspaceList | undefined,
-  ListWorkspacesHost
-> = async (_input, clearance, host) => {
+  UserRequester,
+  Reads
+> = defineProcedure(listWorkspacesDescriptor, listWorkspacesRun);
+
+async function listWorkspacesRun(
+  _input: ListWorkspacesInput,
+  clearance: ServerClearance<UserRequester>,
+  host: Reads,
+): Promise<WorkspaceList | undefined> {
   let { bearer: user, limits } = clearance.requester;
   let realms = await readWorkspaceList(host, user);
   if (realms === undefined) {
@@ -92,7 +112,7 @@ export const listWorkspaces: ServerProcedure<
     }));
   }
   return { realms, reachableRealms };
-};
+}
 
 // Whether a ceiling lets the caller take `action` in a realm: the level the
 // action is, held to the ceiling as Clear holds a call (`ceilingReaches`).

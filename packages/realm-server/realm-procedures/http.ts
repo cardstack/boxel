@@ -12,13 +12,40 @@
 // it is decided.
 
 import type Koa from 'koa';
-import type { ChallengeWording } from '@cardstack/runtime-common/realm-procedures/http';
-import type { Refusal } from '@cardstack/runtime-common/realm-procedures/refusal';
+import * as Sentry from '@sentry/node';
+import { logger, param, query } from '@cardstack/runtime-common';
 import {
+  ClearFailed,
+  type Executed,
+} from '@cardstack/runtime-common/realm-procedures/contract';
+import type { ChallengeWording } from '@cardstack/runtime-common/realm-procedures/http';
+import {
+  isRefusal,
+  type Refusal,
+  type RefusalReason,
+} from '@cardstack/runtime-common/realm-procedures/refusal';
+import type {
+  Requester,
+  UserRequester,
+} from '@cardstack/runtime-common/realm-procedures/requester';
+import {
+  requesterOfRequest,
+  sendResponseForBadRequest,
+  sendResponseForError,
   sendResponseForForbiddenRequest,
+  sendResponseForNotFound,
   sendResponseForUnauthorizedRequest,
   setContextResponse,
 } from '../middleware/index.ts';
+import { pseudonym } from '../lib/oauth-provider/events.ts';
+import { tagGuard } from '../lib/route-guards.ts';
+import { normalizeRealmURL } from '../utils/realm-url.ts';
+import type { ClearHost } from './clear.ts';
+import type { ServerClearance, Target } from './clearance.ts';
+import type { ServerProcedure } from './procedure.ts';
+import { execute, type RealmServerDeps } from './server.ts';
+
+const log = logger('realm-server');
 
 export async function answerRefusal(
   ctxt: Koa.Context,
@@ -70,6 +97,12 @@ export async function answerRefusal(
       ctxt.body = { error: 'insufficient_scope', scope: scope.join(' ') };
       return;
     }
+    case 'invalid-input':
+      await sendResponseForBadRequest(ctxt, message);
+      return;
+    case 'not-found':
+      await sendResponseForNotFound(ctxt, message);
+      return;
     case 'http':
       await setContextResponse(ctxt, reason.response);
       return;
@@ -92,4 +125,205 @@ function requireChallenge(
     );
   }
   return challenge;
+}
+
+// What a route reads of its request and writes as its answer, around the
+// procedure `serve` runs: the codec that is the whole of a route's own code
+// (ADR 055 §1.1).
+export interface ServeCodec<I, O, R extends Requester> {
+  // What the call is about, read before Clear (`callerTarget`,
+  // `realmTarget`). A target that is malformed or that this server doesn't
+  // hold is a refusal (`invalid-input`, `not-found`), answered as the
+  // route's own 400 or 404.
+  target(
+    ctxt: Koa.Context,
+    deps: ClearHost,
+  ): Target | Refusal | Promise<Target | Refusal>;
+  // The rest of the input, decoded only once Clear admits the call.
+  input(ctxt: Koa.Context): Promise<I | Refusal>;
+  // The answer for a result.
+  encode(
+    ctxt: Koa.Context,
+    result: O,
+    clearance: ServerClearance<R>,
+  ): Promise<void>;
+  // How a failure in the work (a Matrix server or a database that can't be
+  // read) is answered, 503, and logged: the caller only by pseudonym, the
+  // error only in Sentry (ADR 011, ADR 054).
+  failure: { answer: string; log: string };
+}
+
+// Reports a call that failed outright, whose caller is told only to try
+// again: the log line names the caller only by pseudonym and holds none of
+// the error's text, which goes to Sentry alone (ADR 011, ADR 054). A failure
+// to clear is reported as the error Clear met.
+export function reportFailure(
+  channel: { error(message: string): void },
+  line: string,
+  cause: unknown,
+): void {
+  channel.error(`${line}; the error is in Sentry`);
+  Sentry.captureException(cause instanceof ClearFailed ? cause.cause : cause);
+}
+
+// The target of a call that names nothing but its caller.
+export const callerTarget = (): Target => ({ kind: 'caller' });
+
+// The target of a call that names one realm, read by `extract` from the
+// query or the body: a realm URL, normalised to its registered form (no
+// query or fragment, one trailing slash). A value that is no realm URL is
+// refused `invalid-input`, and a realm `realm_registry` doesn't list
+// `not-found`, before Clear runs; each is answered as the route's own 400 or
+// 404, naming the caller the request identified.
+export function realmTarget(
+  extract: (ctxt: Koa.Context) => unknown | Promise<unknown>,
+): (ctxt: Koa.Context, deps: ClearHost) => Promise<Target | Refusal> {
+  return async (ctxt, { dbAdapter }) => {
+    let named = await extract(ctxt);
+    let realmURL =
+      typeof named === 'string' ? normalizeRealmURL(named) : undefined;
+    if (!realmURL) {
+      return targetRefusal(
+        ctxt,
+        { code: 'invalid-input' },
+        `Invalid realm URL supplied: ${String(named)}`,
+      );
+    }
+    let realm = realmURL.href;
+    let [row] = (await query(dbAdapter, [
+      `SELECT id, disk_id, kind FROM realm_registry WHERE url =`,
+      param(realm),
+    ])) as { id: string; disk_id: string; kind: string }[];
+    if (!row) {
+      return targetRefusal(
+        ctxt,
+        { code: 'not-found', id: realm },
+        `Realm not found: ${realm}`,
+      );
+    }
+    return {
+      kind: 'realm',
+      realm,
+      registry: { id: row.id, diskId: row.disk_id, kind: row.kind },
+    };
+  };
+}
+
+function targetRefusal(
+  ctxt: Koa.Context,
+  reason: RefusalReason,
+  message: string,
+): Refusal {
+  let requester = requesterOfRequest(ctxt);
+  return {
+    refusal: true,
+    kind: 'final',
+    reason,
+    requester,
+    ...(requester.kind === 'user' ? { effectiveUser: requester.bearer } : {}),
+    message,
+  };
+}
+
+// The realm server's HTTP adapter over a procedure (ADR 055 §1.1, §1.5):
+// Identify has run (`jwtMiddleware` put the requester on the request), so
+// this reads the target, runs the procedure through `execute`,
+// which clears the call and decodes the input after, and answers the result
+// or the refusal through the one mapper. A throw from Clear is answered as
+// a check that didn't run; a throw from the work as the route's own
+// failure. The handler carries the `cleared` guard tag, with what Clear
+// admits by, so the refusal matrix lists the route by its posture.
+//
+// `server` is the realm server's deps (`RealmServerDeps`), or in a test at
+// least what Clear reads, the OAuth resource's challenge and what the
+// procedure declares.
+export function serve<
+  I,
+  O,
+  R extends Requester = UserRequester,
+  H extends Partial<RealmServerDeps> = RealmServerDeps,
+>(
+  procedure: ServerProcedure<I, O, R, H>,
+  server: ClearHost & Pick<RealmServerDeps, 'oauthResource'> & NoInfer<H>,
+  codec: ServeCodec<I, O, R>,
+): (ctxt: Koa.Context, next: Koa.Next) => Promise<void> {
+  let challenge = server.oauthResource?.challenge;
+  let handler = async function (ctxt: Koa.Context, _next: Koa.Next) {
+    // Read first: a route wired without the middleware that identifies its
+    // caller has a wiring fault, and throws as one.
+    let requester = requesterOfRequest(ctxt);
+    // The caller only by pseudonym, and the error only in Sentry (ADR 011,
+    // ADR 054).
+    let caller =
+      requester.kind === 'user'
+        ? `user ${pseudonym(requester.bearer)}`
+        : `a ${requester.kind} caller`;
+    // Reading the target is part of clearing the call: a throw there (a
+    // `realm_registry` that can't be read) is answered as Clear's own.
+    let couldNotClear = async (cause: unknown) => {
+      reportFailure(
+        log,
+        `could not clear ${procedure.descriptor.name} for ${caller}`,
+        cause,
+      );
+      await sendResponseForError(
+        ctxt,
+        503,
+        'Service Unavailable',
+        'This request could not be checked. Try again.',
+      );
+    };
+    let target: Target | Refusal;
+    try {
+      target = await codec.target(ctxt, server);
+    } catch (e: unknown) {
+      await couldNotClear(e);
+      return;
+    }
+    if (isRefusal(target)) {
+      await answerRefusal(ctxt, target, challenge);
+      return;
+    }
+    let executed: Executed<O, ServerClearance<R>>;
+    try {
+      executed = await execute(server, procedure, {
+        requester,
+        target,
+        input: () => codec.input(ctxt),
+        transport: 'http',
+      });
+    } catch (e: unknown) {
+      if (e instanceof ClearFailed) {
+        await couldNotClear(e);
+        return;
+      }
+      reportFailure(log, `could not ${codec.failure.log} of ${caller}`, e);
+      await sendResponseForError(
+        ctxt,
+        503,
+        'Service Unavailable',
+        codec.failure.answer,
+      );
+      return;
+    }
+    if (isRefusal(executed)) {
+      await answerRefusal(ctxt, executed, challenge);
+      return;
+    }
+    await codec.encode(ctxt, executed.result, executed.clearance);
+  };
+  // What Clear admits by: the descriptor's level, target and posture, and
+  // whether the route admits OAuth callers, under the `cleared` guard tag
+  // the refusal matrix reads. The procedure's name is left out, so two
+  // procedures cleared alike share a posture.
+  let { descriptor } = procedure;
+  return tagGuard(handler, {
+    guard: 'cleared',
+    options: {
+      level: descriptor.level,
+      target: descriptor.target,
+      ...descriptor.posture,
+      admitsOAuthTokens: server.oauthResource !== undefined,
+    },
+  });
 }

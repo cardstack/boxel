@@ -1,4 +1,5 @@
 import { bearerChallenge } from './lib/oauth-provider/resource.ts';
+import { findOrMountRealm } from './lib/realm-routing.ts';
 import type {
   ChangeJournal,
   DBAdapter,
@@ -23,14 +24,11 @@ import handleDeleteRealm from './handlers/handle-delete-realm.ts';
 import {
   handleFetchDisplayName,
   handleEditWorkspaceList,
-  handleFetchWorkspaceList,
+  workspaceListCodec,
 } from './handlers/handle-workspace-list.ts';
-import {
-  callerTarget,
-  cleared,
-  type ClearedDeps,
-} from './middleware/cleared.ts';
-import { listWorkspacesDescriptor } from './realm-procedures/procedures/list-workspaces.ts';
+import { serve } from './realm-procedures/http.ts';
+import type { RealmServerDeps } from './realm-procedures/server.ts';
+import { listWorkspaces } from './realm-procedures/procedures/list-workspaces.ts';
 import {
   handleDataKeyReseal,
   handleDataKeyStatus,
@@ -433,13 +431,12 @@ export function createRoutes(args: CreateRoutesArgs) {
     } = {},
   ) => userTokenMiddleware(secretSeed, dbAdapter, { ...opts, boxelApi });
   let multiRealmDeps = { ...args, boxelApi };
-  // What the realm server's Clear asks, for the routes `cleared` admits
-  // (`middleware/cleared.ts`), with the Boxel API's scopes and challenge for
-  // an OAuth caller it refuses.
-  let clearedDeps: ClearedDeps = {
-    dbAdapter: args.dbAdapter,
+  // The realm server as its procedures and its Clear read it, for the
+  // routes served from a procedure (`serve`), with the Boxel API's scopes and
+  // challenge for an OAuth caller Clear refuses.
+  let server: RealmServerDeps = {
+    ...args,
     matrixServerName: args.matrixClient.serverName,
-    serverURL: args.serverURL,
     oauthResource: boxelApi
       ? {
           scopes: boxelApi.resource.scopes,
@@ -453,13 +450,13 @@ export function createRoutes(args: CreateRoutesArgs) {
     registerOAuthProviderRoutes(router, args.oauthProvider, {
       realmSecretSeed: args.realmSecretSeed,
       accountContact: accountContactLookup(args),
-      serverURL: args.serverURL,
-      workspaceList: {
-        dbAdapter: args.dbAdapter,
-        matrixClient: args.matrixClient,
-        matrixAdminUsername: args.matrixAdminUsername,
-        matrixAdminPassword: args.matrixAdminPassword,
-      },
+      server,
+      realmFor: (url) =>
+        findOrMountRealm(url, {
+          realms: args.realms,
+          reconciler: args.reconciler,
+          dbAdapter: args.dbAdapter,
+        }),
     });
   }
 
@@ -543,8 +540,7 @@ export function createRoutes(args: CreateRoutesArgs) {
   router.get(
     '/_user-realms',
     jwtMiddleware(args.realmSecretSeed, args.dbAdapter),
-    cleared(listWorkspacesDescriptor, clearedDeps, callerTarget),
-    handleFetchWorkspaceList(args),
+    serve(listWorkspaces, server, workspaceListCodec),
   );
   router.patch(
     '/_user-realms',
