@@ -67,10 +67,25 @@ const waiter = buildWaiter('operator-mode-container:saveCard-waiter');
 
 // Host chrome takes the theme contract from this stamp, not from :root, where
 // a card's page-wide style can reach. <body> also holds the dropdown and
-// tooltip containers (ADR 059 §1.1).
+// tooltip containers (ADR 059 §1.1). Counted across containers, because a
+// remount installs the new stamp before the old one tears down.
+let chromeStampCount = 0;
+let unstampedTheme: string | null = null;
 const stampChromeTheme = modifier(() => {
+  if (chromeStampCount++ === 0) {
+    unstampedTheme = document.body.getAttribute('data-theme');
+  }
   document.body.setAttribute('data-theme', 'light');
-  return () => document.body.removeAttribute('data-theme');
+  return () => {
+    if (--chromeStampCount > 0) {
+      return;
+    }
+    if (unstampedTheme === null) {
+      document.body.removeAttribute('data-theme');
+    } else {
+      document.body.setAttribute('data-theme', unstampedTheme);
+    }
+  };
 });
 
 interface Signature {

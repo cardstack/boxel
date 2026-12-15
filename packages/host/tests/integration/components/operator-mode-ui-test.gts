@@ -256,6 +256,37 @@ module('Integration | operator-mode | ui', function (hooks) {
       );
   });
 
+  test('operator mode puts back the data-theme <body> held before it rendered', async function (assert) {
+    ctx.setCardInOperatorModeState(`${testRealmURL}BlogPost/1`);
+    class Mount {
+      @tracked operatorMode = true;
+    }
+    let mount = new Mount();
+    document.body.setAttribute('data-theme', 'dark');
+    try {
+      await renderComponent(
+        class TestDriver extends GlimmerComponent {
+          <template>
+            {{#if mount.operatorMode}}
+              <OperatorMode @onClose={{noop}} />
+            {{/if}}
+          </template>
+        },
+      );
+      await waitFor('[data-test-submode-switcher]');
+      assert.dom(document.body).hasAttribute('data-theme', 'light');
+
+      mount.operatorMode = false;
+      await settled();
+      assert.dom(document.body).hasAttribute('data-theme', 'dark');
+    } finally {
+      // unmount first, so the restore can't run after the cleanup
+      mount.operatorMode = false;
+      await settled();
+      document.body.removeAttribute('data-theme');
+    }
+  });
+
   test(`hovering the card url bar realm info shows the realm URL`, async function (assert) {
     ctx.setCardInOperatorModeState(`${testRealmURL}BlogPost/1`);
     await renderComponent(

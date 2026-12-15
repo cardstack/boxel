@@ -30,11 +30,13 @@ and the `--theme-*` knobs. So do its element rules.
 ### 1.1. Stamp `<body>`
 
 In operator mode, `<body>` MUST carry `data-theme`. The host MUST set the stamp
-when operator mode renders and MUST remove it when operator mode goes away, so
-host mode, where a published card is the page, is unchanged. The stamp MUST NOT
-go on `<html>`. To style its chrome, host code MUST NOT set on `:root` or
-`html` a variable that `theme.css` or `variables.css` declares on `data-theme`
-elements, because the stamp hides it.
+when operator mode renders. When operator mode goes away, the host MUST put
+back the `data-theme` value that `<body>` held before the stamp, or remove the
+attribute if `<body>` held none. Host mode, where a published card is the
+page, is then unchanged. The stamp MUST NOT go on `<html>`. To style its
+chrome, host code MUST NOT set on `:root` or `html` a variable that
+`theme.css` or `variables.css` declares on `data-theme` elements, because the
+stamp hides it.
 
 ### 1.2. Take the value from the scheme the chrome renders in
 
