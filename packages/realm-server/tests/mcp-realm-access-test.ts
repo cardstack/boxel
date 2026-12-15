@@ -298,8 +298,9 @@ module(basename(import.meta.filename), function (hooks) {
       [422, 'invalid-input'],
       [429, 'rate-limited'],
       [500, 'unavailable'],
-      // A status in range that no refusal names.
+      // A status in range that no refusal names, and one past the range.
       [520, 'unavailable'],
+      [600, 'unavailable'],
       // The route keeps 404 for a card that isn't there, and answers an
       // errored row's 404 as a 500.
       [404, 'unavailable'],
