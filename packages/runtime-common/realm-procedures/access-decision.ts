@@ -41,7 +41,7 @@ export interface DecisionCall {
   // caller has a fallback for, so it is not logged as a failed request.
   probe?: boolean;
   // The request is dispatched to an operational endpoint's own route (see
-  // `RequestDispatch.answersWithoutCredentials`), which admits any caller.
+  // `RouteFacts.answersWithoutCredentials`), which admits any caller.
   answersWithoutCredentials?: boolean;
 }
 

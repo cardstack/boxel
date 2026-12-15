@@ -10,6 +10,7 @@ scope:
   - packages/realm-server/realm-procedures/**
   - packages/realm-server/middleware/**
   - packages/realm-server/lib/mcp-realm-access.ts
+  - packages/realm-server/lib/anonymous-search-admission.ts
   - packages/realm-server/handlers/**
   - packages/realm-server/routes.ts
   - packages/realm-server/utils/jwt.ts
@@ -38,9 +39,12 @@ it names and nothing else) and the transport. An OAuth token's resource
 scopes, which set its ceiling, are the requester's. Clear MUST NOT read a
 credential or a `Request`. What only an HTTP call has, the HTTP side reads
 into values before Clear (`HttpCallFacts`) and hands to Clear through its
-host, never through the call; what Clear leaves (the context it opened, the
-dispatch it bound) is held by the side that cleared the call. Some steps still
-read the request; that is a known gap (remediation).
+host, never through the call. The route that answers reaches Clear as its
+facts (`RouteFacts`), and its handler is bound to the request only once Clear
+has cleared the call; what anonymous admission reads of the request (whether
+it carries credentials, the client's address and class) reaches Clear as an
+`AnonymousSource`. What Clear leaves (the context it opened, the route it
+judged the call by) is held by the side that cleared the call.
 
 Each transport identifies its caller before Clear and does nothing else: HTTP
 with the builders in `realm-procedures/requester.ts`, `/mcp` in its
@@ -110,16 +114,28 @@ several realms, or the server itself), the transport and a host. It MUST
 return a `ServerClearance` or a `Refusal`, and §1.2 and §1.3 hold for it. It
 MUST run its checks in this order: who may call; what the credential itself
 allows; a secure session, where the posture asks for one; the OAuth ceiling
-against the level; the target's ACL decision; the archived seal. The seal
-MUST apply only where the posture asks for it, and never at `administer`,
-since restoring a realm has to reach it. It MUST NOT ask a realm's policy: a
-call a policy could admit reaches the realm, which judges it. A route reaches
-it through `execute` (`packages/realm-server/realm-procedures/server.ts`),
-served by `serve`. Before Clear, only two steps MAY answer a call: the
-middleware that verifies the credential, for a credential that fails to
-verify or a route the OAuth route map doesn't admit (ADR 021 §1.3); and the
-reading of the target, which refuses a malformed or unregistered realm as a
-value that `serve` answers as the route's own 400 or 404.
+against the level, unless the posture says the call reaches no realm; the
+target's ACL decision; the archived seal. The seal MUST apply only where the
+posture asks for it, and never at `administer`, since restoring a realm has to
+reach it. For an automation run, what its credential allows is its admission,
+from the run's row on every call: the person it acts as kept their sessions,
+the run is running and owned by its token's attempt, as that person, and the
+person is a direct writer of its realm (ADR 026 §1.5). Clear MUST stop a run
+it refuses because its person is no longer a direct writer, as a realm's Clear
+does, and MUST admit a run only for a call whose target is its caller. It MUST
+NOT ask a realm's policy: a call a policy could admit reaches the realm, which
+judges it. So where a call names several realms and its posture carries the
+ones the caller can't read, Clear MUST leave a caller with no credential who
+can't read one of them still to be admitted, and the work asks those realms'
+policies. When none admits the caller, the work refuses them as
+`unauthenticated`: the one refusal the realm server's work makes in Clear's
+place. A route reaches it through `execute`
+(`packages/realm-server/realm-procedures/server.ts`), served by `serve`.
+Before Clear, only two steps MAY answer a call: the middleware that verifies
+the credential, for a credential that fails to verify or a route the OAuth
+route map doesn't admit (ADR 021 §1.3); and the reading of the target, which
+refuses a malformed or unregistered realm as a value that `serve` answers as
+the route's own 400 or 404.
 
 ### 1.6. What Clear records
 

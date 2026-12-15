@@ -56,8 +56,9 @@ export interface OAuthResource extends Omit<OAuthResourceDefinition, 'path'> {
 export { MCP_RESOURCE_PATH };
 
 // The Boxel API: the realm and realm-server routes Boxel's own apps call,
-// starting with boxel-cli. Its controllers are `jwtMiddleware`,
-// `multiRealmAuthorization` and `Realm.#admitOAuthToken` (ADR 021 §1.5).
+// starting with boxel-cli. Its controllers are `jwtMiddleware`, the
+// federated routes' Identify (`identifyFederatedCaller` and
+// `multiRealmAuthorization`) and `Realm.#admitOAuthToken` (ADR 021 §1.5).
 //
 // A scope maps only what boxel-cli calls and a realm's reads; every
 // other route refuses its tokens, so a route added later refuses them until
@@ -89,8 +90,7 @@ function server(method: OAuthRouteMethod, path: string): OAuthRoute {
 }
 
 // What a prerender tab reads with a tab token (`oauth-tab-token.ts`): a
-// realm's reads, and the federated reads a tab makes across realms through
-// `multiRealmAuthorization`. Every resource whose grants may start a tab's
+// realm's reads, and the federated reads a tab makes across realms. Every resource whose grants may start a tab's
 // work maps them, so its tab tokens meet its own route map (ADR 021 §1.5).
 const TAB_READ_ROUTES: readonly OAuthRoute[] = [
   // Realm reads.

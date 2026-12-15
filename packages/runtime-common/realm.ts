@@ -17,11 +17,13 @@ import {
   ANONYMOUS_STYLESHEET,
   ANONYMOUS_WRITE_CHECK,
   AnonymousAdmission,
+  anonymousSourceOf,
   countRefusalResponse,
   servedAnonymous,
   type AnonymousCaller,
   type AnonymousCount,
   type AnonymousDispatch,
+  type AnonymousSource,
 } from './anonymous-admission.ts';
 import {
   DBAnonymousRateLimiter,
@@ -682,6 +684,7 @@ import {
 } from './realm-procedures/disclose.ts';
 import {
   ClearFailed,
+  ProcedureFailure,
   executeProcedure,
   type ClearCall,
   type Executed,
@@ -1396,13 +1399,14 @@ function decisionEntryOf(request: Request): DecisionEntry {
 // of both.
 //
 // The tradeoff is narrower than full read-your-write loss. The writer's own
-// next card read still waits: the deferred job is tagged with the writer
-// (`initiatedBy`), and card/file reads drain the requester's own indexing
-// (`drainRequestersOwnIndexing`, bounded by READ_INDEX_DRAIN_BUDGET_MS). What
-// goes eventually-consistent is search — `searchEntriesResponse` has no drain,
-// so _search/_federated-search can miss the write until the job lands — plus
-// anonymous readers, other users' sessions, and any read that exhausts the
-// drain budget.
+// next card read still waits, for a while: the deferred job is tagged with
+// the writer (`initiatedBy`), and card/file reads drain the requester's own
+// indexing (`drainRequestersOwnIndexing`), but only until the writer's lane
+// has had a pass pending for READ_INDEX_DRAIN_BUDGET_MS. What goes
+// eventually-consistent is search — `searchEntriesResponse` has no drain, so
+// _search/_federated-search can miss the write until the job lands — plus
+// anonymous readers, other users' sessions, and the writer's own reads once
+// that hold has ended, which serve the previous row until the pass lands.
 export const SKIP_INDEX_WAIT_HEADER = 'x-boxel-skip-index-wait';
 function isSkipIndexWaitRequest(request: Request): boolean {
   return (request.headers.get(SKIP_INDEX_WAIT_HEADER) ?? '').length > 0;
@@ -3802,7 +3806,7 @@ export type RequestContext = {
   // (see `RouteOptions.consumesCoarseOutcome`). Unset for a realm-internal
   // dispatch, which the ACL does not judge. A `HEAD` of bytes a grant can
   // reach, which the ACL admits from anyone, records the refusal its re-ask
-  // at `read` got here as well (see `#grantableBytesDispatch`).
+  // at `read` got here as well (see `#grantableBytesHandle`).
   coarseAllowed?: boolean;
   coarseRefusal?: AclDeclined;
   // For a request the ACL declined for writing, whether it would have allowed
@@ -3838,9 +3842,11 @@ export type RequestContext = {
   realmInternal?: true;
 };
 
-// What answers a request once it is routed: the answer itself, not yet run,
-// and whether it consumes the realm ACL's recorded outcome.
-export interface RequestDispatch {
+// What the realm's Clear reads of the route that answers a call: its name,
+// the route it came by, and the flags its posture generates, such as whether
+// it consumes the realm ACL's recorded outcome. The HTTP side reads them from
+// the route it chose, before Clear; `/mcp` from the operation's posture.
+export interface RouteFacts {
   // The name the route that answers declares in its descriptor (see
   // `RouteDescriptor`), which says what the call does whichever route or
   // media type it came by. The level the call was judged at is `Cleared`'s.
@@ -3881,7 +3887,12 @@ export interface RequestDispatch {
   // The dispatch takes an automation run's write into the run's overlay (see
   // `RouteOptions.takesRunWrites`).
   takesRunWrites?: boolean;
-  // The answer: a response, or a refusal the route returned as a value.
+}
+
+// What answers a request once it is routed and cleared: the route's facts,
+// and the answer itself, not yet run: a response, or a refusal the route
+// returns as a value.
+export interface RequestDispatch extends RouteFacts {
   handle: () => Promise<ResponseWithNodeStream | Refusal>;
 }
 
@@ -3912,47 +3923,44 @@ export interface ClearanceObserver {
 }
 
 // What the realm's HTTP side reads of a request for Clear beyond its
-// target: how its log lines name it, whether it carries a run token, the
-// in-process search it was handed, and the steps that still read its
-// request, bound to it by the pipeline (`#httpCall`): the run's admission,
-// the route's dispatch, and anonymous admission by address. A call through
-// `/mcp` has no request, so `#clearMcpCall` supplies stand-ins: a label
-// naming the operation, a run admission that never runs, and a dispatch that
-// is never handled. Narrowing the bound steps to values is a known gap (ADR
-// 056 remediation).
+// target (`#httpCall`), as values (ADR 056 §1.1): how its log lines name it,
+// whether it carries a run token, the in-process search it was handed, the
+// facts of the route it chose, and what anonymous admission reads of it. A
+// call through `/mcp` has no request: `#clearMcpCall` supplies a label naming
+// the operation, the route facts its posture generates, and no run token.
 interface HttpCallFacts {
   label: DecisionEntry;
   // The call carries a run token, which is admitted as the run or refused.
   automation: boolean;
   search?: InProcessRequestOptions['search'];
-  // Admits a run-token call as its run, or declines it.
-  admitRun(
-    requester: Requester,
-    context: RequestContext,
-    level: Level,
-  ): Promise<AutomationRunCall | Declined>;
-  // The dispatch that answers the call, bound once its run is admitted.
-  bind(context: RequestContext): RequestDispatch;
-  // Whether the realm's policy, or its anonymous admission of the request's
-  // address, admits a caller the ACL declined, to what the dispatch runs.
-  admitsDespiteCoarseRefusal(
-    context: RequestContext,
-    dispatch: RequestDispatch,
-  ): Promise<boolean>;
+  // The facts of the route that answers the call.
+  route: RouteFacts;
+  // Those of the route that answers in its place when the call is an
+  // automation run's write to a reserved path, which the run is refused as
+  // its commit refuses it (see `#runFileRefusal`). Set only for a write to a
+  // reserved path; which one answers is known once the run is admitted.
+  runRoute?: RouteFacts;
+  // What anonymous admission reads of the request: whether it carries
+  // credentials, the address and client class the realm server set, and
+  // what its events name the request by. An `/mcp` call has none: it is an
+  // OAuth caller's, never anonymous.
+  anonymous?: AnonymousSource;
 }
 
-// Where Clear leaves the context it opened for a call and the dispatch it
-// bound, for the side that cleared the call. Held by that side, never by
-// the call.
+// Where Clear leaves the context it opened for a call and the facts of the
+// route it judged the call by, for the side that cleared the call. Held by
+// that side, never by the call.
 interface ClearState {
   context?: RequestContext;
-  dispatch?: RequestDispatch;
+  route?: RouteFacts;
 }
 
-// What the realm's HTTP side holds for one call: its request, the route it
-// chose, the facts it read for Clear, and the state Clear leaves it.
+// What the realm's HTTP side holds for one call: its request and the path it
+// names in the realm, the route it chose, the facts it read for Clear, and
+// the state Clear leaves it.
 interface HttpCall {
   request: Request;
+  localPath: LocalPath;
   choice: RouteChoice;
   facts: HttpCallFacts;
   state: ClearState;
@@ -4023,9 +4031,11 @@ const SCOPED_CSS_SERVE = {
 
 // Which route answers a request, chosen from its method, path and media type
 // alone (`#chooseRoute`): the route's descriptor, which names the level the
-// call asks for, and what the choice is, for binding it to the request
-// (`#bindRoute`), which is what reads the request's context. `route` and
-// `described` are what `Realm.routeFor` reports (see `RequestDispatch`).
+// call asks for, and what the choice is, for reading the route's facts
+// (`#routeFactsOf`) and, once Clear has cleared the call, binding it to the
+// request (`#dispatchFor`), which is what reads the request's context.
+// `route` and `described` are what `Realm.routeFor` reports (see
+// `RouteFacts`).
 type RouteChoice = { descriptor: RouteDescriptor } & (
   | { kind: 'capture' }
   | { kind: 'stylesheet'; described: typeof SCOPED_CSS_SERVE }
@@ -4041,6 +4051,21 @@ type RouteChoice = { descriptor: RouteDescriptor } & (
       route: { method: string; mimeType: '*'; path: '*' };
     }
 );
+
+// Why a creation write to a reserved path is refused, for a choice that
+// names one (see `#runRouteFactsOf`).
+function reservedWriteOf(choice: RouteChoice): string | undefined {
+  return choice.kind === 'partial-write-path' || choice.kind === 'reserved-path'
+    ? choice.reservedWrite
+    : undefined;
+}
+
+// The flags of a byte route's read of a path whose bytes a `readSource`
+// grant can reach, in place of the route's own (see `#grantableBytesHandle`).
+const GRANTABLE_BYTES_ROUTE = {
+  consumesCoarseOutcome: true,
+  anonymous: ANONYMOUS_BYTES_READ,
+} as const;
 
 // How a request enters a dispatch made on its path alone, which declares a
 // descriptor per entry mode rather than one per route: a `HEAD`; a `GET`; a
@@ -4071,7 +4096,7 @@ const CAPTURE_SERVE: RouteDescriptor = {
   posture: {},
 };
 // The hashed stylesheet serve: a `GET` only, which consumes the ACL's
-// outcome and applies the archived seal itself (see `#bindRoute`).
+// outcome and applies the archived seal itself (see `#routeFactsOf`).
 const STYLESHEET_SERVE: RouteDescriptor = {
   name: 'stylesheet.serve',
   level: 'read',
@@ -4150,7 +4175,6 @@ const UNROUTED: Record<EntryMode, RouteDescriptor> = {
 };
 
 type CoarseAdmission = (
-  request: Request,
   requestContext: RequestContext,
 ) => boolean | Promise<boolean>;
 
@@ -10795,9 +10819,16 @@ export class Realm {
       if (turnedAway) {
         return turnedAway;
       }
-      let { actor } = this.#callerOf(request, requestContext);
       let lanes = await this.#capabilityLanes(request, requestContext);
       let { coarseDeclined } = lanes;
+      // The caller is read once its write lane is settled. On a realm anyone
+      // may read but not write, Clear admits the check as a public read,
+      // which records nobody for a session asking to act as another user;
+      // the write lane's re-ask is where that session is first judged and
+      // the user it acts as recorded (`#ask`). Read after it, the actor the
+      // pairs are judged as, the search principal and the lanes all name
+      // that one user.
+      let { actor } = this.#callerOf(request, requestContext);
       let who: CapabilityCaller = {
         caller: scopeCallerFor(actor),
         searchPrincipal: this.#searchPrincipal(requestContext),
@@ -10908,7 +10939,10 @@ export class Realm {
       !requestContext.anonymousCaller &&
       write.coarse?.declined === 'acl-unauthenticated' &&
       !requestContext.authenticatedUser
-        ? await this.#anonymous.callerFor(request, ANONYMOUS_WRITE_CHECK)
+        ? await this.#anonymous.callerFor(
+            anonymousSourceOf(request),
+            ANONYMOUS_WRITE_CHECK,
+          )
         : undefined;
     if (policyJudgesWrite || requestContext.anonymousCaller || writeCaller) {
       // The realm asks whether a caller it declined a write could read the
@@ -12439,8 +12473,7 @@ export class Realm {
   // What the HTTP side reads of a request before Clear: the route the
   // request names, chosen from its method, path and media type alone, so the
   // level is the route's own (ADR 055 §1.2) and is known before the run is
-  // admitted, which needs it; and the facts it reads for Clear, whose steps
-  // that still read the request are bound to it.
+  // admitted, which needs it; and the facts it reads for Clear, as values.
   #httpCall(
     request: Request,
     {
@@ -12451,18 +12484,18 @@ export class Realm {
     let localPath = this.paths.local(new URL(request.url));
     let choice = this.#chooseRoute(request, localPath);
     let label = decisionEntryOf(request);
+    let runRoute = this.#runRouteFactsOf(choice);
     return {
       request,
+      localPath,
       choice,
       facts: {
         label,
         automation,
         ...(search ? { search } : {}),
-        admitRun: (requester, _context, level) =>
-          this.#admitRunCall(requester, request, label, level),
-        bind: (context) => this.#bindRoute(choice, request, localPath, context),
-        admitsDespiteCoarseRefusal: (context, dispatch) =>
-          this.#admitsDespiteCoarseRefusal(request, context, dispatch),
+        route: this.#routeFactsOf(choice, localPath),
+        ...(runRoute ? { runRoute } : {}),
+        anonymous: anonymousSourceOf(request),
       },
       state: {},
     };
@@ -12471,10 +12504,8 @@ export class Realm {
   // Clears an HTTP call with the realm's Clear, and hands back what the
   // pipeline reads: the outcome, the level, the context it filled, and for a
   // cleared call the dispatch that answers it.
-  async #clearHttpCall(
-    requester: Requester,
-    { request, choice, facts, state }: HttpCall,
-  ): Promise<Cleared> {
+  async #clearHttpCall(requester: Requester, http: HttpCall): Promise<Cleared> {
+    let { request, choice, facts, state } = http;
     let level = choice.descriptor.level;
     let outcome = await clearRealmCall(
       requester,
@@ -12488,7 +12519,12 @@ export class Realm {
     if (isRefusal(outcome)) {
       return { outcome, level, requestContext };
     }
-    return { outcome, dispatch: state.dispatch!, level, requestContext };
+    return {
+      outcome,
+      dispatch: this.#dispatchFor(http, state.route!, requestContext),
+      level,
+      requestContext,
+    };
   }
 
   // An OAuth caller's token is removed from the request once Clear admitted
@@ -12527,25 +12563,13 @@ export class Realm {
             accept: null,
           },
           automation: false,
-          admitRun: async () => {
-            throw new Error('a run was admitted for a call with no run token');
-          },
-          // Nothing Clear binds runs for an `/mcp` call, since the connector
-          // runs the operation's procedure itself: the dispatch carries only
-          // the flags the operation's posture generates, for Clear's steps to
-          // read.
-          bind: () => ({
+          // An `/mcp` call runs the operation's procedure, not a route: its
+          // facts are the flags the operation's posture generates, for
+          // Clear's steps to read.
+          route: {
             name: descriptor.name,
             ...routeFlagsOf(descriptor.posture),
-            handle: async () => {
-              throw new Error(
-                `an /mcp call runs ${descriptor.name}'s procedure, not a route`,
-              );
-            },
-          }),
-          // An `/mcp` call is an OAuth caller's, never anonymous.
-          admitsDespiteCoarseRefusal: (context, dispatch) =>
-            this.#admitsDespiteCoarseRefusal(undefined, context, dispatch),
+          },
         },
         { http: false, state },
       ),
@@ -12555,8 +12579,8 @@ export class Realm {
   // What the realm's Clear (`clearRealmCall`) reads of this realm for one
   // call, from the facts the side that clears it read. `http` says whether
   // the call came over HTTP, whose OAuth route map the caller meets. `state`
-  // is where Clear leaves the context and dispatch the call gets, for that
-  // side.
+  // is where Clear leaves the context it opened and the facts of the route it
+  // judged the call by, for that side.
   #clearHost(
     via: HttpCallFacts,
     { http, state }: { http: boolean; state: ClearState },
@@ -12596,16 +12620,24 @@ export class Realm {
       },
       record: (requestContext, facts) => this.#record(requestContext, facts),
       draft: (requestContext) => this.#drafts.get(requestContext) ?? {},
-      admitRun: async (requester, requestContext, level) => {
-        let admitted = await via.admitRun(requester, requestContext, level);
+      admitRun: async (requester, url, requestContext, level) => {
+        let admitted = await this.#admitRunCall(
+          requester,
+          url,
+          via.label,
+          level,
+        );
         return 'declined' in admitted
           ? refusalOf(requestContext, level, admitted)
           : admitted;
       },
-      bind: (requestContext) => {
-        let dispatch = via.bind(requestContext);
-        state.dispatch = dispatch;
-        return dispatch;
+      route: (requestContext) => {
+        let route =
+          via.runRoute && this.#runOverlay(requestContext)
+            ? via.runRoute
+            : via.route;
+        state.route = route;
+        return route;
       },
       admitOAuthCaller: (requester, requestContext, dispatch, level) =>
         this.#admitOAuthCaller(
@@ -12624,7 +12656,11 @@ export class Realm {
       headForNonReader: (requestContext) =>
         this.#headForNonReader(requestContext),
       admitsDespiteCoarseRefusal: (requestContext, dispatch) =>
-        via.admitsDespiteCoarseRefusal(requestContext, dispatch),
+        this.#admitsDespiteCoarseRefusal(
+          via.anonymous,
+          requestContext,
+          dispatch,
+        ),
       refusalUnderPolicy: (url, dispatch, level, requestContext) =>
         this.#refusalUnderPolicy(url, dispatch, level, requestContext),
       indexUnavailable: (requestContext) => {
@@ -12671,8 +12707,9 @@ export class Realm {
   // the choice names is known before any of them is judged. Every answer the
   // realm gives past its authorization check is chosen here, so each one
   // says whether it consumes the ACL's recorded outcome and the terminal
-  // assertion in Clear (`clearRealmCall`) sees all of them. `#bindRoute` turns the
-  // choice into the dispatch that answers.
+  // assertion in Clear (`clearRealmCall`) sees all of them. `#routeFactsOf`
+  // reads the facts Clear judges the call by from the choice, and
+  // `#dispatchFor` turns it into the dispatch that answers.
   #chooseRoute(request: Request, localPath: LocalPath): RouteChoice {
     // Capture serving dispatches on the path prefix, not the router
     // table: the router keys routes on the Accept header, and the browser
@@ -12724,8 +12761,8 @@ export class Realm {
     }
     // A creation write to a reserved path is refused, whichever route the
     // request names: as a bad request, or for an automation run as the run's
-    // commit refuses it (see `#bindRoute`, which knows whether the request
-    // is a run's).
+    // commit refuses it (see `HttpCallFacts.runRoute`, which answers once
+    // the request is known to be a run's).
     let reservedWrite = ['PUT', 'PATCH', 'POST'].includes(request.method)
       ? reservedWriteDestination(localPath)
       : undefined;
@@ -12834,30 +12871,80 @@ export class Realm {
     };
   }
 
-  // Binds a route choice to the request it answers, without running it: the
-  // dispatch, with the flags the choice's posture generates, the context the
-  // handler reads, and for an automation run's write, the answer the run
-  // gets. The context is read only here, so the choice itself needs none.
-  #bindRoute(
-    choice: RouteChoice,
-    request: Request,
-    localPath: LocalPath,
+  // The facts of the route a choice names, which Clear judges the call by:
+  // its name, the route it came by, and the flags its posture generates. They
+  // are read from the choice and the path alone, so the HTTP side reads them
+  // before Clear, and `#dispatchFor` binds the answer to them once Clear has
+  // cleared the call.
+  #routeFactsOf(choice: RouteChoice, localPath: LocalPath): RouteFacts {
+    let { name } = choice.descriptor;
+    let flags = routeFlagsOf(choice.descriptor.posture);
+    switch (choice.kind) {
+      case 'stylesheet':
+        return { name, ...flags, described: choice.described };
+      case 'route':
+        if (this.#servesGrantableBytes(choice, localPath)) {
+          return { ...GRANTABLE_BYTES_ROUTE, name, route: choice.route };
+        }
+        return {
+          name,
+          route: choice.route,
+          ...flags,
+          answersWithoutCredentials: flags.operationalEndpoint,
+        };
+      case 'fallback':
+        // A `GET` or a `HEAD` of a file or a card's document is divided from
+        // the rest as the card+source read's is: it consumes the ACL's
+        // outcome, and the gate decides its read. Nothing else here consumes
+        // it, so a caller the ACL refused is refused as it refused them, and
+        // for a `GET` and a `HEAD` that refusal is the one a coarse-read-only
+        // route gives.
+        if (this.#servesGrantableBytes(choice, localPath)) {
+          return { ...GRANTABLE_BYTES_ROUTE, name, route: choice.route };
+        }
+        return { name, route: choice.route, ...flags };
+      default:
+        return { name, ...flags };
+    }
+  }
+
+  // A run's write to a reserved path is refused as the run's commit refuses
+  // it (see `#runFileRefusal`), whichever route the request names. The route
+  // takes the run's write, so the refusal is this answer rather than the run
+  // gate's. Which route answers is known once the run is admitted (see
+  // `HttpCallFacts.runRoute`).
+  #runRouteFactsOf(choice: RouteChoice): RouteFacts | undefined {
+    return reservedWriteOf(choice) !== undefined
+      ? {
+          name: RUN_RESERVED_PATH_REFUSAL.name,
+          ...routeFlagsOf(RUN_RESERVED_PATH_REFUSAL.posture),
+        }
+      : undefined;
+  }
+
+  // Whether a byte route's read reaches a path whose bytes a `readSource`
+  // grant can reach, which `#grantableBytesHandle` answers.
+  #servesGrantableBytes(choice: RouteChoice, localPath: LocalPath): boolean {
+    return (
+      routeFlagsOf(choice.descriptor.posture).grantableBytes &&
+      namesGrantableBytes(localPath)
+    );
+  }
+
+  // Binds the route Clear judged a cleared call by to the request it answers,
+  // without running it: the dispatch, with the route's facts, the context the
+  // handler reads, and for an automation run's write to a reserved path, the
+  // answer the run gets.
+  #dispatchFor(
+    { request, localPath, choice, facts }: HttpCall,
+    route: RouteFacts,
     requestContext: RequestContext,
   ): RequestDispatch {
-    let { name } = choice.descriptor;
-    // A run's write to a reserved path is refused as the run's commit
-    // refuses it (see `#runFileRefusal`), whichever route the request names.
-    // The route takes the run's write, so the refusal is this answer rather
-    // than the run gate's.
-    let reservedWrite =
-      choice.kind === 'partial-write-path' || choice.kind === 'reserved-path'
-        ? choice.reservedWrite
-        : undefined;
-    if (reservedWrite && this.#runOverlay(requestContext)) {
+    let reservedWrite = reservedWriteOf(choice);
+    if (reservedWrite !== undefined && route === facts.runRoute) {
       let detail = reservedWrite;
       return {
-        name: RUN_RESERVED_PATH_REFUSAL.name,
-        ...routeFlagsOf(RUN_RESERVED_PATH_REFUSAL.posture),
+        ...route,
         handle: async () =>
           createResponse({
             body: JSON.stringify({
@@ -12878,12 +12965,10 @@ export class Realm {
           }),
       };
     }
-    let flags = routeFlagsOf(choice.descriptor.posture);
     switch (choice.kind) {
       case 'capture':
         return {
-          name,
-          ...flags,
+          ...route,
           handle: () =>
             this.serveCapture(
               request,
@@ -12893,47 +12978,34 @@ export class Realm {
         };
       case 'stylesheet':
         return {
-          name,
-          ...flags,
-          described: choice.described,
+          ...route,
           handle: () => this.serveHashedScopedCSS(request, requestContext),
         };
       case 'partial-write-path':
         return {
-          name,
-          ...flags,
+          ...route,
           handle: async () => notFound(request, requestContext),
         };
       case 'reserved-path': {
         let message = choice.reservedWrite;
         return {
-          name,
-          ...flags,
+          ...route,
           handle: async () => badRequest({ message, requestContext }),
         };
       }
       case 'route': {
-        let { matched, route } = choice;
+        let { matched } = choice;
         let serve = () => this.#router.handle(request, requestContext, matched);
-        if (flags.grantableBytes && namesGrantableBytes(localPath)) {
-          return {
-            ...this.#grantableBytesDispatch(request, requestContext, serve),
-            name,
-            route,
-          };
-        }
         return {
-          name,
-          route,
-          ...flags,
-          answersWithoutCredentials: flags.operationalEndpoint,
-          handle: serve,
+          ...route,
+          handle: this.#servesGrantableBytes(choice, localPath)
+            ? this.#grantableBytesHandle(request, requestContext, serve)
+            : serve,
         };
       }
       case 'bare-probe':
         return {
-          name,
-          ...flags,
+          ...route,
           handle: async () =>
             notFound(
               request,
@@ -12942,25 +13014,12 @@ export class Realm {
             ),
         };
       case 'fallback': {
-        // A `GET` or a `HEAD` of a file or a card's document is divided from
-        // the rest as the card+source read's is: it consumes the ACL's
-        // outcome, and the gate decides its read. Nothing else here consumes
-        // it, so a caller the ACL refused is refused as it refused them, and
-        // for a `GET` and a `HEAD` that refusal is the one a coarse-read-only
-        // route gives.
         let serve = () => this.fallbackHandle(request, requestContext);
-        if (flags.grantableBytes && namesGrantableBytes(localPath)) {
-          return {
-            ...this.#grantableBytesDispatch(request, requestContext, serve),
-            name,
-            route: choice.route,
-          };
-        }
         return {
-          name,
-          route: choice.route,
-          ...flags,
-          handle: serve,
+          ...route,
+          handle: this.#servesGrantableBytes(choice, localPath)
+            ? this.#grantableBytesHandle(request, requestContext, serve)
+            : serve,
         };
       }
     }
@@ -12983,54 +13042,52 @@ export class Realm {
   // route opens anything, as the operations envelope refuses it before it
   // resolves a target, so the 500 is the same for every path whether or not
   // it holds a file.
-  #grantableBytesDispatch(
+  #grantableBytesHandle(
     request: Request,
     requestContext: RequestContext,
     serve: () => Promise<ResponseWithNodeStream | Refusal>,
-  ): Omit<RequestDispatch, 'name'> {
-    return {
-      consumesCoarseOutcome: true,
-      anonymous: ANONYMOUS_BYTES_READ,
-      handle: async () => {
-        if (request.method === 'HEAD' && requestContext.coarseAllowed) {
-          let read = await this.#askHeld(requestContext, 'read');
-          if (read !== 'allowed') {
-            let { coarse } = read;
-            if (!coarse) {
-              return realmIdentityResponse(requestContext);
-            }
-            requestContext.coarseAllowed = false;
-            requestContext.coarseRefusal = coarse;
-            if (
-              !(await this.#admitsDespiteCoarseRefusal(
-                request,
-                requestContext,
-                { anonymous: ANONYMOUS_BYTES_READ },
-              ))
-            ) {
-              return realmIdentityResponse(requestContext);
-            }
-            let turnedAway = this.#anonymous.turnedAway(requestContext);
-            if (turnedAway) {
-              return turnedAway;
-            }
+  ): RequestDispatch['handle'] {
+    return async () => {
+      if (request.method === 'HEAD' && requestContext.coarseAllowed) {
+        let read = await this.#askHeld(requestContext, 'read');
+        if (read !== 'allowed') {
+          let { coarse } = read;
+          if (!coarse) {
+            return realmIdentityResponse(requestContext);
+          }
+          requestContext.coarseAllowed = false;
+          requestContext.coarseRefusal = coarse;
+          if (
+            !(await this.#admitsDespiteCoarseRefusal(
+              anonymousSourceOf(request),
+              requestContext,
+              {
+                anonymous: ANONYMOUS_BYTES_READ,
+              },
+            ))
+          ) {
+            return realmIdentityResponse(requestContext);
+          }
+          let turnedAway = this.#anonymous.turnedAway(requestContext);
+          if (turnedAway) {
+            return turnedAway;
           }
         }
-        if (
-          this.#coarseDeclined(requestContext) === 'all' &&
-          (await this.getCompiledPolicy())?.uncompilable
-        ) {
-          let { error } = policyUnavailable();
-          return responseWithError(
-            new CardError(error.detail, {
-              status: error.status,
-              title: error.title,
-            }),
-            requestContext,
-          );
-        }
-        return await serve();
-      },
+      }
+      if (
+        this.#coarseDeclined(requestContext) === 'all' &&
+        (await this.getCompiledPolicy())?.uncompilable
+      ) {
+        let { error } = policyUnavailable();
+        return responseWithError(
+          new CardError(error.detail, {
+            status: error.status,
+            title: error.title,
+          }),
+          requestContext,
+        );
+      }
+      return await serve();
     };
   }
 
@@ -13043,7 +13100,7 @@ export class Realm {
   async #recordCoarsePermission(
     requestContext: RequestContext,
     requiredPermission: RequiredPermission,
-    dispatch: RequestDispatch,
+    dispatch: RouteFacts,
   ): Promise<Refusal | undefined> {
     let { requester, entry } = this.#identifiedFor(requestContext);
     let decline = await this.#decide(
@@ -13086,7 +13143,7 @@ export class Realm {
   //
   // The ACL lets every `HEAD` through, so a route that answers one with a read
   // asks the read question itself. The byte routes' `HEAD` then admits its
-  // caller through here (see `#grantableBytesDispatch`), and the card+json
+  // caller through here (see `#grantableBytesHandle`), and the card+json
   // `HEAD` by the same test on its own (see `headCard`). The seal answers a
   // `HEAD` of a sealed realm before it is routed, so neither reaches one.
   //
@@ -13108,14 +13165,15 @@ export class Realm {
   //   authenticated nobody is told to authenticate, whatever its path names
   //   and whatever the policy holds.
   //
-  // `request` is an HTTP call's; an `/mcp` call has none, and is never anonymous.
+  // `source` is what anonymous admission reads of an HTTP call's request; an
+  // `/mcp` call has none, and is never anonymous.
   async #admitsDespiteCoarseRefusal(
-    request: Request | undefined,
+    source: AnonymousSource | undefined,
     requestContext: RequestContext,
-    dispatch: Pick<RequestDispatch, 'anonymous' | 'admitsVerifiedNonReaders'>,
+    dispatch: Pick<RouteFacts, 'anonymous' | 'admitsVerifiedNonReaders'>,
   ): Promise<boolean> {
-    if (this.#testOnlyCoarseAdmission && request) {
-      return await this.#testOnlyCoarseAdmission(request, requestContext);
+    if (this.#testOnlyCoarseAdmission && source) {
+      return await this.#testOnlyCoarseAdmission(requestContext);
     }
     if (
       dispatch.admitsVerifiedNonReaders &&
@@ -13128,8 +13186,8 @@ export class Realm {
     ) {
       return true;
     }
-    return dispatch.anonymous && request
-      ? await this.#admitsAnonymous(request, requestContext, dispatch.anonymous)
+    return dispatch.anonymous && source
+      ? await this.#admitsAnonymous(source, requestContext, dispatch.anonymous)
       : false;
   }
 
@@ -13137,7 +13195,7 @@ export class Realm {
   // that its ACL refused for want of credentials, to what its route would run
   // (see `AnonymousAdmission.callerFor`).
   async #admitsAnonymous(
-    request: Request,
+    source: AnonymousSource,
     requestContext: RequestContext,
     dispatch: AnonymousDispatch,
     refusal: AclDeclined | null | undefined = requestContext.coarseRefusal,
@@ -13148,7 +13206,7 @@ export class Realm {
     ) {
       return false;
     }
-    let caller = await this.#anonymous.callerFor(request, dispatch);
+    let caller = await this.#anonymous.callerFor(source, dispatch);
     if (!caller) {
       return false;
     }
@@ -13166,7 +13224,10 @@ export class Realm {
   async admitAnonymousSearch(
     request: Request,
   ): Promise<AnonymousCaller | undefined> {
-    return await this.#anonymous.callerFor(request, ANONYMOUS_SEARCH);
+    return await this.#anonymous.callerFor(
+      anonymousSourceOf(request),
+      ANONYMOUS_SEARCH,
+    );
   }
 
   // Counts one search of this realm by a caller `admitAnonymousSearch`
@@ -13217,7 +13278,7 @@ export class Realm {
   async #refusalUnderPolicy(
     // The URL the call names, which a not-found answer names.
     url: string,
-    dispatch: RequestDispatch,
+    dispatch: RouteFacts,
     requiredPermission: RequiredPermission,
     requestContext: RequestContext,
   ): Promise<Refusal | undefined> {
@@ -13321,7 +13382,7 @@ export class Realm {
   // other. Read fresh (no memoization) for the same reason
   // createRequestContext does: a peer replica's archive/unarchive must take
   // effect here without a restart.
-  async #isSealed(dispatch: RequestDispatch): Promise<boolean> {
+  async #isSealed(dispatch: RouteFacts): Promise<boolean> {
     return (
       !dispatch.operationalEndpoint &&
       (await isRealmArchived(this.#dbAdapter, new URL(this.url)))
@@ -13634,7 +13695,7 @@ export class Realm {
     requestContext: RequestContext,
   ): Promise<ModuleLoadResult> {
     // A caller the realm ACL declined, whose read the policy gate decides (see
-    // `#grantableBytesDispatch`). A name resolves for them as it does for a
+    // `#grantableBytesHandle`). A name resolves for them as it does for a
     // reader, module extensions included, so the name a module is imported by
     // reaches it, and the gate judges the path it resolved to.
     let gated = this.#coarseDeclined(requestContext) === 'all';
@@ -15992,7 +16053,7 @@ export class Realm {
   //
   // `answersWithoutCredentials` says the request is dispatched to an
   // operational endpoint's own route (see
-  // `RequestDispatch.answersWithoutCredentials`), which admits any caller. It
+  // `RouteFacts.answersWithoutCredentials`), which admits any caller. It
   // is the dispatch's to say, not the request's: `_session` sent as a
   // card-source write reaches that write, and needs the credentials every
   // write does, whatever media type it carries. `probe` asks whether a caller
@@ -16131,7 +16192,7 @@ export class Realm {
   // stops the script.
   async #admitRunCall(
     requester: Requester,
-    request: Request,
+    url: string,
     entry: DecisionEntry,
     requiredPermission: RequiredPermission,
   ): Promise<AutomationRunCall | Declined> {
@@ -16179,7 +16240,7 @@ export class Realm {
           AuthenticationErrorMessages.SessionRevoked,
         );
       }
-      return await this.#admitRunCommitApply(request, context, refuse, {
+      return await this.#admitRunCommitApply(url, entry, context, refuse, {
         withRow: (run) => (refused = runRefusedIdentity(context, run)),
       });
     }
@@ -16331,9 +16392,9 @@ export class Realm {
     // the worker's commit token, which the tab never holds, and that token
     // reaches nothing else. Both come after every check above, so a token
     // those refuse is refused the same way at every route.
-    let localPath = this.paths.local(new URL(request.url));
+    let localPath = this.paths.local(new URL(url));
     let atCommit =
-      request.method === 'POST' &&
+      entry.method === 'POST' &&
       (localPath === RUN_COMMIT_PATH.slice(1) ||
         localPath === RUN_COMMIT_CHECK_PATH.slice(1));
     if (context.commit && !atCommit) {
@@ -16371,7 +16432,8 @@ export class Realm {
   // this one. A realm that refuses holds its part of the commit until a
   // later request finds the identity a direct writer again.
   async #admitRunCommitApply(
-    request: Request,
+    url: string,
+    entry: DecisionEntry,
     context: RunTokenContext,
     refuse: (why: string, message?: string) => Declined,
     // Told the run's row once it is read, so a refusal after that names the
@@ -16382,10 +16444,10 @@ export class Realm {
       }) => RefusedIdentity;
     },
   ): Promise<AutomationRunCall | Declined> {
-    let described = `${request.method} ${maskLoggedURL(request.url)}`;
+    let described = entry.call;
     if (
-      request.method !== 'POST' ||
-      this.paths.local(new URL(request.url)) !== RUN_COMMIT_PATH.slice(1)
+      entry.method !== 'POST' ||
+      this.paths.local(new URL(url)) !== RUN_COMMIT_PATH.slice(1)
     ) {
       return refuse(
         `run ${context.runId}'s apply token reaches only ${RUN_COMMIT_PATH}`,
@@ -16548,7 +16610,7 @@ export class Realm {
     // a call through `/mcp` reached its tool through `/mcp`'s own.
     http: boolean,
     requestContext: RequestContext,
-    dispatch: RequestDispatch,
+    dispatch: RouteFacts,
     decisionEntry: DecisionEntry,
     requiredPermission: RequiredPermission,
   ): Refusal | undefined {
@@ -20042,7 +20104,7 @@ export class Realm {
       }
     }
     // A caller the realm ACL declined, whose read the policy gate decides (see
-    // `#grantableBytesDispatch`). They read the path exactly as named, with no
+    // `#grantableBytesHandle`). They read the path exactly as named, with no
     // extension fallback and so no redirect, and outside the source cache,
     // which neither answers them nor keeps what was read for them. So nothing
     // the route read or validated for a reader reaches them before the gate
@@ -23419,14 +23481,17 @@ export class Realm {
   //     realms' work in a saturated worker pool; past the budget the read
   //     proceeds on the current generation and the index event that follows
   //     the swap refreshes the client.
-  //   - Bounded once per module pass, not once per read. A pass over changed
-  //     modules re-indexes every card built on them, which in a large realm
-  //     outlasts the budget many times over, and nothing it writes is visible
-  //     until it commits. So such a pass holds the writer's reads only until
-  //     it is one budget old: the reads in a short pass still see the cards
-  //     it re-rendered, and the reads after that serve the current
-  //     generation at once instead of each paying the budget to serve it
-  //     anyway.
+  //   - Bounded once per pass, not once per read. A pass re-indexes every
+  //     card that depends on what it changed — every card built on a changed
+  //     module, every card that links to a changed card — which in a large
+  //     realm outlasts the budget many times over, and it can wait in the
+  //     writer's lane behind their earlier passes for as long again. Nothing
+  //     it writes is visible until it commits. So a pass holds the writer's
+  //     reads only until it is one budget old, counted from when the oldest
+  //     pass still pending in its lane registered, since it cannot land
+  //     before that one: the reads in a short pass still see the cards it
+  //     re-rendered, and the reads after that serve the current generation
+  //     at once instead of each paying the budget to serve it anyway.
   //
   // A prerender-originated request skips the gate entirely: its tab holds a
   // render slot that the pending job may itself be waiting on, so any wait
@@ -23434,8 +23499,8 @@ export class Realm {
   //
   // Every read that arrives while incremental indexing is pending emits one
   // `realm:read-index-gate` key=value line (`outcome=` skipped-prerender /
-  // skipped-not-writer / skipped-module-pass-past-hold / settled /
-  // module-pass-hold-expired / budget-expired, with `waitMs=` and the
+  // skipped-not-writer / skipped-pass-past-hold / settled /
+  // pass-hold-expired / budget-expired, with `waitMs=` and the
   // requester principal on the waited outcomes; with derived fields on
   // also skipped-derived-patched, see `invalidation/read-gate.ts`) — the
   // skipped outcomes count
@@ -23472,18 +23537,24 @@ export class Realm {
       return;
     }
     let requester = requestContext.authenticatedUser;
-    let pending: Promise<void> | undefined;
+    let pending: Promise<unknown> | undefined;
     let scope: 'own' | 'all';
+    // Whether the requester's passes the read held on all landed; false when
+    // a hold ended first.
+    let landed: boolean | undefined;
     if (requester !== undefined) {
-      pending = this.#realmIndexUpdater.incrementalIndexingInitiatedBy(
+      let own = this.#realmIndexUpdater.incrementalIndexingInitiatedBy(
         requester,
-        { modulePassHoldsForMs: this.#readIndexDrainBudgetMs },
+        { holdsForMs: this.#readIndexDrainBudgetMs },
       );
+      pending = own?.then((value) => {
+        landed = value;
+      });
       if (!pending) {
         emit(
           'info',
           this.#realmIndexUpdater.incrementalIndexingInitiatedBy(requester)
-            ? 'skipped-module-pass-past-hold'
+            ? 'skipped-pass-past-hold'
             : 'skipped-not-writer',
         );
         return;
@@ -23535,14 +23606,11 @@ export class Realm {
     let fragment =
       ` scope=${scope} waitMs=${Date.now() - waitStartedAt}` +
       (requester !== undefined ? ` user=${requester}` : '');
-    if (
-      settled &&
-      scope === 'own' &&
-      this.#realmIndexUpdater.incrementalIndexingInitiatedBy(requester!)
-    ) {
-      // The wait ended because a module pass of the requester's outlived its
-      // hold, not because it landed: the read serves the current generation.
-      emit('info', 'module-pass-hold-expired', fragment);
+    if (settled && landed === false) {
+      // The wait ended because a pass of the requester's outlived its hold,
+      // not because it landed: the read serves the current generation. A
+      // pass the requester registered during the wait does not count here.
+      emit('info', 'pass-hold-expired', fragment);
     } else if (settled) {
       emit('info', 'settled', fragment);
     } else {
@@ -23633,7 +23701,7 @@ export class Realm {
       if (
         !(await this.#policyJudges(read.coarse, requestContext)) &&
         !(await this.#admitsAnonymous(
-          request,
+          anonymousSourceOf(request),
           requestContext,
           ANONYMOUS_CARD_READ,
           // The ACL's refusal, or none: `undefined` would read the
@@ -25400,12 +25468,16 @@ export class Realm {
         } catch (e) {
           // Clear's own failure goes up as it would from the pipeline, so the
           // error logged is the one Clear met. Anything the decode or the work
-          // threw is answered as a handler's throw is (`Router.answerThrown`).
+          // threw is answered as a handler's throw is (`Router.answerThrown`):
+          // a failure the work worded as the realm's own error at its status,
+          // in its words (ADR 055 §1.3).
           if (e instanceof ClearFailed) {
             throw e.cause;
           }
           return await this.#answerServedThrow(
-            e,
+            e instanceof ProcedureFailure
+              ? new CardError(e.message, { status: e.status })
+              : e,
             request,
             state,
             descriptor.level,

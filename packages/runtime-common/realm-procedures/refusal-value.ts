@@ -3,6 +3,7 @@
 // `isRefusal` (the shared contract, `contract.ts`) can be loaded first
 // without loading the realm through `router.ts`.
 
+import type { OperationError } from '../card-operations/types.ts';
 import type { Requester } from './requester.ts';
 
 // The three kinds of refusal clearance makes. A kind records which decision
@@ -29,9 +30,11 @@ export type RefusalKind = (typeof REFUSAL_KINDS)[number];
 // refusals the realm's permission check makes; the next seven are the OAuth
 // admission's refusals in the order they are checked (lookup, route map,
 // scope, ceiling, assume-user); then a target that is malformed or not there;
-// then the three that end a call for want of something the realm needs, not
-// for want of permission: its index, and the anonymous budget. A reason is
-// always the decision's own: what the caller is shown of it is Disclose's
+// then the three a procedure's work refuses of what the call asked; then the
+// three that end a call for want of something the realm needs, not for want
+// of permission: its index, and the anonymous budget; then the two a search
+// makes of the query it was sent. A reason is always the decision's own:
+// what the caller is shown of it is Disclose's
 // (`Refusal.shown`).
 export type RefusalReason =
   // A credential the realm cannot accept, or none where one is needed.
@@ -71,6 +74,18 @@ export type RefusalReason =
   // directory the realm doesn't hold. Answered 404 by each server's own
   // wording; `id` names what wasn't found, where the answer carries it.
   | { code: 'not-found'; id?: string }
+  // What the call asked conflicts with what is already there: a run that
+  // has submitted all the batches it may, or whose last batch no pass has
+  // read. Answered 409.
+  | { code: 'conflict' }
+  // What the call asked is well formed but can't be done as asked: a batch
+  // whose cost can't be estimated, a request over a run's caps. Answered
+  // 422.
+  | { code: 'unprocessable' }
+  // What the call asked for isn't ready yet, and asking again later may
+  // find it: a batch still being answered before its deadline. Answered
+  // 425.
+  | { code: 'too-early' }
   // The realm's index is not available, so nothing it would answer from it
   // can be answered.
   | { code: 'index-unavailable' }
@@ -80,7 +95,15 @@ export type RefusalReason =
   | { code: 'rate-limited'; retryAfterSeconds: number }
   // A caller the realm admitted without a session whose budget could not be
   // read, so the call was not counted and not run.
-  | { code: 'count-unavailable' };
+  | { code: 'count-unavailable' }
+  // A named query's own refusal, as the operation worded it: the declaration
+  // names no such operation, its parameters are wrong, it needs a signed-in
+  // caller. Answered as the JSON:API error it is, at its status, so a client
+  // reads its `code`.
+  | { code: 'operation-refused'; error: OperationError }
+  // A search whose query or rendering is malformed, answered with the search
+  // error body and the refusal's message.
+  | { code: 'invalid-query' };
 
 export type RefusalReasonCode = RefusalReason['code'];
 
@@ -98,9 +121,14 @@ export const REFUSAL_REASON_CODES = [
   'assume-user',
   'invalid-input',
   'not-found',
+  'conflict',
+  'unprocessable',
+  'too-early',
   'index-unavailable',
   'rate-limited',
   'count-unavailable',
+  'operation-refused',
+  'invalid-query',
 ] as const satisfies readonly RefusalReasonCode[];
 
 // Every code of the union is listed above: a code added to `RefusalReason`

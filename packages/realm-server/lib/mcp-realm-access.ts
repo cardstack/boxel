@@ -18,17 +18,27 @@
 // `boxel:mcp` line names the user only by pseudonym and holds none of the
 // error's text, which can carry a Matrix ID (ADR 054 §1.3).
 
-import { logger } from '@cardstack/runtime-common';
+import {
+  logger,
+  parseRealmsFromPayload,
+  registeredRealmURL,
+  SearchBoundError,
+  SearchRequestError,
+  type Query,
+} from '@cardstack/runtime-common';
 import {
   isRealmRefusal,
   realmAccessWith,
   type RealmAccess,
   type RealmRefusal,
+  type JsonApiDocument,
   type RealmRefusalCode,
   type Workspace,
 } from '@cardstack/mcp-server/src/realm-access';
-import type { ProcedureHost } from '@cardstack/runtime-common/realm-procedures/contract';
-import type { UserRequester } from '@cardstack/runtime-common/realm-procedures/requester';
+import {
+  ProcedureFailure,
+  type ProcedureHost,
+} from '@cardstack/runtime-common/realm-procedures/contract';
 import {
   isRefusal,
   type Refusal,
@@ -50,7 +60,27 @@ import {
 import { reportFailure } from '../realm-procedures/http.ts';
 import type { ServerProcedure } from '../realm-procedures/procedure.ts';
 import type { Target } from '../realm-procedures/clearance.ts';
+import {
+  SEARCH_FAILURE,
+  searchCards,
+  searchEntries,
+  type PreparedSearch,
+  type SearchRequestFacts,
+} from '../realm-procedures/procedures/search-entries.ts';
 import { execute, type RealmServerDeps } from '../realm-procedures/server.ts';
+import { realmsNotFound, unregisteredRealms } from './realm-routing.ts';
+import {
+  SEARCH_SHED_RETRY_AFTER_SECONDS,
+  withRealmsConnectionTenant,
+} from '../middleware/index.ts';
+import {
+  admitSearch,
+  beginSearchRequest,
+  getSearchAdmissionLimit,
+} from '../search-inflight.ts';
+
+// What a search reads of the realm server.
+type SearchReads = ProcedureHost<typeof searchEntries>;
 
 const log = logger(MCP_CHANNEL);
 
@@ -60,8 +90,9 @@ const log = logger(MCP_CHANNEL);
 // for a call that names one. The routes hand it the whole `RealmServerDeps`;
 // a test hands it only this.
 export type InProcessRealmAccessHost = ClearHost &
-  Pick<RealmServerDeps, 'oauthResource'> &
-  ProcedureHost<typeof listWorkspaces> & {
+  Pick<RealmServerDeps, 'oauthResource' | 'realms'> &
+  ProcedureHost<typeof listWorkspaces> &
+  ProcedureHost<typeof searchEntries> & {
     realmFor(url: URL): Promise<Realm | undefined>;
   };
 
@@ -69,6 +100,18 @@ export function inProcessRealmAccess(
   host: InProcessRealmAccessHost,
 ): RealmAccess<RealmServerMcpCaller> {
   return realmAccessWith<RealmServerMcpCaller>({
+    // Through the realm server's `execute`, as `/_federated-search` is
+    // served, so the tool and the route give one answer for one caller.
+    searchCards: (input, caller) =>
+      runSearch(host, caller, input.realms, (realms) => ({
+        procedure: searchCards,
+        input: { ...IN_PROCESS_FACTS, query: input.query as Query, realms },
+      })),
+    searchEntries: (input, caller) =>
+      runSearch(host, caller, input.realms, (realms) => ({
+        procedure: searchEntries,
+        input: { ...IN_PROCESS_FACTS, payload: { ...input.query, realms } },
+      })),
     // Through the realm's own `execute`, as the directory route is served,
     // so the tool and the route give one answer for one user (ADR 057
     // §1.1).
@@ -170,6 +213,9 @@ async function runInRealm<O>(
     }
     return executed.result;
   } catch (e: unknown) {
+    if (e instanceof ProcedureFailure) {
+      return failureRefusal(e);
+    }
     reportFailure(
       log,
       `could not ${failure.log} for user ${pseudonym(caller.oauthCaller.userId)}`,
@@ -183,12 +229,13 @@ async function runInRealm<O>(
 // `runInRealm`. The realm server's `execute` clears the call with its Clear,
 // as the route's is cleared, for the requester the `/mcp` controller built.
 // Its refusal is mapped to the connector's code, a result that isn't there
-// is `not-found` worded by `notFound`, and a call that fails outright, in
+// is `not-found` worded by `notFound`, a failure the work worded is
+// `unavailable` in its words, and any other call that fails outright, in
 // Clear or in the work, is `unavailable` worded by `failure`, as the route
 // words its 503.
 async function runOnServer<I, O, H extends Partial<RealmServerDeps>>(
   host: ClearHost & NoInfer<H>,
-  procedure: ServerProcedure<I, O | undefined, UserRequester, H>,
+  procedure: ServerProcedure<I, O | undefined, 'user', H>,
   caller: RealmServerMcpCaller,
   call: { target: Target; input: I },
   {
@@ -214,6 +261,9 @@ async function runOnServer<I, O, H extends Partial<RealmServerDeps>>(
     }
     return executed.result;
   } catch (e: unknown) {
+    if (e instanceof ProcedureFailure) {
+      return failureRefusal(e);
+    }
     reportFailure(
       log,
       `could not ${failure.log} of user ${pseudonym(caller.oauthCaller.userId)}`,
@@ -221,6 +271,143 @@ async function runOnServer<I, O, H extends Partial<RealmServerDeps>>(
     );
     return { refused: 'unavailable', message: failure.answer };
   }
+}
+
+// What a search in process reads of a request: none of the headers a
+// render or an instrumented client sends. `runSearch` puts it through the
+// search admission gate, so its database work runs as the tenant of the
+// realms it searches, as the route's does.
+const IN_PROCESS_FACTS: SearchRequestFacts = {
+  duringPrerender: false,
+  jobPriority: null,
+  prerenderJobId: null,
+  consumingRealm: null,
+  requestedLinkShape: 'full',
+  loggingCorrelationId: null,
+  withTenant: withRealmsConnectionTenant,
+};
+
+// Runs a federated search for a call: the realms it names, or with none
+// named, every workspace the caller can read, each named as it is
+// registered and held to the realms this server holds, as the route holds
+// them; then, holding a slot of the search admission gate as the route's
+// search does, the procedure through the realm server's `execute`, cleared
+// by its Clear for those realms, and the search it prepares, computed as
+// the tenant of the realms it reads. Its refusal is mapped to the
+// connector's code; a search the gate sheds is `unavailable`, worded as the
+// route's 429 is; the time budget cutting it off is `unavailable`, worded as
+// the route's 408 is; and a search that fails outright is `unavailable`,
+// worded as `SEARCH_FAILURE`.
+async function runSearch<I>(
+  host: InProcessRealmAccessHost,
+  caller: RealmServerMcpCaller,
+  named: readonly string[] | undefined,
+  call: (realms: string[]) => {
+    procedure: ServerProcedure<
+      I,
+      PreparedSearch,
+      'user-or-anonymous',
+      SearchReads
+    >;
+    input: I;
+  },
+): Promise<JsonApiDocument | RealmRefusal> {
+  try {
+    let realms: string[];
+    if (named === undefined) {
+      let list = await runOnServer(
+        host,
+        listWorkspaces,
+        caller,
+        { target: { kind: 'caller' }, input: {} },
+        {
+          notFound: 'this server keeps no workspace list for you',
+          failure: LIST_WORKSPACES_FAILURE,
+        },
+      );
+      if (isRealmRefusal(list)) {
+        return list;
+      }
+      realms = list.reachableRealms.flatMap((realm) => {
+        let workspace = workspaceOf(realm);
+        return workspace ? [workspace.url] : [];
+      });
+      if (realms.length === 0) {
+        return { data: [], meta: { page: { total: 0 } } };
+      }
+    } else {
+      try {
+        realms = parseRealmsFromPayload({ realms: named }, (realm) =>
+          registeredRealmURL(host.virtualNetwork, realm),
+        );
+      } catch (e) {
+        if (e instanceof SearchRequestError) {
+          return { refused: 'invalid-input', message: e.message };
+        }
+        throw e;
+      }
+    }
+    let unknown = await unregisteredRealms(realms, host);
+    if (unknown.length > 0) {
+      return { refused: 'not-found', message: realmsNotFound(unknown) };
+    }
+    let release = await admitSearch();
+    if (!release) {
+      return {
+        refused: 'unavailable',
+        message:
+          `the realm server is already running its maximum of ` +
+          `${getSearchAdmissionLimit()} concurrent searches; retry after ` +
+          `${SEARCH_SHED_RETRY_AFTER_SECONDS}s`,
+      };
+    }
+    let searchRequest = beginSearchRequest();
+    try {
+      let { procedure, input } = call(realms);
+      let executed = await execute(host, procedure, {
+        requester: caller.requester,
+        target: { kind: 'realms', realms },
+        input: async () => input,
+        transport: 'mcp',
+      });
+      if (isRefusal(executed)) {
+        return connectorRefusal(executed);
+      }
+      let prepared = executed.result;
+      searchRequest.attribute(prepared.working);
+      try {
+        return JSON.parse(
+          await withRealmsConnectionTenant(prepared.working, () =>
+            prepared.compute(),
+          ),
+        ) as JsonApiDocument;
+      } catch (e: unknown) {
+        if (e instanceof SearchBoundError) {
+          return { refused: codeOfStatus(e.status), message: e.message };
+        }
+        throw e;
+      }
+    } finally {
+      release();
+      searchRequest.end();
+    }
+  } catch (e: unknown) {
+    if (e instanceof ProcedureFailure) {
+      return failureRefusal(e);
+    }
+    reportFailure(
+      log,
+      `could not ${SEARCH_FAILURE.log} for user ${pseudonym(caller.oauthCaller.userId)}`,
+      e,
+    );
+    return { refused: 'unavailable', message: SEARCH_FAILURE.answer };
+  }
+}
+
+// A failure the work worded (ADR 055 §1.3), with its words: the work
+// reported it where it decided it, so it isn't reported again.
+function failureRefusal(failure: ProcedureFailure): RealmRefusal {
+  return { refused: 'unavailable', message: failure.message };
 }
 
 // A reachable realm as a workspace of the connection: its actions, already
@@ -291,12 +478,51 @@ function codeOf({ reason }: Refusal): RealmRefusalCode {
       return 'invalid-input';
     case 'not-found':
       return 'not-found';
+    // Named as the connector names the statuses they are answered with.
+    case 'conflict':
+      return 'version-conflict';
+    case 'unprocessable':
+      return 'invalid-input';
+    case 'too-early':
+      return 'unavailable';
     case 'rate-limited':
       return 'rate-limited';
     // The realm could not serve the call for want of its index or of a
     // count of the caller's budget; trying again later may succeed.
     case 'index-unavailable':
     case 'count-unavailable':
+      return 'unavailable';
+    case 'invalid-query':
+      return 'invalid-input';
+    case 'operation-refused':
+      return codeOfStatus(reason.error.status);
+  }
+}
+
+// A refusal the realm words by its status alone (a named query's own
+// refusal, a search past its bounds), named by that status: the statuses the
+// realm's routes answer a caller's request with, and `unavailable` for any
+// other, since a status this map doesn't name is one the realm didn't choose
+// for the caller.
+function codeOfStatus(status: number): RealmRefusalCode {
+  switch (status) {
+    case 400:
+    case 413:
+    case 415:
+    case 422:
+      return 'invalid-input';
+    case 401:
+      return 'authentication-required';
+    case 403:
+      return 'forbidden';
+    case 404:
+      return 'not-found';
+    case 409:
+    case 412:
+      return 'version-conflict';
+    case 429:
+      return 'rate-limited';
+    default:
       return 'unavailable';
   }
 }

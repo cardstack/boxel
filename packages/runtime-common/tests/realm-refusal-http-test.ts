@@ -1,7 +1,13 @@
 import type { SharedTests } from '../helpers/index.ts';
 import type { RealmPermissions } from '../index.ts';
 import type { Realm, RequestContext } from '../realm.ts';
-import { badRequest, notFound, systemError } from '../error.ts';
+import {
+  CardError,
+  badRequest,
+  notFound,
+  responseWithError,
+  systemError,
+} from '../error.ts';
 import { rri } from '../realm-identifiers.ts';
 import { refusalOf, refusalOfThrown } from '../realm-procedures/clearance.ts';
 import {
@@ -86,9 +92,22 @@ const SAMPLES: { [code in RefusalReasonCode]: RefusalReason } = {
   'assume-user': { code: 'assume-user' },
   'invalid-input': { code: 'invalid-input' },
   'not-found': { code: 'not-found', id: `${REALM}missing/` },
+  conflict: { code: 'conflict' },
+  unprocessable: { code: 'unprocessable' },
+  'too-early': { code: 'too-early' },
   'index-unavailable': { code: 'index-unavailable' },
   'rate-limited': { code: 'rate-limited', retryAfterSeconds: 7 },
   'count-unavailable': { code: 'count-unavailable' },
+  'operation-refused': {
+    code: 'operation-refused',
+    error: {
+      status: 404,
+      code: 'unknown-operation',
+      title: 'Unknown operation',
+      detail: 'the type declares no operation "missing"',
+    },
+  },
+  'invalid-query': { code: 'invalid-query' },
 };
 
 // No refusal carries a response: no reason, mask or field of a refusal holds
@@ -107,13 +126,19 @@ const noRefusalCarriesAResponse: [
 void noRefusalCarriesAResponse;
 
 // The reasons the inverse never reads: a malformed or missing target, worded
-// as the route words its own 400 and 404, and the index being unavailable,
-// worded as any failure's 500, which the inverse cannot tell from a route's
-// answer.
+// as the route words its own 400 and 404, what a procedure's work refuses of
+// the call, worded as the route words its own 409, 422 and 425, and the index
+// being unavailable, worded as any failure's 500, which the inverse cannot
+// tell from a route's answer.
 const NOT_READ_BACK = new Set<RefusalReasonCode>([
   'invalid-input',
   'not-found',
+  'conflict',
+  'unprocessable',
+  'too-early',
   'index-unavailable',
+  'operation-refused',
+  'invalid-query',
 ]);
 
 // The reasons whose response carries the refusal's message: as its text
@@ -267,9 +292,14 @@ const tests = Object.freeze({
         | 'not-a-direct-writer'
         | 'invalid-input'
         | 'not-found'
+        | 'conflict'
+        | 'unprocessable'
+        | 'too-early'
         | 'index-unavailable'
         | 'rate-limited'
         | 'count-unavailable'
+        | 'operation-refused'
+        | 'invalid-query'
       >]: { status: number; error: string; challenge: string | null };
     } = {
       'token-not-in-header': {
@@ -376,6 +406,31 @@ const tests = Object.freeze({
       );
     },
 
+  'what the work refuses of the call is the realm’s own error, at its status':
+    async (assert) => {
+      let requestContext = context();
+      for (let [code, status, title] of [
+        ['conflict', 409, 'Conflict'],
+        ['unprocessable', 422, 'Unprocessable Entity'],
+        ['too-early', 425, 'Too Early'],
+      ] as const) {
+        let response = httpResponseFor(refusal({ code }, `refused: ${code}`), {
+          requestContext,
+        });
+        assert.strictEqual(response.status, status, `${code}: status`);
+        assert.deepEqual(
+          await bytesWithoutStacksOf(response),
+          await bytesWithoutStacksOf(
+            responseWithError(
+              new CardError(`refused: ${code}`, { status, title }),
+              requestContext,
+            ),
+          ),
+          `${code}: worded as the realm words an error`,
+        );
+      }
+    },
+
   'the index being unavailable is the realm’s 500 with the message': async (
     assert,
   ) => {
@@ -428,6 +483,46 @@ const tests = Object.freeze({
       errors: { code: string }[];
     };
     assert.strictEqual(uncountedBody.errors[0].code, 'rate-limit-unavailable');
+  },
+
+  'a search’s own refusals are its error bodies, at their status': async (
+    assert,
+  ) => {
+    let refused = httpResponseFor(refusal(SAMPLES['operation-refused']), {
+      requestContext: context(),
+    });
+    assert.strictEqual(refused.status, 404);
+    assert.strictEqual(
+      refused.headers.get('content-type'),
+      SupportedMimeType.CardJson,
+    );
+    assert.strictEqual(refused.headers.get('x-boxel-realm-url'), REALM);
+    assert.deepEqual(
+      await refused.json(),
+      {
+        errors: [(SAMPLES['operation-refused'] as { error: unknown }).error],
+      },
+      'the operation’s error, whole, so a client reads its code',
+    );
+
+    let malformed = httpResponseFor(
+      refusal({ code: 'invalid-query' }, 'filter must be an object'),
+      { requestContext: context() },
+    );
+    assert.strictEqual(malformed.status, 400);
+    assert.strictEqual(
+      malformed.headers.get('content-type'),
+      SupportedMimeType.CardJson,
+    );
+    assert.deepEqual(await malformed.json(), {
+      errors: [
+        {
+          status: '400',
+          title: 'Invalid Query',
+          message: 'filter must be an object',
+        },
+      ],
+    });
   },
 
   'a refusal Disclose masks is worded by its mask, whatever its reason': async (
