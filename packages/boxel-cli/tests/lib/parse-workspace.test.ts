@@ -23,6 +23,13 @@ describe('boxel parse workspace discovery', () => {
     writeFileSync(join(dir, 'card.gts'), '');
     expect(discoverWorkspaceGtsFiles(dir)).toEqual(['card.gts']);
   });
+
+  it('still finds files under dist/, which realm sync uploads', () => {
+    dir = mkdtempSync(join(tmpdir(), 'parse-ws-'));
+    mkdirSync(join(dir, 'dist'));
+    writeFileSync(join(dir, 'dist', 'x.gts'), '');
+    expect(discoverWorkspaceGtsFiles(dir)).toEqual(['dist/x.gts']);
+  });
 });
 
 describe('boxel parse timeout', () => {

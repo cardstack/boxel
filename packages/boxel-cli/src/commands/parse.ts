@@ -14,8 +14,6 @@ import {
 import { tmpdir } from 'node:os';
 import { dirname, join, relative, resolve, sep } from 'node:path';
 
-import { isSkippableDir } from '../lib/realm-local-paths.ts';
-
 import { ensureTrailingSlash } from '@cardstack/runtime-common/paths';
 import { prefixRealmNetworkFor } from '@cardstack/runtime-common/prefix-realm-network';
 import {
@@ -1148,8 +1146,9 @@ function walkWorkspaceFiles(root: string, visit: (rel: string) => void): void {
     for (let entry of entries) {
       let full = join(dir, entry.name);
       if (entry.isDirectory()) {
-        // Local-only dirs (.boxel-history, .git, node_modules, …) aren't realm source.
-        if (isSkippableDir(entry.name)) continue;
+        // Mirrors what realm sync uploads: no dot-dirs (.boxel-history, .git), no node_modules.
+        if (entry.name.startsWith('.') || entry.name === 'node_modules')
+          continue;
         walk(full);
       } else if (entry.isFile()) {
         // Normalize to POSIX `/` separators. Realm-relative paths

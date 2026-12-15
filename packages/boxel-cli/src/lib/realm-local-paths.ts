@@ -23,7 +23,7 @@ const SKIPPABLE_DIR_NAMES = new Set([
   '.claude',
 ]);
 
-export function isSkippableDir(dirName: string): boolean {
+function isSkippableDir(dirName: string): boolean {
   return SKIPPABLE_DIR_NAMES.has(dirName);
 }
 
