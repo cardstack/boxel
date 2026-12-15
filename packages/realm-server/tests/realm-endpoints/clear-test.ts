@@ -2398,6 +2398,86 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function (hooks) {
       }
     });
 
+    // A read given `maxBytes` takes no more of the file than that, and says
+    // what it left out: a text file is cut back to a whole character, other
+    // bytes are cut where the limit falls, and `size` is the file's full
+    // length from the realm's own stat.
+    test('stops at maxBytes, at a whole character for text, with the size of the whole file', async function (assert) {
+      let target = started.realms.private;
+      let origin = new URL(target.url).origin;
+      let mcp = buildRegistry(origin).find(
+        (resource) => resourcePath(resource) === MCP_RESOURCE_PATH,
+      ) as OAuthResource;
+      let access = inProcessRealmAccess(
+        inProcessHostFor(started.dbAdapter, origin, async () => target),
+      );
+      let lookup = await resolveOAuthAccessToken(
+        started.dbAdapter,
+        tokens.oauth.read,
+        oauthIssuer(origin),
+      );
+      if (!lookup.ok) {
+        throw new Error('the token did not resolve');
+      }
+      let caller = {
+        scopes: lookup.caller.scopes,
+        oauthCaller: lookup.caller,
+        requester: requesterFromOAuthCaller(lookup.caller, mcp),
+      };
+      // `é` and `ö` are two bytes each in UTF-8, so the text is 13 bytes and
+      // a limit of 2 ends inside the `é`.
+      let text = 'héllo wörld';
+      let binary = new Uint8Array([0xff, 0xfe, 0x00, 0x80, 0x01]);
+      await target.write('truncate-test.txt', text);
+      await target.write('truncate-test.bin', binary);
+      try {
+        let read = async (path: string, maxBytes?: number) => {
+          let outcome = await access.readFile(
+            {
+              url: `${target.url}${path}`,
+              ...(maxBytes !== undefined ? { maxBytes } : {}),
+            },
+            caller,
+          );
+          if (isRealmRefusal(outcome)) {
+            throw new Error(`${path} was refused: ${outcome.refused}`);
+          }
+          let { url: _url, contentType: _contentType, ...answer } = outcome;
+          return answer;
+        };
+        assert.deepEqual(
+          await read('truncate-test.txt', 2),
+          { content: 'h', truncated: true, size: 13 },
+          'text cut inside a character keeps only the whole characters',
+        );
+        assert.deepEqual(
+          await read('truncate-test.txt', 3),
+          { content: 'hé', truncated: true, size: 13 },
+          'a limit that ends on a character boundary keeps every byte',
+        );
+        assert.deepEqual(
+          await read('truncate-test.bin', 2),
+          {
+            content: Buffer.from([0xff, 0xfe]).toString('base64'),
+            encoding: 'base64',
+            truncated: true,
+            size: 5,
+          },
+          'other bytes are cut where the limit falls',
+        );
+        let whole = await read('truncate-test.txt');
+        assert.deepEqual(
+          await read('truncate-test.txt', 13),
+          whole,
+          'a file no longer than the limit is read whole, with its version',
+        );
+        assert.strictEqual(typeof whole.version, 'string');
+      } finally {
+        await target.delete('truncate-test.txt');
+        await target.delete('truncate-test.bin');
+      }
+    });
+
     // Over HTTP a source read of the permissions path asks for administer,
     // as every request to it the permissions routes don't answer does. `/mcp`
     // names a file, never that URL, so its read asks for its own level there,

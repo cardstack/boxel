@@ -202,10 +202,21 @@ export function inProcessRealmAccess(
     // reads it, and cleared again for the file it resolved to. No run, no
     // source cache and no validator reach an `/mcp` read.
     readFile: async (input, caller) => {
+      let { maxBytes } = input;
+      if (
+        maxBytes !== undefined &&
+        !(Number.isSafeInteger(maxBytes) && maxBytes > 0)
+      ) {
+        return {
+          refused: 'invalid-input',
+          message: `maxBytes must be a positive whole number, not ${maxBytes}`,
+        };
+      }
       let read = (url: string) =>
         runInRealm(host, url, sourceReadOf, caller, {
           input: ({ url }) => ({ url, clientRequestId: '' }),
-          answer: sourceFileOf,
+          answer: (result, url, realm) =>
+            sourceFileOf(result, url, realm, maxBytes),
           failure: {
             answer: 'The file could not be read. Try again.',
             log: 'read a file',
@@ -714,14 +725,15 @@ function sourceReadOf(
   >;
 }
 
-// The contract's answer for what a source read found: the file, read whole;
-// another file to read instead, which a reader is redirected to; nothing
-// there, worded as the route's 404; or a policy that did not compile, worded
-// as the route's 500.
+// The contract's answer for what a source read found: the file, read whole or
+// up to `maxBytes`; another file to read instead, which a reader is
+// redirected to; nothing there, worded as the route's 404; or a policy that
+// did not compile, worded as the route's 500.
 async function sourceFileOf(
   read: FileRead | ScopedCSSRead,
   url: string,
   realm: Realm,
+  maxBytes: number | undefined,
 ): Promise<SourceFile | { follow: string } | RealmRefusal> {
   let notThere: RealmRefusal = {
     refused: 'not-found',
@@ -732,14 +744,15 @@ async function sourceFileOf(
   }
   switch (read.kind) {
     case 'stylesheet':
-      return { url, content: read.source, contentType: 'text/javascript' };
+      // A module built for the request, which no write names in `ifMatch`.
+      return sourceFileFrom(url, 'text/javascript', read.source, {
+        maxBytes,
+        unversioned: true,
+      });
     case 'staged':
-      return sourceFileFrom(
-        url,
-        inferContentType(read.path),
-        read.content,
-        computeContentHash(read.content),
-      );
+      return sourceFileFrom(url, inferContentType(read.path), read.content, {
+        maxBytes,
+      });
     case 'missing':
     case 'run-missing':
       return notThere;
@@ -760,7 +773,9 @@ async function sourceFileOf(
       // still lists but another host has deleted is not there rather than a
       // read that fails.
       let { source } = read;
-      let opened = source.openBody
+      let opened:
+        | { body: OperationSourceBody | undefined; size?: number }
+        | undefined = source.openBody
         ? await source.openBody()
         : { body: source.body };
       if (!opened) {
@@ -769,39 +784,67 @@ async function sourceFileOf(
       if (opened.body === undefined) {
         throw new Error(`bug: a source read of ${url} for /mcp read no bytes`);
       }
-      let bytes = await bytesOf(opened.body);
+      let { bytes, truncated } = await bytesOf(opened.body, maxBytes);
       // The read reports a version only where the realm recorded one for
-      // these bytes, and the whole body is here to hash otherwise.
-      return sourceFileFrom(
-        url,
-        source.contentType,
-        bytes,
-        source.version ?? computeContentHash(bytes),
-      );
+      // these bytes, and the body, when the read took all of it, is here to
+      // hash otherwise.
+      return sourceFileFrom(url, source.contentType, bytes, {
+        maxBytes,
+        truncated,
+        version: source.version ?? undefined,
+        size: opened.size ?? source.size ?? undefined,
+      });
     }
   }
 }
 
 // A file's bytes as the contract carries them: as text where they decode as
-// UTF-8, and as base64 where they don't.
+// UTF-8, and as base64 where they don't. Content longer than `maxBytes` is
+// cut to it, and `truncated` says the read stopped short of the file's end
+// (`bytesOf`). A read of the whole file carries its version, the one the
+// realm recorded or the hash of these bytes; a truncated read carries none.
 function sourceFileFrom(
   url: string,
   contentType: string,
-  bytes: string | Uint8Array,
-  version?: string,
+  content: string | Uint8Array,
+  opts: {
+    maxBytes?: number;
+    truncated?: boolean;
+    version?: string;
+    size?: number;
+    unversioned?: true;
+  },
 ): SourceFile {
-  let file = { url, contentType, ...(version ? { version } : {}) };
-  if (typeof bytes === 'string') {
-    return { ...file, content: bytes };
+  let bytes = typeof content === 'string' ? Buffer.from(content) : content;
+  // Content handed over whole is as long as it is; a stream `bytesOf` cut
+  // short is as long as the realm says, where it knows.
+  let size = opts.size ?? (opts.truncated ? undefined : bytes.byteLength);
+  let truncated = opts.truncated ?? false;
+  if (opts.maxBytes !== undefined && bytes.byteLength > opts.maxBytes) {
+    truncated = true;
+    bytes = bytes.subarray(0, opts.maxBytes);
+  }
+  let file: Omit<SourceFile, 'content'> = {
+    url,
+    contentType,
+    ...(truncated
+      ? { truncated: true as const, ...(size !== undefined ? { size } : {}) }
+      : opts.unversioned
+        ? {}
+        : { version: opts.version ?? computeContentHash(bytes) }),
+  };
+  if (typeof content === 'string' && !truncated) {
+    return { ...file, content };
   }
   try {
-    // A byte-order mark is kept, so the text is the file's bytes exactly.
+    // A byte-order mark is kept, so the text is the file's bytes exactly. A
+    // truncated read may end inside a character, which is left out.
     return {
       ...file,
       content: new TextDecoder('utf-8', {
         fatal: true,
         ignoreBOM: true,
-      }).decode(bytes),
+      }).decode(truncated ? wholeCharacters(bytes) : bytes),
     };
   } catch {
     return {
@@ -812,17 +855,52 @@ function sourceFileFrom(
   }
 }
 
-// The whole of a file's content, whatever form the realm's file adapter
-// produced it in.
+// `bytes` without a UTF-8 character its end cuts short, so a read truncated
+// inside a character still decodes as text.
+function wholeCharacters(bytes: Uint8Array): Uint8Array {
+  let lead = bytes.byteLength - 1;
+  while (
+    lead >= 0 &&
+    bytes.byteLength - lead < 4 &&
+    (bytes[lead] & 0xc0) === 0x80
+  ) {
+    lead--;
+  }
+  if (lead < 0) {
+    return bytes;
+  }
+  let byte = bytes[lead];
+  let length = byte >= 0xf0 ? 4 : byte >= 0xe0 ? 3 : byte >= 0xc0 ? 2 : 1;
+  return bytes.byteLength - lead < length ? bytes.subarray(0, lead) : bytes;
+}
+
+// A file's content, whatever form the realm's file adapter produced it in, up
+// to `maxBytes`: a stream is read only until it has given more than that, so
+// a long file is never read whole, and `truncated` says there was more.
 async function bytesOf(
   body: OperationSourceBody,
-): Promise<string | Uint8Array> {
-  if (typeof body === 'string' || body instanceof Uint8Array) {
-    return body;
+  maxBytes: number | undefined,
+): Promise<{ bytes: Uint8Array; truncated: boolean }> {
+  let whole =
+    typeof body === 'string'
+      ? Buffer.from(body)
+      : body instanceof Uint8Array
+        ? body
+        : undefined;
+  if (!whole) {
+    let chunks: Uint8Array[] = [];
+    let read = 0;
+    for await (let chunk of body as AsyncIterable<Uint8Array | string>) {
+      let bytes = typeof chunk === 'string' ? Buffer.from(chunk) : chunk;
+      chunks.push(bytes);
+      read += bytes.byteLength;
+      if (maxBytes !== undefined && read > maxBytes) {
+        break;
+      }
+    }
+    whole = Buffer.concat(chunks);
   }
-  let chunks: Uint8Array[] = [];
-  for await (let chunk of body as AsyncIterable<Uint8Array | string>) {
-    chunks.push(typeof chunk === 'string' ? Buffer.from(chunk) : chunk);
-  }
-  return Buffer.concat(chunks);
+  return maxBytes !== undefined && whole.byteLength > maxBytes
+    ? { bytes: whole.subarray(0, maxBytes), truncated: true }
+    : { bytes: whole, truncated: false };
 }

@@ -482,6 +482,55 @@ export function realmAccessContract<C extends McpCaller>(
       };
       assert.strictEqual(data.attributes.firstName, READ_WORKSPACE.firstName);
     };
+    tests[
+      'readFile: a file longer than maxBytes is its first bytes, truncated, with no version'
+    ] = async (assert) => {
+      let { url, reader } = await readWorkspace();
+      let file = fileIn(url);
+      let outcome = await harness
+        .access()
+        .readFile({ url: file, maxBytes: 3 }, reader);
+      assert.ok(!isRealmRefusal(outcome), JSON.stringify(outcome));
+      let read = outcome as SourceFile;
+      assert.strictEqual(read.url, file);
+      assert.strictEqual(read.content, READ_WORKSPACE.fileContent.slice(0, 3));
+      assert.strictEqual(read.truncated, true);
+      assert.strictEqual(read.version, undefined, 'no base for a write');
+      assert.ok(
+        read.size === undefined ||
+          read.size === Buffer.byteLength(READ_WORKSPACE.fileContent),
+        `size, where known, is the whole file's: ${read.size}`,
+      );
+    };
+    tests['readFile: a file within maxBytes is read whole'] = async (
+      assert,
+    ) => {
+      let { url, reader } = await readWorkspace();
+      let outcome = await harness.access().readFile(
+        {
+          url: fileIn(url),
+          maxBytes: Buffer.byteLength(READ_WORKSPACE.fileContent),
+        },
+        reader,
+      );
+      assert.ok(!isRealmRefusal(outcome), JSON.stringify(outcome));
+      let read = outcome as SourceFile;
+      assert.strictEqual(read.content, READ_WORKSPACE.fileContent);
+      assert.strictEqual(read.truncated, undefined);
+      assert.ok(typeof read.version === 'string' && read.version !== '');
+    };
+    tests[
+      'readFile: a maxBytes that is not a positive whole number is invalid input'
+    ] = async (assert) => {
+      let { url, reader } = await readWorkspace();
+      for (let maxBytes of [0, -1, 1.5]) {
+        await refusedAs(
+          assert,
+          harness.access().readFile({ url: fileIn(url), maxBytes }, reader),
+          'invalid-input',
+        );
+      }
+    };
     tests['readFile: a file the workspace does not hold is not found'] = async (
       assert,
     ) => {

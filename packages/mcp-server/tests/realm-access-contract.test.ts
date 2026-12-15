@@ -65,7 +65,16 @@ function memoryRealmAccess(
       let { data } = JSON.parse(stored) as { data: JsonApiResource };
       return { data: { ...data, id: url } };
     },
-    async readFile({ url }, caller) {
+    async readFile({ url, maxBytes }, caller) {
+      if (
+        maxBytes !== undefined &&
+        !(Number.isSafeInteger(maxBytes) && maxBytes > 0)
+      ) {
+        return {
+          refused: 'invalid-input',
+          message: `maxBytes must be a positive whole number, not ${maxBytes}`,
+        };
+      }
       let found = workspaceOf(store, files, url, caller);
       if ('refused' in found) {
         return found;
@@ -82,14 +91,27 @@ function memoryRealmAccess(
         return { refused: 'not-found', message: `there is no file at ${url}` };
       }
       let content = found.files.get(resolved)!;
-      return {
+      let bytes = Buffer.from(content);
+      let file = {
         url: `${url.slice(0, url.length - path.length)}${resolved}`,
-        content,
         contentType: resolved.endsWith('.md')
           ? 'text/markdown'
           : resolved.endsWith('.json')
             ? 'application/json'
             : 'application/octet-stream',
+      };
+      // This workspace holds only ASCII text, so a cut is a whole character.
+      if (maxBytes !== undefined && bytes.byteLength > maxBytes) {
+        return {
+          ...file,
+          content: bytes.subarray(0, maxBytes).toString('utf8'),
+          truncated: true,
+          size: bytes.byteLength,
+        };
+      }
+      return {
+        ...file,
+        content,
         version: createHash('md5').update(content).digest('hex'),
       };
     },
