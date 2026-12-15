@@ -20,6 +20,7 @@ import type {
   EvaluateOutput,
   Item,
   ItemIterator,
+  Path,
 } from './utils/utils.ts';
 import {
   access,
@@ -27,6 +28,7 @@ import {
   createItem,
   createSliceAccessor,
   deepClone,
+  delPaths,
   generateItems,
   generatePaths,
   generateValues,
@@ -42,7 +44,7 @@ import {
 } from './utils/utils.ts';
 import { generateObjects } from './generateObjects.ts';
 import { generateCombinations } from './generateCombinations.ts';
-import { JqEvaluateError } from '../errors.ts';
+import { JqEvaluateError, JqValueError } from '../errors.ts';
 import { applyFormat } from './applyFormat.ts';
 import { Parser } from '../parser/Parser.ts';
 import type { NativeFilter } from './filters/lib/nativeFilter.ts';
@@ -509,20 +511,28 @@ class Environment {
             isBinaryOperatorType(ast.operator, BinaryOperatorType.assignment)
           ) {
             if (ast.operator === '|=') {
+              // jq 1.7.1's `_modify`: each path is updated in turn from the
+              // value so far, and a path whose update yields nothing is
+              // deleted once every path has been visited, so deleting one
+              // array element doesn't shift the paths still to come.
               let out = item.value;
+              const deletions: Path[] = [];
               for (const path of generatePaths(left)) {
                 const relativePath = relativizePath(path, item.path);
-                let newValue = undefined;
+                let updated = false;
                 for (const valItem of this.evaluate(
                   ast.right,
-                  single(createItem(getPath(item.value, relativePath))),
+                  single(createItem(getPath(out, relativePath))),
                 )) {
-                  newValue = deepClone(valItem.value);
+                  out = setPath(out, relativePath, deepClone(valItem.value));
+                  updated = true;
                   break;
                 }
-                out = setPath(out, relativePath, newValue);
+                if (!updated) deletions.push(relativePath);
               }
-              yield createItem(out);
+              yield createItem(
+                deletions.length > 0 ? delPaths(out, deletions) : out,
+              );
             } else if (ast.operator === '=') {
               yield* evaluateSimpleAssignment(item, left, right);
             } else {
@@ -653,7 +663,8 @@ class Environment {
               if (!condResults[condResults.length - 1].includes(false)) break;
             }
           }
-          if (ast.else) expressions.push(ast.else);
+          // A missing `else` means `else .`, as in jq 1.7 and later.
+          expressions.push(ast.else ?? { type: 'identity' });
 
           const exprResults: Item[][] = [];
           const getExprResult = (i: number) => {
@@ -695,7 +706,8 @@ class Environment {
           } catch (e: any) {
             if (e instanceof BreakError) throw e;
             if (ast.catch) {
-              yield* this.evaluate(ast.catch, single(createItem(e.message)));
+              const caught = e instanceof JqValueError ? e.value : e.message;
+              yield* this.evaluate(ast.catch, single(createItem(caught)));
             }
           }
         }
@@ -832,9 +844,15 @@ class Environment {
                 if (to !== undefined && typeOf(to.value) !== Type.number) {
                   throw invalidSliceIndicesError();
                 }
+                // A fractional bound widens the slice, as in jq: the start
+                // rounds down and the end rounds up.
                 const accessor = createSliceAccessor(
-                  from?.value ?? null,
-                  to?.value ?? null,
+                  from === undefined || from.value === null
+                    ? null
+                    : Math.floor(from.value),
+                  to === undefined || to.value === null
+                    ? null
+                    : Math.ceil(to.value),
                 );
                 yield createItem(access(val.value, accessor), [
                   ...val.path,
@@ -936,9 +954,9 @@ class Environment {
       case 'recursiveDescent':
         for (const item of input) {
           checkRuntimeBudget();
-          for (const value of recursiveDescent(item.value)) {
+          for (const descendant of recursiveDescent(item)) {
             checkRuntimeBudget();
-            yield createItem(value);
+            yield descendant;
           }
         }
         break;

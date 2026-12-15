@@ -41,11 +41,11 @@ realm's Clear, for a call a realm serves (ADR 056 §1.1); the realm server's
 Clear, for one it serves (ADR 056 §1.5). So the call and the route give one
 answer for one user, with one exception: over HTTP, route choice asks for
 administer on the realm's permissions path, which shares its URL with a
-directory of that name (ADR 055's remediation). A call names a directory,
-never an endpoint's URL, so it asks for the procedure's own level there.
-Whether a directory may share a name with an endpoint at all is not yet
-decided. A call a realm serves MUST be reshaped in one place,
-`runInRealm`, which holds the URL it names to a realm this server serves,
+directory or a card of that name (ADR 055's remediation). A call names a
+directory or a card, never an endpoint's URL, so it asks for the procedure's
+own level there. Whether a directory or a card may share a name with an
+endpoint at all is not yet decided. A call a realm serves MUST be reshaped in
+one place, `runInRealm`, which holds the URL it names to a realm this server serves,
 runs the procedure in that realm, and maps its refusal, a result that isn't
 there and a failure to the connector's answers. A call an implementation does
 not serve MUST be refused `not-implemented` as a value (`realmAccessWith`),

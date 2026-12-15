@@ -4179,11 +4179,13 @@ async function runAutomationPass(
 }
 
 // The run's journal, read with the run's token before a later pass's script
-// runs. A batch that completed and whose results can't be read yet is asked
-// for again, within at most a third of the pass's time left and ten seconds.
-// A read that never succeeds throws `BatchNotReadableYet`, and the run's tool
-// tells the worker, which puts the run back to waiting for the tick to try
-// again: the batch's results must be used while OpenRouter holds them.
+// runs. A batch that completed and whose results can't be read yet, and a
+// read that never reached the realm server, are asked for again, within at
+// most a third of the pass's time left and ten seconds. A read that never
+// succeeds throws its `BatchNotReadableYet` or `JournalNotReachable`, and the
+// run's tool tells the worker, which puts the run back to waiting for the
+// tick to try again rather than ending it: the script hasn't run, and a
+// completed batch's results must be used while OpenRouter holds them.
 async function readRunJournal(
   io: AutomationRealmIO,
   signal: AbortSignal,
@@ -4203,7 +4205,10 @@ async function readRunJournal(
       return await io.readRunJournal(signal);
     } catch (error) {
       if (
-        !(error instanceof BatchNotReadableYet) ||
+        !(
+          error instanceof BatchNotReadableYet ||
+          error instanceof JournalNotReachable
+        ) ||
         wait === undefined ||
         Date.now() + wait > retryUntil
       ) {
@@ -4214,9 +4219,9 @@ async function readRunJournal(
   }
 }
 
-// How long a pass waits before each retry of a completed batch it couldn't
-// read yet, and the most it spends retrying. The realm server already
-// retries its own read, so the tab asks once more.
+// How long a pass waits before each retry of a journal read that failed, and
+// the most it spends retrying. The realm server already retries its own read
+// of a batch, so the tab asks once more.
 const JOURNAL_READ_BACKOFF_MS = [2_000];
 const JOURNAL_READ_RETRY_LIMIT_MS = 10_000;
 
@@ -4224,6 +4229,11 @@ const JOURNAL_READ_RETRY_LIMIT_MS = 10_000;
 // read from OpenRouter: the pass asks again, and the run goes back to
 // waiting when no try reads it.
 export class BatchNotReadableYet extends Error {}
+
+// A journal read whose request failed before the realm server's answer
+// arrived, as a connection reset fails it: the pass asks again, and the run
+// goes back to waiting when no try gets an answer.
+export class JournalNotReachable extends Error {}
 
 // The realm server's answer for a batch still being answered and not yet
 // due, as for an attempt that took a pass over right after its submit: the
