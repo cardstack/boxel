@@ -284,7 +284,7 @@ export interface ParseRealmOptions {
    * and any local `.json` files passed by `path`.
    */
   workspace?: string;
-  /** Internal (no CLI flag): ember-tsc timeout in ms, so tests can trip it fast. */
+  /** For tests only, so a test can trip the timeout without waiting 120 s; not a CLI flag or a supported option. */
   timeoutMs?: number;
   profileManager?: ProfileManager;
 }
@@ -725,7 +725,7 @@ interface RunGlintCheckOptions {
   fetchFn?: typeof globalThis.fetch;
   /** Identity behind `fetchFn`, partitioning the realm-source memo. */
   cacheScope?: string;
-  /** Kill ember-tsc after this long; a busy host may need more than the default. */
+  /** For tests only, so a test can trip the timeout without waiting 120 s; not a CLI flag or a supported option. */
   timeoutMs?: number;
 }
 
