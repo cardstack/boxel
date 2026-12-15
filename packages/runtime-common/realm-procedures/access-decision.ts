@@ -94,9 +94,11 @@ export type DecisionLogLine =
   | { kind: 'warning'; message: string; error: unknown }
   | { kind: 'diagnostic'; message: string };
 
-// The error the realm raises for a refusal, by its class:
-// `AuthenticationError`, `AuthorizationError`,
-// `CoarseAuthenticationRequired` or `CoarsePermissionInsufficient`.
+// Which way the decision refused, which the realm turns into the decline it
+// returns (`DECLINED_AS`): `authentication` and `authorization` are a
+// credential the realm cannot accept, `coarse-authentication-required` is
+// `acl-unauthenticated` and `coarse-permission-insufficient` is
+// `acl-insufficient`.
 export type DecisionError =
   | 'authentication'
   | 'authorization'

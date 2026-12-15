@@ -2,6 +2,7 @@ import QUnit from 'qunit';
 const { module, test } = QUnit;
 import { basename } from 'path';
 import type {
+  Realm,
   RequestContext,
   RequestDispatch,
 } from '@cardstack/runtime-common/realm';
@@ -9,19 +10,22 @@ import {
   clearRealmCall,
   type RealmClearHost,
 } from '@cardstack/runtime-common/realm-procedures/clear';
-import type { ClearanceDraft } from '@cardstack/runtime-common/realm-procedures/clearance';
+import {
+  refusalOf,
+  type ClearanceDraft,
+} from '@cardstack/runtime-common/realm-procedures/clearance';
 import type { RealmTarget } from '@cardstack/runtime-common/realm-procedures/procedure';
 import {
+  declined,
+  isAclDeclined,
   isRefusal,
+  type Declined,
   type Refusal,
 } from '@cardstack/runtime-common/realm-procedures/refusal';
+import { disclose } from '@cardstack/runtime-common/realm-procedures/disclose';
 import type { Requester } from '@cardstack/runtime-common/realm-procedures/requester';
 import type { RouteDescriptor } from '@cardstack/runtime-common/router';
-import {
-  AuthenticationError,
-  CoarsePermissionInsufficient,
-  CoarseAuthenticationRequired,
-} from '@cardstack/runtime-common/router';
+import { withDisclosure } from '@cardstack/runtime-common/realm-procedures/disclose';
 
 // The realm's Clear as a free function, against a fake realm: which steps it
 // runs, in which order, for each requester state and each posture, and what
@@ -113,7 +117,7 @@ function fakeRealm(
     dispatch?: RequestDispatch;
     oauthRefusal?: Refusal;
     capturedAs?: string;
-    coarse?: 'allowed' | Error;
+    coarse?: 'allowed' | Declined;
     admitsDespite?: boolean;
     policyRefusal?: Refusal;
     sealed?: boolean;
@@ -138,10 +142,13 @@ function fakeRealm(
     open: async (requester) => {
       steps.push('open');
       opened.push(requester);
-      context = {
+      context = withDisclosure({
+        realm: { url: REALM } as Realm,
         permissions: {},
-        ...(requester.kind === 'realm-internal' ? { realmInternal: true } : {}),
-      } as RequestContext;
+        ...(requester.kind === 'realm-internal'
+          ? { realmInternal: true as const }
+          : {}),
+      });
       return context;
     },
     close: () => {
@@ -176,14 +183,17 @@ function fakeRealm(
       steps.push('capturedAs');
       return answers.capturedAs;
     },
-    recordCoarsePermission: async (ctx) => {
+    recordCoarsePermission: async (ctx, level) => {
       steps.push('recordCoarsePermission');
       let coarse = answers.coarse ?? 'allowed';
       if (coarse === 'allowed') {
         host.record(ctx, { coarseAllowed: true });
-      } else {
+      } else if (isAclDeclined(coarse)) {
         host.record(ctx, { coarseAllowed: false, coarseRefusal: coarse });
+      } else {
+        return refusalOf(ctx, level, coarse);
       }
+      return undefined;
     },
     isSealed: async () => {
       steps.push('isSealed');
@@ -202,9 +212,13 @@ function fakeRealm(
       return answers.policyRefusal;
     },
     indexUnavailable: () =>
-      answers.indexUnavailable ? refusal('http', 'final') : undefined,
+      answers.indexUnavailable
+        ? refusal('index-unavailable', 'final')
+        : undefined,
     turnedAway: () =>
-      answers.turnedAway ? refusal('http', 'unauthenticated') : undefined,
+      answers.turnedAway
+        ? refusal('count-unavailable', 'unauthenticated')
+        : undefined,
     ask: async () => 'allowed',
     grant: () => {
       steps.push('grant');
@@ -254,9 +268,7 @@ module(`realm-procedures/${basename(import.meta.filename)}`, function () {
 
     test('nobody the ACL refuses is refused as the ACL refused them', async function (assert) {
       let realm = fakeRealm({
-        coarse: new CoarseAuthenticationRequired(
-          'Missing Authorization header',
-        ),
+        coarse: declined('acl-unauthenticated', 'Missing Authorization header'),
       });
       let outcome = await clearRealmCall(
         ANONYMOUS,
@@ -279,9 +291,9 @@ module(`realm-procedures/${basename(import.meta.filename)}`, function () {
       ]);
     });
 
-    test('a credential that failed is refused as Clear’s step threw it', async function (assert) {
+    test('a credential that failed is refused as Clear’s step declined it', async function (assert) {
       let realm = fakeRealm({
-        coarse: new AuthenticationError('Token expired'),
+        coarse: declined('authentication', 'Token expired'),
       });
       let outcome = await clearRealmCall(
         { kind: 'unidentified' },
@@ -439,7 +451,7 @@ module(`realm-procedures/${basename(import.meta.filename)}`, function () {
   module('each posture', function () {
     test('a route that consumes the ACL’s refusal answers a caller it admits despite it', async function (assert) {
       let realm = fakeRealm({
-        coarse: new CoarsePermissionInsufficient('Insufficient permissions'),
+        coarse: declined('acl-insufficient', 'Insufficient permissions'),
         dispatch: dispatch({ consumesCoarseOutcome: true }),
         admitsDespite: true,
       });
@@ -456,7 +468,7 @@ module(`realm-procedures/${basename(import.meta.filename)}`, function () {
     test('a route that consumes the ACL’s refusal still refuses one it does not admit, as the policy words it', async function (assert) {
       let worded = refusal('not-found', 'insufficient');
       let realm = fakeRealm({
-        coarse: new CoarsePermissionInsufficient('Insufficient permissions'),
+        coarse: declined('acl-insufficient', 'Insufficient permissions'),
         dispatch: dispatch({ consumesCoarseOutcome: true }),
         policyRefusal: worded,
       });
@@ -472,7 +484,7 @@ module(`realm-procedures/${basename(import.meta.filename)}`, function () {
 
     test('a refusal of administration is never consumed', async function (assert) {
       let realm = fakeRealm({
-        coarse: new CoarsePermissionInsufficient('Insufficient permissions'),
+        coarse: declined('acl-insufficient', 'Insufficient permissions'),
         dispatch: dispatch({ consumesCoarseOutcome: true }),
         admitsDespite: true,
       });
@@ -508,7 +520,7 @@ module(`realm-procedures/${basename(import.meta.filename)}`, function () {
     test('an archived realm hands its seal to a route that applies it, for a caller admitted despite the ACL', async function (assert) {
       let realm = fakeRealm({
         sealed: true,
-        coarse: new CoarsePermissionInsufficient('Insufficient permissions'),
+        coarse: declined('acl-insufficient', 'Insufficient permissions'),
         dispatch: dispatch({
           consumesCoarseOutcome: true,
           appliesArchivedSeal: true,
@@ -529,7 +541,9 @@ module(`realm-procedures/${basename(import.meta.filename)}`, function () {
     });
 
     test('a non-reader’s HEAD of a coarse read-only route gets the discovery answer', async function (assert) {
-      let discovery = refusal('http', 'insufficient');
+      let discovery = disclose(refusal('forbidden', 'insufficient'), {
+        as: 'discovery',
+      });
       let realm = fakeRealm({
         method: 'HEAD',
         dispatch: dispatch({ coarseReadOnly: true }),
@@ -554,6 +568,10 @@ module(`realm-procedures/${basename(import.meta.filename)}`, function () {
         fakeRealm({ indexUnavailable: true }).host,
       );
       assert.true(isRefusal(unavailable), 'no index');
+      if (isRefusal(unavailable)) {
+        assert.strictEqual(unavailable.kind, 'final');
+        assert.deepEqual(unavailable.reason, { code: 'index-unavailable' });
+      }
       let turnedAway = await clearRealmCall(
         ANONYMOUS,
         READ,
@@ -564,11 +582,12 @@ module(`realm-procedures/${basename(import.meta.filename)}`, function () {
       assert.true(isRefusal(turnedAway), 'turned away');
       if (isRefusal(turnedAway)) {
         assert.strictEqual(turnedAway.kind, 'unauthenticated');
+        assert.deepEqual(turnedAway.reason, { code: 'count-unavailable' });
       }
     });
 
     test('a throw that is no refusal goes up, and the call is closed', async function (assert) {
-      let realm = fakeRealm({ coarse: new Error('the database is down') });
+      let realm = fakeRealm();
       let fake = realm.host;
       let host: RealmClearHost = {
         ...fake,
