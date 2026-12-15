@@ -4887,7 +4887,8 @@ export default class StoreService extends Service implements StoreInterface {
   // factored out, only the queue updated the indicator.
   //
   // `isSaving` is set by the caller: the autosave path sets it as its save
-  // starts, after any wait for typing to pause.
+  // starts, after any wait for typing to pause, and `add()` just before it
+  // persists.
   private async trackingSaveState(
     instance: CardDef,
     stateKey: string,

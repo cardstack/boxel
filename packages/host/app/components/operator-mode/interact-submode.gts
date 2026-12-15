@@ -9,7 +9,7 @@ import Component from '@glimmer/component';
 import { tracked } from '@glimmer/tracking';
 
 import { gt } from '@cardstack/pretui/helpers';
-import { dropTask, restartableTask, timeout } from 'ember-concurrency';
+import { dropTask, restartableTask, task, timeout } from 'ember-concurrency';
 import perform from 'ember-concurrency/helpers/perform';
 import onKeyMod from 'ember-keyboard/modifiers/on-key';
 import { modifier } from 'ember-modifier';
@@ -343,15 +343,28 @@ export default class InteractSubmode extends Component {
     if (!isCardInstance(saved) || !saved.id) {
       return undefined;
     }
-    if (
-      !opts?.cardModeAfterCreation &&
-      (await this.operatorModeStateService.canEditCardOnceAnswered(saved.id)) &&
-      this.allStackItems.includes(newItem)
-    ) {
-      this.operatorModeStateService.setItemFormat(newItem, 'edit');
+    // The field links the card as soon as it has an id; whether it opens to
+    // edit waits on one more question to the realm.
+    if (!opts?.cardModeAfterCreation) {
+      this.openToEditOnceGranted.perform(newItem, saved.id);
     }
     return localId;
   };
+
+  private openToEditOnceGranted = task(
+    async (item: StackItem, cardId: string) => {
+      await this.withTestWaiters(async () => {
+        if (
+          (await this.operatorModeStateService.canEditCardOnceAnswered(
+            cardId,
+          )) &&
+          this.allStackItems.includes(item)
+        ) {
+          this.operatorModeStateService.setItemFormat(item, 'edit');
+        }
+      });
+    },
+  );
 
   private viewCard = (
     stackIndex: number,
