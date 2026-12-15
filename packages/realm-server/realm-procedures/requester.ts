@@ -27,7 +27,8 @@ import type { RealmServerTokenClaim } from '../utils/jwt.ts';
 // The requester an OAuth access token's verified caller is, or a tab token's,
 // which is the OAuth caller its grant names. The ceiling is what the
 // resource's scopes let a token holding the caller's scopes do in a realm:
-// the Boxel API's scopes for its routes, `/mcp`'s own for the connector. A
+// the Boxel API's scopes for its routes, `/mcp`'s own for the connector. The
+// requester carries those scopes, which a realm's Clear holds it to. A
 // tab token's ceiling is held to its tab's purpose as well: a capture reads
 // only (ADR 021 §1.5), as the realm itself holds it. The issue time is the
 // grant's creation: the caller's revocation is its grant's, applied by the
@@ -51,7 +52,11 @@ export function requesterFromOAuthCaller(
     bearer: caller.user,
     via: tab ? 'tab' : 'oauth',
     issuedAt: caller.grantCreatedAt,
-    oauth: { clientId: caller.clientId, scopes: caller.scopes },
+    oauth: {
+      clientId: caller.clientId,
+      scopes: caller.scopes,
+      resourceScopes: resource.scopes,
+    },
     limits,
   };
 }

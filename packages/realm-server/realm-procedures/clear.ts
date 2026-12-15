@@ -3,8 +3,10 @@
 // descriptor of the operation the call asks for, and the target the call
 // names, and answers with the clearance the procedure runs under or a
 // refusal as a value. It sends no request and reads no response, so the
-// route's middleware (`middleware/cleared.ts`) and a caller in the process
-// (the connector's `RealmAccess`) get one decision from one piece of code.
+// route's adapter (`serve`, `http.ts`) and a caller in the process (the
+// connector's `RealmAccess`) get one decision from one piece of code, through
+// `execute` (`server.ts`). What it reads of the server (`ClearHost`) is a
+// slice of `RealmServerDeps`, which every caller hands it.
 //
 // It runs a realm's Clear's checks in a realm's order (ADR 056 §1.1), with
 // two differences: the realm it judges is the target's, not the URL's, and it
@@ -50,6 +52,10 @@ import {
   type OAuthScope,
 } from '@cardstack/runtime-common/oauth-route-admission';
 import type { Level } from '@cardstack/runtime-common/realm-procedures/clearance';
+import {
+  mint,
+  type Transport,
+} from '@cardstack/runtime-common/realm-procedures/contract';
 import type {
   Refusal,
   RefusalKind,
@@ -67,7 +73,7 @@ import type {
   Subject,
   Target,
 } from './clearance.ts';
-import type { ServerOperationDescriptor, ServerPosture } from './procedure.ts';
+import type { ServerDescriptor, ServerPosture } from './procedure.ts';
 
 // The facts Clear may ask for.
 export interface ClearHost {
@@ -89,8 +95,9 @@ export interface ClearHost {
 // credential, a user or an anonymous caller.
 export async function clear<R extends Requester = UserRequester>(
   requester: Requester,
-  descriptor: ServerOperationDescriptor,
+  descriptor: ServerDescriptor,
   target: Target,
+  transport: Transport,
   host: ClearHost,
 ): Promise<ServerOutcome<R>> {
   let { level, posture } = descriptor;
@@ -195,13 +202,14 @@ export async function clear<R extends Requester = UserRequester>(
     subject = judged;
   }
 
-  return {
+  return mint<ServerClearance<R>>({
     requester: requester as R,
     ...(user ? { effectiveUser: user } : {}),
     level,
+    transport,
     subject,
     ...(secureSession ? { secureSession } : {}),
-  };
+  });
 }
 
 // The caller a route admits: a user, or on a route open to them, a caller
