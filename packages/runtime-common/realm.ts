@@ -53,7 +53,6 @@ import {
   prerenderHtmlWriterLane,
 } from './jobs/prerender-html.ts';
 import { JobClaimHold } from './jobs/claim-hold.ts';
-import { withoutQueueClaim } from './jobs/queue-claim.ts';
 import { settledBy } from './settled-by.ts';
 import type { RealmVisibility } from './realm-visibility.ts';
 import type { SearchOpts } from './search-utils.ts';
@@ -370,10 +369,8 @@ import {
   stringifyErrorForLog,
   unsupportedMediaType,
   TRANSIENT_RENDER_FAILURE_RETRY_CAP,
-  transientRenderRetriesExhausted,
   type ErrorEntry,
   type RenderErrorSummary,
-  type SerializedError,
 } from './error.ts';
 import { formatRFC7231 } from 'date-fns';
 import {
@@ -702,6 +699,7 @@ import {
 } from './realm-procedures/requester.ts';
 import type {
   RealmCall,
+  IndexReportWait,
   RealmCodec,
   RealmDescriptor,
   RealmProcedure,
@@ -714,6 +712,14 @@ import {
   type DirectoryListing,
   type ListDirectoryInput,
 } from './realm-procedures/procedures/list-directory.ts';
+import {
+  indexingErrors,
+  runStagedMessage,
+  type IndexingErrorRow,
+  type IndexingErrorsInput,
+  type IndexingErrorsReport,
+  type StaleRenderingRow,
+} from './realm-procedures/procedures/indexing-errors.ts';
 import {
   PERMISSIONS_PATH_HEAD,
   PERMISSIONS_PATH_READ,
@@ -1623,7 +1629,8 @@ const READINESS_CHECK_PATH = '/_readiness-check';
 //
 // No other route does, but for the byte routes and the hashed scoped-CSS
 // serve described below. Each of the rest is marked `ACL_ONLY` where it is
-// declared, or serves code and the file tree (`COARSE_READ_ONLY`), and each
+// declared (or by its procedure's descriptor, as `_indexing-errors` is), or
+// serves code and the file tree (`COARSE_READ_ONLY`), and each
 // is one no grant can reach rather than one left out:
 //
 // - The realm's administration routes (`_reindex`, `_invalidate`,
@@ -3996,6 +4003,34 @@ const directoryListingCodec: RealmCodec<
       : notFound(request, requestContext),
 };
 
+// The indexing errors route's codec around `indexingErrors`: a request that
+// asks not to wait on indexing, or one from inside a render, answers from the
+// index as it stands. The stored error documents lose their stacks for a
+// caller the realm withholds them from (`Disclosure.withholdStacks`), as a
+// 200 that reports them.
+const indexingErrorsCodec: RealmCodec<
+  IndexingErrorsInput,
+  IndexingErrorsReport
+> = {
+  target: (request) => ({ url: request.url }),
+  input: async (request) => ({
+    url: request.url,
+    skipIndexWait: skipsIndexWait(request),
+  }),
+  encode: (report, { requestContext }) => {
+    if (withholdsStacksFrom(requestContext)) {
+      removeStacks(report.data);
+    }
+    return createResponse({
+      body: JSON.stringify(report, null, 2),
+      init: {
+        headers: { 'content-type': SupportedMimeType.JSONAPI },
+      },
+      requestContext,
+    });
+  },
+};
+
 // A route as `Realm.routeDescriptions` lists it: a router route, the hashed
 // stylesheet serve under its path prefix, or the fallback file and module
 // serve for one method, which answers whatever path and media type no router
@@ -5032,11 +5067,7 @@ export class Realm {
       .get(
         '/_indexing-errors',
         SupportedMimeType.JSONAPI,
-        this.#unlessRunStaged(
-          'indexing errors',
-          this.indexingErrors.bind(this),
-        ),
-        { name: 'indexing-errors.read', level: 'read', posture: ACL_ONLY },
+        this.serve(indexingErrors, indexingErrorsCodec),
       )
       // The realm's validated host routes, which answer for the whole realm
       // at once, so they are answered on the realm ACL alone too.
@@ -17266,7 +17297,7 @@ export class Realm {
         return notAcceptable(
           request,
           requestContext,
-          `${representation} unavailable: this run has staged files, and the index holds only what the realm made from the committed ones`,
+          runStagedMessage(representation),
         );
       }
       return await handler(request, requestContext);
@@ -23317,10 +23348,20 @@ export class Realm {
     request: Request,
     requestContext: RequestContext,
   ): Promise<{ indexPending: boolean }> {
-    if (!skipsIndexWait(request)) {
-      let requester = requestContext.anonymous
-        ? null
-        : requestContext.authenticatedUser;
+    return await this.#drainForIndexReportWait({
+      user: requestContext.authenticatedUser,
+      anonymous: Boolean(requestContext.anonymous),
+      skipWait: skipsIndexWait(request),
+    });
+  }
+
+  // `#drainForIndexReport` for what a call says about its caller
+  // (`IndexReportWait`), which a procedure hands its host.
+  async #drainForIndexReportWait(
+    wait: IndexReportWait,
+  ): Promise<{ indexPending: boolean }> {
+    if (!wait.skipWait) {
+      let requester = wait.anonymous ? null : wait.user;
       let pending =
         requester === undefined
           ? [this.incrementalIndexing()]
@@ -25118,6 +25159,13 @@ export class Realm {
           null,
           2,
         ),
+      runHasStaged: async (run) => {
+        let key = overlay(run);
+        return key ? await this.#runHasStaged(key) : false;
+      },
+      drainForIndexReport: (wait) => this.#drainForIndexReportWait(wait),
+      indexingErrorRows: () => this.#indexingErrorRows(),
+      staleRenderingRows: () => this.#staleRenderingRows(),
     };
   }
 
@@ -26257,24 +26305,12 @@ export class Realm {
     });
   }
 
-  private async indexingErrors(
-    request: Request,
-    requestContext: RequestContext,
-  ): Promise<Response> {
-    // Waits for the caller's in-flight indexing before reading boxel_index,
-    // so a caller that pushes a fix and immediately polls this endpoint sees
-    // the error the fix cleared go, or a fresh failure from the same write.
-    // Same hazard publishability() guards against, and the same bounded wait
-    // (see `#drainForIndexReport`).
-    let { indexPending } = await this.#drainForIndexReport(
-      request,
-      requestContext,
-    );
-    let sourceRealmURL = ensureTrailingSlash(this.url);
-
-    let rows = (await query(this.#dbAdapter, [
+  // The realm's index rows that failed to index or carry a finding, for the
+  // indexing errors report (`indexingErrors`).
+  async #indexingErrorRows(): Promise<IndexingErrorRow[]> {
+    return (await query(this.#dbAdapter, [
       `SELECT url, type, has_error, error_doc, diagnostics FROM boxel_index WHERE realm_url =`,
-      param(sourceRealmURL),
+      param(ensureTrailingSlash(this.url)),
       `AND (is_deleted IS NULL OR is_deleted = FALSE)`,
       `AND (`,
       `  has_error = TRUE`,
@@ -26290,193 +26326,22 @@ export class Realm {
       `  OR ${transientRetriesExhaustedSQL}`,
       `)`,
       `ORDER BY type, url`,
-    ])) as {
-      url: string;
-      type: string;
-      has_error: boolean | null;
-      error_doc: SerializedError | null;
-      diagnostics: Record<string, unknown> | null;
-    }[];
+    ])) as unknown as IndexingErrorRow[];
+  }
 
-    let doc = {
-      data: rows.flatMap((row) => {
-        let brokenLinks =
-          row.diagnostics && Array.isArray(row.diagnostics.brokenLinks)
-            ? (row.diagnostics.brokenLinks as unknown[])
-            : null;
-        let frontmatterParseError =
-          row.diagnostics &&
-          typeof row.diagnostics.frontmatterParseError === 'object' &&
-          row.diagnostics.frontmatterParseError !== null
-            ? (row.diagnostics.frontmatterParseError as Record<string, unknown>)
-            : null;
-        let toolSchemaErrors =
-          row.diagnostics && Array.isArray(row.diagnostics.toolSchemaErrors)
-            ? (row.diagnostics.toolSchemaErrors as unknown[])
-            : null;
-        // Source of truth is the row's `has_error` column — the SQL above
-        // filters on `has_error = TRUE` OR diagnostic findings
-        // (brokenLinks / frontmatterParseError / toolSchemaErrors), so a row
-        // can arrive here with `has_error = FALSE` but non-empty diagnostics.
-        // We branch on `has_error` to distinguish indexing errors from
-        // diagnostic-only rows. Using `row.error_doc != null` here would
-        // silently drop any row where `has_error = TRUE` but `error_doc` is NULL.
-        let hasError = row.has_error === true;
-        // A single boxel_index row can carry more than one independent
-        // finding — e.g. a markdown skill with both unparseable frontmatter
-        // and a broken card reference in its body. We emit one resource per
-        // finding so a consumer filtering by `type` (the JSON CLI, or anyone
-        // selecting only 'broken-link') never loses a signal just because it
-        // co-occurs with another.
-        //
-        // 'indexing-error' = row.has_error = TRUE (rendered/indexed badly).
-        //   Any brokenLinks ride along as an attribute since the row's
-        //   headline is the render failure, not the dead targets.
-        // 'broken-link' = the index row is healthy but the rendered card has
-        //   dead linksTo/linksToMany targets surfaced by render.meta.
-        // 'frontmatter-error' = the index row is healthy but the file's YAML
-        //   frontmatter wouldn't parse, so anything it declared was dropped.
-        // 'tool-schema-error' = the index row is healthy but one or more of
-        //   the skill's frontmatter tools failed schema generation, so those
-        //   tools won't be callable until fixed.
-        // All classes share the (entryType, url) key; the discriminator lets
-        // consumers branch on which attributes to read.
-        let baseAttributes = {
-          url: row.url,
-          entryType: row.type,
-          // Any reader of the realm can call this endpoint (see
-          // `withoutQueueClaim`).
-          diagnostics: row.diagnostics
-            ? withoutQueueClaim(row.diagnostics)
-            : row.diagnostics,
-        };
-        let findings: {
-          type:
-            | 'indexing-error'
-            | 'broken-link'
-            | 'frontmatter-error'
-            | 'tool-schema-error'
-            | 'transient-render-retries-exhausted';
-          attributes: Record<string, unknown>;
-        }[] = [];
-        if (hasError) {
-          let attributes: Record<string, unknown> = {
-            ...baseAttributes,
-            errorDoc: row.error_doc,
-          };
-          if (brokenLinks && brokenLinks.length > 0) {
-            attributes.brokenLinks = brokenLinks;
-          }
-          findings.push({ type: 'indexing-error', attributes });
-        } else {
-          if (frontmatterParseError) {
-            findings.push({
-              type: 'frontmatter-error',
-              attributes: { ...baseAttributes, frontmatterParseError },
-            });
-          }
-          if (toolSchemaErrors && toolSchemaErrors.length > 0) {
-            findings.push({
-              type: 'tool-schema-error',
-              attributes: { ...baseAttributes, toolSchemaErrors },
-            });
-          }
-          if (brokenLinks && brokenLinks.length > 0) {
-            findings.push({
-              type: 'broken-link',
-              attributes: { ...baseAttributes, brokenLinks },
-            });
-          }
-          // The row kept its last good content because its visit kept
-          // failing transiently through every retry.
-          if (
-            Array.isArray(row.diagnostics?.transientRenderFailure) &&
-            transientRenderRetriesExhausted(
-              row.diagnostics?.transientRenderFailureRenders as number,
-            )
-          ) {
-            findings.push({
-              type: 'transient-render-retries-exhausted',
-              attributes: {
-                ...baseAttributes,
-                channel: 'index',
-                failedRenders: row.diagnostics?.transientRenderFailureRenders,
-                transientRenderError: row.diagnostics?.transientRenderError,
-              },
-            });
-          }
-        }
-        return findings.map((finding) => ({
-          type: finding.type,
-          // `(type, url)` is the boxel_index PK partition; encoding both
-          // keeps the JSON:API resource id unique when the same URL fails
-          // as both 'instance' and 'file'. When a single row yields more
-          // than one finding we append the finding class too, so the two
-          // resources don't collide on a shared id.
-          id:
-            findings.length > 1
-              ? `${row.type}::${row.url}::${finding.type}`
-              : `${row.type}::${row.url}`,
-          attributes: finding.attributes,
-        }));
-      }),
-    };
-
-    // Renderings whose transient render failures used up their retries: the
-    // HTML channel's twin of the index rows the query above admits by the
-    // same test. One that had a good render keeps it and reads as healthy, so
-    // this is where that shows; one that had none (`noGoodRowToKeep`) shows as
-    // errored as well.
-    let staleRenderings = (await query(this.#dbAdapter, [
+  // Renderings whose transient render failures used up their retries: the
+  // HTML channel's twin of the index rows `#indexingErrorRows` admits by the
+  // same test. One that had a good render keeps it and reads as healthy, so
+  // the report is where that shows; one that had none (`noGoodRowToKeep`)
+  // shows as errored as well.
+  async #staleRenderingRows(): Promise<StaleRenderingRow[]> {
+    return (await query(this.#dbAdapter, [
       `SELECT url, type, diagnostics FROM prerendered_html WHERE realm_url =`,
-      param(sourceRealmURL),
+      param(ensureTrailingSlash(this.url)),
       `AND (is_deleted IS NULL OR is_deleted = FALSE)`,
       `AND ${transientRetriesExhaustedSQL}`,
       `ORDER BY type, url`,
-    ])) as {
-      url: string;
-      type: string;
-      diagnostics: Record<string, unknown> | null;
-    }[];
-    let renderingFindings = staleRenderings.map((row) => ({
-      type: 'transient-render-retries-exhausted',
-      id: `html::${row.type}::${row.url}::transient-render-retries-exhausted`,
-      attributes: {
-        url: row.url,
-        entryType: row.type,
-        channel: 'html',
-        failedRenders: row.diagnostics?.transientRenderFailureRenders ?? null,
-        transientRenderError: row.diagnostics?.transientRenderError ?? null,
-      },
-    }));
-    let data = [...renderingFindings, ...doc.data];
-    let body = {
-      data,
-      meta: {
-        // Present when the report answered while indexing was still in
-        // flight, so rows a pending pass rewrites may still change.
-        ...(indexPending ? { indexPending: true } : {}),
-        // How many index rows and renderings are stale because their
-        // transient render failures used up their retries.
-        transientRenderRetriesExhausted: data.filter(
-          (finding) => finding.type === 'transient-render-retries-exhausted',
-        ).length,
-      },
-    };
-
-    // The stored error documents carry the stacks an error response would
-    // withhold, and this answers with a 200, so `createResponse` leaves it be.
-    if (withholdsStacksFrom(requestContext)) {
-      removeStacks(body.data);
-    }
-
-    return createResponse({
-      body: JSON.stringify(body, null, 2),
-      init: {
-        headers: { 'content-type': SupportedMimeType.JSONAPI },
-      },
-      requestContext,
-    });
+    ])) as unknown as StaleRenderingRow[];
   }
 
   private async realmMtimes(

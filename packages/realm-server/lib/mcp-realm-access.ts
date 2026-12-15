@@ -54,6 +54,10 @@ import {
   readCard,
   type CardRead,
 } from '@cardstack/runtime-common/realm-procedures/procedures/read-card';
+import {
+  indexingErrors,
+  type IndexingErrorsReport,
+} from '@cardstack/runtime-common/realm-procedures/procedures/indexing-errors';
 import { MCP_CHANNEL, type RealmServerMcpCaller } from './mcp-telemetry.ts';
 import { pseudonym } from './oauth-provider/events.ts';
 import type { ClearHost } from '../realm-procedures/clear.ts';
@@ -156,6 +160,28 @@ export function inProcessRealmAccess(
           log: 'read a card',
         },
       }),
+    // Through the realm's own `execute`, as the indexing errors route is
+    // served, waiting on indexing as a request that doesn't ask to skip the
+    // wait does. The filter to one write's pass is not served.
+    indexingErrors: (input, caller) => {
+      let filter = (['touchedBy', 'waitMs'] as const).filter(
+        (key) => input[key] !== undefined,
+      );
+      if (filter.length > 0) {
+        return Promise.resolve({
+          refused: 'not-implemented',
+          message: `indexingErrors does not take ${filter.join(' or ')}`,
+        });
+      }
+      return runInRealm(host, input.realm, indexingErrors, caller, {
+        input: ({ url }) => ({ url, skipIndexWait: false }),
+        answer: reportOf,
+        failure: {
+          answer: 'The indexing errors could not be read. Try again.',
+          log: 'read indexing errors',
+        },
+      });
+    },
     async listWorkspaces(_input, caller) {
       // Through the realm server's `execute`, as the route is served.
       let list = await runOnServer(
@@ -492,6 +518,16 @@ function failureRefusal(failure: ProcedureFailure): RealmRefusal {
   return { refused: 'unavailable', message: failure.message };
 }
 
+// The indexing errors report as the connector's answer: the route's JSON:API
+// document, with the stored error documents' stacks kept. The route withholds
+// them only from a caller the realm can't identify on a published realm
+// (`Disclosure.withholdStacks`). Keeping them here relies on Clear recording
+// every OAuth caller it admits as an authenticated user, so the connector
+// never meets that case; no test compares the two on a published realm.
+function reportOf(report: IndexingErrorsReport): JsonApiDocument {
+  return report;
+}
+
 // A reachable realm as a workspace of the connection: its actions, already
 // held to the caller's ceiling, as the one level the connector names, where
 // `write` includes reading. A realm the connection may not read (the route
@@ -567,6 +603,9 @@ function codeOf({ reason }: Refusal): RealmRefusalCode {
       return 'invalid-input';
     case 'too-early':
       return 'unavailable';
+    // A run's call; `/mcp` sends none. A call that can't be answered as asked.
+    case 'run-staged':
+      return 'invalid-input';
     case 'rate-limited':
       return 'rate-limited';
     // The realm could not serve the call for want of its index or of a

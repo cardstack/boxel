@@ -194,7 +194,13 @@ module(basename(import.meta.filename), function (hooks) {
 
   let harness: RealmAccessHarness<RealmServerMcpCaller> = {
     access: () => inProcessRealmAccess(mcpHost(db, readRealm)),
-    served: ['listDirectory', 'searchCards', 'searchEntries', 'readCard'],
+    served: [
+      'listDirectory',
+      'searchCards',
+      'searchEntries',
+      'readCard',
+      'indexingErrors',
+    ],
     async readWorkspace() {
       return {
         url: READ_REALM,
@@ -332,6 +338,36 @@ module(basename(import.meta.filename), function (hooks) {
       assert.true(
         outcome.message.includes('boom'),
         `status ${status}: the message carries the error's: ${outcome.message}`,
+      );
+    }
+  });
+
+  // A workspace's indexing errors name its URL, looked up the same way; the
+  // answers a realm gives are `clear-test.ts`'s ('reading indexing errors
+  // through /mcp'). The filter to one write is not served, whatever the
+  // workspace.
+  test('indexing errors of a workspace no realm on this server holds are not found, a URL that is none is invalid, and a filter is not implemented', async function (assert) {
+    let access = inProcessRealmAccess(mcpHost(db, readRealm));
+    let caller = callerOf('@mcp-indexing-errors:localhost', ['boxel:read']);
+    let realm = 'http://127.0.0.1:4444/no-such-realm/';
+    let offServer = refusalIn(await access.indexingErrors({ realm }, caller));
+    assert.strictEqual(offServer.refused, 'not-found');
+    let notAURL = refusalIn(
+      await access.indexingErrors({ realm: 'not a url' }, caller),
+    );
+    assert.strictEqual(notAURL.refused, 'invalid-input');
+    for (let filter of [
+      { touchedBy: 'client-request-1' },
+      { waitMs: 1000 },
+      { touchedBy: 'client-request-1', waitMs: 1000 },
+    ]) {
+      let filtered = refusalIn(
+        await access.indexingErrors({ realm, ...filter }, caller),
+      );
+      assert.strictEqual(
+        filtered.refused,
+        'not-implemented',
+        `${JSON.stringify(filter)} is not implemented`,
       );
     }
   });
@@ -482,6 +518,7 @@ module(basename(import.meta.filename), function (hooks) {
       conflict: 'version-conflict',
       unprocessable: 'invalid-input',
       'too-early': 'unavailable',
+      'run-staged': 'invalid-input',
       'index-unavailable': 'unavailable',
       'rate-limited': 'rate-limited',
       'count-unavailable': 'unavailable',
@@ -496,7 +533,9 @@ module(basename(import.meta.filename), function (hooks) {
             ? { code, retryAfterSeconds: 5 }
             : code === 'operation-refused'
               ? { code, error: operationError(404, 'unknown-operation') }
-              : { code }
+              : code === 'run-staged'
+                ? { code, id: 'http://127.0.0.1:4444/realm/_indexing-errors' }
+                : { code }
       ) as RefusalReason;
       assert.strictEqual(
         connectorRefusal(refusalWith(reason)).refused,
