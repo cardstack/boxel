@@ -551,7 +551,9 @@ export const builtinNativeFilters: Record<string, NativeFilter> = {
       returnOnlyBoolean: boolean,
     ) {
       const str = assertString(input);
-      const r = new RegExp(regex, (flags ?? '') + 'd');
+      // jq accepts a repeated flag, and `gsub/3` adds `g` to the caller's
+      // flags, so drop repeats that the RegExp constructor would refuse.
+      const r = new RegExp(regex, [...new Set(`${flags ?? ''}d`)].join(''));
       const names = captureGroupNames(regex);
 
       if (flags && flags.includes('g')) {
