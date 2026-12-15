@@ -820,6 +820,7 @@ module(
         assert
           .dom('[data-test-stack-card-index="1"] [data-test-card-error]')
           .exists('the new card stays open, showing the refused create');
+
         // Hassan already has one friend.
         assert
           .dom(
@@ -928,11 +929,11 @@ module(
           )
           .hasText('Saving…');
 
+        let petCreate = () =>
+          writes.find(({ method, doc }) => method === 'POST' && !doc.data.id);
+        await waitUntil(() => petCreate());
+        assert.ok(petCreate(), 'the new card is created on its own');
         createAnswered.fulfill();
-        let petCreate = writes.find(
-          ({ method, doc }) => method === 'POST' && !doc.data.id,
-        );
-        assert.ok(petCreate, 'the new card is created on its own');
         let fadhlanLink = () =>
           writes
             .filter(
@@ -964,6 +965,7 @@ module(
             '[data-test-stack-card-index="1"] [data-test-card-format="edit"]',
           )
           .exists('and it switches to edit once the realm answers');
+
         let doc = fadhlanLink()!;
         let petId = (
           doc.data.relationships!['friends.1'] as {
