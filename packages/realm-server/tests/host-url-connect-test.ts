@@ -117,7 +117,7 @@ function auth(user: string) {
 
 module(basename(import.meta.filename), function () {
   module('with Boxel Connect on', function (hooks) {
-    let { request } = setupConnectRealm(hooks, true);
+    let { request, dbAdapter } = setupConnectRealm(hooks, true);
 
     function mount(url: string) {
       return request()
@@ -289,6 +289,27 @@ module(basename(import.meta.filename), function () {
         .set('Authorization', auth(OWNER));
       assert.strictEqual(removed.status, 204, 'HTTP 204 status');
       assert.deepEqual((await status(SITE_URL)).body, { available: false });
+    });
+
+    test('an archived realm’s site reports Connect as unavailable', async function (assert) {
+      let site = (await mount(SITE_URL)).body.data;
+      await update(site.id, { connect: true });
+      assert.deepEqual(
+        (await status(SITE_URL)).body,
+        { available: true, realm: REALM_URL },
+        'available before the realm is archived',
+      );
+
+      await query(dbAdapter(), [
+        'INSERT INTO realm_metadata (url, archived_at) VALUES (',
+        param(REALM_URL),
+        ', NOW()) ON CONFLICT (url) DO UPDATE SET archived_at = EXCLUDED.archived_at',
+      ]);
+      assert.deepEqual(
+        (await status(SITE_URL)).body,
+        { available: false },
+        'nothing is served from an archived realm, so Connect is not offered',
+      );
     });
 
     test('the status answers available only for the site’s own origin and protocol', async function (assert) {

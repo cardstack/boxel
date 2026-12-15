@@ -86,6 +86,11 @@ export type RefusalReason =
   // find it: a batch still being answered before its deadline. Answered
   // 425.
   | { code: 'too-early' }
+  // An automation run asked for a report on the whole realm from the index
+  // after staging files there (ADR 027 §1.3): the index holds only what the
+  // realm made from its committed files, so the report would describe files
+  // the run no longer sees. Answered 406; `id` is the URL the call named.
+  | { code: 'run-staged'; id: string }
   // The realm's index is not available, so nothing it would answer from it
   // can be answered.
   | { code: 'index-unavailable' }
@@ -130,6 +135,7 @@ export const REFUSAL_REASON_CODES = [
   'conflict',
   'unprocessable',
   'too-early',
+  'run-staged',
   'index-unavailable',
   'rate-limited',
   'count-unavailable',

@@ -345,6 +345,15 @@ export default class FileChooserModal extends Component<Signature> {
       this.cancel();
       return;
     }
+    // A focused button activates itself on Enter; the key must not also reach
+    // the Add button's document-level Enter shortcut.
+    if (
+      kbEvent.key === 'Enter' &&
+      (kbEvent.target as Element | null)?.closest('button, a[href]')
+    ) {
+      kbEvent.stopPropagation();
+      return;
+    }
     if (kbEvent.key === 'Tab') {
       this.trapFocus(kbEvent);
     }
