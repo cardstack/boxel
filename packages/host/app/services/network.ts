@@ -146,11 +146,6 @@ export default class NetworkService extends Service {
     }
   }
 
-  // Tells the realm how each write was made, for its history: by the AI
-  // assistant when the write's client request id was marked as one, and in
-  // the app otherwise. Only requests to a realm carry it, so neither Matrix
-  // nor any other server sees these headers. A request that names its
-  // channel already keeps it.
   // A realm's 401 to a request that carried a site's connect session ends
   // that session (`services/boxel-connect.ts`). Inside the authorization
   // middleware, so it sees the session the request carried; that middleware
@@ -166,6 +161,11 @@ export default class NetworkService extends Service {
     };
   }
 
+  // Tells the realm how each write was made, for its history: by the AI
+  // assistant when the write's client request id was marked as one, and in
+  // the app otherwise. Only requests to a realm carry it, so neither Matrix
+  // nor any other server sees these headers. A request that names its
+  // channel already keeps it.
   private writeContextMiddleware(): FetcherMiddlewareHandler {
     return async (req, next) => {
       if (

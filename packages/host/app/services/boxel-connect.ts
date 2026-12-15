@@ -3,7 +3,16 @@ import { tracked } from '@glimmer/tracking';
 
 import window from 'ember-window-mock';
 
-import { ensureTrailingSlash } from '@cardstack/runtime-common';
+import {
+  ensureTrailingSlash,
+  RealmPaths,
+  ri,
+  rri,
+} from '@cardstack/runtime-common';
+import {
+  CONNECT_SESSION_DEAD,
+  CONNECT_SESSION_REALM_PATH,
+} from '@cardstack/runtime-common/connect-session';
 
 import ENV from '@cardstack/host/config/environment';
 import {
@@ -16,8 +25,10 @@ import {
   keepPendingConnect,
   newNonce,
   nonceHash,
+  noteHandOffFailed,
   storedSession,
   storeSession,
+  takeHandOffFailed,
   takePendingConnect,
   takeReturnCode,
   type ConnectSession,
@@ -37,8 +48,6 @@ export type ConnectStatus =
   | 'sign-in-again'
   | 'connected';
 
-const DEAD_SESSION_CODE = 'connect-session-dead';
-
 // Boxel Connect on a site served at its own host URL: lets the visitor
 // connect their Boxel account to the site's realm, and holds the session the
 // realm issues for it. That session goes only to that realm: its own requests
@@ -51,7 +60,8 @@ export default class BoxelConnectService extends Service {
 
   @tracked status: ConnectStatus = 'unavailable';
   @tracked session: ConnectSession | undefined;
-  // Why the visitor was signed out, when the realm or the hand-off said so.
+  // Why the visitor holds no session: the realm ended it, or the hand-off this
+  // tab came back from failed.
   @tracked error: string | undefined;
 
   // The realm the site serves, as this page addresses it (its host URL).
@@ -89,7 +99,11 @@ export default class BoxelConnectService extends Service {
       return;
     }
     this.restore();
+    let handOffFailed = takeHandOffFailed();
     await this.checkStatus();
+    if (handOffFailed && !this.session) {
+      this.error = 'We couldn’t sign you in to this site. Try again.';
+    }
   }
 
   // Sends the visitor to the secure origin to sign in and allow the site.
@@ -115,7 +129,7 @@ export default class BoxelConnectService extends Service {
     }
     try {
       let response = await this.network.fetch(
-        `${session.realm}_connect-session`,
+        `${session.realm}${CONNECT_SESSION_REALM_PATH}`,
         {
           method: 'DELETE',
           headers: {
@@ -144,7 +158,10 @@ export default class BoxelConnectService extends Service {
       return undefined;
     }
     let path = new URL(url).pathname;
-    if (/(^|\/)_federated-/.test(path) || path.endsWith('/_connect-session')) {
+    if (
+      /(^|\/)_federated-/.test(path) ||
+      path.endsWith(`/${CONNECT_SESSION_REALM_PATH}`)
+    ) {
       return undefined;
     }
     return session.token;
@@ -190,7 +207,7 @@ export default class BoxelConnectService extends Service {
     try {
       let json = await response.clone().json();
       let error = json?.errors?.[0];
-      if (error?.code === DEAD_SESSION_CODE) {
+      if (error?.code === CONNECT_SESSION_DEAD) {
         status =
           error?.meta?.connectStatus === 'signed-out'
             ? 'signed-out'
@@ -210,7 +227,7 @@ export default class BoxelConnectService extends Service {
 
   private covers(url: string): boolean {
     return [this.siteRealm, this.session?.realm, this.realm].some(
-      (realm) => realm && url.startsWith(realm),
+      (realm) => realm && new RealmPaths(ri(realm)).inRealm(rri(url)),
     );
   }
 
@@ -283,7 +300,7 @@ export default class BoxelConnectService extends Service {
         throw new Error('This page didn’t start a sign-in, or it was used.');
       }
       let response = await this.network.fetch(
-        `${pending.realm}_connect-session`,
+        `${pending.realm}${CONNECT_SESSION_REALM_PATH}`,
         {
           method: 'POST',
           headers: {
@@ -317,6 +334,7 @@ export default class BoxelConnectService extends Service {
       this.status = 'connected';
     } catch (e) {
       console.error('Boxel Connect: could not finish signing in', e);
+      noteHandOffFailed();
     }
     // The return path is no page of the site: go back to where the visitor
     // started, which picks up the session from storage.

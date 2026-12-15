@@ -16,6 +16,9 @@ import { setupFeatureFlag } from '../../helpers/feature-flags';
 // origin's root.
 const SITE = 'http://attendance.site.test';
 const SITE_REALM = `${SITE}/`;
+// The same realm by its own URL on the realm server, which is how
+// `_connect-status` and the realm name it.
+const REALM = 'http://realms.test/owner/attendance/';
 const OTHER_REALM = 'http://elsewhere.test/realm/';
 // The page as the app sees it while simulating host mode.
 const PAGE = `${SITE}/check-in?hostModeOrigin=${encodeURIComponent(SITE)}`;
@@ -111,6 +114,8 @@ module('Unit | Service | boxel-connect', function (hooks) {
 
   interface SiteOptions {
     available?: boolean;
+    // The realm refuses to exchange a code.
+    refusesExchange?: boolean;
     // A realm request carrying this is refused as a dead connect session.
     dead?: { token: string; connectStatus: 'sign-in-again' | 'signed-out' };
     // What a realm's `_search` answers, by the realm's URL.
@@ -128,6 +133,7 @@ module('Unit | Service | boxel-connect', function (hooks) {
         if (
           !isStatus &&
           !request.url.startsWith(SITE) &&
+          !request.url.startsWith(REALM) &&
           !request.url.startsWith(OTHER_REALM)
         ) {
           return null;
@@ -143,22 +149,26 @@ module('Unit | Service | boxel-connect', function (hooks) {
           return Response.json(
             options.available === false
               ? { available: false }
-              : { available: true, realm: SITE_REALM },
+              : { available: true, realm: REALM },
           );
         }
         let headers = {
-          'x-boxel-realm-url': request.url.startsWith(SITE)
-            ? SITE_REALM
-            : OTHER_REALM,
+          'x-boxel-realm-url':
+            [SITE_REALM, REALM].find((realm) =>
+              request.url.startsWith(realm),
+            ) ?? OTHER_REALM,
         };
-        if (url.pathname === '/_connect-session') {
+        if (url.pathname.endsWith('/_connect-session')) {
           if (request.method === 'DELETE') {
             return new Response(null, { status: 204, headers });
+          }
+          if (options.refusesExchange) {
+            return Response.json({ errors: [] }, { status: 401, headers });
           }
           return Response.json(
             {
               token: TOKEN,
-              realm: SITE_REALM,
+              realm: REALM,
               user: VISITOR,
               expiresAt: LATER,
             },
@@ -212,7 +222,7 @@ module('Unit | Service | boxel-connect', function (hooks) {
     window.localStorage.setItem(
       'boxel-connect-session',
       JSON.stringify({
-        [SITE_REALM]: { token, realm: SITE_REALM, user: VISITOR, expiresAt },
+        [SITE_REALM]: { token, realm: REALM, user: VISITOR, expiresAt },
       }),
     );
   }
@@ -251,7 +261,11 @@ module('Unit | Service | boxel-connect', function (hooks) {
       window.sessionStorage.getItem('boxel-connect-nonce') ?? 'null',
     );
     assert.strictEqual(pending.page, PAGE);
-    assert.strictEqual(pending.realm, SITE_REALM);
+    assert.strictEqual(
+      pending.realm,
+      REALM,
+      'the code is redeemed at the realm’s own URL',
+    );
     let digest = await crypto.subtle.digest(
       'SHA-256',
       new TextEncoder().encode(pending.nonce),
@@ -285,7 +299,7 @@ module('Unit | Service | boxel-connect', function (hooks) {
   test('the return path takes the code out of the address first, redeems it with the nonce, and goes back to the page', async function (assert) {
     window.sessionStorage.setItem(
       'boxel-connect-nonce',
-      JSON.stringify({ nonce: 'the-nonce', page: PAGE, realm: SITE_REALM }),
+      JSON.stringify({ nonce: 'the-nonce', page: PAGE, realm: REALM }),
     );
     window.location.href = `${SITE}/_boxel-connect/return?hostModeOrigin=${encodeURIComponent(
       SITE,
@@ -307,7 +321,7 @@ module('Unit | Service | boxel-connect', function (hooks) {
       'before anything is redeemed',
     );
     let exchange = requests.find(
-      (r) => r.method === 'POST' && r.url === `${SITE_REALM}_connect-session`,
+      (r) => r.method === 'POST' && r.url === `${REALM}_connect-session`,
     );
     assert.deepEqual(JSON.parse(exchange!.body), {
       code: 'single-use-code',
@@ -318,7 +332,7 @@ module('Unit | Service | boxel-connect', function (hooks) {
       {
         [SITE_REALM]: {
           token: TOKEN,
-          realm: SITE_REALM,
+          realm: REALM,
           user: VISITOR,
           expiresAt: LATER,
         },
@@ -332,6 +346,35 @@ module('Unit | Service | boxel-connect', function (hooks) {
     );
     assert.deepEqual(replacedLocation, [PAGE], 'back to the page');
     assert.strictEqual(connect.status, 'connected');
+  });
+
+  test('when the code can’t be redeemed, the page the visitor comes back to says so, once', async function (assert) {
+    window.sessionStorage.setItem(
+      'boxel-connect-nonce',
+      JSON.stringify({ nonce: 'the-nonce', page: PAGE, realm: REALM }),
+    );
+    window.location.href = `${SITE}/_boxel-connect/return?hostModeOrigin=${encodeURIComponent(
+      SITE,
+    )}#code=expired-code`;
+    let { connect, network } = services(this.owner);
+    mountSite(network, { refusesExchange: true });
+    await connect.start();
+    assert.deepEqual(replacedLocation, [PAGE], 'back to the page');
+    assert.strictEqual(
+      window.localStorage.getItem('boxel-connect-session'),
+      null,
+      'no session is kept',
+    );
+
+    // Going back reloads the app; starting again on the page stands in for it.
+    window.location.href = PAGE;
+    await connect.start();
+    assert.strictEqual(connect.status, 'signed-out');
+    assert.ok(connect.error, 'the visitor is told');
+
+    connect.error = undefined;
+    await connect.start();
+    assert.strictEqual(connect.error, undefined, 'and not told again');
   });
 
   test('a code with no nonce this tab kept is never redeemed', async function (assert) {
@@ -359,6 +402,24 @@ module('Unit | Service | boxel-connect', function (hooks) {
     assert.strictEqual(connect.user, VISITOR);
 
     assert.strictEqual(realm.token(`${SITE_REALM}card`), TOKEN);
+    assert.strictEqual(realm.token(`${REALM}card`), TOKEN);
+    for (let root of [SITE_REALM, REALM]) {
+      assert.strictEqual(
+        realm.token(root.replace(/\/$/, '')),
+        TOKEN,
+        'the realm’s root without its trailing slash is the realm',
+      );
+    }
+    assert.strictEqual(
+      realm.token('http://realms.test/owner/attendance-notes/card'),
+      undefined,
+      'a realm whose URL only begins like it is not',
+    );
+    assert.strictEqual(
+      realm.token('@cardstack/base/card-api'),
+      undefined,
+      'an identifier that is no URL is not',
+    );
     assert.strictEqual(realm.token(`${OTHER_REALM}card`), undefined);
     assert.strictEqual(
       realm.token(`${SITE_REALM}_federated-search`),
@@ -379,14 +440,19 @@ module('Unit | Service | boxel-connect', function (hooks) {
     );
 
     let store = this.owner.lookup('service:store') as any;
-    await store.fetchSearchEntryDoc({ filter: {} }, [SITE_REALM]);
-    let search = requests.find((r) => r.method === 'QUERY');
-    assert.strictEqual(
-      search?.url,
-      `${SITE_REALM}_search`,
-      'a search over the site’s realm goes to the realm’s own _search',
+    for (let searched of [SITE_REALM, REALM]) {
+      await store.fetchSearchEntryDoc({ filter: {} }, [searched]);
+    }
+    assert.deepEqual(
+      requests
+        .filter((r) => r.method === 'QUERY')
+        .map((r) => [r.url, r.authorization]),
+      [
+        [`${SITE_REALM}_search`, TOKEN],
+        [`${REALM}_search`, TOKEN],
+      ],
+      'a search over the site’s realm, by either URL, goes to its own _search',
     );
-    assert.strictEqual(search?.authorization, TOKEN);
     assert.deepEqual(mints, [], 'nothing is minted through Matrix');
   });
 
@@ -438,7 +504,7 @@ module('Unit | Service | boxel-connect', function (hooks) {
 
     await connect.disconnect();
     let ended = requests.find((r) => r.method === 'DELETE');
-    assert.strictEqual(ended?.url, `${SITE_REALM}_connect-session`);
+    assert.strictEqual(ended?.url, `${REALM}_connect-session`);
     assert.strictEqual(ended?.authorization, `Bearer ${TOKEN}`);
     assert.strictEqual(connect.status, 'signed-out');
     assert.strictEqual(realm.token(`${SITE_REALM}card`), undefined);
