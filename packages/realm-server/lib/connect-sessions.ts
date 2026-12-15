@@ -148,8 +148,9 @@ export async function hasConnectConsent(
 // site exchanges at the realm within a minute. `allowed` is the visitor
 // allowing it on the consent screen just now, which records their consent for
 // the site and workspace; otherwise their standing consent is what lets the
-// code be issued, and nothing about it changes. Answers undefined when the
-// host URL lost Connect in the meantime.
+// code be issued, and nothing about it changes. Answers `connect-off` when the
+// host URL lost Connect in the meantime, and `consent-required` when the
+// standing consent was cleared in the meantime.
 export async function issueConnectCode(
   dbAdapter: DBAdapter,
   {
@@ -167,7 +168,7 @@ export async function issueConnectCode(
     nonceHash: string;
     allowed: boolean;
   },
-): Promise<string | undefined> {
+): Promise<string | 'connect-off' | 'consent-required'> {
   // Written under the lock that turning the switch off holds, which ends the
   // host URL's live connections in the same transaction as it clears the
   // switch. So the connection is either written before that end, and ended
@@ -176,6 +177,26 @@ export async function issueConnectCode(
     hostURLsLockKey(site.realmId),
     async (txQuerier) => {
       let q = txQuerier ?? dbAdapterQuerier(dbAdapter);
+      // Without the visitor allowing it just now, the standing consent is
+      // read here, locked, in the transaction that writes the connection: a
+      // Disconnect that cleared it first is seen, and one that comes after
+      // waits for this connection and ends its own.
+      if (!allowed) {
+        let consent = await q([
+          `SELECT 1 FROM realm_connect_consents WHERE user_id =`,
+          param(user),
+          `AND origin =`,
+          param(site.origin),
+          `AND realm_url =`,
+          param(site.realmURL),
+          `AND host_url_id =`,
+          param(site.hostURLId),
+          `AND cleared_at IS NULL FOR UPDATE`,
+        ]);
+        if (consent.length === 0) {
+          return 'consent-required' as const;
+        }
+      }
       let [row] = (await q([
         `INSERT INTO realm_connections (user_id, realm_url, host_url_id, device_id, device_label)`,
         `SELECT`,
@@ -209,11 +230,11 @@ export async function issueConnectCode(
           `host_url_id = EXCLUDED.host_url_id, consented_at = now(), cleared_at = NULL`,
         ]);
       }
-      return row?.id;
+      return row?.id ?? ('connect-off' as const);
     },
   );
-  if (!connectionId) {
-    return undefined;
+  if (connectionId === 'connect-off' || connectionId === 'consent-required') {
+    return connectionId;
   }
   let code = randomBytes(32).toString('base64url');
   await query(dbAdapter, [

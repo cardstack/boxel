@@ -336,7 +336,7 @@ module(basename(import.meta.filename), function (hooks) {
           param(site.hostURLId),
         ]);
       });
-      assert.strictEqual(await issued, undefined, 'no code is issued');
+      assert.strictEqual(await issued, 'connect-off', 'no code is issued');
       let [{ count }] = (await query(db, [
         `SELECT COUNT(*)::int AS count FROM realm_connections WHERE ended_at IS NULL`,
       ])) as { count: number }[];
@@ -496,6 +496,52 @@ module(basename(import.meta.filename), function (hooks) {
         'the copy clears the consent',
       );
       assert.false(await remembered(assert, WRITER), 'asked again');
+    });
+
+    test('a code asked for on a standing consent that a Disconnect clears meanwhile is refused', async function (assert) {
+      await connect();
+      let found = await connectSite(db, new URL(`${SITE}/`));
+      let site = (found as { ok: ConnectSite }).ok;
+      let issued: Promise<string> | undefined;
+      // Holds the lock issuing takes, and clears the consent before letting
+      // it go, as a Disconnect landing between the preview and the code does.
+      await db.withWriteLock(hostURLsLockKey(site.realmId), async (tx) => {
+        issued = issueConnectCode(db, {
+          user: WRITER,
+          site,
+          deviceId: 'second-device',
+          nonceHash: 'nonce',
+          allowed: false,
+        });
+        await new Promise((resolve) => setTimeout(resolve, 300));
+        let q: Querier = tx ?? dbAdapterQuerier(db);
+        await q([
+          `UPDATE realm_connect_consents SET cleared_at = now() WHERE user_id =`,
+          param(WRITER),
+        ]);
+      });
+      assert.strictEqual(await issued, 'consent-required');
+      let [{ count }] = (await query(db, [
+        `SELECT COUNT(*)::int AS count FROM realm_connections WHERE device_id = 'second-device'`,
+      ])) as { count: number }[];
+      assert.strictEqual(count, 0, 'no connection is written');
+    });
+
+    test('removing the host URL keeps its cleared consents', async function (assert) {
+      await connect();
+      let found = await connectSite(db, new URL(`${SITE}/`));
+      let site = (found as { ok: ConnectSite }).ok;
+      await db.withWriteLock(hostURLsLockKey(site.realmId), async (tx) => {
+        let q: Querier = tx ?? dbAdapterQuerier(db);
+        await endConnectionsForHostURL(q, site.hostURLId, 'unmounted');
+        await q([
+          `DELETE FROM realm_host_urls WHERE id =`,
+          param(site.hostURLId),
+        ]);
+      });
+      let row = await consentRow(WRITER);
+      assert.ok(row, 'the consent is kept');
+      assert.notStrictEqual(row.cleared_at, null, 'and cleared');
     });
 
     test('turning Connect off clears the consent, so turning it back on asks again', async function (assert) {

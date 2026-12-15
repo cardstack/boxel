@@ -18,7 +18,7 @@ exports.up = (pgm) => {
       user_id text NOT NULL,
       origin text NOT NULL,
       realm_url text NOT NULL,
-      host_url_id uuid NOT NULL REFERENCES realm_host_urls (id) ON DELETE CASCADE,
+      host_url_id uuid REFERENCES realm_host_urls (id) ON DELETE SET NULL,
       consented_at timestamptz NOT NULL DEFAULT now(),
       cleared_at timestamptz
     )

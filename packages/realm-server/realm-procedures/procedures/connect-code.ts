@@ -112,8 +112,11 @@ async function connectCodeRun(
     nonceHash: input.nonceHash,
     allowed: input.allowed,
   });
-  if (!code) {
+  if (code === 'connect-off') {
     return { notConnectable: 'connect-off' };
+  }
+  if (code === 'consent-required') {
+    return { consentRequired: true };
   }
   return {
     code,
