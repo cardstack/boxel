@@ -160,6 +160,17 @@ export default class BoxelConnectService extends Service {
     );
   }
 
+  // Whether a search over `realms` reaches the connected realm among others,
+  // so it is split into one search per realm, each to the realm's own
+  // `_search`.
+  splitsSearch(realms: string[]): boolean {
+    return (
+      Boolean(this.session) &&
+      realms.length > 1 &&
+      realms.some((realm) => this.isConnectedRealm(realm))
+    );
+  }
+
   // Whether `token` is, or was, this page's connect session.
   isConnectToken(token: string | undefined): boolean {
     if (!token) {

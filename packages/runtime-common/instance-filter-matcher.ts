@@ -671,11 +671,26 @@ export function makeInstanceComparator(
   sort: Sort | undefined,
   api: CardAPIForMatching,
 ): (a: CardDef, b: CardDef) => number {
-  return (a: CardDef, b: CardDef) => {
+  return makeSortComparator<CardDef>(
+    sort,
+    (instance, expression) => sortValue(instance, expression, api),
+    (instance) => instance.id,
+  );
+}
+
+// The ordering `makeInstanceComparator` applies, over any kind of item: the
+// caller says how to read a sort key's value (null when it has none) and the
+// item's id.
+export function makeSortComparator<T>(
+  sort: Sort | undefined,
+  valueOf: (item: T, expression: Sort[number]) => any,
+  idOf: (item: T) => string | undefined,
+): (a: T, b: T) => number {
+  return (a: T, b: T) => {
     for (let expression of sort ?? []) {
       let direction = expression.direction === 'desc' ? -1 : 1;
-      let valueA = sortValue(a, expression, api);
-      let valueB = sortValue(b, expression, api);
+      let valueA = valueOf(a, expression);
+      let valueB = valueOf(b, expression);
       let nullA = valueA == null;
       let nullB = valueB == null;
       if (nullA && nullB) {
@@ -694,7 +709,7 @@ export function makeInstanceComparator(
       }
     }
     // Final deterministic tiebreak on the card URL, ascending.
-    return rawCompare(a.id, b.id);
+    return rawCompare(idOf(a), idOf(b));
   };
 }
 

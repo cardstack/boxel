@@ -37,6 +37,7 @@ function ensureSingleTitle(headHTML: string): string {
     : `${DEFAULT_HEAD_HTML}\n${headHTML}`;
 }
 
+import type BoxelConnectService from '@cardstack/host/services/boxel-connect';
 import type HostModeStateService from '@cardstack/host/services/host-mode-state-service';
 import type HostURLService from '@cardstack/host/services/host-url-service';
 import type NetworkService from '@cardstack/host/services/network';
@@ -110,6 +111,7 @@ export default class HostModeService extends Service {
   @service declare session: SessionService;
   @service declare private store: StoreService;
   @service declare private network: NetworkService;
+  @service('boxel-connect') declare private boxelConnect: BoxelConnectService;
 
   // The card the dynamic routes resolved the current page to, by canonical
   // path, so a change to the stack, which refreshes the route on the same
@@ -832,26 +834,34 @@ export default class HostModeService extends Service {
         card.pathname.replace(/[^/]+$/, ''),
         `${card.protocol}//${card.host}`,
       ).href;
-    let realmServerURLs = this.realmServer.getRealmServersForRealms([
-      realmRoot,
-    ]);
-    // TODO remove this assertion after multi-realm server/federated identity is supported
-    this.realmServer.assertOwnRealmServer(realmServerURLs);
-    let [realmServerURL] = realmServerURLs;
-    let hostModeOrigin = this.hostModeOrigin;
-    if (
-      hostModeOrigin &&
-      new URL(realmServerURL).origin !== new URL(hostModeOrigin).origin
-    ) {
-      realmServerURL = hostModeOrigin;
+    // A connected visitor's head is read from the realm itself with their
+    // connect session; no realm-server route takes it.
+    let ownRealm = this.boxelConnect.searchesOwnRealm([realmRoot]);
+    let searchURL: URL;
+    if (ownRealm) {
+      searchURL = new URL('_search', ensureTrailingSlash(realmRoot));
+    } else {
+      let realmServerURLs = this.realmServer.getRealmServersForRealms([
+        realmRoot,
+      ]);
+      // TODO remove this assertion after multi-realm server/federated identity is supported
+      this.realmServer.assertOwnRealmServer(realmServerURLs);
+      let [realmServerURL] = realmServerURLs;
+      let hostModeOrigin = this.hostModeOrigin;
+      if (
+        hostModeOrigin &&
+        new URL(realmServerURL).origin !== new URL(hostModeOrigin).origin
+      ) {
+        realmServerURL = hostModeOrigin;
+      }
+      searchURL = new URL('_federated-search', realmServerURL);
     }
-    let searchURL = new URL('_federated-search', realmServerURL);
     let cardJsonURL = cardURL.endsWith('.json') ? cardURL : `${cardURL}.json`;
     // The head markup is the `head` rendering of the card's `entry`:
     // an html-only query at `html.format: head`, scoped to the single card.
     // The head HTML rides on the resolved `html` resource in `included`,
     // reached through the entry's `html` relationship.
-    let response = await fetch(searchURL.toString(), {
+    let init: RequestInit = {
       method: 'QUERY',
       headers: {
         Accept: 'application/vnd.card+json',
@@ -859,7 +869,7 @@ export default class HostModeService extends Service {
       },
       credentials: 'include',
       body: JSON.stringify({
-        realms: [realmRoot],
+        ...(ownRealm ? {} : { realms: [realmRoot] }),
         cardUrls: [cardJsonURL],
         // `scope: 'cards'` pins the instance row, dropping the card `.json`'s
         // dual-indexed file row that shares the `cardUrls` URL — a by-URL card
@@ -873,7 +883,10 @@ export default class HostModeService extends Service {
         },
         fields: { entry: ['html'] },
       }),
-    });
+    };
+    let response = ownRealm
+      ? await this.network.authedFetch(searchURL.toString(), init)
+      : await fetch(searchURL.toString(), init);
 
     if (!response.ok) {
       return undefined;

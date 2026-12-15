@@ -113,6 +113,7 @@ import CardStore, {
 } from '../lib/gc-card-store';
 
 import { LiveSearchCoalescer } from '../lib/live-search-coalescer';
+import { mergeSearchEntryDocs } from '../lib/merge-search-entry-docs';
 import {
   consumingRealmHeader,
   duringPrerenderHeaders,
@@ -2289,10 +2290,35 @@ export default class StoreService extends Service implements StoreInterface {
   ): Promise<SearchEntryResults> {
     // A site's visitor connected to its realm searches that realm's own
     // `_search` with their connect session, which no realm-server route
-    // takes. The authorization middleware attaches it.
-    let ownRealm = this.boxelConnect.searchesOwnRealm(realms)
-      ? ensureTrailingSlash(realms[0]!)
-      : undefined;
+    // takes. The authorization middleware attaches it. A search that reaches
+    // other realms too is split: each realm answers its own part, the
+    // connected realm's with the session and the others' as they would be
+    // signed out, and the parts are merged in the query's sort order.
+    if (this.boxelConnect.splitsSearch(realms)) {
+      let docs = await Promise.all(
+        realms.map((realm) =>
+          this.fetchSearchEntryPart(query, [realm], opts, true),
+        ),
+      );
+      return mergeSearchEntryDocs(docs, query.sort, realms.length);
+    }
+    return await this.fetchSearchEntryPart(
+      query,
+      realms,
+      opts,
+      this.boxelConnect.searchesOwnRealm(realms),
+    );
+  }
+
+  private async fetchSearchEntryPart(
+    query: SearchEntryWireQuery,
+    realms: string[],
+    opts: { linksOnly?: boolean } | undefined,
+    // Whether the one realm answers at its own `_search`, not through the
+    // realm server's federated one.
+    ownRealmSearch: boolean,
+  ): Promise<SearchEntryResults> {
+    let ownRealm = ownRealmSearch ? ensureTrailingSlash(realms[0]!) : undefined;
     let searchURL: URL;
     if (ownRealm) {
       searchURL = new URL('_search', ownRealm);
