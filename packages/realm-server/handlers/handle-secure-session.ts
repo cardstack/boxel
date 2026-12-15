@@ -3,8 +3,6 @@ import {
   CLIENT_IP_HEADER,
   DBRateLimitStore,
   logger,
-  parseIP,
-  rateLimitKey,
   SupportedMimeType,
 } from '@cardstack/runtime-common';
 import type { SignInLimiter } from '../lib/sign-in-limiter.ts';
@@ -61,15 +59,13 @@ function deps(
   createRealm?: CreateRealmDeps,
   ctxt?: Koa.Context,
 ): SecureSessionDeps {
-  let address = ctxt
-    ? parseIP(String(ctxt.req.headers[CLIENT_IP_HEADER] ?? ''))
-    : undefined;
+  let address = ctxt?.req.headers[CLIENT_IP_HEADER];
   return {
     accountSetupLimit: ctxt
       ? {
           store: new DBRateLimitStore(args.dbAdapter),
-          clientAddress: address ? rateLimitKey(address) : undefined,
-          rate: args.accountSetupRate,
+          clientAddress: typeof address === 'string' ? address : undefined,
+          limit: args.accountSetupCallerLimit,
         }
       : undefined,
     dbAdapter: args.dbAdapter,

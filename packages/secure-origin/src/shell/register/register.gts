@@ -43,10 +43,10 @@ import CliWaitNotice from '../sign-in/cli-wait-notice.gts';
 // itself.
 //
 // Once the account exists, `Registration` signs it in to Boxel with the new
-// password, with the new password. That sign-in is the account's
-// first, so the realm server sets the account up as the app's first sign-in
-// does, and the user ends signed in here, or, when a CLI started the sign-in,
-// with the session handed to the CLI.
+// password. That sign-in is the account's first, so the realm server sets the
+// account up as the app's first sign-in does, and the user ends signed in
+// here, or, when a CLI started the sign-in, with the session handed to the
+// CLI.
 //
 // The password and every other field are typed into, and
 // sent from, this page. Nothing goes to the app page.

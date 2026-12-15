@@ -49,6 +49,7 @@ import {
 import { revokeUserOAuthGrants } from './oauth-provider/grants.ts';
 import { GOOGLE_CALLBACK_PATH } from './secure-origin.ts';
 import {
+  AccountSetupAddressUnknown,
   AccountSetupRefused,
   AccountSetupUnavailable,
   ensureSessionRoom,
@@ -1353,6 +1354,9 @@ async function takeAccountSetupOrRefuse(deps: SecureSessionDeps) {
       throw new SecureSessionError(429, 'rate-limited', e.message, {
         retryAfterMs: e.retryAfterMs,
       });
+    }
+    if (e instanceof AccountSetupAddressUnknown) {
+      throw new SecureSessionError(403, 'unknown-address', e.message);
     }
     if (e instanceof AccountSetupUnavailable) {
       throw unavailable();

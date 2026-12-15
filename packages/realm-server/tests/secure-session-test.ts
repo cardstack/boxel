@@ -3,7 +3,7 @@ const { module, test } = QUnit;
 import { basename, dirname, join } from 'path';
 import { createRequire } from 'module';
 import { readdirSync, readFileSync, statSync } from 'fs';
-import { createHash, randomBytes, randomUUID } from 'crypto';
+import { createHash, randomBytes, randomInt, randomUUID } from 'crypto';
 import { createServer, type Server as HttpServer } from 'http';
 import type { AddressInfo } from 'net';
 import type { SuperTest, Test } from 'supertest';
@@ -16,6 +16,9 @@ import {
   fetchSessionRoom,
   getOrCreateUser,
   isSessionRevoked,
+  networkRateLimitKey,
+  parseIP,
+  rateLimitKey,
   upsertSessionRoom,
 } from '@cardstack/runtime-common';
 import { APP_BOXEL_REALMS_EVENT_TYPE } from '@cardstack/runtime-common/matrix-constants';
@@ -55,9 +58,11 @@ import {
 } from '../lib/secure-session.ts';
 import {
   ACCOUNT_SETUP_LIMIT,
-  parseAccountSetupLimitSpec,
+  AccountSetupAddressUnknown,
+  parseAccountSetupLimit,
   takeAccountSetup,
 } from '../lib/session-room.ts';
+import { tokenBucket } from '../lib/oauth-provider/caller-limit.ts';
 import type { RealmHttpServer as Server } from '../server.ts';
 import {
   installSecretsKeyring,
@@ -479,6 +484,36 @@ module(basename(import.meta.filename), function () {
       },
     });
 
+    // A caller's address, as the proxy in front of the server reports it. A
+    // request that names none is refused a first-time account setup, so each
+    // request names a fresh one unless a test needs a particular address.
+    function freshAddress() {
+      return `10.${randomInt(256)}.${randomInt(256)}.${randomInt(1, 255)}`;
+    }
+
+    // Uses up the whole budget of one bucket of the account setup limit.
+    async function exhaustAccountSetup(
+      address: string,
+      bucket: 'address' | 'network',
+    ) {
+      let parsed = parseIP(address)!;
+      let limit =
+        bucket === 'address'
+          ? ACCOUNT_SETUP_LIMIT.perAddress
+          : ACCOUNT_SETUP_LIMIT.perNetwork;
+      await new DBRateLimitStore(dbAdapter).take(
+        counterKey(
+          'account-setup',
+          bucket,
+          bucket === 'address'
+            ? rateLimitKey(parsed)
+            : networkRateLimitKey(parsed),
+        ),
+        tokenBucket(limit),
+        limit.requests,
+      );
+    }
+
     function post(
       path: string,
       type: string,
@@ -491,7 +526,9 @@ module(basename(import.meta.filename), function () {
       if (origin !== null) {
         req = req.set('Origin', origin);
       }
-      return req.send({ data: { type, attributes } });
+      return req
+        .set('X-Forwarded-For', freshAddress())
+        .send({ data: { type, attributes } });
     }
 
     function passwordSignIn(
@@ -500,7 +537,7 @@ module(basename(import.meta.filename), function () {
       {
         origin = secureOrigin,
         address,
-      }: { origin?: string | null; address?: string } = {},
+      }: { origin?: string | null; address?: string | null } = {},
     ) {
       let req = request
         .post('/_secure-session')
@@ -508,8 +545,8 @@ module(basename(import.meta.filename), function () {
       if (origin !== null) {
         req = req.set('Origin', origin);
       }
-      if (address) {
-        req = req.set('X-Forwarded-For', address);
+      if (address !== null) {
+        req = req.set('X-Forwarded-For', address ?? freshAddress());
       }
       return req.send({
         data: {
@@ -738,15 +775,9 @@ module(basename(import.meta.filename), function () {
       );
     });
 
-    test('the first sign-ins of accounts from one network are limited, and others are not', async function (assert) {
+    test('the first sign-ins of accounts from one address are limited, and others are not', async function (assert) {
       let busy = '203.0.113.7';
-      let store = new DBRateLimitStore(dbAdapter);
-      let taken = await store.take(
-        counterKey('account-setup', busy),
-        ACCOUNT_SETUP_LIMIT,
-        ACCOUNT_SETUP_LIMIT.burst,
-      );
-      assert.true(taken.admitted, 'the network has used its burst');
+      await exhaustAccountSetup(busy, 'address');
 
       let { username, password, userId } = await registerPasswordUser(
         dbAdapter,
@@ -804,15 +835,9 @@ module(basename(import.meta.filename), function () {
         .send({ access_token: accessToken });
     }
 
-    test('the first server sessions of accounts from one network are limited, and others are not', async function (assert) {
+    test('the first server sessions of accounts from one address are limited, and others are not', async function (assert) {
       let busy = '203.0.113.20';
-      let store = new DBRateLimitStore(dbAdapter);
-      let taken = await store.take(
-        counterKey('account-setup', busy),
-        ACCOUNT_SETUP_LIMIT,
-        ACCOUNT_SETUP_LIMIT.burst,
-      );
-      assert.true(taken.admitted, 'the network has used its burst');
+      await exhaustAccountSetup(busy, 'address');
 
       let fresh = await registerPasswordUser(dbAdapter, {
         boxelAccount: false,
@@ -847,14 +872,70 @@ module(basename(import.meta.filename), function () {
       assert.strictEqual(elsewhere.status, 201, elsewhere.text);
     });
 
-    test('the account setup limit is the configured one', async function (assert) {
-      assert.deepEqual(parseAccountSetupLimitSpec('3/2'), {
-        burst: 3,
-        refillPerMinute: 2,
+    test('first sign-ins from addresses in one network share its budget', async function (assert) {
+      // Two different IPv6 /64s inside one /48: each has a budget of its own
+      // for its address, and the /48 has one between them.
+      let first = '2001:db8:aaaa:1::1';
+      let sibling = '2001:db8:aaaa:2::1';
+      let elsewhere = '2001:db8:bbbb:1::1';
+      await exhaustAccountSetup(first, 'network');
+
+      let { username, password, userId } = await registerPasswordUser(
+        dbAdapter,
+        { boxelAccount: false },
+      );
+      for (let address of [first, sibling]) {
+        let refused = await passwordSignIn(username, password, { address });
+        assert.strictEqual(refused.status, 429, `${address}: ${refused.text}`);
+        assert.strictEqual(refused.body.errors[0].code, 'rate-limited');
+      }
+      assert.notOk(
+        await fetchSessionRoom(dbAdapter, userId),
+        'nothing was set up',
+      );
+
+      let admitted = await passwordSignIn(username, password, {
+        address: elsewhere,
       });
-      for (let bad of ['', '3', '0/1', '3/0', 'a/b', '3/2/1']) {
+      assert.strictEqual(admitted.status, 201, admitted.text);
+    });
+
+    test('a first sign-in from a request with no address is refused', async function (assert) {
+      let { username, password, userId } = await registerPasswordUser(
+        dbAdapter,
+        { boxelAccount: false },
+      );
+      let refused = await passwordSignIn(username, password, { address: null });
+      assert.strictEqual(refused.status, 403, refused.text);
+      assert.strictEqual(refused.body.errors[0].code, 'unknown-address');
+      assert.notOk(
+        await fetchSessionRoom(dbAdapter, userId),
+        'nothing was set up',
+      );
+
+      let existing = await registerPasswordUser(dbAdapter);
+      let signedIn = await passwordSignIn(
+        existing.username,
+        existing.password,
+        {
+          address: null,
+        },
+      );
+      assert.strictEqual(
+        signedIn.status,
+        201,
+        'an account already set up signs in without an address',
+      );
+    });
+
+    test('the account setup limit is the configured one', async function (assert) {
+      assert.deepEqual(parseAccountSetupLimit('address=3/60'), {
+        ...ACCOUNT_SETUP_LIMIT,
+        perAddress: { requests: 3, windowSeconds: 60 },
+      });
+      for (let bad of ['', '3/2', 'address=3', 'address=0/1', 'x=3/2']) {
         assert.strictEqual(
-          parseAccountSetupLimitSpec(bad),
+          parseAccountSetupLimit(bad),
           undefined,
           `"${bad}" is not a limit`,
         );
@@ -864,13 +945,18 @@ module(basename(import.meta.filename), function () {
       let limit = {
         store,
         clientAddress: '203.0.113.30',
-        rate: { burst: 1, refillPerMinute: 1 },
+        limit: parseAccountSetupLimit('address=1/60')!,
       };
       await takeAccountSetup(limit);
       await assert.rejects(
         takeAccountSetup(limit),
         /too many accounts/,
-        'a burst of one admits one setup',
+        'a budget of one admits one setup',
+      );
+      await assert.rejects(
+        takeAccountSetup({ ...limit, clientAddress: undefined }),
+        AccountSetupAddressUnknown,
+        'no address is refused',
       );
     });
 

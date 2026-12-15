@@ -2,7 +2,12 @@ import './instrument.ts';
 import './setup-logger.ts'; // This should be first
 import './lib/wtfnode-on-signal.ts';
 import { DEFAULT_GOOGLE_ISSUER } from './lib/google-sign-in.ts';
-import { parseAccountSetupLimitSpec } from './lib/session-room.ts';
+import {
+  ACCOUNT_SETUP_LIMIT,
+  ACCOUNT_SETUP_LIMIT_VAR,
+  parseAccountSetupLimit,
+} from './lib/session-room.ts';
+import { callerLimitFormat } from './lib/oauth-provider/caller-limit.ts';
 import {
   readAuthorizationLimit,
   readDeviceCodeLimit,
@@ -301,16 +306,16 @@ if (process.env.BOXEL_ANONYMOUS_RATE_LIMIT && !anonymousRateLimit) {
   );
 }
 
-// How many accounts one network may set up for the first time, as
-// `burst/refillPerMinute`. Unset, `ACCOUNT_SETUP_LIMIT`. A value that is not a
-// limit stops the server rather than leaving the limit on something nobody
-// chose.
-const accountSetupRate = process.env.BOXEL_ACCOUNT_SETUP_LIMIT
-  ? parseAccountSetupLimitSpec(process.env.BOXEL_ACCOUNT_SETUP_LIMIT)
+// The limit on first-time account setups, as named parts of
+// `requests/windowSeconds` (see `parseCallerLimit`). Unset,
+// `ACCOUNT_SETUP_LIMIT`. A value that is not a limit stops the server rather
+// than leaving the limit on something nobody chose.
+const accountSetupCallerLimit = process.env[ACCOUNT_SETUP_LIMIT_VAR]
+  ? parseAccountSetupLimit(process.env[ACCOUNT_SETUP_LIMIT_VAR])
   : undefined;
-if (process.env.BOXEL_ACCOUNT_SETUP_LIMIT && !accountSetupRate) {
+if (process.env[ACCOUNT_SETUP_LIMIT_VAR] && !accountSetupCallerLimit) {
   throw new Error(
-    `BOXEL_ACCOUNT_SETUP_LIMIT must be a limit as burst/refillPerMinute, for example 20/1, not "${process.env.BOXEL_ACCOUNT_SETUP_LIMIT}"`,
+    `${ACCOUNT_SETUP_LIMIT_VAR} must be ${callerLimitFormat(ACCOUNT_SETUP_LIMIT)}, not "${process.env[ACCOUNT_SETUP_LIMIT_VAR]}"`,
   );
 }
 
@@ -1109,7 +1114,7 @@ const reportHostShellToManager = async (dbAdapter: PgAdapter) => {
     prerenderer,
     reportHostShell: () => reportHostShellToManager(dbAdapter),
     linkShapePolicy,
-    ...(accountSetupRate ? { accountSetupRate } : {}),
+    ...(accountSetupCallerLimit ? { accountSetupCallerLimit } : {}),
     ...(secureOriginURL ? { secureOriginURL: new URL(secureOriginURL) } : {}),
     secureOriginAppOrigins: (secureOriginAppOrigin ?? []).map(String),
     ...(googleSignIn ? { googleSignIn } : {}),

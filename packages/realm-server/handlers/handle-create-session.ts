@@ -3,8 +3,6 @@ import {
   DBRateLimitStore,
   EXTENDED_SESSION_TOKEN_TTL,
   logger,
-  parseIP,
-  rateLimitKey,
   SESSION_TOKEN_TTL,
   SupportedMimeType,
 } from '@cardstack/runtime-common';
@@ -19,6 +17,7 @@ import {
 } from '../middleware/index.ts';
 import type { CreateRoutesArgs } from '../routes.ts';
 import {
+  AccountSetupAddressUnknown,
   AccountSetupRefused,
   AccountSetupUnavailable,
   ensureSessionRoom,
@@ -31,7 +30,7 @@ export default function handleCreateSessionRequest({
   matrixClient,
   realmSecretSeed,
   dbAdapter,
-  accountSetupRate,
+  accountSetupCallerLimit,
 }: CreateRoutesArgs): (ctxt: Koa.Context, next: Koa.Next) => Promise<void> {
   // Authentication is built per request, since the limit on first-time account
   // setup counts under the request's network.
@@ -74,11 +73,11 @@ export default function handleCreateSessionRequest({
   return async function (ctxt: Koa.Context, _next: Koa.Next) {
     try {
       let request = await fetchRequestFromContext(ctxt);
-      let address = parseIP(String(ctxt.req.headers[CLIENT_IP_HEADER] ?? ''));
+      let address = ctxt.req.headers[CLIENT_IP_HEADER];
       let response = await authenticationFor({
         store: new DBRateLimitStore(dbAdapter),
-        clientAddress: address ? rateLimitKey(address) : undefined,
-        rate: accountSetupRate,
+        clientAddress: typeof address === 'string' ? address : undefined,
+        limit: accountSetupCallerLimit,
       }).createSession(request);
       await setContextResponse(ctxt, response);
     } catch (e: any) {
@@ -103,6 +102,28 @@ export default function handleCreateSessionRequest({
                 'content-type': SupportedMimeType.Session,
                 'Retry-After': String(Math.ceil(e.retryAfterMs / 1000)),
               },
+            },
+          ),
+        );
+        return;
+      }
+      if (e instanceof AccountSetupAddressUnknown) {
+        await setContextResponse(
+          ctxt,
+          new Response(
+            JSON.stringify({
+              errors: [
+                {
+                  status: '403',
+                  code: 'unknown-address',
+                  detail: e.message,
+                },
+              ],
+            }),
+            {
+              status: 403,
+              statusText: 'Forbidden',
+              headers: { 'content-type': SupportedMimeType.Session },
             },
           ),
         );
