@@ -20,6 +20,7 @@ import { merge, mergeWith } from 'lodash-es';
 import { TrackedObject, TrackedMap, TrackedSet } from 'tracked-built-ins';
 
 import {
+  combineSearchEntryResults,
   baseFileRef,
   baseRef,
   CardError,
@@ -113,7 +114,6 @@ import CardStore, {
 } from '../lib/gc-card-store';
 
 import { LiveSearchCoalescer } from '../lib/live-search-coalescer';
-import { mergeSearchEntryDocs } from '../lib/merge-search-entry-docs';
 import {
   consumingRealmHeader,
   duringPrerenderHeaders,
@@ -2293,14 +2293,38 @@ export default class StoreService extends Service implements StoreInterface {
     // takes. The authorization middleware attaches it. A search that reaches
     // other realms too is split: each realm answers its own part, the
     // connected realm's with the session and the others' as they would be
-    // signed out, and the parts are merged in the query's sort order.
+    // signed out, and the parts are merged as the realm server merges a
+    // federated search: concatenated in realm order (`combineSearchEntryResults`).
+    // Another realm's failure leaves its part out and marks the result
+    // incomplete, as the realm server's fan-out does; the connected realm's
+    // failure, a refused session among them, fails the search.
     if (this.boxelConnect.splitsSearch(realms)) {
-      let docs = await Promise.all(
+      let settled = await Promise.allSettled(
         realms.map((realm) =>
           this.fetchSearchEntryPart(query, [realm], opts, true),
         ),
       );
-      return mergeSearchEntryDocs(docs, query.sort, realms.length);
+      let docs: SearchEntryResults[] = [];
+      settled.forEach((result, index) => {
+        let realm = realms[index]!;
+        if (result.status === 'fulfilled') {
+          docs.push({
+            ...result.value,
+            meta: {
+              ...result.value.meta,
+              realmTotals: {
+                [ensureTrailingSlash(realm)]:
+                  result.value.meta?.page?.total ?? 0,
+              },
+            },
+          });
+        } else if (this.boxelConnect.searchesOwnRealm([realm])) {
+          throw result.reason;
+        } else {
+          console.error(`search of ${realm} failed`, result.reason);
+        }
+      });
+      return combineSearchEntryResults(docs, realms.length);
     }
     return await this.fetchSearchEntryPart(
       query,

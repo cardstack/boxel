@@ -115,6 +115,8 @@ module('Unit | Service | boxel-connect', function (hooks) {
     dead?: { token: string; connectStatus: 'sign-in-again' | 'signed-out' };
     // What a realm's `_search` answers, by the realm's URL.
     searchAnswers?: Record<string, unknown>;
+    // Realms whose `_search` fails outright.
+    searchFailures?: string[];
   }
 
   // The realm server's `_connect-status` and the site's realm.
@@ -178,6 +180,15 @@ module('Unit | Service | boxel-connect', function (hooks) {
               ],
             },
             { status: 401, headers },
+          );
+        }
+        if (
+          request.method === 'QUERY' &&
+          options.searchFailures?.includes(headers['x-boxel-realm-url'])
+        ) {
+          return Response.json(
+            { errors: [{ status: '500' }] },
+            { status: 500, headers },
           );
         }
         if (request.method === 'QUERY' && options.searchAnswers) {
@@ -455,7 +466,7 @@ module('Unit | Service | boxel-connect', function (hooks) {
     };
   }
 
-  test('a search over two realms goes to each realm’s own _search, the session only on the connected realm’s, and is merged in sort order', async function (assert) {
+  test('a search over two realms goes to each realm’s own _search, the session only on the connected realm’s, and is merged in realm order', async function (assert) {
     holdSession();
     window.location.href = PAGE;
     let { connect, network } = services(this.owner);
@@ -504,13 +515,54 @@ module('Unit | Service | boxel-connect', function (hooks) {
       doc.data.map((entry: { id: string }) => entry.id),
       [
         `${OTHER_REALM}a`,
-        `${SITE_REALM}b`,
         `${OTHER_REALM}c`,
+        `${SITE_REALM}b`,
         `${SITE_REALM}d`,
       ],
-      'merged in the query’s sort order',
+      'concatenated in the order the realms were asked, as a federated search is',
     );
     assert.strictEqual(doc.meta.page.total, 4);
+    assert.notOk(doc.meta.incomplete);
+  });
+
+  test('another realm’s failure leaves its part out of a split search and marks it incomplete', async function (assert) {
+    holdSession();
+    window.location.href = PAGE;
+    let { connect, network } = services(this.owner);
+    mountSite(network, {
+      searchAnswers: {
+        [SITE_REALM]: titledAnswer([[`${SITE_REALM}b`, 'Bravo']]),
+      },
+      searchFailures: [OTHER_REALM],
+    });
+    await connect.start();
+
+    let store = this.owner.lookup('service:store') as any;
+    let doc = await store.fetchSearchEntryDoc({}, [OTHER_REALM, SITE_REALM]);
+    assert.deepEqual(
+      doc.data.map((entry: { id: string }) => entry.id),
+      [`${SITE_REALM}b`],
+      'the connected realm’s part survives',
+    );
+    assert.true(doc.meta.incomplete, 'the result says a realm is missing');
+  });
+
+  test('the connected realm’s failure fails a split search', async function (assert) {
+    holdSession();
+    window.location.href = PAGE;
+    let { connect, network } = services(this.owner);
+    mountSite(network, {
+      searchAnswers: {
+        [OTHER_REALM]: titledAnswer([[`${OTHER_REALM}a`, 'Alpha']]),
+      },
+      searchFailures: [SITE_REALM],
+    });
+    await connect.start();
+
+    let store = this.owner.lookup('service:store') as any;
+    await assert.rejects(
+      store.fetchSearchEntryDoc({}, [OTHER_REALM, SITE_REALM]),
+    );
   });
 
   test('only a search reaching the connected realm and others is split', async function (assert) {
