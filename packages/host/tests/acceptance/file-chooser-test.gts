@@ -1152,6 +1152,33 @@ module('Acceptance | file chooser keyboard tests', function (hooks) {
     await click('[data-test-choose-file-modal-cancel-button]');
   });
 
+  test('Enter on a dialog button activates only that button', async function (assert) {
+    await visitOperatorMode({
+      stacks: [[{ id: `${testRealmURL}FileLinkCard/empty`, format: 'edit' }]],
+    });
+    let attachment =
+      '[data-test-links-to-editor="attachment"] [data-test-card]';
+    for (let button of [
+      '[data-test-choose-file-modal-upload-button]',
+      '[data-test-choose-file-modal-cancel-button]',
+      '[data-test-choose-file-modal-realm-chooser]',
+      '[data-test-choose-file-modal] [data-test-close-modal]',
+    ]) {
+      await click(
+        '[data-test-links-to-editor="attachment"] [data-test-add-new="attachment"]',
+      );
+      await waitFor('[data-test-file="README.txt"]');
+      await click('[data-test-file="README.txt"]');
+      await focus(button);
+      await triggerKeyEvent(button, 'keydown', 'Enter');
+      assert
+        .dom('[data-test-choose-file-modal]')
+        .exists(`Enter on ${button} does not Add`);
+      await click('[data-test-choose-file-modal-cancel-button]');
+      assert.dom(attachment).doesNotExist(`nothing added via ${button}`);
+    }
+  });
+
   test('Escape and Enter on a workspace in the list leave the dialog open', async function (assert) {
     await visitOperatorMode({
       stacks: [[{ id: `${testRealmURL}FileLinkCard/empty`, format: 'edit' }]],

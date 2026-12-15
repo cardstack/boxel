@@ -1,6 +1,8 @@
 import QUnit from 'qunit';
 const { module, test } = QUnit;
-import { basename } from 'path';
+import { basename, join } from 'path';
+import fsExtra from 'fs-extra';
+const { writeFileSync } = fsExtra;
 import { v4 as uuidv4 } from 'uuid';
 import { getOrCreateUser, param, query } from '@cardstack/runtime-common';
 import { MatrixClient } from '@cardstack/runtime-common/matrix-client';
@@ -12,6 +14,7 @@ import {
 import { disclose } from '@cardstack/runtime-common/realm-procedures/disclose';
 import type { UserRequester } from '@cardstack/runtime-common/realm-procedures/requester';
 import type { PgAdapter } from '@cardstack/postgres';
+import type { Realm } from '@cardstack/runtime-common';
 import type {
   OperationError,
   OperationErrorCode,
@@ -23,6 +26,7 @@ import {
   type RealmRefusalCode,
 } from '@cardstack/mcp-server/src/realm-access';
 import {
+  READ_WORKSPACE,
   realmAccessContract,
   type RealmAccessHarness,
   type WorkspaceSeed,
@@ -56,7 +60,7 @@ import {
 import {
   ensureMatrixAdminUser,
   realmSecretSeed,
-  setupDB,
+  setupPermissionedRealmCached,
 } from './helpers/index.ts';
 import {
   inProcessHostFor,
@@ -68,11 +72,11 @@ import {
 // ============================================================================
 // The realm server's in-process `RealmAccess` (`lib/mcp-realm-access.ts`),
 // held to the contract every implementation keeps
-// (`@cardstack/mcp-server/src/realm-access-contract`), with no server
-// mounted: the access is called as the connector's tools call it, with the
-// requester the `/mcp` controller would build. Then what the contract can't
-// reach: the procedure's refusals, which no token that reaches the tool can
-// cause.
+// (`@cardstack/mcp-server/src/realm-access-contract`), with one realm
+// mounted, the contract's read workspace: the access is called as the
+// connector's tools call it, with the requester the `/mcp` controller would
+// build. Then what the contract can't reach: the procedure's refusals, which
+// no token that reaches the tool can cause.
 // ============================================================================
 
 const SERVER = 'http://127.0.0.1:4444/';
@@ -82,10 +86,36 @@ const MCP = buildRegistry(SERVER).find(
   (resource) => resourcePath(resource) === MCP_RESOURCE_PATH,
 ) as OAuthResource;
 
-// No realm is mounted here, so no URL names one: a call that names a realm
-// is not found.
-function mcpHost(db: PgAdapter): InProcessRealmAccessHost {
-  return inProcessHostFor(db, SERVER, async () => undefined);
+// The contract's read workspace, the one realm mounted here, and the users
+// who may and may not read it.
+const READ_REALM = `${SERVER}read/`;
+const READ_REALM_READER = '@mcp-read-reader:localhost';
+const READ_REALM_STRANGER = '@mcp-read-stranger:localhost';
+
+const READ_REALM_FILES = {
+  'person.gts': `
+    import { contains, field, CardDef } from "@cardstack/base/card-api";
+    import StringField from "@cardstack/base/string";
+    export class Person extends CardDef {
+      @field firstName = contains(StringField);
+    }
+  `,
+  [`${READ_WORKSPACE.card}.json`]: JSON.stringify({
+    data: {
+      type: 'card',
+      attributes: { firstName: READ_WORKSPACE.firstName },
+      meta: { adoptsFrom: { module: './person', name: 'Person' } },
+    },
+  }),
+  [`${READ_WORKSPACE.directory}/${READ_WORKSPACE.file}`]: '# Notes\n',
+};
+
+// The read workspace is the only realm a URL names here: a call that names
+// any other is not found.
+function mcpHost(db: PgAdapter, realm: Realm): InProcessRealmAccessHost {
+  return inProcessHostFor(db, SERVER, async (url) =>
+    String(url).startsWith(realm.url) ? realm : undefined,
+  );
 }
 
 function oauthCaller(user: string, scopes: readonly string[]): OAuthCaller {
@@ -140,20 +170,44 @@ function refusalIn(outcome: unknown): RealmRefusal {
 
 module(basename(import.meta.filename), function (hooks) {
   let db: PgAdapter;
+  let readRealm: Realm;
+  let readRealmPath: string;
 
   hooks.before(async function () {
     await ensureMatrixAdminUser();
   });
 
-  setupDB(hooks, {
-    beforeEach: async (dbAdapter) => {
+  setupPermissionedRealmCached(hooks, {
+    realmURL: new URL(READ_REALM),
+    permissions: {
+      // The realm's own user, which its indexer reads it as.
+      '@node-test_realm:localhost': ['read', 'write', 'realm-owner'],
+      [READ_REALM_READER]: ['read'],
+    },
+    fileSystem: READ_REALM_FILES,
+    onRealmSetup: ({ dbAdapter, testRealm, testRealmPath }) => {
       db = dbAdapter;
+      readRealm = testRealm;
+      readRealmPath = testRealmPath;
     },
   });
 
   let harness: RealmAccessHarness<RealmServerMcpCaller> = {
-    access: () => inProcessRealmAccess(mcpHost(db)),
-    served: ['listDirectory', 'searchCards', 'searchEntries'],
+    access: () => inProcessRealmAccess(mcpHost(db, readRealm)),
+    served: [
+      'listDirectory',
+      'searchCards',
+      'searchEntries',
+      'readCard',
+      'indexingErrors',
+    ],
+    async readWorkspace() {
+      return {
+        url: READ_REALM,
+        reader: callerOf(READ_REALM_READER, ['boxel:read']),
+        stranger: callerOf(READ_REALM_STRANGER, ['boxel:read']),
+      };
+    },
     async userWith(seeds: readonly WorkspaceSeed[], { readOnly = false } = {}) {
       let user = await registerListUser('mcp-access');
       // The `users` row admits only a user with a Boxel account here.
@@ -209,24 +263,113 @@ module(basename(import.meta.filename), function (hooks) {
     });
   }
 
-  // A directory names a URL, which the access first looks up among the realms
-  // this server serves. Nothing is mounted here, so every URL is one no
-  // realm holds; the answers a realm gives are `clear-test.ts`'s ('listing a
-  // directory through /mcp').
-  test('a directory no realm on this server holds is not found, and a URL that is none is invalid', async function (assert) {
-    let access = inProcessRealmAccess(mcpHost(db));
-    let caller = callerOf('@mcp-directory:localhost', ['boxel:read']);
-    let offServer = refusalIn(
-      await access.listDirectory(
-        { url: 'http://127.0.0.1:4444/no-such-realm/' },
-        caller,
-      ),
+  // What an `/mcp` card read is told when the card's assembly ends short of
+  // a document (`cardDocumentOf`): a card whose source the index hasn't
+  // caught up with, and one whose index row records an error. A card whose
+  // type definition can't be read just now is
+  // `card-read-definition-not-ready-test.ts`'s.
+  test('a card the index has not caught up with is not found, and says so', async function (assert) {
+    // Written straight to disk, so the realm has no index row for it.
+    writeFileSync(
+      join(readRealmPath, 'unindexed.json'),
+      JSON.stringify({
+        data: {
+          type: 'card',
+          attributes: { firstName: 'Pending' },
+          meta: { adoptsFrom: { module: './person', name: 'Person' } },
+        },
+      }),
     );
+    let url = `${READ_REALM}unindexed`;
+    assert.deepEqual(
+      refusalIn(
+        await inProcessRealmAccess(mcpHost(db, readRealm)).readCard(
+          { url },
+          callerOf(READ_REALM_READER, ['boxel:read']),
+        ),
+      ),
+      { refused: 'not-found', message: `${url} has not finished indexing` },
+    );
+  });
+
+  test("a card whose index row records an error is refused by the error's status, and as unavailable where the route would not mirror it", async function (assert) {
+    let access = inProcessRealmAccess(mcpHost(db, readRealm));
+    let caller = callerOf(READ_REALM_READER, ['boxel:read']);
+    let url = `${READ_REALM}${READ_WORKSPACE.card}`;
+    let cases: [number, RealmRefusalCode][] = [
+      [400, 'invalid-input'],
+      [401, 'authentication-required'],
+      [403, 'forbidden'],
+      [409, 'version-conflict'],
+      [422, 'invalid-input'],
+      [429, 'rate-limited'],
+      [500, 'unavailable'],
+      // A status in range that no refusal names, and one past the range.
+      [520, 'unavailable'],
+      [600, 'unavailable'],
+      // The route keeps 404 for a card that isn't there, and answers an
+      // errored row's 404 as a 500.
+      [404, 'unavailable'],
+      // No HTTP error at all: a fetch failure recorded as 0, and a success.
+      [0, 'unavailable'],
+      [200, 'unavailable'],
+    ];
+    for (let [status, refused] of cases) {
+      // The instance row is keyed by its `.json` URL, with the card's URL as
+      // its alias.
+      await db.execute(
+        `UPDATE boxel_index
+         SET has_error = TRUE, error_doc = $1::jsonb
+         WHERE (url = $2 OR file_alias = $2) AND type = 'instance'`,
+        {
+          bind: [
+            JSON.stringify({
+              message: 'boom',
+              status,
+              title: 'Some Error',
+              additionalErrors: null,
+            }),
+            url,
+          ],
+        },
+      );
+      let outcome = refusalIn(await access.readCard({ url }, caller));
+      assert.strictEqual(outcome.refused, refused, `status ${status}`);
+      assert.true(
+        outcome.message.includes('boom'),
+        `status ${status}: the message carries the error's: ${outcome.message}`,
+      );
+    }
+  });
+
+  // A workspace's indexing errors name its URL, looked up the same way; the
+  // answers a realm gives are `clear-test.ts`'s ('reading indexing errors
+  // through /mcp'). The filter to one write is not served, whatever the
+  // workspace.
+  test('indexing errors of a workspace no realm on this server holds are not found, a URL that is none is invalid, and a filter is not implemented', async function (assert) {
+    let access = inProcessRealmAccess(mcpHost(db, readRealm));
+    let caller = callerOf('@mcp-indexing-errors:localhost', ['boxel:read']);
+    let realm = 'http://127.0.0.1:4444/no-such-realm/';
+    let offServer = refusalIn(await access.indexingErrors({ realm }, caller));
     assert.strictEqual(offServer.refused, 'not-found');
     let notAURL = refusalIn(
-      await access.listDirectory({ url: 'not a url' }, caller),
+      await access.indexingErrors({ realm: 'not a url' }, caller),
     );
     assert.strictEqual(notAURL.refused, 'invalid-input');
+    for (let filter of [
+      { touchedBy: 'client-request-1' },
+      { waitMs: 1000 },
+      { touchedBy: 'client-request-1', waitMs: 1000 },
+    ]) {
+      let filtered = refusalIn(
+        await access.indexingErrors({ realm, ...filter }, caller),
+      );
+      assert.strictEqual(
+        filtered.refused,
+        'not-implemented',
+        `${JSON.stringify(filter)} is not implemented`,
+      );
+    }
   });
 
   // The procedure refuses a caller whose credential can't list, and the
@@ -237,7 +380,10 @@ module(basename(import.meta.filename), function (hooks) {
     let caller = callerOf(user.userId, []);
     assert.strictEqual(caller.requester.limits.ceiling, undefined);
     let outcome = refusalIn(
-      await inProcessRealmAccess(mcpHost(db)).listWorkspaces({}, caller),
+      await inProcessRealmAccess(mcpHost(db, readRealm)).listWorkspaces(
+        {},
+        caller,
+      ),
     );
     assert.strictEqual(outcome.refused, 'ceiling-exceeded');
     assert.strictEqual(
@@ -256,7 +402,7 @@ module(basename(import.meta.filename), function (hooks) {
       limits: { boundRealm: `${SERVER}someone/else/` },
     };
     let outcome = refusalIn(
-      await inProcessRealmAccess(mcpHost(db)).listWorkspaces(
+      await inProcessRealmAccess(mcpHost(db, readRealm)).listWorkspaces(
         {},
         { ...caller, requester: delegated },
       ),
@@ -270,7 +416,10 @@ module(basename(import.meta.filename), function (hooks) {
       'boxel:read',
     ]);
     let outcome = refusalIn(
-      await inProcessRealmAccess(mcpHost(db)).listWorkspaces({}, caller),
+      await inProcessRealmAccess(mcpHost(db, readRealm)).listWorkspaces(
+        {},
+        caller,
+      ),
     );
     assert.strictEqual(outcome.refused, 'not-found');
   });
@@ -287,7 +436,7 @@ module(basename(import.meta.filename), function (hooks) {
     let { realm, grant } = realmsOf(db, `${SERVER}w${uuidv4()}`);
     await grant('scratch', { [user.userId]: ['write'] });
     await setWorkspaceListOf(user, [realm('scratch')]);
-    let access = inProcessRealmAccess(mcpHost(db));
+    let access = inProcessRealmAccess(mcpHost(db, readRealm));
     assert.deepEqual(
       await access.listWorkspaces({}, callerOf(user.userId, ['boxel:read'])),
       { workspaces: [] },
@@ -317,7 +466,7 @@ module(basename(import.meta.filename), function (hooks) {
       seed: realmSecretSeed,
     });
     let access = inProcessRealmAccess({
-      ...mcpHost(db),
+      ...mcpHost(db, readRealm),
       matrixClient: unreachable,
     });
     let caller = callerOf(user.userId, ['boxel:read']);
@@ -369,6 +518,7 @@ module(basename(import.meta.filename), function (hooks) {
       conflict: 'version-conflict',
       unprocessable: 'invalid-input',
       'too-early': 'unavailable',
+      'run-staged': 'invalid-input',
       'index-unavailable': 'unavailable',
       'rate-limited': 'rate-limited',
       'count-unavailable': 'unavailable',
@@ -383,7 +533,9 @@ module(basename(import.meta.filename), function (hooks) {
             ? { code, retryAfterSeconds: 5 }
             : code === 'operation-refused'
               ? { code, error: operationError(404, 'unknown-operation') }
-              : { code }
+              : code === 'run-staged'
+                ? { code, id: 'http://127.0.0.1:4444/realm/_indexing-errors' }
+                : { code }
       ) as RefusalReason;
       assert.strictEqual(
         connectorRefusal(refusalWith(reason)).refused,
@@ -447,7 +599,7 @@ module(basename(import.meta.filename), function (hooks) {
   test('a search takes a slot under the search ceiling, and a shed is unavailable', async function (assert) {
     let url = `${SERVER}shed-${uuidv4()}/workspace/`;
     let caller = await harness.userWith([{ url, permission: 'read' }]);
-    let access = inProcessRealmAccess(mcpHost(db));
+    let access = inProcessRealmAccess(mcpHost(db, readRealm));
     let searches = {
       searchCards: () =>
         access.searchCards({ query: {}, realms: [url] }, caller),
