@@ -66,7 +66,7 @@ import {
   type ScopedCSSRead,
 } from '@cardstack/runtime-common/realm-procedures/procedures/read-file';
 import { computeContentHash } from '@cardstack/runtime-common/content-hash';
-import type { FileRef } from '@cardstack/runtime-common/realm';
+import type { OperationSourceBody } from '@cardstack/runtime-common/card-operations/types';
 import { inferContentType } from '@cardstack/runtime-common/infer-content-type';
 import type { LocalPath } from '@cardstack/runtime-common/paths';
 import { MCP_CHANNEL, type RealmServerMcpCaller } from './mcp-telemetry.ts';
@@ -754,24 +754,29 @@ async function sourceFileOf(
     case 'cached':
       throw new Error(`bug: an /mcp read of ${url} was answered from a cache`);
     case 'file': {
+      // The `readSource` operation's own bytes, as the route sends them, so
+      // the content comes from the same open as the media type and version.
       // Opened before it is read, as the route opens it, so a file the stat
       // still lists but another host has deleted is not there rather than a
       // read that fails.
-      let { handle } = read;
-      let opened = handle.openContent
-        ? await handle.openContent()
-        : { content: handle.content };
+      let { source } = read;
+      let opened = source.openBody
+        ? await source.openBody()
+        : { body: source.body };
       if (!opened) {
         return notThere;
       }
-      let bytes = await bytesOf(opened.content);
+      if (opened.body === undefined) {
+        throw new Error(`bug: a source read of ${url} for /mcp read no bytes`);
+      }
+      let bytes = await bytesOf(opened.body);
       // The read reports a version only where the realm recorded one for
       // these bytes, and the whole body is here to hash otherwise.
       return sourceFileFrom(
         url,
-        read.source.contentType,
+        source.contentType,
         bytes,
-        read.source.version ?? computeContentHash(bytes),
+        source.version ?? computeContentHash(bytes),
       );
     }
   }
@@ -809,7 +814,9 @@ function sourceFileFrom(
 
 // The whole of a file's content, whatever form the realm's file adapter
 // produced it in.
-async function bytesOf(body: FileRef['content']): Promise<string | Uint8Array> {
+async function bytesOf(
+  body: OperationSourceBody,
+): Promise<string | Uint8Array> {
   if (typeof body === 'string' || body instanceof Uint8Array) {
     return body;
   }
