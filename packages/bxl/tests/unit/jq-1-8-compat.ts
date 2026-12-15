@@ -83,6 +83,7 @@ deepStrictEqual(readable('1 | . + 2 as $x | -$x'), [-3]);
 // A readable LET stays one operand on either side of an operator.
 deepStrictEqual(readable('1 + LET(x, 2, x * 10)'), [21]);
 deepStrictEqual(readable('LET(x, 2, x * 10) + 1'), [21]);
+deepStrictEqual(readable('LET(x, 2, x + 1) * 3'), [9]);
 
 // 6. Deliberate difference: `ltrimstr`/`rtrimstr` keep a blank input blank,
 // so a following `// "default"` still applies. jq 1.8 raises an error.

@@ -79,10 +79,11 @@ versions may change syntax behavior until `1.0.0`.
   `null`. `catch` receives an `error(value)`'s value itself. `E as $x | body`
   binds all of `E` up to the nearest `,` or `|` (`1 + 2 as $x` binds 3), jq
   1.8.0's rule; a program that relied on the old rule computes a different
-  value. `last(empty)` and `nth` past the end yield nothing. `ltrimstr` and
-  `rtrimstr` answer `null` for `null` instead of `""`. A fractional index
-  names its integer part's element, programs may use CRLF line breaks, and
-  `$__loc__` is defined.
+  value. An operator after a readable `LET` applies to the `LET`'s result:
+  `LET(x, 2, x + 1) * 3` is 9, where it was 5. `last(empty)` and `nth` past
+  the end yield nothing. `ltrimstr` and `rtrimstr` answer `null` for `null`
+  instead of `""`. A fractional index names its integer part's element,
+  programs may use CRLF line breaks, and `$__loc__` is defined.
 
 - **A `card(…)` reference is recognised by identity, not shape.** An object
   shaped like `{"kind": "card-reference", "id": …}` no longer writes a link;
