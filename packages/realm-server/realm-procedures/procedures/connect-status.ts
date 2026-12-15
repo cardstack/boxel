@@ -6,7 +6,8 @@
 // Connect is available only when the realm server's flag is on and the
 // site's origin is a realm's canonical, whole-origin host URL with its
 // Connect switch on (`lib/boxel-connect.ts`); the answer then names the
-// realm, and otherwise says nothing more. Host URLs are served with the realm
+// realm, and otherwise says nothing more. An archived realm serves nothing, so
+// its site has no Connect. Host URLs are served with the realm
 // server's protocol (`hostURLOfRow`), so a site on another protocol has none.
 //
 // Anyone may ask, signed in or not: the descriptor opens the call to callers
@@ -71,9 +72,11 @@ async function connectStatusRun(
   }
   let [row] = (await query(dbAdapter, [
     `SELECT r.url FROM realm_host_urls h JOIN realm_registry r ON r.id = h.realm_id`,
+    `LEFT JOIN realm_metadata m ON m.url = r.url`,
     `WHERE h.host =`,
     param(hostKey(site)),
     `AND h.path_prefix = '/' AND h.is_canonical AND h.connect_enabled`,
+    `AND m.archived_at IS NULL`,
   ])) as unknown as { url: string }[];
   return row ? { available: true, realm: row.url } : { available: false };
 }

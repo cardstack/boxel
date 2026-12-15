@@ -1532,6 +1532,7 @@ module(`realm-procedures/${basename(import.meta.filename)}`, function (hooks) {
           refusalWith({ code: 'index-unavailable' }),
           refusalWith({ code: 'rate-limited', retryAfterSeconds: 5 }),
           refusalWith({ code: 'count-unavailable' }),
+          refusalWith({ code: 'run-staged', id: 'http://127.0.0.1/realm/' }),
           disclose(refusalWith({ code: 'forbidden' }), { as: 'discovery' }),
         ]) {
           try {
@@ -1547,6 +1548,7 @@ module(`realm-procedures/${basename(import.meta.filename)}`, function (hooks) {
         'the realm server has no answer for a refusal of reason index-unavailable',
         'the realm server has no answer for a refusal of reason rate-limited',
         'the realm server has no answer for a refusal of reason count-unavailable',
+        'the realm server has no answer for a refusal of reason run-staged',
         'the realm server has no answer for a refusal shown as discovery',
       ]);
     });

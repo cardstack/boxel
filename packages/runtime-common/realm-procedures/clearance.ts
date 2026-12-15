@@ -99,6 +99,9 @@ export interface Clearance extends BaseClearance {
   // The caller the realm's policy admitted though the call authenticated
   // nobody.
   anonymousCaller?: AnonymousCaller;
+  // The call presented no credential at all (`RequestContext.anonymous`), so
+  // it has no write of its own in flight for a read to wait on.
+  anonymous?: true;
   gateInputs: GateInputs;
   // Asks whether the caller may act at `level`, after Clear admitted the call
   // at its own: a `HEAD` asking whether it may read, `_capabilities` asking
@@ -183,6 +186,30 @@ export function refusalOfThrown(
 ): Refusal | undefined {
   let decline = declinedOfThrown(error);
   return decline ? refusalOf(context, level, decline) : undefined;
+}
+
+// The refusal a procedure returns for one the policy gate threw while it
+// worked (ADR 055 §1.3), named for the caller the clearance names: the thrown
+// class's kind and reason at the clearance's level. Undefined for an error
+// that is no refusal, which the procedure rethrows.
+export function refusalOfWork(
+  clearance: Clearance,
+  error: unknown,
+): Refusal | undefined {
+  let decline = declinedOfThrown(error);
+  if (!decline) {
+    return undefined;
+  }
+  return {
+    refusal: true,
+    kind: kindOfDeclined(decline, clearance.level),
+    reason: reasonOfDeclined(decline),
+    requester: clearance.requester,
+    ...(clearance.effectiveUser
+      ? { effectiveUser: clearance.effectiveUser }
+      : {}),
+    message: decline.message,
+  };
 }
 
 // The requester a run-token call is, from what the realm knows of the run:
@@ -390,6 +417,7 @@ export function clearanceFrom(
     ...(draft.anonymousCaller
       ? { anonymousCaller: draft.anonymousCaller }
       : {}),
+    ...(draft.anonymous ? { anonymous: true as const } : {}),
     gateInputs: {
       caller: scopeCallerFor(draft.authenticatedUser ?? ''),
       coarseDeclined,
