@@ -217,7 +217,6 @@ import {
 } from './diagnostic-session.ts';
 import {
   acceptedConnectClaims,
-  CONNECT_SESSION_DEAD,
   CONNECT_SESSION_LIFETIME_SEC,
   CONNECT_SESSION_REALM_PATH,
   connectSessionSecret,
@@ -689,6 +688,7 @@ import {
 } from './realm-procedures/refusal.ts';
 import {
   authenticationRequiredResponse,
+  connectSessionDeadResponse,
   httpResponseFor,
   realmIdentityResponse,
 } from './realm-procedures/http.ts';
@@ -4295,29 +4295,6 @@ export interface ServedRealm {
 // its retries (`transientRenderRetriesExhausted`). Postgres only, like the
 // `_indexing-errors` query that reads it.
 const transientRetriesExhaustedSQL = `(jsonb_typeof(diagnostics->'transientRenderFailure') = 'array' AND COALESCE((diagnostics->>'transientRenderFailureRenders')::int, 1) > ${TRANSIENT_RENDER_FAILURE_RETRY_CAP})`;
-// The 401 for a connect session the realm no longer accepts (ADR 052).
-function connectSessionDeadResponse(
-  requestContext: RequestContext,
-  connectStatus: ConnectStatus,
-): Response {
-  return createResponse({
-    body: JSON.stringify({
-      errors: [
-        {
-          status: '401',
-          code: CONNECT_SESSION_DEAD,
-          title: 'This connect session is no longer valid',
-          meta: { connectStatus },
-        },
-      ],
-    }),
-    init: {
-      status: 401,
-      headers: { 'content-type': SupportedMimeType.JSONAPI },
-    },
-    requestContext,
-  });
-}
 
 // The token a request's `Authorization` carries, as `Bearer <token>` or as
 // the bare token, which the host's realm auth sends.
@@ -15862,13 +15839,12 @@ export class Realm {
       );
     }
     if (requestContext.connectSession) {
-      await this.#checkConnectSessionPermission(
+      return await this.#checkConnectSessionPermission(
         entry,
         requestContext,
         requiredPermission,
         warnRefusal,
       );
-      return;
     }
     let decision = await decideAccess(
       requester,
@@ -16732,12 +16708,13 @@ export class Realm {
     }
     let dead = (why: string, status: ConnectStatus): Refusal => {
       this.#log.warn(`connect session refused for ${label.call}: ${why}`);
-      return wordedRefusal(
-        requestContext,
-        'final',
-        connectSessionDeadResponse(requestContext, status),
-        `connect session is dead: ${why}`,
-      );
+      return {
+        refusal: true,
+        kind: 'final',
+        reason: { code: 'connect-session-dead', connectStatus: status },
+        requester,
+        message: `connect session is dead: ${why}`,
+      };
     };
     if (!this.#connectEnabled()) {
       return dead('Connect is off for this server', 'signed-out');
@@ -16804,9 +16781,14 @@ export class Realm {
       this.#log.warn(
         `connect session refused for ${label.call}: it attempted to assume another user`,
       );
-      throw new AuthorizationError(
-        'A connect session cannot assume another user',
-      );
+      return {
+        refusal: true,
+        kind: 'final',
+        reason: { code: 'forbidden' },
+        requester,
+        effectiveUser: claims.user,
+        message: 'A connect session cannot assume another user',
+      };
     }
     return undefined;
   }
@@ -16819,13 +16801,13 @@ export class Realm {
     requestContext: RequestContext,
     requiredPermission: RequiredPermission,
     warnRefusal: (message: string) => void,
-  ): Promise<void> {
+  ): Promise<Declined | undefined> {
     let user = requestContext.authenticatedUser!;
     if (requiredPermission === 'administer') {
       warnRefusal(
         `auth failed for ${entry.call}, connect session for user ${user} attempted administer; connect sessions go no further than write`,
       );
-      throw new AuthorizationError('A connect session cannot administer');
+      return declined('authorization', 'A connect session cannot administer');
     }
     let checker = new RealmPermissionChecker(
       requestContext.permissions,
@@ -16836,10 +16818,12 @@ export class Realm {
       warnRefusal(
         `auth failed for ${entry.call}, connect session for user ${user} lacks ${requiredPermission}`,
       );
-      throw new CoarsePermissionInsufficient(
+      return declined(
+        'acl-insufficient',
         'Insufficient permissions to perform this action',
       );
     }
+    return undefined;
   }
   // The overlay a run-token call reads through and stages into (ADR 027):
   // the run's files for this realm, for an admitted run call in the run's own

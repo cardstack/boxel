@@ -49,7 +49,7 @@ export type ConnectPreviewOutcome =
 
 // The call names nothing but its caller, who must be signed in at the secure
 // window, and must be the user's own session there.
-export const connectPreviewDescriptor: ServerDescriptor = {
+export const connectPreviewDescriptor: ServerDescriptor<'user'> = {
   name: 'connectPreview',
   level: 'read',
   target: 'caller',
@@ -68,7 +68,7 @@ export const connectPreviewDescriptor: ServerDescriptor = {
 export const connectPreview: ServerProcedure<
   ConnectPreviewInput,
   ConnectPreviewOutcome,
-  UserRequester,
+  'user',
   Reads
 > = defineProcedure(connectPreviewDescriptor, connectPreviewRun);
 

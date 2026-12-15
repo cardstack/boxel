@@ -52,7 +52,7 @@ export type ConnectCodeOutcome =
 // The call names nothing but its caller, who must be signed in at the secure
 // window, and must be the user's own session there. Recording a connection
 // writes.
-export const connectCodeDescriptor: ServerDescriptor = {
+export const connectCodeDescriptor: ServerDescriptor<'user'> = {
   name: 'connectCode',
   level: 'write',
   target: 'caller',
@@ -71,7 +71,7 @@ export const connectCodeDescriptor: ServerDescriptor = {
 export const connectCode: ServerProcedure<
   ConnectCodeInput,
   ConnectCodeOutcome,
-  UserRequester,
+  'user',
   Reads
 > = defineProcedure(connectCodeDescriptor, connectCodeRun);
 

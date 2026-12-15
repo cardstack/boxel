@@ -108,6 +108,10 @@ const SAMPLES: { [code in RefusalReasonCode]: RefusalReason } = {
     },
   },
   'invalid-query': { code: 'invalid-query' },
+  'connect-session-dead': {
+    code: 'connect-session-dead',
+    connectStatus: 'sign-in-again',
+  },
 };
 
 // No refusal carries a response: no reason, mask or field of a refusal holds
@@ -190,6 +194,23 @@ async function bytesWithoutStacksOf(response: Response) {
 }
 
 const tests = Object.freeze({
+  'a dead connect session is a 401 JSON:API error that tells the site its status':
+    async (assert) => {
+      let response = httpResponseFor(
+        refusal(
+          { code: 'connect-session-dead', connectStatus: 'signed-out' },
+          'connect session is dead: its connection has ended',
+        ),
+        { requestContext: context() },
+      );
+      assert.strictEqual(response.status, 401);
+      let body = (await response.json()) as {
+        errors: { code: string; meta: { connectStatus: string } }[];
+      };
+      assert.strictEqual(body.errors[0]!.code, 'connect-session-dead');
+      assert.strictEqual(body.errors[0]!.meta.connectStatus, 'signed-out');
+    },
+
   'a refusal of authentication is a 401 with its message and the realm headers':
     async (assert) => {
       let response = httpResponseFor(
@@ -300,6 +321,7 @@ const tests = Object.freeze({
         | 'count-unavailable'
         | 'operation-refused'
         | 'invalid-query'
+        | 'connect-session-dead'
       >]: { status: number; error: string; challenge: string | null };
     } = {
       'token-not-in-header': {

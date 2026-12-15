@@ -107,8 +107,8 @@ function connectErrorResponse(e: ConnectError): Response {
 // caller by the descriptor: the secure window's own live session, which is
 // all these routes take. This answers 404 while Connect is off for the
 // server, refuses a request that doesn't come from the secure origin, and
-// decodes the body. What it refuses is answered as these routes word it, with
-// the error's `code`, through the refusal's `http` reason.
+// decodes the body. What it refuses is answered as the realm server answers
+// a refusal: 404, 403, or 400 for a body it can't read.
 async function connectInput<I>(
   args: CreateRoutesArgs,
   ctxt: Koa.Context,
@@ -143,7 +143,12 @@ function connectRefusal(ctxt: Koa.Context, e: ConnectError): Refusal {
   return {
     refusal: true,
     kind: 'final',
-    reason: { code: 'http', response: connectErrorResponse(e) },
+    reason:
+      e.status === 404
+        ? { code: 'not-found' }
+        : e.status === 403
+          ? { code: 'forbidden' }
+          : { code: 'invalid-input' },
     requester,
     effectiveUser: requester.bearer,
     message: e.message,
