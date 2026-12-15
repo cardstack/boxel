@@ -191,8 +191,11 @@ test('factory:go creates a target realm and bootstraps project artifacts end-to-
       'the agent calls the OpenRouter stand-in, not openrouter.ai',
     ).toBeGreaterThan(0);
     // opencode skipped its startup install into the factory's config home.
-    // When it runs that install, it stops answering for minutes and can
-    // exhaust the machine's memory.
+    // An install that stalls, as it does into an empty directory, overruns
+    // the timeout above and fails the status assertion first; this one
+    // catches an install that completes, which means opencode no longer
+    // accepts the seeded config home and would stall wherever the install
+    // can't finish.
     expect(
       readdirSync(
         join(
