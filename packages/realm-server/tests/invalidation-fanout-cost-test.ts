@@ -84,12 +84,13 @@ module(basename(import.meta.filename), function (hooks) {
   // Writes one instance row per entry, each depending on `deps`.
   async function writeEntries(
     writer: IndexWriter,
+    network: VirtualNetwork,
     realmURL: string,
     entries: { path: string; deps: string[] }[],
   ) {
     let batch = await writer.createBatch(
       new URL(realmURL),
-      virtualNetwork,
+      network,
       undefined,
       { splitPrerenderHtml: false },
     );
@@ -134,7 +135,7 @@ module(basename(import.meta.filename), function (hooks) {
     let pg = await createTestPgAdapter({ templateDatabase: templateName });
     adapter = pg;
     indexWriter = new IndexWriter(pg);
-    await writeEntries(indexWriter, testRealm, entries);
+    await writeEntries(indexWriter, virtualNetwork, testRealm, entries);
     if (writeNeighbours) {
       await neighbours(pg);
     } else {
@@ -167,9 +168,14 @@ module(basename(import.meta.filename), function (hooks) {
   const neighbourTemplateRealm = 'http://neighbour-template.test/';
 
   async function neighbours(dbAdapter: PgAdapter) {
-    await writeEntries(new IndexWriter(dbAdapter), neighbourTemplateRealm, [
-      { path: 'template.json', deps: ['card'] },
-    ]);
+    // The template build runs before any test's `beforeEach`, so this does
+    // not use the test's virtual network.
+    await writeEntries(
+      new IndexWriter(dbAdapter),
+      new VirtualNetwork(),
+      neighbourTemplateRealm,
+      [{ path: 'template.json', deps: ['card'] }],
+    );
     let template = `${neighbourTemplateRealm}template.json`;
     let gin = await ginIndexes(dbAdapter);
     for (let index of gin) {
