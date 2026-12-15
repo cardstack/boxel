@@ -6,7 +6,6 @@ import { afterEach, describe, expect, it } from 'vitest';
 import {
   discoverWorkspaceGtsFiles,
   parseRealm,
-  parseTimeoutOption,
   runGlintCheck,
 } from '../../src/commands/parse.ts';
 
@@ -44,16 +43,5 @@ describe('boxel parse timeout reporting', () => {
     expect(result.errors).toHaveLength(1);
     expect(result.errors[0].file).toBe('(all files)');
     expect(result.errors[0].message).toMatch(/timed out/);
-  });
-});
-
-describe('--timeout option', () => {
-  it('converts seconds to ms', () => {
-    expect(parseTimeoutOption('300')).toBe(300_000);
-    expect(parseTimeoutOption(undefined)).toBeUndefined();
-  });
-
-  it.each(['0', '-5', 'abc', 'Infinity', ''])('refuses %j', (raw) => {
-    expect(() => parseTimeoutOption(raw)).toThrow(/positive number/);
   });
 });

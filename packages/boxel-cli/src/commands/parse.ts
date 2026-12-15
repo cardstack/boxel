@@ -284,7 +284,7 @@ export interface ParseRealmOptions {
    * and any local `.json` files passed by `path`.
    */
   workspace?: string;
-  /** ember-tsc timeout in ms (default 120000). */
+  /** Internal (no CLI flag): ember-tsc timeout in ms, so tests can trip it fast. */
   timeoutMs?: number;
   profileManager?: ProfileManager;
 }
@@ -908,7 +908,7 @@ export async function runGlintCheck(
           if (child.killed || error?.killed) {
             reject(
               new GlintTimeoutError(
-                `type-check timed out after ${timeoutMs / 1000}s (raise it with --timeout <seconds>)`,
+                `type-check timed out after ${timeoutMs / 1000}s`,
               ),
             );
             return;
@@ -1213,7 +1213,6 @@ function emptyErrorResult(message: string): ParseRealmResult {
 interface ParseCliOptions {
   realm?: string;
   workspace?: string;
-  timeout?: string;
   json?: boolean;
 }
 
@@ -1237,18 +1236,6 @@ export function formatParseWarning(warning: string): string {
   return `${DIM}warning${RESET} ${hangingIndent('warning ', warning)}`;
 }
 
-/** `--timeout <seconds>` → ms; throws on anything but a positive number. */
-export function parseTimeoutOption(
-  raw: string | undefined,
-): number | undefined {
-  if (raw === undefined) return undefined;
-  let seconds = Number(raw);
-  if (!(Number.isFinite(seconds) && seconds > 0)) {
-    throw new Error('--timeout must be a positive number of seconds');
-  }
-  return seconds * 1000;
-}
-
 export function registerParseCommand(program: Command): void {
   program
     .command('parse')
@@ -1267,27 +1254,13 @@ export function registerParseCommand(program: Command): void {
       '--workspace <dir>',
       'Read source from this directory (default: cwd). Ignored when --realm is set.',
     )
-    .option(
-      '--timeout <seconds>',
-      'Kill the type-check after this many seconds (default: 120).',
-    )
     .option('--json', 'Output structured JSON result')
     .action(async (path: string | undefined, opts: ParseCliOptions) => {
       let result: ParseRealmResult;
-      let timeoutMs: number | undefined;
-      try {
-        timeoutMs = parseTimeoutOption(opts.timeout);
-      } catch (err) {
-        console.error(
-          `${FG_RED}Error:${RESET} ${err instanceof Error ? err.message : String(err)}`,
-        );
-        process.exit(1);
-      }
       try {
         result = await parseRealm(opts.realm, {
           ...(path ? { path } : {}),
           ...(opts.workspace ? { workspace: opts.workspace } : {}),
-          ...(timeoutMs ? { timeoutMs } : {}),
         });
       } catch (err) {
         console.error(
