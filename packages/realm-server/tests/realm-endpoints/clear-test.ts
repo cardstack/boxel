@@ -11,14 +11,28 @@ import {
   startAutomationRunAttempt,
 } from '@cardstack/runtime-common';
 import { CLIENT_IP_HEADER } from '@cardstack/runtime-common/anonymous-access';
+import { CardError } from '@cardstack/runtime-common/error';
 import { carriesRunToken } from '@cardstack/runtime-common/run-token';
-import type { Cleared } from '@cardstack/runtime-common/realm';
-import { isRefused } from '@cardstack/runtime-common/realm';
-import type { Clearance } from '@cardstack/runtime-common/realm-procedures/clearance';
+import { AuthorizationError } from '@cardstack/runtime-common/router';
+import { defineProcedure } from '@cardstack/runtime-common/realm-procedures/contract';
 import type {
-  Refusal,
-  RefusalKind,
-  RefusalReasonCode,
+  RealmProcedure,
+  RealmTarget,
+} from '@cardstack/runtime-common/realm-procedures/procedure';
+import { LIST_DIRECTORY } from '@cardstack/runtime-common/realm-procedures/procedures/list-directory';
+import type { Cleared, Realm } from '@cardstack/runtime-common/realm';
+import { isRefused } from '@cardstack/runtime-common/realm';
+import type {
+  Clearance,
+  Level,
+} from '@cardstack/runtime-common/realm-procedures/clearance';
+import {
+  isRefusal,
+  type AclDeclined,
+  type Refusal,
+  type RefusalKind,
+  type RefusalReasonCode,
+  type ShownAs,
 } from '@cardstack/runtime-common/realm-procedures/refusal';
 import { setupCatalogTestSubset } from '../helpers/catalog-test-subset.ts';
 import {
@@ -27,6 +41,24 @@ import {
   testRealmServerMatrixUserId,
 } from '../helpers/index.ts';
 import { mintRunCommitApplyToken, mintRunToken } from '../../lib/run-token.ts';
+import { NodeAdapter } from '../../node-realm.ts';
+import { isRealmRefusal } from '@cardstack/mcp-server/src/realm-access';
+import { refusalFromHttpResponse } from '@cardstack/runtime-common/realm-procedures/http';
+import {
+  connectorRefusal,
+  inProcessRealmAccess,
+} from '../../lib/mcp-realm-access.ts';
+import { resolveOAuthAccessToken } from '../../lib/oauth-provider/lookup.ts';
+import {
+  MCP_RESOURCE_PATH,
+  buildRegistry,
+  oauthIssuer,
+  type OAuthResource,
+} from '../../lib/oauth-provider/registry.ts';
+import { resourcePath } from '../../lib/oauth-provider/resource.ts';
+import { requesterFromOAuthCaller } from '../../realm-procedures/requester.ts';
+import { insertBoxelApiAccessToken } from '../server-endpoints/helpers.ts';
+import { inProcessHostFor } from '../helpers/workspace-list.ts';
 import {
   credentials,
   mintTokens,
@@ -37,6 +69,8 @@ import {
   REVOKED,
   STRANGER,
   WRITER,
+  REALM_KINDS,
+  realmSession,
   realmURLOf,
   type Credential,
   type MatrixServer,
@@ -45,7 +79,7 @@ import {
   type RealmKind,
 } from '../refusal-matrix/harness.ts';
 
-// Clear (`Realm.clear`) is the one place the realm admits or refuses a call
+// Clear (`clearRealmCall`) is the one place the realm admits or refuses a call
 // (ADR 056 §1.1), and it answers with an Outcome: the clearance the call runs
 // under, or a refusal as a value (§1.2). These tests call it directly, with
 // the refusal matrix's realms and credentials, and assert the values: which
@@ -108,6 +142,22 @@ const DISCOVERY_HEAD: Probe = {
   path: '/person-1',
   accept: SupportedMimeType.JSON,
 };
+// The two routes that ask again after Clear: a card `HEAD` asks whether its
+// caller may read, and the capability check whether it may write.
+const CARD_HEAD: Probe = {
+  label: 'HEAD card+json',
+  method: 'HEAD',
+  path: '/person-1',
+  accept: SupportedMimeType.CardJson,
+};
+const CAPABILITIES: Probe = {
+  label: 'POST /_capabilities',
+  method: 'POST',
+  path: '/_capabilities',
+  accept: SupportedMimeType.JSON,
+  contentType: SupportedMimeType.JSON,
+  body: JSON.stringify({ checks: [] }),
+};
 const SEARCH: Probe = {
   label: 'QUERY /_search',
   method: 'QUERY',
@@ -153,8 +203,8 @@ interface Seen {
   outcome: 'cleared' | 'refused';
   kind?: RefusalKind;
   code?: RefusalReasonCode;
-  // The status of a refusal worded as a response (the `http` escape hatch).
-  status?: number;
+  // What Disclose shows the refusal as, where it masks it.
+  shown?: ShownAs['as'];
   // The scopes an OAuth refusal says would do.
   scope?: string[];
   requester: string;
@@ -188,7 +238,7 @@ function seen(cleared: Cleared): Seen {
       outcome: 'refused',
       kind: cleared.outcome.kind,
       code: reason.code,
-      ...(reason.code === 'http' ? { status: reason.response.status } : {}),
+      ...(cleared.outcome.shown ? { shown: cleared.outcome.shown.as } : {}),
       ...('scope' in reason ? { scope: reason.scope } : {}),
       requester: requesterLabel(outcome),
       ...(outcome.effectiveUser
@@ -248,11 +298,30 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function (hooks) {
     probe: Probe,
     extraHeaders: Record<string, string> = {},
   ): Promise<Cleared> {
+    let { request, headers } = await requestFor(
+      kind,
+      credential,
+      probe,
+      extraHeaders,
+    );
+    return await started.realms[kind].clearRequest(request, {
+      isLocal: credential.realmInternal === true,
+      automation: carriesRunToken(headers.Authorization ?? null),
+    });
+  }
+
+  // `probe` as `credential` presents it to the `kind` realm.
+  async function requestFor(
+    kind: RealmKind,
+    credential: Credential,
+    probe: Probe,
+    extraHeaders: Record<string, string> = {},
+  ): Promise<{ request: Request; headers: Record<string, string> }> {
     let target = started.realms[kind];
     let url = new URL(`${target.url}${probe.path.slice(1)}`);
     let body =
       typeof probe.body === 'function' ? probe.body(target.url) : probe.body;
-    let presented = credential.present?.(target, { url, body }) ?? {
+    let presented = (await credential.present?.(target, { url, body })) ?? {
       headers: {},
       query: {},
     };
@@ -274,10 +343,7 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function (hooks) {
       headers,
       ...(body !== undefined ? { body } : {}),
     });
-    return await target.clear(request, {
-      isLocal: credential.realmInternal === true,
-      automation: carriesRunToken(headers.Authorization ?? null),
-    });
+    return { request, headers };
   }
 
   async function expect(
@@ -427,9 +493,8 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function (hooks) {
         },
         'a write too: the policy decides what the stranger may update',
       );
-      // The permission check refuses a revoked session before it records
-      // whom the session was for, so the refusal names nobody (a gap ADR 056's
-      // remediation lists).
+      // Identify verified the session before Clear judged it, so the refusal
+      // names the session it refused.
       await expect(
         assert,
         clear('private', credential('realm session: revoked'), CARD_READ),
@@ -437,7 +502,8 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function (hooks) {
           outcome: 'refused',
           kind: 'final',
           code: 'authentication-required',
-          requester: 'unidentified',
+          requester: `user:session:${REVOKED}`,
+          effectiveUser: REVOKED,
         },
         'a revoked session is refused for good',
       );
@@ -466,11 +532,11 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function (hooks) {
         ),
         {
           outcome: 'cleared',
-          requester: `user:session:${READER}`,
+          requester: `user:session:${testRealmServerMatrixUserId}`,
           effectiveUser: READER,
           coarse: 'allowed',
         },
-        'the call acts as the assumed user, who is the effective user',
+        'the requester is the user who presented the session, and the call acts as the assumed user, who is the effective user',
       );
       await expect(
         assert,
@@ -506,11 +572,11 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function (hooks) {
         ),
         {
           outcome: 'cleared',
-          requester: `user:session:${READER}`,
+          requester: `user:delegated:${READER}`,
           effectiveUser: READER,
           coarse: 'allowed',
         },
-        'a delegated session reads the realm it is bound to',
+        'a delegated session reads the realm it is bound to, as a delegated session',
       );
       await expect(
         assert,
@@ -523,9 +589,10 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function (hooks) {
           outcome: 'refused',
           kind: 'final',
           code: 'authentication-required',
-          requester: 'unidentified',
+          requester: `user:delegated:${READER}`,
+          effectiveUser: READER,
         },
-        'and is refused for good elsewhere; the refusal is thrown before the session is recorded, so it names nobody',
+        'and is refused for good elsewhere, naming the session',
       );
       await expect(
         assert,
@@ -545,9 +612,10 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function (hooks) {
           outcome: 'refused',
           kind: 'final',
           code: 'forbidden',
-          requester: 'unidentified',
+          requester: `user:diagnostic:${READER}`,
+          effectiveUser: READER,
         },
-        'and is refused a write for good, likewise before the session is recorded',
+        'and is refused a write for good, naming the session',
       );
     });
 
@@ -1176,8 +1244,8 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function (hooks) {
         {
           outcome: 'refused',
           kind: 'insufficient',
-          code: 'http',
-          status: 200,
+          code: 'forbidden',
+          shown: 'discovery',
           requester: `user:session:${STRANGER}`,
           effectiveUser: STRANGER,
         },
@@ -1221,12 +1289,12 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function (hooks) {
         {
           outcome: 'refused',
           kind: 'insufficient',
-          code: 'http',
-          status: 200,
+          code: 'forbidden',
+          shown: 'discovery',
           requester: `user:session:${STRANGER}`,
           effectiveUser: STRANGER,
         },
-        "carried as the response it is, with the read probe's kind",
+        "the read probe's refusal, with its kind, shown as the discovery answer",
       );
       await expect(
         assert,
@@ -1234,8 +1302,8 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function (hooks) {
         {
           outcome: 'refused',
           kind: 'unauthenticated',
-          code: 'http',
-          status: 200,
+          code: 'authentication-required',
+          shown: 'discovery',
           requester: 'anonymous',
         },
         'and for nobody, the unauthenticated kind',
@@ -1260,8 +1328,8 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function (hooks) {
         {
           outcome: 'refused',
           kind: 'insufficient',
-          code: 'http',
-          status: 404,
+          code: 'forbidden',
+          shown: 'not-found',
           requester: `user:session:${STRANGER}`,
           effectiveUser: STRANGER,
         },
@@ -1273,8 +1341,8 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function (hooks) {
         {
           outcome: 'refused',
           kind: 'unauthenticated',
-          code: 'http',
-          status: 401,
+          code: 'authentication-required',
+          shown: 'sign-in',
           requester: 'anonymous',
         },
         "nobody, on a route a grant cannot admit them to, is told to sign in in the policy's words",
@@ -1358,8 +1426,8 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function (hooks) {
         {
           outcome: 'refused',
           kind: 'unauthenticated',
-          code: 'http',
-          status: 401,
+          code: 'authentication-required',
+          shown: 'sign-in',
           requester: 'anonymous',
         },
         "a query it does not open is told to sign in, in the policy's words",
@@ -1401,6 +1469,1165 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function (hooks) {
         },
         'a public realm never administers anonymously',
       );
+    });
+  });
+
+  module('asking again', function () {
+    // A route that needs a second answer after Clear (a `HEAD` asking whether
+    // its caller may read, `_capabilities` asking whether it may write) asks
+    // the clearance Clear granted (`Clearance.ask`).
+
+    // Which of the ACL's two refusals an answer carries for the policy and
+    // anonymous admission to judge, if any.
+    function coarseLabel(coarse: AclDeclined | undefined) {
+      if (!coarse) {
+        return undefined;
+      }
+      return coarse.declined === 'acl-unauthenticated'
+        ? 'unauthenticated'
+        : 'insufficient';
+    }
+
+    async function ask(cleared: Promise<Cleared>, level: Level) {
+      let outcome = await cleared;
+      if (isRefused(outcome)) {
+        throw new Error(`expected a clearance, got ${outcome.outcome.kind}`);
+      }
+      let answer = await outcome.outcome.ask(level);
+      if (answer === 'allowed') {
+        return { answer };
+      }
+      let { refusal } = answer;
+      return {
+        refused: answer.refused,
+        kind: refusal.kind,
+        code: refusal.reason.code,
+        ...('scope' in refusal.reason ? { scope: refusal.reason.scope } : {}),
+        requester: requesterLabel(refusal),
+        ...(refusal.effectiveUser
+          ? { effectiveUser: refusal.effectiveUser }
+          : {}),
+        coarse: coarseLabel(answer.coarse),
+      };
+    }
+
+    test('an OAuth caller is refused past its ceiling before the ACL is asked', async function (assert) {
+      for (let kind of ['private', 'policy'] as const) {
+        assert.deepEqual(
+          await ask(
+            clear(kind, credential('OAuth token: boxel:read'), CARD_READ),
+            'write',
+          ),
+          {
+            refused: 'final',
+            kind: 'final',
+            code: 'ceiling-exceeded',
+            scope: ['boxel:read', 'boxel:write'],
+            requester: `user:oauth:${OWNER}`,
+            effectiveUser: OWNER,
+            coarse: undefined,
+          },
+          `${kind}: a read-only token is refused a write for good, with no ACL refusal for the policy to judge, though its user owns the realm`,
+        );
+      }
+      assert.deepEqual(
+        await ask(
+          clear('private', credential('OAuth token: boxel:write'), CARD_READ),
+          'write',
+        ),
+        { answer: 'allowed' },
+        'a token whose scopes reach writing is asked of the ACL, which lets its user write',
+      );
+    });
+
+    test('a session on a public read is put through the permission check again', async function (assert) {
+      assert.deepEqual(
+        await ask(
+          clear('public', credential('realm session: writer'), CARD_READ),
+          'write',
+        ),
+        { answer: 'allowed' },
+        'a writer whom the public read admitted without a check may write',
+      );
+      assert.deepEqual(
+        await ask(
+          clear('public', credential('realm session: reader'), CARD_READ),
+          'write',
+        ),
+        {
+          refused: 'insufficient',
+          kind: 'insufficient',
+          code: 'forbidden',
+          requester: `user:session:${READER}`,
+          effectiveUser: READER,
+          coarse: 'insufficient',
+        },
+        "a reader may not, with the ACL's refusal for the policy to judge",
+      );
+      assert.deepEqual(
+        await ask(
+          clear(
+            'private',
+            credential('realm session: revoked'),
+            DISCOVERY_HEAD,
+          ),
+          'read',
+        ),
+        {
+          refused: 'final',
+          kind: 'final',
+          code: 'authentication-required',
+          requester: `user:session:${REVOKED}`,
+          effectiveUser: REVOKED,
+          coarse: undefined,
+        },
+        'a revoked session, which a HEAD let through, is found out when asked to read, and refused for good',
+      );
+    });
+
+    test('a caller who is not signed in is refused for want of a session', async function (assert) {
+      for (let kind of ['public', 'policy'] as const) {
+        assert.deepEqual(
+          await ask(clear(kind, credential('none'), CARD_READ), 'write'),
+          {
+            refused: 'unauthenticated',
+            kind: 'unauthenticated',
+            code: 'authentication-required',
+            requester: 'anonymous',
+            coarse: 'unauthenticated',
+          },
+          `${kind}: with the ACL's refusal, which the policy and anonymous admission judge`,
+        );
+      }
+    });
+
+    // Each entry point's callers, as the realm meets them.
+    const ENTRY_CALLERS = [
+      ['private', 'realm-internal'],
+      ['private', 'realm session: reader'],
+      ['private', 'OAuth token: boxel:read'],
+      ['private', 'automation run token: this realm'],
+      ['public', 'none'],
+      ['policy', 'none'],
+    ] as const;
+
+    test('a route that asks again finds the clearance Clear granted, from every entry point', async function (assert) {
+      // A handler that asks again reads the clearance Clear held for its call,
+      // and fails if there is none, so each of these would answer a 500.
+      for (let [kind, label] of ENTRY_CALLERS) {
+        let cleared = await clear(kind, credential(label), CAPABILITIES);
+        if (isRefused(cleared)) {
+          throw new Error(
+            `${kind} | ${CAPABILITIES.label} | ${label}: expected a clearance, got ${cleared.outcome.kind}`,
+          );
+        }
+        let response = await cleared.dispatch.handle();
+        if (isRefusal(response)) {
+          throw new Error(
+            `${kind} | ${CAPABILITIES.label} | ${label}: expected a response, got the refusal ${response.reason.code}`,
+          );
+        }
+        assert.strictEqual(
+          response.status,
+          200,
+          `${kind} | ${CAPABILITIES.label} | ${label}`,
+        );
+      }
+    });
+
+    // A card `HEAD` is served from a procedure, so it has no handler to ask
+    // again: Clear asks its read question (`RouteOptions.headAsksRead`), and
+    // clears every caller who may read. A realm-internal dispatch carrying
+    // no credential of its own is judged as nobody, so in a private realm it
+    // is refused there, with the discovery answer.
+    test('a card HEAD asks its read question in Clear, from every entry point', async function (assert) {
+      for (let [kind, label] of ENTRY_CALLERS) {
+        let { outcome } = await clear(kind, credential(label), CARD_HEAD);
+        let answer = !isRefusal(outcome)
+          ? 'cleared'
+          : { kind: outcome.kind, shown: outcome.shown?.as };
+        assert.deepEqual(
+          answer,
+          kind === 'private' && label === 'realm-internal'
+            ? { kind: 'unauthenticated', shown: 'discovery' }
+            : 'cleared',
+          `${kind} | ${CARD_HEAD.label} | ${label}`,
+        );
+      }
+    });
+
+    // Clear checks only a session's signature on a public read and on a
+    // `HEAD`, so a re-ask is where its revocation, its permission claim and
+    // its user's permissions are first judged. Each answer here is the one the
+    // full check gives the session at that level.
+    test("a session's re-ask on a public read and on a HEAD", async function (assert) {
+      let asked: Record<string, unknown> = {};
+      for (let [kind, probe] of [
+        ['public', CARD_READ],
+        ['public', DISCOVERY_HEAD],
+        ['private', DISCOVERY_HEAD],
+      ] as const) {
+        for (let label of [
+          'realm session: reader',
+          'realm session: writer',
+          'realm session: revoked',
+          'realm session: expired',
+          'diagnostic session: reader',
+          'failed token: JWT-shaped',
+        ]) {
+          for (let level of ['read', 'write'] as const) {
+            asked[`${kind} | ${probe.label} | ${label} | ${level}`] = await ask(
+              clear(kind, credential(label), probe),
+              level,
+            );
+          }
+        }
+      }
+      let allowed = { answer: 'allowed' };
+      assert.deepEqual(asked, {
+        'public | GET card+json | realm session: reader | read': allowed,
+        'public | GET card+json | realm session: reader | write': {
+          refused: 'insufficient',
+          kind: 'insufficient',
+          code: 'forbidden',
+          requester: `user:session:${READER}`,
+          effectiveUser: READER,
+          coarse: 'insufficient',
+        },
+        'public | GET card+json | realm session: writer | read': allowed,
+        'public | GET card+json | realm session: writer | write': allowed,
+        'public | GET card+json | realm session: revoked | read': allowed,
+        'public | GET card+json | realm session: revoked | write': {
+          refused: 'final',
+          kind: 'final',
+          code: 'authentication-required',
+          requester: `user:session:${REVOKED}`,
+          effectiveUser: REVOKED,
+          coarse: undefined,
+        },
+        'public | GET card+json | realm session: expired | read': allowed,
+        'public | GET card+json | realm session: expired | write': {
+          refused: 'final',
+          kind: 'final',
+          code: 'authentication-required',
+          requester: 'unidentified',
+          coarse: undefined,
+        },
+        'public | GET card+json | diagnostic session: reader | read': allowed,
+        'public | GET card+json | diagnostic session: reader | write': {
+          refused: 'final',
+          kind: 'final',
+          code: 'forbidden',
+          requester: `user:diagnostic:${READER}`,
+          effectiveUser: READER,
+          coarse: undefined,
+        },
+        'public | GET card+json | failed token: JWT-shaped | read': allowed,
+        'public | GET card+json | failed token: JWT-shaped | write': {
+          refused: 'final',
+          kind: 'final',
+          code: 'authentication-required',
+          requester: 'unidentified',
+          coarse: undefined,
+        },
+        'public | HEAD discovery | realm session: reader | read': allowed,
+        'public | HEAD discovery | realm session: reader | write': {
+          refused: 'insufficient',
+          kind: 'insufficient',
+          code: 'forbidden',
+          requester: `user:session:${READER}`,
+          effectiveUser: READER,
+          coarse: 'insufficient',
+        },
+        'public | HEAD discovery | realm session: writer | read': allowed,
+        'public | HEAD discovery | realm session: writer | write': allowed,
+        'public | HEAD discovery | realm session: revoked | read': allowed,
+        'public | HEAD discovery | realm session: revoked | write': {
+          refused: 'final',
+          kind: 'final',
+          code: 'authentication-required',
+          requester: `user:session:${REVOKED}`,
+          effectiveUser: REVOKED,
+          coarse: undefined,
+        },
+        'public | HEAD discovery | realm session: expired | read': allowed,
+        'public | HEAD discovery | realm session: expired | write': {
+          refused: 'final',
+          kind: 'final',
+          code: 'authentication-required',
+          requester: 'unidentified',
+          coarse: undefined,
+        },
+        'public | HEAD discovery | diagnostic session: reader | read': allowed,
+        'public | HEAD discovery | diagnostic session: reader | write': {
+          refused: 'final',
+          kind: 'final',
+          code: 'forbidden',
+          requester: `user:diagnostic:${READER}`,
+          effectiveUser: READER,
+          coarse: undefined,
+        },
+        'public | HEAD discovery | failed token: JWT-shaped | read': allowed,
+        'public | HEAD discovery | failed token: JWT-shaped | write': {
+          refused: 'final',
+          kind: 'final',
+          code: 'authentication-required',
+          requester: 'unidentified',
+          coarse: undefined,
+        },
+        'private | HEAD discovery | realm session: reader | read': allowed,
+        'private | HEAD discovery | realm session: reader | write': {
+          refused: 'insufficient',
+          kind: 'insufficient',
+          code: 'forbidden',
+          requester: `user:session:${READER}`,
+          effectiveUser: READER,
+          coarse: 'insufficient',
+        },
+        'private | HEAD discovery | realm session: writer | read': allowed,
+        'private | HEAD discovery | realm session: writer | write': allowed,
+        'private | HEAD discovery | realm session: revoked | read': {
+          refused: 'final',
+          kind: 'final',
+          code: 'authentication-required',
+          requester: `user:session:${REVOKED}`,
+          effectiveUser: REVOKED,
+          coarse: undefined,
+        },
+        'private | HEAD discovery | realm session: revoked | write': {
+          refused: 'final',
+          kind: 'final',
+          code: 'authentication-required',
+          requester: `user:session:${REVOKED}`,
+          effectiveUser: REVOKED,
+          coarse: undefined,
+        },
+        'private | HEAD discovery | realm session: expired | read': {
+          refused: 'final',
+          kind: 'final',
+          code: 'authentication-required',
+          requester: 'unidentified',
+          coarse: undefined,
+        },
+        'private | HEAD discovery | realm session: expired | write': {
+          refused: 'final',
+          kind: 'final',
+          code: 'authentication-required',
+          requester: 'unidentified',
+          coarse: undefined,
+        },
+        'private | HEAD discovery | diagnostic session: reader | read': allowed,
+        'private | HEAD discovery | diagnostic session: reader | write': {
+          refused: 'final',
+          kind: 'final',
+          code: 'forbidden',
+          requester: `user:diagnostic:${READER}`,
+          effectiveUser: READER,
+          coarse: undefined,
+        },
+        'private | HEAD discovery | failed token: JWT-shaped | read': {
+          refused: 'final',
+          kind: 'final',
+          code: 'authentication-required',
+          requester: 'unidentified',
+          coarse: undefined,
+        },
+        'private | HEAD discovery | failed token: JWT-shaped | write': {
+          refused: 'final',
+          kind: 'final',
+          code: 'authentication-required',
+          requester: 'unidentified',
+          coarse: undefined,
+        },
+      });
+    });
+
+    // Identify reads the credential once, when the call reaches Clear. A
+    // re-ask judges the requester it found, so it verifies no token again,
+    // whatever it then decides.
+    test('a re-ask verifies no credential again', async function (assert) {
+      let verify = NodeAdapter.prototype.verifyJWT;
+      let verified = 0;
+      NodeAdapter.prototype.verifyJWT = function (
+        this: NodeAdapter,
+        ...args: Parameters<NodeAdapter['verifyJWT']>
+      ) {
+        verified++;
+        return verify.apply(this, args);
+      };
+      try {
+        for (let [kind, label, probe] of [
+          ['public', 'realm session: writer', CARD_READ],
+          ['private', 'realm session: revoked', DISCOVERY_HEAD],
+          ['private', 'diagnostic session: reader', DISCOVERY_HEAD],
+        ] as const) {
+          let cleared = clear(kind, credential(label), probe);
+          await cleared;
+          let before = verified;
+          await ask(cleared, 'read');
+          await ask(cleared, 'write');
+          assert.strictEqual(
+            verified,
+            before,
+            `${kind} | ${probe.label} | ${label}: asked twice, verified nothing`,
+          );
+        }
+      } finally {
+        NodeAdapter.prototype.verifyJWT = verify;
+      }
+    });
+
+    test('a run is asked of the ACL as the person it acts as', async function (assert) {
+      let run = () =>
+        clear(
+          'private',
+          credential('automation run token: this realm'),
+          CARD_READ,
+        );
+      assert.deepEqual(
+        await ask(run(), 'write'),
+        { answer: 'allowed' },
+        'a run whose person may write may write',
+      );
+      assert.deepEqual(
+        await ask(run(), 'administer'),
+        {
+          refused: 'final',
+          kind: 'final',
+          code: 'forbidden',
+          requester: `run:${WRITER}:with-card`,
+          effectiveUser: WRITER,
+          coarse: undefined,
+        },
+        'but never administer, a refusal for good that leaves the policy nothing to judge',
+      );
+    });
+  });
+
+  // A directory listed through `/mcp` (the connector's in-process access) is
+  // the same call as the directory route: Clear, then the `listDirectory`
+  // procedure. For each OAuth caller, realm and directory, the route's answer
+  // and the connector's say the same: the same listing, or a refusal the
+  // connector names as it would name the route's response (ADR 057 §1.1).
+  // What one request costs the realm: its session verified once, the
+  // permission rows it is judged against read once and the call cleared
+  // once, plus the questions asked again past that (a card `HEAD`'s whether
+  // its caller may read, which Clear asks, and the capability check's whether
+  // they may write), none of which verifies the session or reads the rows
+  // again.
+  module('what one request costs', function () {
+    test('a card GET, a card HEAD and a capability check', async function (assert) {
+      let reader = credential('realm session: reader');
+      for (let [probe, asks] of [
+        [CARD_READ, 0],
+        [CARD_HEAD, 1],
+        [CAPABILITIES, 1],
+      ] as const) {
+        let target = started.realms.private;
+        let counts = { verified: 0, rowsRead: 0, cleared: 0, asked: 0 };
+        let unobserve = target.observeClearance({
+          verified: () => counts.verified++,
+          rowsRead: () => counts.rowsRead++,
+          cleared: () => counts.cleared++,
+          asked: () => counts.asked++,
+        });
+        let status: number | undefined;
+        try {
+          let { request } = await requestFor('private', reader, probe);
+          status = (await target.handle(request))?.status;
+        } finally {
+          unobserve();
+        }
+        assert.strictEqual(status, 200, `${probe.label}: answered`);
+        assert.deepEqual(
+          counts,
+          { verified: 1, rowsRead: 1, cleared: 1, asked: asks },
+          `${probe.label}: once each, plus the route's re-asks`,
+        );
+      }
+    });
+  });
+
+  module('reading a card through /mcp', function () {
+    // The card+json route and `/mcp`'s `readCard` run one procedure under one
+    // Clear, so for one user they give one answer: the card's document, or
+    // the refusal the route words as a status. A `.json` URL names the card
+    // the file holds, which the route redirects to and `/mcp` reads.
+    test('answers as the card route does', async function (assert) {
+      let origin = new URL(realmURLOf('private')).origin;
+      let mcp = buildRegistry(origin).find(
+        (resource) => resourcePath(resource) === MCP_RESOURCE_PATH,
+      ) as OAuthResource;
+      let boxelApi = oauthIssuer(origin);
+      let callers: [string, string][] = [
+        ['owner, boxel:read', tokens.oauth.read],
+        ['owner, boxel:write', tokens.oauth.write],
+      ];
+      for (let [label, user] of [
+        ['reader', READER],
+        ['writer', WRITER],
+        ['stranger', STRANGER],
+      ] as const) {
+        let { token } = await insertBoxelApiAccessToken(
+          started.dbAdapter,
+          user,
+          'boxel:read',
+          { origin },
+        );
+        callers.push([`${label}, boxel:read`, token]);
+      }
+      let read = async (target: Realm, url: string, token: string) => {
+        let response = await target.handle(
+          new Request(url, {
+            headers: {
+              Accept: SupportedMimeType.CardJson,
+              Authorization: `Bearer ${token}`,
+              [CLIENT_IP_HEADER]: '127.0.0.1',
+            },
+          }),
+        );
+        if (!response) {
+          throw new Error(`${url} is not in ${target.url}`);
+        }
+        return response;
+      };
+      for (let kind of REALM_KINDS) {
+        let target = started.realms[kind];
+        let access = inProcessRealmAccess(
+          inProcessHostFor(started.dbAdapter, origin, async () => target),
+        );
+        for (let [label, token] of callers) {
+          let lookup = await resolveOAuthAccessToken(
+            started.dbAdapter,
+            token,
+            boxelApi,
+          );
+          if (!lookup.ok) {
+            throw new Error(`${label}: the token did not resolve`);
+          }
+          let caller = {
+            scopes: lookup.caller.scopes,
+            oauthCaller: lookup.caller,
+            requester: requesterFromOAuthCaller(lookup.caller, mcp),
+          };
+          // Whether the caller reads the card every realm holds, so Clear
+          // admits them to any card in this realm.
+          let readsCards = false;
+          // A card every realm holds, and one no realm holds.
+          for (let path of ['person-1', 'no-such-card']) {
+            let url = `${target.url}${path}`;
+            let response = await read(target, url, token);
+            if (path === 'person-1') {
+              readsCards = response.status === 200;
+            }
+            let route: unknown;
+            if (response.status === 200) {
+              route = JSON.parse(await response.text());
+            } else if (response.status === 404) {
+              // The inverse never reads a 404, which the route words alike
+              // for a card that isn't there and one Disclose masks.
+              route = { refused: 'not-found' };
+            } else {
+              let worded = await refusalFromHttpResponse(response);
+              if (!worded) {
+                throw new Error(
+                  `${kind} | ${label} | ${path}: no refusal reads from the route's ${response.status}`,
+                );
+              }
+              route = {
+                refused: connectorRefusal({
+                  refusal: true,
+                  kind: 'final',
+                  reason: worded.reason,
+                  ...(worded.shown ? { shown: worded.shown } : {}),
+                  requester: caller.requester,
+                  message: '',
+                }).refused,
+              };
+            }
+            let connector = await access.readCard({ url }, caller);
+            assert.deepEqual(
+              isRealmRefusal(connector)
+                ? { refused: connector.refused }
+                : connector,
+              route,
+              `${kind} | ${label} | ${path}: ${response.status}`,
+            );
+            // The `.json` spelling: the route redirects a caller Clear admits
+            // to the card, before the work runs, so whether or not the card
+            // is there; and `/mcp` reads that card. A caller who reads the
+            // card is one Clear admits; one who doesn't may be refused by
+            // Clear or, in a realm with a policy, by the gate in the work,
+            // after the redirect is answered.
+            let spelled = await read(target, `${url}.json`, token);
+            if (readsCards) {
+              assert.strictEqual(
+                spelled.status,
+                302,
+                `${kind} | ${label} | ${path}.json: redirected`,
+              );
+            }
+            if (spelled.status === 302) {
+              assert.strictEqual(
+                new URL(spelled.headers.get('Location')!, url).href,
+                url,
+                `${kind} | ${label} | ${path}.json: redirected to the card`,
+              );
+            }
+            // A refusal's message names the URL the caller gave.
+            let spelledConnector = await access.readCard(
+              { url: `${url}.json` },
+              caller,
+            );
+            assert.deepEqual(
+              isRealmRefusal(spelledConnector)
+                ? { refused: spelledConnector.refused }
+                : spelledConnector,
+              isRealmRefusal(connector)
+                ? { refused: connector.refused }
+                : connector,
+              `${kind} | ${label} | ${path}.json: read as the card`,
+            );
+          }
+        }
+      }
+    });
+
+    // Over HTTP the permissions path belongs to the permissions routes, and
+    // a card read of it asks for administer. Route choice answers it through
+    // the card read's second procedure at that level, so an administrator
+    // gets the card read's answer there. `/mcp` names a card, never that URL,
+    // so the read asks for its own level there, as for any card.
+    test('reads the permissions path only for an administrator over HTTP, and at read through /mcp', async function (assert) {
+      let target = started.realms.private;
+      let origin = new URL(target.url).origin;
+      let url = `${target.url}_permissions`;
+      let send = async (method: 'GET' | 'HEAD', token: string) =>
+        await target.handle(
+          new Request(url, {
+            method,
+            headers: {
+              Accept: SupportedMimeType.CardJson,
+              Authorization: `Bearer ${token}`,
+              [CLIENT_IP_HEADER]: '127.0.0.1',
+            },
+          }),
+        );
+      let statuses = async (token: string) => ({
+        GET: (await send('GET', token))?.status,
+        HEAD: (await send('HEAD', token))?.status,
+      });
+      let reader = realmSession(target, READER, ['read']);
+      let owner = realmSession(target, OWNER, ['read', 'write', 'realm-owner']);
+      assert.deepEqual(
+        { reader: await statuses(reader), owner: await statuses(owner) },
+        {
+          reader: { GET: 403, HEAD: 403 },
+          owner: { GET: 404, HEAD: 404 },
+        },
+        'a reader is refused, which asks for administer; the owner is admitted, and the realm holds no such card yet',
+      );
+
+      let mcp = buildRegistry(origin).find(
+        (resource) => resourcePath(resource) === MCP_RESOURCE_PATH,
+      ) as OAuthResource;
+      let access = inProcessRealmAccess(
+        inProcessHostFor(started.dbAdapter, origin, async () => target),
+      );
+      let { token } = await insertBoxelApiAccessToken(
+        started.dbAdapter,
+        READER,
+        'boxel:read',
+        { origin },
+      );
+      let lookup = await resolveOAuthAccessToken(
+        started.dbAdapter,
+        token,
+        oauthIssuer(origin),
+      );
+      if (!lookup.ok) {
+        throw new Error('the token did not resolve');
+      }
+      let readThroughMcp = async () => {
+        let read = await access.readCard(
+          { url },
+          {
+            scopes: lookup.caller.scopes,
+            oauthCaller: lookup.caller,
+            requester: requesterFromOAuthCaller(lookup.caller, mcp),
+          },
+        );
+        return isRealmRefusal(read)
+          ? read.refused
+          : (read.data as { attributes?: { firstName?: string } }).attributes
+              ?.firstName;
+      };
+      assert.strictEqual(
+        await readThroughMcp(),
+        'not-found',
+        "a reader's token is admitted to the read through /mcp, and the realm holds no such card",
+      );
+
+      await target.write(
+        '_permissions.json',
+        JSON.stringify({
+          data: {
+            type: 'card',
+            attributes: { firstName: 'Reserved' },
+            meta: { adoptsFrom: { module: './person', name: 'Person' } },
+          },
+        }),
+      );
+      try {
+        let read = await send('GET', owner);
+        assert.strictEqual(read?.status, 200, 'the owner reads the card');
+        assert.strictEqual(
+          (await read!.json()).data.attributes.firstName,
+          'Reserved',
+          "the owner gets the card's document from the card read",
+        );
+        assert.deepEqual(
+          {
+            reader: await statuses(reader),
+            ownerHEAD: (await send('HEAD', owner))?.status,
+            readerToken: (await send('GET', token))?.status,
+          },
+          { reader: { GET: 403, HEAD: 403 }, ownerHEAD: 200, readerToken: 403 },
+          "a reader's session and token are still refused over HTTP; the owner's HEAD answers as its GET",
+        );
+        assert.strictEqual(
+          await readThroughMcp(),
+          'Reserved',
+          "a reader's token reads the card through /mcp, which names a card, never the endpoint's URL",
+        );
+      } finally {
+        await target.delete('_permissions.json');
+      }
+    });
+  });
+
+  module('listing a directory through /mcp', function () {
+    test('answers as the directory route does', async function (assert) {
+      let origin = new URL(realmURLOf('private')).origin;
+      let registry = buildRegistry(origin);
+      let mcp = registry.find(
+        (resource) => resourcePath(resource) === MCP_RESOURCE_PATH,
+      ) as OAuthResource;
+      let boxelApi = oauthIssuer(origin);
+      let callers: [string, string][] = [
+        ['owner, boxel:read', tokens.oauth.read],
+        ['owner, boxel:write', tokens.oauth.write],
+      ];
+      for (let [label, user] of [
+        ['reader', READER],
+        ['writer', WRITER],
+        ['stranger', STRANGER],
+      ] as const) {
+        let { token } = await insertBoxelApiAccessToken(
+          started.dbAdapter,
+          user,
+          'boxel:read',
+          { origin },
+        );
+        callers.push([`${label}, boxel:read`, token]);
+      }
+      for (let kind of REALM_KINDS) {
+        let target = started.realms[kind];
+        let access = inProcessRealmAccess(
+          inProcessHostFor(started.dbAdapter, origin, async () => target),
+        );
+        for (let [label, token] of callers) {
+          let lookup = await resolveOAuthAccessToken(
+            started.dbAdapter,
+            token,
+            boxelApi,
+          );
+          if (!lookup.ok) {
+            throw new Error(`${label}: the token did not resolve`);
+          }
+          let caller = {
+            scopes: lookup.caller.scopes,
+            oauthCaller: lookup.caller,
+            requester: requesterFromOAuthCaller(lookup.caller, mcp),
+          };
+          // The realm's root, which every realm has; a directory only the
+          // policy realm has (`policies/`); and one no realm has.
+          for (let path of ['', 'policies/', 'no-such-directory/']) {
+            let url = `${target.url}${path}`;
+            let response = await target.handle(
+              new Request(url, {
+                headers: {
+                  Accept: SupportedMimeType.DirectoryListing,
+                  Authorization: `Bearer ${token}`,
+                  [CLIENT_IP_HEADER]: '127.0.0.1',
+                },
+              }),
+            );
+            if (!response) {
+              throw new Error(`${url} is not in ${target.url}`);
+            }
+            let route: unknown;
+            if (response.status === 200) {
+              route = JSON.parse(await response.text());
+            } else if (response.status === 404) {
+              // The inverse never reads a 404, which the route words alike
+              // for a directory that isn't there and one Disclose masks.
+              route = { refused: 'not-found' };
+            } else {
+              let worded = await refusalFromHttpResponse(response);
+              if (!worded) {
+                throw new Error(
+                  `${kind} | ${label} | ${path}: no refusal reads from the route's ${response.status}`,
+                );
+              }
+              route = {
+                refused: connectorRefusal({
+                  refusal: true,
+                  kind: 'final',
+                  reason: worded.reason,
+                  ...(worded.shown ? { shown: worded.shown } : {}),
+                  requester: caller.requester,
+                  message: '',
+                }).refused,
+              };
+            }
+            let connector = await access.listDirectory({ url }, caller);
+            // The realm server finds a realm whatever the URL's scheme, so
+            // the same directory named with the other scheme answers alike.
+            let otherScheme = new URL(url);
+            otherScheme.protocol =
+              otherScheme.protocol === 'http:' ? 'https:' : 'http:';
+            assert.deepEqual(
+              await access.listDirectory({ url: otherScheme.href }, caller),
+              connector,
+              `${kind} | ${label} | ${path}: named with the other scheme`,
+            );
+            assert.deepEqual(
+              isRealmRefusal(connector)
+                ? { refused: connector.refused }
+                : connector,
+              route,
+              `${kind} | ${label} | ${path}: ${response.status}`,
+            );
+          }
+        }
+      }
+    });
+
+    // Over HTTP the permissions path belongs to the permissions routes, and
+    // a request to it asks for administer: the directory listing answers it
+    // through a listing procedure of its own at that level, so a reader is
+    // refused whichever their credential, and the owner gets the listing of a
+    // directory that exists. `/mcp` names a directory, never that URL, so the
+    // listing asks for its own level there, as for any directory (ADR 057
+    // §1.1).
+    test('lists the permissions path only for an administrator over HTTP, and at read through /mcp', async function (assert) {
+      let target = started.realms.private;
+      let origin = new URL(target.url).origin;
+      let url = `${target.url}_permissions/`;
+      let send = async (token: string) =>
+        await target.handle(
+          new Request(url, {
+            headers: {
+              Accept: SupportedMimeType.DirectoryListing,
+              Authorization: `Bearer ${token}`,
+              [CLIENT_IP_HEADER]: '127.0.0.1',
+            },
+          }),
+        );
+      let list = async (token: string) => (await send(token))?.status;
+      let owner = realmSession(target, OWNER, ['read', 'write', 'realm-owner']);
+      assert.strictEqual(
+        await list(owner),
+        404,
+        'the owner is admitted, and the realm holds no such directory yet',
+      );
+
+      await target.write('_permissions/scratch.json', '{}');
+      try {
+        let listed = await send(owner);
+        assert.strictEqual(
+          listed?.status,
+          200,
+          'the owner gets the listing of the directory',
+        );
+        assert.true(
+          (await listed!.text()).includes('scratch.json'),
+          'the listing names the file in it',
+        );
+        assert.strictEqual(
+          await list(realmSession(target, READER, ['read'])),
+          403,
+          "a reader's realm session is refused the listing",
+        );
+
+        let mcp = buildRegistry(origin).find(
+          (resource) => resourcePath(resource) === MCP_RESOURCE_PATH,
+        ) as OAuthResource;
+        let access = inProcessRealmAccess(
+          inProcessHostFor(started.dbAdapter, origin, async () => target),
+        );
+        for (let scope of ['boxel:read', 'boxel:write']) {
+          let { token } = await insertBoxelApiAccessToken(
+            started.dbAdapter,
+            READER,
+            scope,
+            { origin },
+          );
+          let lookup = await resolveOAuthAccessToken(
+            started.dbAdapter,
+            token,
+            oauthIssuer(origin),
+          );
+          if (!lookup.ok) {
+            throw new Error(`${scope}: the token did not resolve`);
+          }
+          assert.strictEqual(
+            await list(token),
+            403,
+            `a reader's ${scope} token is refused the listing by the route`,
+          );
+          let connector = await access.listDirectory(
+            { url },
+            {
+              scopes: lookup.caller.scopes,
+              oauthCaller: lookup.caller,
+              requester: requesterFromOAuthCaller(lookup.caller, mcp),
+            },
+          );
+          assert.strictEqual(
+            isRealmRefusal(connector) ? connector.refused : 'listed',
+            'listed',
+            `a reader's ${scope} token gets the listing through /mcp`,
+          );
+        }
+      } finally {
+        await target.delete('_permissions/scratch.json');
+      }
+    });
+
+    // ADR 055 §1.3 forbids a procedure throwing a refusal; one that does is
+    // still answered as the refusal it is, through `/mcp` as over HTTP, not
+    // as a failure.
+    test('a refusal the work throws is answered as that refusal, not a failure', async function (assert) {
+      let target = started.realms.private;
+      let origin = new URL(target.url).origin;
+      let mcp = buildRegistry(origin).find(
+        (resource) => resourcePath(resource) === MCP_RESOURCE_PATH,
+      ) as OAuthResource;
+      let lookup = await resolveOAuthAccessToken(
+        started.dbAdapter,
+        tokens.oauth.read,
+        oauthIssuer(origin),
+      );
+      if (!lookup.ok) {
+        throw new Error('the token did not resolve');
+      }
+      let throwing: RealmProcedure<RealmTarget, undefined> = defineProcedure(
+        LIST_DIRECTORY,
+        async () => {
+          throw new AuthorizationError('not this directory');
+        },
+      );
+      let directory = { url: target.url };
+      let executed = await target.execute(throwing, {
+        requester: requesterFromOAuthCaller(lookup.caller, mcp),
+        target: directory,
+        input: async () => directory,
+        transport: 'mcp',
+      });
+      if (!('refusal' in executed)) {
+        throw new Error('the work ran without refusing');
+      }
+      assert.strictEqual(executed.reason.code, 'forbidden');
+      assert.strictEqual(executed.message, 'not this directory');
+      assert.strictEqual(connectorRefusal(executed).refused, 'forbidden');
+    });
+
+    // A served route that throws once Clear admitted the call is answered as
+    // a route's handler is when it throws (`Router.answerThrown`): a
+    // `CardError` as its own status, anything else as the realm's 500.
+    test('a listing whose work throws is answered as a handler that throws', async function (assert) {
+      let target = started.realms.private;
+      let seam = target as unknown as {
+        directoryEntries: (url: URL) => Promise<unknown>;
+      };
+      let list = async () =>
+        await target.handle(
+          new Request(target.url, {
+            headers: {
+              Accept: SupportedMimeType.DirectoryListing,
+              Authorization: `Bearer ${realmSession(target, OWNER, [
+                'read',
+                'write',
+                'realm-owner',
+              ])}`,
+              [CLIENT_IP_HEADER]: '127.0.0.1',
+            },
+          }),
+        );
+      try {
+        seam.directoryEntries = async () => {
+          throw new CardError('the directory is gone', { status: 410 });
+        };
+        let gone = await list();
+        assert.strictEqual(gone?.status, 410, 'a CardError keeps its status');
+
+        seam.directoryEntries = async () => {
+          throw new Error('the disk is gone');
+        };
+        let failed = await list();
+        assert.strictEqual(failed?.status, 500, 'anything else is a 500');
+        assert.true(
+          (await failed!.text()).startsWith('unexpected exception in realm'),
+          "with the realm's own wording",
+        );
+      } finally {
+        delete (seam as { directoryEntries?: unknown }).directoryEntries;
+      }
+    });
+  });
+
+  module('reading indexing errors through /mcp', function () {
+    // The route and the connector's call run the one procedure under the
+    // realm's Clear, so for each OAuth caller and realm kind they give one
+    // answer: the same report, or the same refusal. The private realm holds
+    // an errored row, so a report has a finding to compare and not only an
+    // empty list.
+    test('answers as the indexing errors route does', async function (assert) {
+      let origin = new URL(realmURLOf('private')).origin;
+      let registry = buildRegistry(origin);
+      let mcp = registry.find(
+        (resource) => resourcePath(resource) === MCP_RESOURCE_PATH,
+      ) as OAuthResource;
+      let boxelApi = oauthIssuer(origin);
+      let callers: [string, string][] = [
+        ['owner, boxel:read', tokens.oauth.read],
+        ['owner, boxel:write', tokens.oauth.write],
+      ];
+      for (let [label, user] of [
+        ['reader', READER],
+        ['writer', WRITER],
+        ['stranger', STRANGER],
+      ] as const) {
+        let { token } = await insertBoxelApiAccessToken(
+          started.dbAdapter,
+          user,
+          'boxel:read',
+          { origin },
+        );
+        callers.push([`${label}, boxel:read`, token]);
+      }
+      let errored = (await started.dbAdapter.execute(
+        `SELECT url, type FROM boxel_index
+         WHERE realm_url = $1 AND (is_deleted IS NULL OR is_deleted = FALSE)
+         ORDER BY type, url LIMIT 1`,
+        { bind: [realmURLOf('private')] },
+      )) as { url: string; type: string }[];
+      if (errored.length === 0) {
+        throw new Error('the private realm has no index row to mark errored');
+      }
+      let [row] = errored;
+      await started.dbAdapter.execute(
+        `UPDATE boxel_index SET has_error = TRUE, error_doc = $1::jsonb
+         WHERE url = $2 AND type = $3`,
+        {
+          bind: [
+            JSON.stringify({
+              message: 'render failed',
+              status: 500,
+              title: 'RenderError',
+              stack: 'Error: render failed\n    at render',
+              additionalErrors: null,
+            }),
+            row.url,
+            row.type,
+          ],
+        },
+      );
+      let reports = 0;
+      let refusals = 0;
+      for (let kind of REALM_KINDS) {
+        let target = started.realms[kind];
+        let access = inProcessRealmAccess(
+          inProcessHostFor(started.dbAdapter, origin, async () => target),
+        );
+        for (let [label, token] of callers) {
+          let lookup = await resolveOAuthAccessToken(
+            started.dbAdapter,
+            token,
+            boxelApi,
+          );
+          if (!lookup.ok) {
+            throw new Error(`${label}: the token did not resolve`);
+          }
+          let caller = {
+            scopes: lookup.caller.scopes,
+            oauthCaller: lookup.caller,
+            requester: requesterFromOAuthCaller(lookup.caller, mcp),
+          };
+          let response = await target.handle(
+            new Request(`${target.url}_indexing-errors`, {
+              headers: {
+                Accept: SupportedMimeType.JSONAPI,
+                Authorization: `Bearer ${token}`,
+                [CLIENT_IP_HEADER]: '127.0.0.1',
+              },
+            }),
+          );
+          if (!response) {
+            throw new Error(`${target.url}_indexing-errors is not served`);
+          }
+          let route: unknown;
+          if (response.status === 200) {
+            route = JSON.parse(await response.text());
+            reports++;
+          } else if (response.status === 404) {
+            route = { refused: 'not-found' };
+            refusals++;
+          } else {
+            refusals++;
+            let worded = await refusalFromHttpResponse(response);
+            if (!worded) {
+              throw new Error(
+                `${kind} | ${label}: no refusal reads from the route's ${response.status}`,
+              );
+            }
+            route = {
+              refused: connectorRefusal({
+                refusal: true,
+                kind: 'final',
+                reason: worded.reason,
+                ...(worded.shown ? { shown: worded.shown } : {}),
+                requester: caller.requester,
+                message: '',
+              }).refused,
+            };
+          }
+          let connector = await access.indexingErrors(
+            { realm: target.url },
+            caller,
+          );
+          assert.deepEqual(
+            isRealmRefusal(connector)
+              ? { refused: connector.refused }
+              : connector,
+            route,
+            `${kind} | ${label}: ${response.status}`,
+          );
+          if (kind === 'private' && response.status === 200) {
+            assert.deepEqual(
+              (connector as { data: { id: string }[] }).data.map(
+                ({ id }) => id,
+              ),
+              [`${row.type}::${row.url}`],
+              `${label}: the errored row is reported`,
+            );
+          }
+        }
+      }
+      assert.ok(reports > 0, 'some caller is answered with a report');
+      assert.ok(refusals > 0, 'some caller is refused');
     });
   });
 

@@ -11,6 +11,7 @@ import {
   CAPTURE_URL_TOKEN_SCOPE,
   diagnosticSessionSecret,
   RealmPaths,
+  renderSessionSecret,
   rri,
   SupportedMimeType,
 } from '@cardstack/runtime-common';
@@ -35,8 +36,10 @@ import {
 } from '@cardstack/runtime-common/user-delegated-realm-server-session';
 import type { PgAdapter } from '@cardstack/postgres';
 import { resetCatalogRealms } from '../../handlers/handle-fetch-catalog-realms.ts';
-import type { RealmHttpServer as Server } from '../../server.ts';
+import type { RealmHttpServer as Server, RealmServer } from '../../server.ts';
 import { monitoringAuthToken } from '../../utils/monitoring.ts';
+import { setPlatformSecret } from '../../lib/platform-secrets.ts';
+import { AI_BATCH_WEBHOOK_SECRET_NAME } from '../../lib/openrouter-batches.ts';
 import {
   aiBotDelegationSecret,
   closeServer,
@@ -92,6 +95,10 @@ export const REVOKED = '@matrix-revoked:localhost';
 // credential signs for.
 const WEBHOOK_PATH = 'refusal-matrix';
 const WEBHOOK_SECRET = 'refusal-matrix-webhook-secret';
+// The secrets two signed routes check, set so that a request reaches the
+// signature check rather than an answer that the route isn't configured.
+const INVITE_CHECK_SECRET = 'refusal-matrix-invite-check-secret';
+const AI_BATCH_WEBHOOK_SECRET = 'refusal-matrix-ai-batch-webhook-secret';
 
 export type RealmKind =
   | 'private'
@@ -201,6 +208,7 @@ function fileSystemOf(kind: RealmKind): Record<string, string> {
 
 export interface MatrixServer {
   server: Server;
+  realmServer: RealmServer;
   dbAdapter: PgAdapter;
   realms: Record<RealmKind, Realm>;
 }
@@ -244,6 +252,7 @@ export function setupMatrixServer(
       secureOriginURL: testOAuthSecureOriginURL,
       clientAddress: { trustedProxyHops: 0, infraAddresses: [] },
       oauthProvider: testOAuthProviderConfig(),
+      matrixInviteCheckSecret: INVITE_CHECK_SECRET,
     });
     let realms = Object.fromEntries(
       REALM_KINDS.map((kind) => [
@@ -251,7 +260,12 @@ export function setupMatrixServer(
         result.realms.find((realm) => realm.url === realmURLOf(kind))!,
       ]),
     ) as Record<RealmKind, Realm>;
-    return { server: result.testRealmHttpServer, dbAdapter, realms };
+    return {
+      server: result.testRealmHttpServer,
+      realmServer: result.testRealmServer,
+      dbAdapter,
+      realms,
+    };
   }
 
   async function stop(started: MatrixServer | undefined) {
@@ -303,6 +317,11 @@ export function setupMatrixServer(
           },
         );
       }
+      await setPlatformSecret(dbAdapter, {
+        name: AI_BATCH_WEBHOOK_SECRET_NAME,
+        value: AI_BATCH_WEBHOOK_SECRET,
+        note: 'the batch webhook signing secret',
+      });
       await insertIncomingWebhookRow(dbAdapter, {
         id: '00000000-0000-4000-8000-000000000001',
         username: OWNER,
@@ -344,6 +363,9 @@ export interface Probe {
   path: string;
   accept?: string;
   contentType?: string;
+  // The page the request says it comes from, for a route that answers only
+  // a page of one origin.
+  origin?: string;
   body?: string | ((realmURL: string) => string);
 }
 
@@ -360,14 +382,14 @@ export interface Credential {
   present?: (
     target: Realm,
     request: { url: URL; body: string | undefined },
-  ) => Presented;
+  ) => Presented | Promise<Presented>;
 }
 
 function bearer(token: string): Presented {
   return { headers: { Authorization: `Bearer ${token}` }, query: {} };
 }
 
-function realmSession(
+export function realmSession(
   target: Realm,
   user: string,
   permissions: readonly string[],
@@ -390,6 +412,30 @@ function realmSession(
   );
 }
 
+// A render session: what a realm's own render holds (`prerender/auth.ts`),
+// signed under the render-session key.
+function renderSession(
+  target: Realm,
+  user: string,
+  permissions: readonly string[],
+): string {
+  let iat = Math.floor(Date.now() / 1000);
+  return jwt.sign(
+    {
+      user,
+      realm: target.url,
+      permissions,
+      sessionRoom: '',
+      realmServerURL: target.realmServerURL,
+      realmAuthority: true,
+      renderSession: { scope: 'owner-read-set' },
+      iat,
+      exp: iat + 3600,
+    },
+    renderSessionSecret(realmSecretSeed),
+  );
+}
+
 function realmServerSession(
   user: string,
   { iatOffsetSec = 0, ttlSec = 7 * 24 * 60 * 60 } = {},
@@ -408,10 +454,10 @@ function realmServerSession(
 
 // The run tokens an automation's run carries, one set for each realm.
 //
-// One state is left out: a run that acts as someone who may no longer write
-// the realm directly. The first request it sends ends the run and reports
-// that in the background, so the next cell that sent it would get another
-// refusal, and the report could log while a later cell is being recorded.
+// A run that acts as someone who may no longer write the realm directly is
+// not among them: the first request it sends ends the run, so a token for it
+// is minted for each cell that sends one (`MintedTokens.runActingAsRealmUser`),
+// and no cell's answer depends on another cell having stopped its run.
 interface RunTokens {
   // A run in this realm.
   own: string;
@@ -419,8 +465,6 @@ interface RunTokens {
   readsThisRealm: string;
   // A run in another realm that names no access to this one.
   otherRealm: string;
-  // A run that acts as the realm's own user.
-  actsAsRealmUser: string;
   // A run that acts as someone whose sessions were revoked after it started.
   actsAsRevoked: string;
   // A run that has finished.
@@ -436,6 +480,9 @@ export interface MintedTokens {
     { grantId: string }
   >;
   runTokens: Record<RealmKind, RunTokens>;
+  // A fresh run in the realm of `kind`, acting as the realm's own user, who
+  // is not a direct writer of it; its token is added to `secrets`.
+  runActingAsRealmUser(kind: RealmKind): Promise<string>;
   revokedRealmSessions: Record<RealmKind, string>;
   revokedServerSession: string;
   // Every token and grant id above, which the answers name only by
@@ -504,7 +551,6 @@ export async function mintTokens(started: MatrixServer): Promise<MintedTokens> {
         await run(siblingOf(kind), WRITER, { readRealms: [realms[kind].url] })
       ).token,
       otherRealm: (await run(siblingOf(kind), WRITER)).token,
-      actsAsRealmUser: (await run(kind, testRealmServerMatrixUserId)).token,
       actsAsRevoked: (await run(kind, REVOKED)).token,
       finished: finished.token,
     };
@@ -535,6 +581,8 @@ export async function mintTokens(started: MatrixServer): Promise<MintedTokens> {
     oauth,
     tabGrant,
     runTokens,
+    runActingAsRealmUser: async (kind) =>
+      (await run(kind, testRealmServerMatrixUserId)).token,
     revokedRealmSessions,
     revokedServerSession,
   };
@@ -663,6 +711,12 @@ export function credentials(tokens: MintedTokens): Credential[] {
     },
     {
       label: 'render session: owner',
+      present: (target) => bearer(renderSession(target, OWNER, MEMBERS[OWNER])),
+    },
+    {
+      // An ordinary session, under the bare seed, that carries the claim only
+      // a render session or a diagnostic session may carry.
+      label: 'realm session: owner, carrying realm authority',
       present: (target) =>
         bearer(
           realmSession(target, OWNER, MEMBERS[OWNER], {
@@ -805,7 +859,8 @@ export function credentials(tokens: MintedTokens): Credential[] {
     },
     {
       label: "automation run token: acts as the realm's own user",
-      present: runToken('actsAsRealmUser'),
+      present: async (target) =>
+        bearer(await tokens.runActingAsRealmUser(kindOf(target))),
     },
     {
       label: 'automation run token: acts as a revoked user',
@@ -988,6 +1043,9 @@ export function normalizer(target: string | undefined, secrets: Secret[]) {
         // The provider's pseudonyms of a grant and a user, which are new for
         // every grant and account a test makes.
         .replace(/"(grant|user)":"[0-9a-f]{16}"/g, '"$1":"<pseudonym>"')
+        // The reference an authorization refusal sends the browser to the
+        // secure origin with, which is new for every refusal.
+        .replace(/([?&]error=)[\w-]{32,}/g, '$1<ref>')
         // How many anonymous requests the caller's window has counted, which
         // follows how many cells came before it in the window.
         .replace(/"count":\d+/g, '"count":"<n>"')
@@ -1058,7 +1116,7 @@ export async function sendCell(
   let { credential, probe, target } = sent;
   let url = urlFor(sent);
   let body = bodyFor(sent);
-  let presented = credential.present?.(target, { url, body }) ?? {
+  let presented = (await credential.present?.(target, { url, body })) ?? {
     headers: {},
     query: {},
   };
@@ -1069,6 +1127,7 @@ export async function sendCell(
   let headers: Record<string, string> = {
     ...(probe.accept ? { Accept: probe.accept } : {}),
     ...(probe.contentType ? { 'Content-Type': probe.contentType } : {}),
+    ...(probe.origin ? { Origin: probe.origin } : {}),
     ...(probe.method === 'QUERY' ? { 'X-HTTP-Method-Override': 'QUERY' } : {}),
     ...presented.headers,
   };
@@ -1085,6 +1144,12 @@ export async function sendCell(
       name: `presented ${name} query`,
     })),
   ]);
+
+  // No rate limit carries over from the cells before: the OAuth provider's
+  // authorization and registration limits count every attempt from a network,
+  // and would otherwise refuse the later cells of a probe.
+  await started.dbAdapter.execute('DELETE FROM rate_limit_buckets');
+  await started.dbAdapter.execute('DELETE FROM rate_limit_budgets');
 
   let decisions: unknown[] = [];
   setPolicyDecisionSink((event) => decisions.push(event));

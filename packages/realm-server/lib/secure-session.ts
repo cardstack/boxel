@@ -1469,14 +1469,27 @@ export async function secureSessionClient(
   dbAdapter: DBAdapter,
   token: RealmServerTokenClaim | undefined,
 ): Promise<SecureSessionClient | undefined> {
-  let id = token?.secureSession;
-  if (!token?.user || typeof id !== 'string' || !isUUID(id)) {
+  return await liveSecureSessionClient(
+    dbAdapter,
+    token?.user,
+    token?.secureSession,
+  );
+}
+
+// The client the `secure_sessions` row `id` was signed in for, when the row
+// belongs to `user` and hasn't expired; undefined otherwise.
+export async function liveSecureSessionClient(
+  dbAdapter: DBAdapter,
+  user: string | undefined,
+  id: unknown,
+): Promise<SecureSessionClient | undefined> {
+  if (!user || typeof id !== 'string' || !isUUID(id)) {
     return undefined;
   }
   let rows = await dbAdapter.execute(
     `SELECT client FROM secure_sessions
       WHERE id = $1 AND user_id = $2 AND expires_at > NOW()`,
-    { bind: [id, token.user] },
+    { bind: [id, user] },
   );
   return rows.length > 0 ? (rows[0].client as SecureSessionClient) : undefined;
 }

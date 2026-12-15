@@ -29,8 +29,15 @@ module('scan', (hooks) => {
   let database = setupTestDatabase(hooks);
 
   async function scan(...args: string[]): Promise<ScanRun> {
+    return scanWith({}, ...args);
+  }
+
+  async function scanWith(
+    env: Record<string, string>,
+    ...args: string[]
+  ): Promise<ScanRun> {
     let child = spawn(process.execPath, [SCAN, ...args], {
-      env: { ...process.env, NODE_NO_WARNINGS: '1' },
+      env: { ...process.env, NODE_NO_WARNINGS: '1', ...env },
       stdio: ['ignore', 'pipe', 'pipe'],
     });
     let log = '';
@@ -215,5 +222,40 @@ module('scan', (hooks) => {
 
     assert.strictEqual(run.code, 2, 'the script refuses its arguments');
     assert.deepEqual(await events(), [], 'and appends nothing');
+  });
+
+  // The start scripts skip the scans still to come after a 3, so a failure
+  // confined to one realm must not exit 3.
+  test('an append that fails for a realm exits 1', async (assert) => {
+    await insertRealm(database.db, {
+      url: 'https://cardstack.com/base/',
+      kind: 'bootstrap',
+      diskId: '/persistent/base',
+    });
+    await database.db.execute(
+      `CREATE FUNCTION refuse_scan() RETURNS trigger AS $$
+       BEGIN RAISE EXCEPTION 'refused'; END $$ LANGUAGE plpgsql`,
+    );
+    await database.db.execute(
+      `CREATE TRIGGER refuse_scan BEFORE INSERT ON realm_change_events
+       FOR EACH ROW EXECUTE FUNCTION refuse_scan()`,
+    );
+
+    let run = await scan('--realm=/persistent/base');
+
+    assert.strictEqual(run.code, 1, `the append fails (log: ${run.log})`);
+  });
+
+  test('a database that cannot be reached exits 3', async (assert) => {
+    let run = await scanWith(
+      { PGHOST: '127.0.0.1', PGPORT: '1' },
+      '--realm=/persistent/base',
+    );
+
+    assert.strictEqual(
+      run.code,
+      3,
+      `the registry can't be read (log: ${run.log})`,
+    );
   });
 });

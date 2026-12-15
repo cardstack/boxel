@@ -1,6 +1,7 @@
 import { isCodeRef } from '../card-document-shape.ts';
+import { jsonNestsDeeperThan } from '../json-validation.ts';
+import { MAX_SEARCH_PAYLOAD_DEPTH } from '../search-utils.ts';
 import type { CodeRef, ResolvedCodeRef } from '../code-ref.ts';
-import { urlNamesFile } from '../file-def-code-ref.ts';
 import { ensureTrailingSlash, type LocalPath } from '../paths.ts';
 import { runWithSearchTimeBudget, SearchBoundError } from '../search-bounds.ts';
 import {
@@ -23,9 +24,11 @@ import {
   type LandingFor,
   scopeCallerFor,
   servedRealmsRead,
+  storedAs,
   type CoarseDeclined,
   type OperationCore,
   type ScopeCaller,
+  type StoredAs,
 } from './dispatch.ts';
 import { needsActor } from './envelope.ts';
 import { GateTrace } from './gate-trace.ts';
@@ -269,6 +272,7 @@ export async function explainOperation(
     question.search || question.list || question.unstored,
   );
   let target: OperationTarget | undefined;
+  let stored: StoredAs | undefined;
   if (asksOfRealm) {
     // A search and a listing run in a realm rather than on a card, so their
     // target names the realm. Refused only once the caller may read it, since
@@ -296,12 +300,20 @@ export async function explainOperation(
     );
     // A history operation reads a path whatever it holds now, a deleted one
     // included, so its target needn't exist.
-    if (
-      target.kind !== 'instance' ||
-      (!isRealmPathOperation(question.operation) &&
-        !(await exists(targetCore, target)))
-    ) {
+    if (target.kind !== 'instance') {
       throw noSuchTarget();
+    }
+    // Anything else is explained as what is stored for it (see `storedAs`).
+    // A card is there when the index holds a row for it, one recording that
+    // it failed to index included: that card exists, and the gate refuses it
+    // for the row it has. A file is explained, and gated, as the file it is
+    // whatever its extension, so its `update` is answered as the verbatim
+    // write routes and the operations envelope that write it decide it.
+    if (!isRealmPathOperation(question.operation)) {
+      stored = await storedAs(targetCore, target);
+      if (!stored) {
+        throw noSuchTarget();
+      }
     }
   }
   if (
@@ -453,6 +465,7 @@ export async function explainOperation(
     actor,
     acl,
     anonymous,
+    { asFile: stored === 'file' },
   );
   return { explanation: await answered(explanation) };
 }
@@ -1013,11 +1026,18 @@ async function explain(
   actor: ScopeCaller,
   acl: Acl,
   anonymous: ExplainAnonymous | undefined,
-  unstored?: {
-    url: string;
-    landing: LandingFor;
-    answer: Partial<PolicyExplanation>;
-  },
+  {
+    asFile,
+    unstored,
+  }: {
+    // The target is the file stored at its URL (see `storedAs`).
+    asFile?: boolean;
+    unstored?: {
+      url: string;
+      landing: LandingFor;
+      answer: Partial<PolicyExplanation>;
+    };
+  } = {},
 ): Promise<PolicyExplanation> {
   let base: PolicyExplanation = {
     ...unstored?.answer,
@@ -1068,7 +1088,10 @@ async function explain(
       target,
       question.operation,
       scope,
-      { landing: unstored?.landing ?? rootLanding(core, target) },
+      {
+        landing: unstored?.landing ?? rootLanding(core, target),
+        ...(asFile ? { asFile: true as const } : {}),
+      },
     ));
   } catch (e: unknown) {
     if (!isOperationFailure(e)) {
@@ -1237,6 +1260,8 @@ function refusalReason(
       return 'query-lane';
     case 'authorization-infrastructure':
       return 'authorization-infrastructure';
+    case 'automation-script':
+      return 'automation-script';
     case 'unmatchable-target':
       return 'unmatchable-target';
     case 'no-grant':
@@ -1329,26 +1354,6 @@ function admittedBy(
     : { admittedBy: { rule: policyRuleIndex, grant: grantIndex } };
 }
 
-// Whether the target is there to explain. A card is there when the index
-// holds a row for it, a row recording that it failed to index included: that
-// card exists, and the gate refuses it for the row it has. A file is there when
-// its bytes are.
-async function exists(
-  core: OperationCore,
-  target: OperationTarget & { kind: 'instance' },
-): Promise<boolean> {
-  let url = new URL(target.url);
-  if (urlNamesFile(url)) {
-    try {
-      return (await core.openStoredFile(localPathFor(core, url))) !== undefined;
-    } catch {
-      return false;
-    }
-  }
-  let row = await core.indexQueryEngine.instance(url, { includeErrors: true });
-  return row !== undefined;
-}
-
 // ============================================================================
 // A type at a path where nothing is stored yet (spec §4.7).
 //
@@ -1408,8 +1413,12 @@ async function explainUnstored(
     { kind: 'instance', url: url.href.replace(/\.json$/, '') },
     { rootNamesIndexCard: true },
   );
-  if (stored.kind === 'instance' && (await exists(core, stored))) {
-    return await explain(core, stored, question, actor, acl, anonymous);
+  let storedKind =
+    stored.kind === 'instance' ? await storedAs(core, stored) : undefined;
+  if (stored.kind === 'instance' && storedKind) {
+    return await explain(core, stored, question, actor, acl, anonymous, {
+      asFile: storedKind === 'file',
+    });
   }
   return await explainUnstoredTarget(core, unstored, url, question, actor, acl);
 }
@@ -1545,9 +1554,7 @@ async function explainUnstoredCreate(
     );
   }
   return await explain(core, target, question, actor, acl, anonymous, {
-    url,
-    landing: async () => landing,
-    answer: { placement },
+    unstored: { url, landing: async () => landing, answer: { placement } },
   });
 }
 
@@ -1921,6 +1928,13 @@ function searchQuestionIn(
     if (!isPlainRecord(filter) || on !== undefined || params !== undefined) {
       throw invalid(
         `an ad-hoc search runs as \`query\` on the types its filter anchors to, so \`search\` carries its \`filter\` and nothing else`,
+      );
+    }
+    // Explaining the search walks the filter by recursion before it is
+    // validated, so its depth is bounded here, as a search body's is.
+    if (jsonNestsDeeperThan(filter, MAX_SEARCH_PAYLOAD_DEPTH)) {
+      throw invalid(
+        `\`search.filter\` may nest at most ${MAX_SEARCH_PAYLOAD_DEPTH} levels deep`,
       );
     }
     return { filter: filter as SearchEntryWireFilter };

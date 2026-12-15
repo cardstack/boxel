@@ -16,6 +16,9 @@ export type RealmServerMockState = {
   // Realms archived via POST /_archive-realm, keyed by normalized URL. The
   // value carries the archived-at timestamp surfaced by GET /_archived-realms.
   archivedRealms: Map<string, { archivedAt: string }>;
+  // Realms whose `_realm-auth` sessions carry the `policy` claim, as a realm
+  // that names a policy mints them, keyed by normalized URL.
+  realmsNamingPolicy: Set<string>;
   // The rooms `/_realm-event-rooms` answers with, keyed by normalized realm
   // URL. Empty unless a test sets one, so the host joins no room and every
   // realm's events keep arriving in its session room.

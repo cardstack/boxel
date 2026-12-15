@@ -899,6 +899,39 @@ module(basename(import.meta.filename), function (hooks) {
         400,
         'a room the caller teaches is told what is wrong with the body',
       );
+
+      let patchRaw = (url: string, body: string) =>
+        withAuth(
+          request
+            .patch(path(url))
+            .set('Accept', SupportedMimeType.CardJson)
+            .set('Content-Type', SupportedMimeType.CardJson),
+          AUTH.teacher(),
+        ).send(body);
+      assertNotThere(
+        assert,
+        await patchRaw(ROOM_205, 'not json'),
+        await patchRaw(ROOM_999, 'not json'),
+        [ROOM_205, ROOM_999],
+        'a PATCH whose body is not JSON',
+      );
+      assert.strictEqual(
+        (await patchRaw(ROOM_204, 'not json')).status,
+        400,
+        'a room the caller teaches is told the body is not JSON',
+      );
+      assertNotThere(
+        assert,
+        await patchCard(ROOM_205, AUTH.teacher(), null),
+        await patchCard(ROOM_999, AUTH.teacher(), null),
+        [ROOM_205, ROOM_999],
+        'a PATCH whose body is JSON null',
+      );
+      assert.strictEqual(
+        (await patchCard(ROOM_204, AUTH.teacher(), null)).status,
+        400,
+        'a room the caller teaches is told the body is not a card document',
+      );
     });
   });
 

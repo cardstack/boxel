@@ -817,7 +817,14 @@ module(basename(import.meta.filename), function (hooks) {
     );
     assert.ok(fileRow, 'the file row exists');
     let manifest = fileRow!.captures as CaptureManifest | null;
-    assert.ok(manifest?.poster, 'the rendered still landed on the file row');
+    // A missing still names the slot's recorded failure, such as the tab
+    // having no WebGL context.
+    assert.ok(
+      manifest?.poster,
+      `the rendered still landed on the file row (captureErrors: ${JSON.stringify(
+        fileRow!.diagnostics?.captureErrors,
+      )})`,
+    );
     assert.true(
       manifest!.poster.useAsThumbnail,
       'the still feeds the thumbnail chain',

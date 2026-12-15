@@ -1448,6 +1448,7 @@ export function handleAutomationRunReport(args: CreateRoutesArgs): Handler {
             ...(summary.committedPaths
               ? { committed: summary.committedPaths }
               : {}),
+            ...(summary.removedPaths ? { removed: summary.removedPaths } : {}),
             ...(summary.committedRealms
               ? { committedRealms: summary.committedRealms }
               : {}),

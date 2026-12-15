@@ -23,6 +23,10 @@ import {
   type UnreadableRealms,
 } from '../../realm-procedures/authorize-realms.ts';
 import { setupDB } from '../helpers/index.ts';
+import {
+  boxelApiResource,
+  buildRegistry,
+} from '../../lib/oauth-provider/registry.ts';
 
 // ============================================================================
 // The realm server's clearance for a request naming several realms, judged
@@ -48,6 +52,7 @@ const ALL = [PRIVATE, PUBLIC, MEMBERS, OWN, ARCHIVED];
 const OWNER = '@owner:localhost';
 const LEE = '@lee:localhost';
 const ISSUED_AT = 1_700_000_000;
+const BOXEL_API = boxelApiResource(buildRegistry(SERVER), SERVER);
 
 function user(fields: Partial<UserRequester> = {}): UserRequester {
   return {
@@ -220,7 +225,11 @@ module(`realm-procedures/${basename(import.meta.filename)}`, function (hooks) {
       let clearance = await cleared(
         user({
           via: 'oauth',
-          oauth: { clientId: 'boxel-cli', scopes: ['boxel:read'] },
+          oauth: {
+            clientId: 'boxel-cli',
+            scopes: ['boxel:read'],
+            resourceScopes: BOXEL_API.scopes,
+          },
           limits: { ceiling: 'read' },
         }),
         [OWN, PRIVATE],
@@ -236,7 +245,11 @@ module(`realm-procedures/${basename(import.meta.filename)}`, function (hooks) {
       let clearance = await cleared(
         user({
           via: 'tab',
-          oauth: { clientId: 'boxel-cli', scopes: ['boxel:write'] },
+          oauth: {
+            clientId: 'boxel-cli',
+            scopes: ['boxel:write'],
+            resourceScopes: BOXEL_API.scopes,
+          },
           limits: { ceiling: 'read', tabPurpose: 'capture' },
         }),
         ALL,

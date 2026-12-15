@@ -13,7 +13,13 @@ import type {
 import type { RecordingStatus } from '../realm-history-status.ts';
 import type { OperationCore } from './dispatch.ts';
 import type { BatchCore } from './coordinator.ts';
-import { grantCoversPath, type GateDecision } from './gate.ts';
+import {
+  contentCardChain,
+  grantCoversPath,
+  nonGrantableInChain,
+  storedCardChain,
+  type GateDecision,
+} from './gate.ts';
 import {
   authorNames,
   historyFailure,
@@ -289,9 +295,20 @@ export async function buildRevertPlan(
 // `HistoryVisibility`), and is told only about those files. A policy the
 // revert restores takes effect only once it is written, so it never authorizes
 // the revert itself: the decision was made against the policy in force now.
+//
+// A revert writes files, so a grant's revert is held to what a grant may
+// write. It may not change a card whose type keeps that change out of every
+// grant (ADR 024 §1.5): a revert that rewrites a card is its `update`, one
+// that removes it its `delete`, and one that brings it back its `create`,
+// judged by the card's type now and by the type the revert restores. Nor may
+// it change the script a switched-on automation names, which only the realm's
+// direct writers may change (ADR 028 §1.2).
 export class RevertScope {
+  #core: OperationCore;
   #visibility: HistoryVisibility;
   #decision: GateDecision | undefined;
+  // The scripts switched-on automations name, read once per revert.
+  #automationScripts: Promise<ReadonlySet<string>> | undefined;
 
   constructor(
     core: OperationCore,
@@ -313,6 +330,7 @@ export class RevertScope {
           : undefined;
       },
     );
+    this.#core = core;
     this.#decision = decision;
   }
 
@@ -335,8 +353,8 @@ export class RevertScope {
     request: OperationRequest,
     plan: RevertPlan,
   ): Promise<void> {
-    for (let { path } of plan.changes) {
-      if (!(await this.covers(path))) {
+    for (let change of plan.changes) {
+      if (!(await this.covers(change.path))) {
         throw new OperationFailure({
           status: 403,
           code: 'operation-not-permitted',
@@ -349,6 +367,62 @@ export class RevertScope {
         });
       }
     }
+    for (let change of plan.changes) {
+      if (await this.#keptFromGrants(change)) {
+        throw new OperationFailure({
+          status: 403,
+          code: 'operation-not-permitted',
+          title: 'Operation not permitted',
+          detail:
+            `operation "${request.name}" would change a file only the ` +
+            `realm's direct writers may change, so nothing was reverted`,
+          meta: { operation: request.name },
+        });
+      }
+    }
+  }
+
+  // Whether `change` is one no grant may make, for a caller a grant admits.
+  // A card whose type can't be read might be one whose type keeps the change
+  // out of every grant, so it is kept from them as well.
+  async #keptFromGrants(change: PlannedChange): Promise<boolean> {
+    if (!this.#visibility.grantOnly) {
+      return false;
+    }
+    let core = this.#core;
+    let path = change.path as LocalPath;
+    this.#automationScripts ??=
+      core.policy?.automationScripts?.() ?? Promise.resolve(new Set<string>());
+    if ((await this.#automationScripts).has(path)) {
+      return true;
+    }
+    if (!path.endsWith('.json')) {
+      return false;
+    }
+    let kept = async (
+      chain: string[] | 'not-a-card' | undefined,
+      operation: 'create' | 'update' | 'delete',
+    ) =>
+      chain === undefined ||
+      (chain !== 'not-a-card' &&
+        (await nonGrantableInChain(core, chain, operation)));
+    if (
+      change.action !== 'create' &&
+      (await kept(
+        await storedCardChain(core, path),
+        change.action === 'delete' ? 'delete' : 'update',
+      ))
+    ) {
+      return true;
+    }
+    return (
+      change.action !== 'delete' &&
+      typeof change.content === 'string' &&
+      (await kept(
+        await contentCardChain(core, path, change.content),
+        change.action === 'create' ? 'create' : 'update',
+      ))
+    );
   }
 
   // The plan's `notRestorable` entries the caller may hear about.

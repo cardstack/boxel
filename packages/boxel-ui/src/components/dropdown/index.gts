@@ -240,6 +240,7 @@ class BoxelDropdown extends Component<Signature> {
         @onMouseLeave={{fn this.onMouseLeave dd}}
         data-test-boxel-dropdown-content
         class={{cn 'boxel-dropdown__content' @contentClass}}
+        {{this.repositionOnScroll dropdown=dd}}
         {{focusTrap
           isActive=dd.isOpen
           focusTrapOptions=(hash
@@ -355,6 +356,35 @@ class BoxelDropdown extends Component<Signature> {
       }
     </style>
   </template>
+
+  // ember-basic-dropdown only repositions on window scroll and on scroll
+  // ancestors it finds by walking up from the trigger's parent, and that walk
+  // skips every non-positioned ancestor when the parent is absolutely
+  // positioned. A capturing listener on window sees every element's scroll
+  // (scroll doesn't bubble), so any container the trigger sits in is covered.
+  // The content only renders while the menu is open, however it opened
+  // (including @initiallyOpened, which never calls onOpen), so its modifier's
+  // lifetime is the listener's.
+  repositionOnScroll = createModifier<{
+    Args: { Named: { dropdown: Dropdown } };
+    Element: HTMLElement;
+  }>((_content, _positional, { dropdown }) => {
+    let onScroll = (event: Event) => {
+      // only the document or a container holding the trigger can move it;
+      // the menu is wormholed outside the trigger's tree, so scrolling inside
+      // the menu itself never qualifies
+      let trigger = this.triggerElement;
+      if (
+        trigger &&
+        event.target instanceof Node &&
+        event.target.contains(trigger)
+      ) {
+        dropdown.actions.reposition();
+      }
+    };
+    window.addEventListener('scroll', onScroll, true);
+    return () => window.removeEventListener('scroll', onScroll, true);
+  });
 
   dropdownModifier = createModifier<DropdownTriggerSignature>(function (
     element: DropdownTriggerElement,

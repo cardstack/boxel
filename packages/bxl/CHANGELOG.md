@@ -74,6 +74,17 @@ versions may change syntax behavior until `1.0.0`.
   accepted; `strftime` supports the `-` no-padding flag for
   `%d %m %H %I %M %S %j` and reports a bad directive as a format error.
 
+- **jq 1.8.2 semantics.** `if` without `else` keeps the value (`else .`)
+  instead of dropping it. `|= empty` deletes the path instead of writing
+  `null`. `catch` receives an `error(value)`'s value itself. `E as $x | body`
+  binds all of `E` up to the nearest `,` or `|` (`1 + 2 as $x` binds 3), jq
+  1.8.0's rule; a program that relied on the old rule computes a different
+  value. An operator after a readable `LET` applies to the `LET`'s result:
+  `LET(x, 2, x + 1) * 3` is 9, where it was 5. `last(empty)` and `nth` past
+  the end yield nothing. `ltrimstr` and `rtrimstr` answer `null` for `null`
+  instead of `""`. A fractional index names its integer part's element,
+  programs may use CRLF line breaks, and `$__loc__` is defined.
+
 - **A `card(…)` reference is recognised by identity, not shape.** An object
   shaped like `{"kind": "card-reference", "id": …}` no longer writes a link;
   only a `card(…)` the program wrote does. Because the marker doesn't
@@ -89,6 +100,23 @@ versions may change syntax behavior until `1.0.0`.
 
 ### Fixed
 
+- A slice keeps the type of what it slices, as in jq. The readable compiler
+  used to iterate every slice as an array, so `.s[0:3]`, `.s | .[:3]` and
+  `Name[#1..#4]` failed on text with "string … is not iterable". A
+  positional selector or `[* …]` filter after a slice
+  (`"Line Item"[0:3][#first]`) works too. Two results change to match jq:
+  a slice of a missing collection is `null` rather than `[]`, and a slice
+  after `[]` slices each item on its own (`.items[].tags[0:1]` yields one
+  slice per item) rather than collecting every item's slice into one array.
+- `sub` and `gsub` follow jq 1.8.1 and build their result in one pass over
+  the matches. They no longer exhaust the stack after a few hundred
+  characters of prose; the runtime step limit now bounds them instead, at
+  roughly 2,000 to 4,000 matches under the default budget. A `^` anchor
+  matches only at the start (`"aaa" | gsub("^a"; "")` is `"aa"`), a
+  replacement that emits several values yields one result per value, and a
+  replacement that emits nothing leaves the input unchanged
+  (`"abab" | gsub("b"; empty)` is `"abab"`). `match` accepts a repeated
+  flag, as jq does.
 - An overlay marked unavailable under a path no longer refuses a read the
   stored document can answer itself, such as a link edge under a linked
   card's unavailable fields; an `assert` over one stays a hard check.

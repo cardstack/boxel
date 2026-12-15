@@ -1822,6 +1822,14 @@ export type RunCommandResponse = {
   // run of the same realm and identity held, and false when the prerender
   // server had no tab free for the command.
   tabWait?: { waitedMs: number; heldByAnotherRun: boolean };
+  // Set on an automation run's `ready` answer when the host's automation
+  // tool reported, through the tab's run channel, how the run's script
+  // ended with every write it made staged: `complete` (it finished) or
+  // `waiting` (it sent its AI requests as a batch). The rest of the answer
+  // is what the page shows, which page code in the tab can write; this is
+  // not. The worker commits the run's writes, or keeps them for the run's
+  // next pass, only when this matches the outcome (ADR 025 §1.4).
+  scriptEnded?: 'complete' | 'waiting';
   // Server-observed timing meta — same channel as the visit /
   // module responses. Unused by most callers (command results
   // aren't persisted to `boxel_index`), but attached uniformly so
@@ -2125,6 +2133,8 @@ export { CAPABILITY_CHECK_CAP } from './card-operations/capability-wire.ts';
 export type {
   CapabilityAnswer,
   CapabilityCheck,
+  GrantedPathsAnswer,
+  GrantedPathsCheck,
   KeyReadiness,
 } from './card-operations/capability-wire.ts';
 // Only the lowered *shapes*, not the pass that produces them: lowering reaches
@@ -2179,6 +2189,7 @@ export * from './capture-disposition.ts';
 export * from './capture-url-token.ts';
 export * from './diagnostic-session.ts';
 export * from './render-session.ts';
+export * from './command-session.ts';
 export * from './run-token.ts';
 export * from './expression.ts';
 export * from './searchable-parity.ts';
@@ -2241,6 +2252,7 @@ export {
   getFieldIcon,
 } from './helpers/card-type-display-name.ts';
 export * from './helpers/ensure-extension.ts';
+export { getCardDirectoryName } from './helpers/card-directory-name.ts';
 export {
   sanitizeHeadHTML,
   sanitizeHeadHTMLToString,
@@ -2302,6 +2314,7 @@ export type {
   RealmEventDelivery,
   FileRef,
   RealmIndexCounts,
+  RealmHostURL,
   RealmInfo,
   TokenClaims,
   RealmSession,
@@ -2391,6 +2404,7 @@ export type CreateNewCard = (
     isLinkedCard?: boolean;
     doc?: LooseSingleCardDocument;
     realmURL?: URL;
+    localDir?: LocalPath;
   },
 ) => Promise<string | undefined>;
 

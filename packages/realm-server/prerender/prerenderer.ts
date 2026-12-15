@@ -25,6 +25,7 @@ import {
   isAffinityOfRealm,
   isRealmAuthorityAffinityKey,
   isRunAffinityKey,
+  isUserRealmSetAffinityKey,
   renderSessionOf,
   routingAffinityKeyOf,
   toAffinityKey,
@@ -261,7 +262,8 @@ export class Prerenderer {
     )) {
       if (
         !isRealmAuthorityAffinityKey(affinityKey) &&
-        !isRunAffinityKey(affinityKey)
+        !isRunAffinityKey(affinityKey) &&
+        !isUserRealmSetAffinityKey(affinityKey)
       ) {
         continue;
       }
@@ -414,7 +416,9 @@ export class Prerenderer {
         // a live page rather than handing back the doomed one.
         // The shared BrowserContext is retained so the next visit
         // reuses the warm HTTP cache rather than paying the cold
-        // module-source waterfall.
+        // module-source waterfall. An automation run's affinity is the
+        // exception: the pool closes its context with its tab, since a
+        // run never opens a page in one.
         await this.#pagePool.disposeAffinity(affinityKey, {
           retainSharedContext: true,
         });

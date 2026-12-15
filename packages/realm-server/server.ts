@@ -45,7 +45,13 @@ import {
 import { extractSupportedMimeType } from '@cardstack/runtime-common/router';
 import * as Sentry from '@sentry/node';
 import type { MatrixClient } from '@cardstack/runtime-common/matrix-client';
+import type Router from '@koa/router';
 import { createRoutes } from './routes.ts';
+import {
+  describeRoutes,
+  routeFor as routeOnRouter,
+  type RouteDescription,
+} from './lib/route-guards.ts';
 import { JobScopedSearchCache } from './job-scoped-search-cache.ts';
 import type { LiveSearchCache } from './live-search-cache.ts';
 import { createSendEvent } from '@cardstack/runtime-common/send-event';
@@ -766,8 +772,11 @@ export class RealmServer {
   private clientAddress: ReturnType<typeof clientAddressSettingsFromEnv>;
   private secureOrigin: SecureOrigin | undefined;
   private googleSignIn: GoogleSignInConfig | undefined;
+  private connectEnabled: boolean;
   private oauthProvider: OAuthProviderService | undefined;
   private cachedApp: ReturnType<RealmServer['buildApp']> | undefined;
+  // Built with the app, by `buildApp`.
+  private appRouter: Router | undefined;
 
   constructor({
     serverURL,
@@ -805,6 +814,7 @@ export class RealmServer {
     secureOriginURL,
     secureOriginAppOrigins = [],
     googleSignIn,
+    connectEnabled = false,
     oauthProvider,
     oauthNewClientLimit,
     oauthUnconnectedClientCap,
@@ -889,6 +899,8 @@ export class RealmServer {
     // The Google client the secure window signs in with (see
     // `lib/google-sign-in.ts`). Unset, it offers only a password.
     googleSignIn?: GoogleSignInConfig;
+    // Turns Boxel Connect on (see `lib/boxel-connect.ts`). Off unless set.
+    connectEnabled?: boolean;
     // Turns on Boxel's OAuth provider (see `lib/oauth-provider/`), whose
     // pages are on the secure origin, so it needs `secureOriginURL` too.
     // Unset, the provider is off and none of its routes are served.
@@ -1001,6 +1013,7 @@ export class RealmServer {
     this.clientAddress =
       clientAddressSettings ?? clientAddressSettingsFromEnv(process.env);
     this.googleSignIn = googleSignIn;
+    this.connectEnabled = connectEnabled;
     this.secureOrigin = secureOriginURL
       ? createSecureOrigin(
           secureOriginURL,
@@ -1044,6 +1057,23 @@ export class RealmServer {
 
   get app() {
     return (this.cachedApp ??= this.buildApp());
+  }
+
+  // Every route the realm server registers, with the guard it is registered
+  // behind (see `lib/route-guards.ts`).
+  routeDescriptions(): RouteDescription[] {
+    return describeRoutes(this.builtRouter());
+  }
+
+  // The route a request with this method and path is dispatched to.
+  routeFor(method: string, path: string): RouteDescription | undefined {
+    return routeOnRouter(this.builtRouter(), method, path);
+  }
+
+  private builtRouter(): Router {
+    // Building the app builds its router.
+    void this.app;
+    return this.appRouter!;
   }
 
   private buildApp() {
@@ -1185,7 +1215,7 @@ export class RealmServer {
       .use(convertAcceptHeaderQueryParam)
       .use(methodOverrideSupport)
       .use(
-        createRoutes({
+        (this.appRouter = createRoutes({
           dbAdapter: this.dbAdapter,
           definitionLookup: this.definitionLookup,
           mediaCacheAdapter: this.mediaCacheAdapter,
@@ -1223,8 +1253,9 @@ export class RealmServer {
           linkShapePolicy: this.linkShapePolicy,
           secureOriginURL: this.secureOrigin?.url,
           googleSignIn: this.googleSignIn,
+          connectEnabled: this.connectEnabled,
           oauthProvider: this.oauthProvider,
-        }),
+        })).routes(),
       )
       .use(
         proxyAsset('/auth-service-worker.js', this.assetsURL, {

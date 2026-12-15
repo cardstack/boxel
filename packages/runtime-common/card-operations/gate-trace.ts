@@ -27,6 +27,9 @@ export type GateTraceRefusal =
   // Any operation on the realm's policy card or on its config card, or one
   // that reads, changes or mints any policy card.
   | 'authorization-infrastructure'
+  // An update of the script file a switched-on automation names, which only
+  // the realm's direct writers may change (ADR 028 §1.2).
+  | 'automation-script'
   // The target is nothing a rule can be matched against for this operation:
   // a card whose index row records an error, so its type is unknown; a file,
   // for anything but a read of its stored bytes or an update a grant with no

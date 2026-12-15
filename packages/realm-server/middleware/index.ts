@@ -1,5 +1,6 @@
 import http from 'http';
 import https from 'https';
+import { guardOf, tagGuard } from '../lib/route-guards.ts';
 import type {
   DBAdapter,
   ResponseWithNodeStream,
@@ -25,6 +26,8 @@ import {
   presentedCredential,
   refuseOAuthToken,
   refusePresentation,
+  resourceLabel,
+  tabTokenResource,
   type BoxelApi,
 } from '../lib/oauth-provider/boxel-api.ts';
 import {
@@ -33,11 +36,16 @@ import {
   type OAuthCaller,
 } from '../lib/oauth-provider/lookup.ts';
 import { verifyOAuthTabToken } from '../lib/oauth-tab-token.ts';
+import { verifyRunToken } from '../lib/run-token.ts';
+import { runTokenOf } from '@cardstack/runtime-common/run-token';
 import { oauthTabTokenOf } from '@cardstack/runtime-common/oauth-tab-token';
 import type { Requester } from '@cardstack/runtime-common/realm-procedures/requester';
 import {
+  anonymousRequester,
   requesterFromOAuthCaller,
+  requesterFromRunToken,
   requesterFromSessionClaim,
+  unidentifiedRequester,
 } from '../realm-procedures/requester.ts';
 import { getPublicInstanceId, INSTANCE_ID_HEADER } from '../lib/instance-id.ts';
 import {
@@ -409,7 +417,20 @@ export async function withSearchConnectionTenant<T>(
   realms: readonly string[],
   fn: () => Promise<T>,
 ): Promise<T> {
-  if (!ctxt.state[SEARCH_REQUEST] || realms.length === 0) {
+  if (!ctxt.state[SEARCH_REQUEST]) {
+    return await fn();
+  }
+  return await withRealmsConnectionTenant(realms, fn);
+}
+
+// Run a search's database work as the tenant of the realms it names, as
+// `withSearchConnectionTenant` describes, for a search the admission gate
+// admitted outside a request: one run in process.
+export async function withRealmsConnectionTenant<T>(
+  realms: readonly string[],
+  fn: () => Promise<T>,
+): Promise<T> {
+  if (realms.length === 0) {
     return await fn();
   }
   return await withConnectionTenant([...new Set(realms)].sort().join(' '), fn);
@@ -522,9 +543,11 @@ export async function searchAdmission(ctxt: Koa.Context, next: Koa.Next) {
 }
 
 // Answer a search the admission gate turned away. Nothing about the request
-// has been read beyond its path, method and headers, so the response is the
-// whole cost of the shed. The body follows the search handlers' own error
-// shape so a client already parsing search errors can read this one.
+// has been read beyond its path, method and headers, except the body of a
+// search on a host URL, which the host URL translation reads ahead of this
+// gate. So the response is nearly the whole cost of the shed. The body
+// follows the search handlers' own error shape so a client already parsing
+// search errors can read this one.
 async function shedSearch(ctxt: Koa.Context, waitedMs: number) {
   let limit = getSearchAdmissionLimit();
   let loggingCorrelationId = sanitizeLoggingCorrelationId(
@@ -775,7 +798,7 @@ export function jwtMiddleware(
   } = {},
 ): (ctxt: Koa.Context, next: Koa.Next) => Promise<void> {
   let { boxelApi, admitsCommandTabTokens, ...sessionOpts } = opts;
-  return async function (ctxt: Koa.Context, next: Koa.Next) {
+  let guard = async function (ctxt: Koa.Context, next: Koa.Next) {
     if (boxelApi) {
       let presented = await presentedCredential(ctxt);
       if (
@@ -790,16 +813,28 @@ export function jwtMiddleware(
           ? oauthTabTokenOf(ctxt.get('Authorization'))
           : undefined;
       if (tabToken) {
-        let verified = verifyOAuthTabToken(tabToken, secretSeed);
+        let verified = verifyOAuthTabToken(
+          tabToken,
+          secretSeed,
+          boxelApi.resource.id,
+        );
         if (!verified.ok) {
           tabTokenLog.info(`tab token refused: ${verified.reason}, Boxel API`);
           refuseOAuthToken(ctxt, boxelApi);
           return;
         }
         let { grantId, user, scopes, purpose } = verified.context;
+        let resource = tabTokenResource(boxelApi, verified.context.resource);
+        if (!resource) {
+          tabTokenLog.info(
+            `tab token refused: names resource ${verified.context.resource}, which no tab token may name`,
+          );
+          refuseOAuthToken(ctxt, boxelApi);
+          return;
+        }
         if (purpose !== 'run-command') {
           tabTokenLog.info(
-            `tab token refused: a ${purpose} tab token on a route that spends credits, Boxel API`,
+            `tab token refused: a ${purpose} tab token on a route that spends credits, ${resourceLabel(boxelApi, resource.id)}`,
           );
           refuseOAuthToken(ctxt, boxelApi);
           return;
@@ -807,19 +842,19 @@ export function jwtMiddleware(
         let result = await resolveOAuthGrant(
           boxelApi.dbAdapter,
           { grantId, user, scopes },
-          boxelApi.resource.id,
+          resource.id,
         );
         if (!result.ok) {
           refuseOAuthToken(ctxt, boxelApi);
           return;
         }
-        if (!admitOAuthCaller(ctxt, boxelApi, result.caller)) {
+        if (!admitOAuthCaller(ctxt, boxelApi, result.caller, resource)) {
           return;
         }
         ctxt.state.oauthCaller = result.caller;
         setRequester(
           ctxt,
-          requesterFromOAuthCaller(result.caller, boxelApi.resource, {
+          requesterFromOAuthCaller(result.caller, resource, {
             purpose,
           }),
         );
@@ -883,6 +918,14 @@ export function jwtMiddleware(
 
     await next();
   };
+  return tagGuard(guard, {
+    guard: 'jwtMiddleware',
+    options: {
+      ...sessionOpts,
+      admitsCommandTabTokens,
+      admitsOAuthTokens: boxelApi !== undefined,
+    },
+  });
 }
 
 // The user a request that passed `jwtMiddleware` acts for: the one its
@@ -928,6 +971,75 @@ export function setRequester(ctxt: Koa.Context, requester: Requester): void {
   (ctxt.state as Record<string, unknown>)[REQUESTER_STATE] = requester;
 }
 
+// Identify for a route an automation run calls: a request carrying a run
+// token is the run it names, once the token verifies under the run-token key
+// and within its expiry, which is the run's time limit. Whether the run may
+// call is Clear's to decide (`realm-procedures/clear.ts`, the run's
+// admission). A run token that doesn't verify is refused here, as a
+// credential that fails to verify is, with `invalid`. A request that carries
+// no run token is identified by `otherwise`: the session middleware, on a
+// route a user may call too, or `notARun`, on a route only a run may call.
+export function runTokenMiddleware(
+  realmSecretSeed: string,
+  {
+    invalid,
+    otherwise,
+  }: {
+    invalid: string;
+    otherwise: (ctxt: Koa.Context, next: Koa.Next) => Promise<void>;
+  },
+): (ctxt: Koa.Context, next: Koa.Next) => Promise<void> {
+  let guard = async function (ctxt: Koa.Context, next: Koa.Next) {
+    let runToken = runTokenOf(ctxt.req.headers['authorization'] ?? null);
+    if (!runToken) {
+      await otherwise(ctxt, next);
+      return;
+    }
+    let token = verifyRunToken(runToken, realmSecretSeed);
+    if (!token) {
+      await sendResponseForUnauthorizedRequest(ctxt, invalid);
+      return;
+    }
+    setRequester(ctxt, requesterFromRunToken(token));
+    await next();
+  };
+  return tagGuard(guard, {
+    guard: 'runTokenMiddleware',
+    options: { otherwise: guardOf(otherwise) },
+  });
+}
+
+// Identify for a route only a run may call, for a request that carries no
+// run token: nobody, when it carries no credential, and otherwise a caller
+// nobody verified, since no other credential admits it. Clear refuses both,
+// in the route's words.
+export const notARun = tagGuard(
+  async function (ctxt: Koa.Context, next: Koa.Next) {
+    setRequester(
+      ctxt,
+      ctxt.req.headers['authorization']
+        ? unidentifiedRequester()
+        : anonymousRequester(),
+    );
+    await next();
+  },
+  { guard: 'no run token: anonymous or unidentified' },
+);
+
+// Identifies every caller as one who presented no credential, for a route
+// whose answer is the same for anyone: it reads no credential, so a request
+// that carries one is answered as if it didn't, never refused for it.
+export function identifiesAnyone(): (
+  ctxt: Koa.Context,
+  next: Koa.Next,
+) => Promise<void> {
+  let guard = async function (ctxt: Koa.Context, next: Koa.Next) {
+    setRequester(ctxt, anonymousRequester());
+    await next();
+  };
+  return tagGuard(guard, { guard: 'identifiesAnyone' });
+}
+
 // Admits a request whose `Authorization: Bearer <token>` carries `secret`,
 // for the endpoints another service calls with a secret both sides are
 // configured with.
@@ -971,7 +1083,7 @@ export function grafanaAuthorization(
   grafanaIdentity: GrafanaIdentityVerifier | undefined,
 ): (ctxt: Koa.Context, next: Koa.Next) => Promise<void> {
   let secretAuthorization = sharedSecretAuthorization(grafanaSecret);
-  return async function (ctxt: Koa.Context, next: Koa.Next) {
+  let guard = async function (ctxt: Koa.Context, next: Koa.Next) {
     await secretAuthorization(ctxt, async () => {
       if (ctxt.req.headers[GRAFANA_PROXY_HEADER] !== undefined) {
         let idToken = ctxt.req.headers[GRAFANA_ID_HEADER];
@@ -1005,6 +1117,10 @@ export function grafanaAuthorization(
       await next();
     });
   };
+  return tagGuard(guard, {
+    guard: 'grafanaAuthorization',
+    options: { checksGrafanaIdentity: grafanaIdentity !== undefined },
+  });
 }
 
 export async function sendResponseForBadRequest(
@@ -1044,7 +1160,7 @@ export function operatorAuthorization(
   serverURL: string | URL,
 ): (ctxt: Koa.Context, next: Koa.Next) => Promise<void> {
   let audience = new URL(serverURL).origin;
-  return async function (ctxt: Koa.Context, next: Koa.Next) {
+  let guard = async function (ctxt: Koa.Context, next: Koa.Next) {
     let authorization = ctxt.req.headers['authorization'];
     if (!authorization) {
       await sendResponseForUnauthorizedRequest(
@@ -1069,6 +1185,10 @@ export function operatorAuthorization(
     }
     await next();
   };
+  return tagGuard(guard, {
+    guard: 'operatorAuthorization',
+    options: { scope },
+  });
 }
 
 export async function sendResponseForUnauthorizedRequest(

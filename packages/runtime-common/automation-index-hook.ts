@@ -26,6 +26,7 @@
 import {
   automationRef,
   readAutomationDeclaration,
+  readAutomationScript,
 } from './automation-declaration.ts';
 import { approvalsStillMatch } from './automation-key-approval.ts';
 import type { ReportAutomationChange } from './automation-change-events.ts';
@@ -41,7 +42,9 @@ import { trimExecutableExtension } from './executable-extensions.ts';
 import type { DefinitionLookup } from './definition-lookup.ts';
 import { internalKeyFor } from './index.ts';
 import { IndexQueryEngine } from './index-query-engine.ts';
+import { RealmPaths } from './paths.ts';
 import { ri, type RealmResourceIdentifier } from './realm-identifiers.ts';
+import type { CardResource } from './resource-types.ts';
 import type { VirtualNetwork } from './virtual-network.ts';
 
 export interface AutomationIndexHookArgs {
@@ -177,6 +180,169 @@ export function automationTouchedBy({
 }): (automationId: RealmResourceIdentifier) => Promise<boolean> {
   let touchedFiles = new Set(touched);
   let touchedCards = new Set(touched.map((url) => url.replace(/\.json$/, '')));
+  let scriptOf = indexedScriptOf({
+    dbAdapter,
+    definitionLookup,
+    virtualNetwork,
+  });
+  return async (automationId) => {
+    let cardURL = virtualNetwork.toURLHref(automationId);
+    if (touchedCards.has(cardURL)) {
+      return true;
+    }
+    if (touchedFiles.size === 0) {
+      return false;
+    }
+    let script = await scriptOf(automationId);
+    return script !== undefined && touchedFiles.has(script);
+  };
+}
+
+// Answers whether a switched-on automation in the realm at `realmURL` names
+// the file at `fileURL` (a served URL) as its script
+// (`switchedOnAutomationScripts`).
+export async function switchedOnAutomationNamesScript({
+  fileURL,
+  ...realm
+}: SwitchedOnAutomationRealm & { fileURL: string }): Promise<boolean> {
+  let target = localPathIn(realm.realmURL, fileURL);
+  if (target === undefined) {
+    return false;
+  }
+  return (await switchedOnAutomationScripts(realm)).has(target);
+}
+
+// The realm a switched-on automation's script is looked up in.
+export interface SwitchedOnAutomationRealm {
+  dbAdapter: DBAdapter;
+  definitionLookup: DefinitionLookup;
+  virtualNetwork: VirtualNetwork;
+  realmURL: string;
+  // The stored document of the card at a served URL, as text, or undefined
+  // when nothing is stored there.
+  readCardDocument: (cardURL: string) => Promise<string | undefined>;
+}
+
+// The files that a switched-on automation in the realm at `realmURL` names
+// as its script, by their path in the realm (`RealmPaths.local`). Every
+// automation with a row counts, whatever its state: a paused one runs the
+// script again once a direct writer resumes it.
+//
+// The script is the one the card links, read on its own (see
+// `readAutomationScript`) from two places, and both count:
+//
+// - the card's index row, including one whose latest visit was withheld,
+//   which still holds the document an earlier visit recorded;
+// - the card's stored document (`readCardDocument`), which names the script
+//   a run will read next, even while the card's index row is an error or
+//   lags an edit. Only a direct writer writes an automation card (ADR 028
+//   §1.2), so what it stores is what an administrator chose.
+//
+// So a card that doesn't read as a declaration, which keeps its automation
+// switched on, never leaves its script open to a grant.
+//
+// A script is compared by the stored file it reads, as the realm reads it,
+// so a link spelled with a query, a fragment or percent-encoding names the
+// same file as the path a write targets.
+//
+// The `automations` table is server-only, so a realm on another database has
+// no switched-on automations.
+export async function switchedOnAutomationScripts({
+  dbAdapter,
+  definitionLookup,
+  virtualNetwork,
+  realmURL,
+  readCardDocument,
+}: SwitchedOnAutomationRealm): Promise<Set<string>> {
+  let scripts = new Set<string>();
+  if (dbAdapter.kind !== 'pg') {
+    return scripts;
+  }
+  let automations = await automationsInRealm(
+    dbAdapter,
+    ri(virtualNetwork.unresolveURL(realmURL)),
+  );
+  if (automations.length === 0) {
+    return scripts;
+  }
+  let engine = new IndexQueryEngine(
+    dbAdapter,
+    definitionLookup,
+    virtualNetwork,
+  );
+  let add = (
+    url: string,
+    instance: Pick<CardResource, 'id' | 'relationships'> | null | undefined,
+  ) => {
+    if (!instance) {
+      return;
+    }
+    let script = readAutomationScript(
+      { url, realmURL, instance },
+      virtualNetwork,
+    );
+    let path =
+      script === undefined
+        ? undefined
+        : localPathIn(realmURL, virtualNetwork.toURLHref(script));
+    if (path !== undefined) {
+      scripts.add(path);
+    }
+  };
+  await Promise.all(
+    automations.map(async ({ automationId }) => {
+      let cardURL = virtualNetwork.toURLHref(automationId);
+      let [indexed, stored] = await Promise.all([
+        engine.getInstanceSource(new URL(cardURL)),
+        readCardDocument(cardURL),
+      ]);
+      add(cardURL, indexed?.instance);
+      add(cardURL, storedCardResource(stored));
+    }),
+  );
+  return scripts;
+}
+
+// The path in the realm at `realmURL` of the file at `href`, or undefined
+// when it isn't in the realm.
+function localPathIn(realmURL: string, href: string): string | undefined {
+  try {
+    return new RealmPaths(new URL(realmURL)).local(new URL(href));
+  } catch {
+    return undefined;
+  }
+}
+
+// The `data` resource of a stored card document, or undefined for text that
+// isn't one.
+function storedCardResource(
+  text: string | undefined,
+): Pick<CardResource, 'id' | 'relationships'> | undefined {
+  if (text === undefined) {
+    return undefined;
+  }
+  try {
+    let data = (JSON.parse(text) as { data?: unknown }).data;
+    return data && typeof data === 'object'
+      ? (data as Pick<CardResource, 'id' | 'relationships'>)
+      : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+// The URL of the script an automation's card names, as the card is indexed.
+// Undefined when the index holds no readable card for it, or the card doesn't
+// read as a declaration.
+function indexedScriptOf({
+  dbAdapter,
+  definitionLookup,
+  virtualNetwork,
+}: {
+  dbAdapter: DBAdapter;
+  definitionLookup: DefinitionLookup;
+  virtualNetwork: VirtualNetwork;
+}): (automationId: RealmResourceIdentifier) => Promise<string | undefined> {
   let engine = new IndexQueryEngine(
     dbAdapter,
     definitionLookup,
@@ -189,15 +355,9 @@ export function automationTouchedBy({
   );
   return async (automationId) => {
     let cardURL = virtualNetwork.toURLHref(automationId);
-    if (touchedCards.has(cardURL)) {
-      return true;
-    }
-    if (touchedFiles.size === 0) {
-      return false;
-    }
     let card = await engine.getInstanceSource(new URL(cardURL));
     if (!card?.instance || card.failureWithheld) {
-      return false;
+      return undefined;
     }
     let read = readAutomationDeclaration(
       {
@@ -208,9 +368,8 @@ export function automationTouchedBy({
       },
       { automationTypeKey, virtualNetwork },
     );
-    return (
-      read.ok &&
-      touchedFiles.has(virtualNetwork.toURLHref(read.declaration.script))
-    );
+    return read.ok
+      ? virtualNetwork.toURLHref(read.declaration.script)
+      : undefined;
   };
 }

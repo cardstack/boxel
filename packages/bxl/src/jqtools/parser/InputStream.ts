@@ -33,6 +33,10 @@ export class InputStream {
     return ch;
   }
 
+  line() {
+    return this.state.line;
+  }
+
   peek(offset: number = 0) {
     return this.input.charAt(this.state.pos + offset);
   }

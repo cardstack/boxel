@@ -134,7 +134,18 @@ export default class FileDefManagerImpl
   private inFlightTextFetches: Map<string, Promise<string>> = new Map();
   private inFlightBlobFetches: Map<string, Promise<Blob>> = new Map();
   contentHashCache: Map<string, string> = new Map(); // Maps content hash to URL
-  invalidUrlCache: Set<string> = new Set(); // Cache for URLs where content hash validation failed
+  // Media items room events name for each content hash, newest last. None is
+  // downloaded until an upload of that content is about to run.
+  private mediaCandidates: Map<string, string[]> = new Map();
+  private inFlightVerifications: Map<string, Promise<string | null>> =
+    new Map();
+  // Media items found not to match a content hash, by `${key} ${contentHash}`
+  invalidUrlCache: Set<string> = new Set();
+  // Media items the homeserver says are gone or refuses to serve
+  private unavailableMedia: Set<string> = new Set();
+  // How long an upload waits on the check of a media item before it goes
+  // ahead without it
+  private mediaCheckTimeoutMs = 5000;
   private prefetchedContent: Map<
     string,
     { bytes: Uint8Array; contentType: string }
@@ -202,14 +213,18 @@ export default class FileDefManagerImpl
     if (isSampledContentHash(hash)) {
       return null;
     }
-    let cachedUrl = this.contentHashCache.get(hash) || null;
-    if (cachedUrl && !this.isMatrixMediaUrl(cachedUrl)) {
-      // Self-heal stale/poisoned cache entries so uploads always produce
-      // Matrix media URLs that the bot can fetch with Matrix auth.
-      this.contentHashCache.delete(hash);
-      return null;
+    let cachedUrl = this.contentHashCache.get(hash);
+    let cachedKey = cachedUrl ? matrixMediaKey(cachedUrl) : undefined;
+    if (cachedUrl && cachedKey && !this.unavailableMedia.has(cachedKey)) {
+      return cachedUrl;
     }
-    return cachedUrl;
+    if (cachedUrl) {
+      // Self-heal stale/poisoned cache entries so uploads always produce
+      // Matrix media URLs that the bot can fetch with Matrix auth, and drop
+      // an item the homeserver has since said is gone.
+      this.contentHashCache.delete(hash);
+    }
+    return await this.verifyMediaCandidate(hash);
   }
 
   async uploadContentWithCaching(
@@ -238,10 +253,6 @@ export default class FileDefManagerImpl
     }
 
     return url;
-  }
-
-  private isMatrixMediaUrl(url: string): boolean {
-    return url.startsWith('mxc://') || url.includes('/_matrix/media/');
   }
 
   private isLocalSourceUrl(url: string): boolean {
@@ -282,58 +293,117 @@ export default class FileDefManagerImpl
     return fetched || hinted;
   }
 
-  // Validates the content hash against the contents of the URL and then updates the cache.
-  // Only Matrix media URLs (mxc:// or /_matrix/media/) are cached; realm or
-  // other non-Matrix URLs are skipped to prevent cache poisoning.
+  // Records that a room event names this media item for the content hash.
+  // Nothing is downloaded here: room events reach this for every event on
+  // every pass over the room, so an item is only checked when an upload of
+  // its content is about to run (see verifyMediaCandidate). Only URLs that
+  // name a Matrix media item are recorded: anything else has nothing on the
+  // homeserver to check against, and caching it would let a realm URL poison
+  // the cache.
   async recacheContentHash(contentHash: string, url: string) {
-    if (!this.isMatrixMediaUrl(url)) {
+    let key = matrixMediaKey(url);
+    if (
+      !key ||
+      // Same rule as the upload path: only a whole-content fingerprint is a
+      // safe key for content-addressed reuse.
+      isSampledContentHash(contentHash) ||
+      // A key the client can't build a download URL for can't be checked
+      !this.mxcToHttpUrl(key) ||
+      this.unavailableMedia.has(key) ||
+      this.invalidUrlCache.has(`${key} ${contentHash}`)
+    ) {
       return;
     }
-    // Same rule as the upload path: only a whole-content fingerprint is a
-    // safe key for content-addressed reuse.
-    if (isSampledContentHash(contentHash)) {
-      return;
+    let keys = this.mediaCandidates.get(contentHash);
+    if (!keys) {
+      keys = [];
+      this.mediaCandidates.set(contentHash, keys);
     }
-    // A URL that names no Matrix media item has nothing on the homeserver to
-    // check against, and its download would be refused.
-    if (!matrixMediaKey(url)) {
-      return;
-    }
-    const canonicalKey = canonicalizeMatrixMediaKey(url) || url;
-    if (this.invalidUrlCache.has(canonicalKey)) {
-      // Skipping re-caching for this url as it was previously checked and is invalid
-      return;
-    }
-
-    let content = await this.downloadContentAsBytes(url);
-    const fetchedContentHash = await this.getContentHash(content);
-    if (fetchedContentHash !== contentHash) {
-      console.warn(
-        `Content hash mismatch for URL: ${url}, skipping re-caching step`,
-      );
-      // mark the canonical key as invalid so other URL variants won't retry
-      this.invalidUrlCache.add(canonicalKey);
-      return;
-    }
-
-    // Normalize the URL we store in the content hash cache so consumers
-    // get a usable HTTP URL. If we have an mxc:// canonical key, convert
-    // it back to an HTTP download URL via the client; otherwise store the
-    // original provided url.
-    let storedUrl = url;
-    if (canonicalKey.startsWith('mxc://')) {
-      try {
-        const maybeHttp = this.mxcToHttpUrl(canonicalKey);
-        if (maybeHttp) {
-          storedUrl = maybeHttp;
-        }
-      } catch (e) {
-        // fallback to original url
+    let index = keys.indexOf(key);
+    if (index === -1) {
+      // A newly seen item replaces a cached one naming another item, so the
+      // next upload of this content checks the newest item.
+      let cachedUrl = this.contentHashCache.get(contentHash);
+      if (cachedUrl && matrixMediaKey(cachedUrl) !== key) {
+        this.contentHashCache.delete(contentHash);
       }
+    } else {
+      keys.splice(index, 1);
     }
+    keys.push(key);
+  }
 
-    // Update the cache with the normalized URL for the content hash
-    this.contentHashCache.set(contentHash, storedUrl);
+  // Downloads the newest media item room events name for the hash, and
+  // caches it when its content matches. That is at most one download, in
+  // place of an upload of the same bytes. Uploads of the same content made
+  // together share it.
+  private async verifyMediaCandidate(hash: string): Promise<string | null> {
+    let keys = this.mediaCandidates.get(hash) ?? [];
+    // An item found missing under another hash is missing under this one too
+    while (keys.length && this.unavailableMedia.has(keys[keys.length - 1])) {
+      keys.pop();
+    }
+    let key = keys.at(-1);
+    if (!key) {
+      return null;
+    }
+    let inFlight = this.inFlightVerifications.get(hash);
+    if (inFlight) {
+      return await inFlight;
+    }
+    let verification = this.checkMediaCandidate(hash, key);
+    this.inFlightVerifications.set(hash, verification);
+    try {
+      return await verification;
+    } finally {
+      this.inFlightVerifications.delete(hash);
+    }
+  }
+
+  private async checkMediaCandidate(
+    hash: string,
+    key: string,
+  ): Promise<string | null> {
+    let content: Uint8Array;
+    let timeout = new AbortController();
+    let timer = setTimeout(() => timeout.abort(), this.mediaCheckTimeoutMs);
+    try {
+      content = await this.downloadContentAsBytes(key, timeout.signal);
+    } catch (e) {
+      // A failed check never blocks the upload, and a slow one holds it back
+      // only until the timeout. A missing or refused item is dropped; any
+      // other failure leaves it to be checked by a later upload.
+      let status = (e as { status?: number }).status;
+      if (status === 404 || status === 403) {
+        this.unavailableMedia.add(key);
+        this.dropMediaCandidate(hash, key);
+      }
+      console.warn(`Could not download ${key} to check its content hash`, e);
+      return null;
+    } finally {
+      clearTimeout(timer);
+    }
+    if ((await this.getContentHash(content)) !== hash) {
+      console.warn(`Content hash mismatch for ${key}, uploading instead`);
+      this.invalidUrlCache.add(`${key} ${hash}`);
+      this.dropMediaCandidate(hash, key);
+      return null;
+    }
+    let url = this.mxcToHttpUrl(key);
+    // A newer item named while this check ran is left for the next upload to
+    // check, rather than replaced by this one.
+    if (url && this.mediaCandidates.get(hash)?.at(-1) === key) {
+      this.contentHashCache.set(hash, url);
+    }
+    return url;
+  }
+
+  private dropMediaCandidate(hash: string, key: string) {
+    let keys = this.mediaCandidates.get(hash);
+    let index = keys?.indexOf(key) ?? -1;
+    if (keys && index !== -1) {
+      keys.splice(index, 1);
+    }
   }
 
   async uploadCards(cards: CardDef[]): Promise<FileDef[]> {
@@ -621,8 +691,11 @@ export default class FileDefManagerImpl
     }
   }
 
-  async downloadContentAsBytes(url: string): Promise<Uint8Array> {
-    const response = await fetchMatrixMedia(this.client, url);
+  async downloadContentAsBytes(
+    url: string,
+    signal?: AbortSignal,
+  ): Promise<Uint8Array> {
+    const response = await fetchMatrixMedia(this.client, url, signal);
     return new Uint8Array(await response.arrayBuffer());
   }
 

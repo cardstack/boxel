@@ -64,6 +64,7 @@ import {
   realmConfigCardJSON,
 } from '../../../helpers';
 import { setupMockMatrix } from '../../../helpers/mock-matrix';
+import { recordWrites } from '../../../helpers/record-writes';
 import { renderComponent } from '../../../helpers/render-component';
 import { setupRenderingTest } from '../../../helpers/setup';
 
@@ -441,7 +442,7 @@ module('Integration | ai-assistant-panel | tools', function (hooks) {
   }
 
   test<TestContextWithSave>('it allows chat commands to change cards in the stack', async function (assert) {
-    assert.expect(4);
+    assert.expect(5);
 
     let roomId = await renderAiAssistantPanel(`${testRealmURL}Person/fadhlan`);
 
@@ -483,9 +484,26 @@ module('Integration | ai-assistant-panel | tools', function (hooks) {
       }
       assert.strictEqual(json.data.attributes?.firstName, 'Dave');
     });
-    await click('[data-test-pretui-tool-gate-action="apply"]');
-    await waitFor('[data-test-tool-call-card-idle]');
+    let recorded = recordWrites();
+    try {
+      await click('[data-test-pretui-tool-gate-action="apply"]');
+      await waitFor('[data-test-tool-call-card-idle]');
+    } finally {
+      recorded.stop();
+    }
     assert.dom('[data-test-person]').hasText('Dave');
+    let { channel, room, toolCall } = recorded.writeHeadersOf(
+      `${testRealmURL}Person/fadhlan`,
+    );
+    assert.deepEqual(
+      { channel, room, toolCall },
+      {
+        channel: 'ai-assistant',
+        room: roomId,
+        toolCall: 'change-cards-in-stack',
+      },
+      'the write carries the tool call it answers',
+    );
   });
 
   test('when a command is being prepared, apply button is shown in preparing state', async function (assert) {

@@ -1393,6 +1393,10 @@ export type PolicyExplanationReason =
   // that reads, changes or mints any policy card, which no grant reaches
   // whatever the card's type declares.
   | 'authorization-infrastructure'
+  // An update of the script file a switched-on automation names, which only
+  // the realm's direct writers may change, whatever the grants say (ADR 028
+  // §1.2).
+  | 'automation-script'
   // The target is nothing a rule can be matched against for this operation:
   // a card whose index row records an error, so its type is unknown; a file,
   // for anything but a read of its stored bytes; or stored bytes with no type
@@ -1905,6 +1909,11 @@ export type OperationErrorCode =
   // holds a file's bytes with nothing to mark a removal. Carries a 403.
   // Nothing was staged.
   | 'run-write-not-staged'
+  // An automation run's batch sends a `callApi` in a realm other than its
+  // automation's own. A run's calls are metered and reported in its own
+  // realm, so a run sends them only there. Carries a 403. Nothing was sent
+  // or counted.
+  | 'run-call-not-own-realm'
   // An automation run's batch whose result its overlay refuses for a reason
   // the run's commit has no code of its own for: the overlay's byte bound,
   // or a run that is no longer running (401). Nothing was staged.
@@ -1919,7 +1928,8 @@ export type OperationErrorCode =
   // Carries a 409, as the commit does. Nothing was staged.
   | 'path-clash'
   // An automation run's batch stages more files than the run's `writes` cap
-  // allows. Carries a 403, as the commit does. Nothing was staged.
+  // allows. Carries a 403, as the commit does. Nothing was staged, and the
+  // run has ended.
   | 'writes-cap'
   // Two entries of one parallel group stage a change to the same file. The
   // members of a parallel group are evaluated against the state the group

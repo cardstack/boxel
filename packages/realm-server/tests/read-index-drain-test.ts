@@ -11,6 +11,20 @@ import {
   type RealmRequest,
 } from './helpers/index.ts';
 import { resetCatalogRealms } from '../handlers/handle-fetch-catalog-realms.ts';
+import type { PgAdapter } from '@cardstack/postgres';
+import { isRealmRefusal } from '@cardstack/mcp-server/src/realm-access';
+import { inProcessRealmAccess } from '../lib/mcp-realm-access.ts';
+import { resolveOAuthAccessToken } from '../lib/oauth-provider/lookup.ts';
+import {
+  MCP_RESOURCE_PATH,
+  buildRegistry,
+  oauthIssuer,
+  type OAuthResource,
+} from '../lib/oauth-provider/registry.ts';
+import { resourcePath } from '../lib/oauth-provider/resource.ts';
+import { requesterFromOAuthCaller } from '../realm-procedures/requester.ts';
+import { inProcessHostFor } from './helpers/workspace-list.ts';
+import { insertBoxelApiAccessToken } from './server-endpoints/helpers.ts';
 
 // The card read endpoints (card+json / card+html GET) gate on the
 // requester's OWN in-flight incremental indexing — scoped and bounded — via
@@ -45,7 +59,10 @@ const NEVER: Promise<void> = new Promise(() => {});
 function stubUpdaterGates(
   realm: Realm,
   stubs: {
-    initiatedBy?: (user: string) => Promise<void> | undefined;
+    initiatedBy?: (
+      user: string,
+      opts?: { holdsForMs?: number },
+    ) => Promise<boolean | void> | undefined;
     all?: () => Promise<void> | undefined;
   },
 ): () => void {
@@ -68,6 +85,7 @@ module(basename(import.meta.filename), function () {
     let testRealm: Realm;
     let testRealmHttpServer: Server;
     let request: RealmRequest;
+    let dbAdapter: PgAdapter;
 
     hooks.afterEach(async function () {
       await closeServer(testRealmHttpServer);
@@ -87,10 +105,12 @@ module(basename(import.meta.filename), function () {
         testRealm: Realm;
         testRealmHttpServer: Server;
         request: any;
+        dbAdapter: PgAdapter;
       }) {
         testRealm = args.testRealm;
         testRealmHttpServer = args.testRealmHttpServer;
         request = withRealmPath(args.request, realmURL);
+        dbAdapter = args.dbAdapter;
       },
     });
 
@@ -195,12 +215,79 @@ module(basename(import.meta.filename), function () {
       }
     });
 
-    test("the writer's read proceeds on the current index generation once the budget expires", async function (assert) {
+    // `/mcp` reads a card through the same procedure the route serves, so an
+    // OAuth caller's read waits on the indexing their own writes started, as
+    // their read over HTTP does.
+    test("an OAuth caller's /mcp card read waits for their own in-flight indexing", async function (assert) {
+      let origin = realmURL.origin;
+      let mcp = buildRegistry(origin).find(
+        (resource) => resourcePath(resource) === MCP_RESOURCE_PATH,
+      ) as OAuthResource;
+      let { token } = await insertBoxelApiAccessToken(
+        dbAdapter,
+        'hassan',
+        'boxel:read',
+        { origin },
+      );
+      let lookup = await resolveOAuthAccessToken(
+        dbAdapter,
+        token,
+        oauthIssuer(origin),
+      );
+      if (!lookup.ok) {
+        throw new Error('the token did not resolve');
+      }
+      let caller = {
+        scopes: lookup.caller.scopes,
+        oauthCaller: lookup.caller,
+        requester: requesterFromOAuthCaller(lookup.caller, mcp),
+      };
+      let access = inProcessRealmAccess(
+        inProcessHostFor(dbAdapter, origin, async () => testRealm),
+      );
+      let read = () =>
+        access.readCard({ url: `${realmURL.href}person-1` }, caller);
+      let warm = await read();
+      assert.false(isRealmRefusal(warm), 'warm-up read is answered');
+
+      let gateResolved = false;
+      let gate = resolveAfter(GATE_RESOLVE_MS).then(() => {
+        gateResolved = true;
+      });
+      let restore = stubUpdaterGates(testRealm, {
+        initiatedBy: (user) => (user === 'hassan' ? gate : undefined),
+        all: () => gate,
+      });
+      try {
+        let startedAt = Date.now();
+        let read2 = await read();
+        let elapsed = Date.now() - startedAt;
+        assert.false(isRealmRefusal(read2), 'the card is read');
+        assert.true(
+          gateResolved,
+          'the read did not return before the gate settled',
+        );
+        assert.true(
+          elapsed >= GATE_RESOLVE_MS - 20,
+          `read held until the caller's own job settled (took ${elapsed}ms)`,
+        );
+      } finally {
+        restore();
+      }
+    });
+
+    test("the writer's read asks the updater to hold each pass only for the read budget", async function (assert) {
       let warm = await getPersonAs('hassan', ['read', 'write']);
       assert.strictEqual(warm.status, 200, `warm-up GET: ${warm.text}`);
 
+      // The writer's pass is past its hold when asked with the realm's read
+      // budget, and never lands otherwise: a read that asked for no hold
+      // would wait out the whole budget.
       let restore = stubUpdaterGates(testRealm, {
-        initiatedBy: (user) => (user === 'hassan' ? NEVER : undefined),
+        initiatedBy: (user, opts) =>
+          user === 'hassan' && opts?.holdsForMs !== DRAIN_BUDGET_MS
+            ? NEVER
+            : undefined,
         all: () => NEVER,
       });
       try {
@@ -209,12 +296,8 @@ module(basename(import.meta.filename), function () {
         let elapsed = Date.now() - startedAt;
         assert.strictEqual(response.status, 200, `HTTP 200: ${response.text}`);
         assert.true(
-          elapsed >= DRAIN_BUDGET_MS - 50,
-          `read held for the drain budget (took ${elapsed}ms)`,
-        );
-        assert.true(
-          elapsed < DRAIN_BUDGET_MS + NO_WAIT_CEILING_MS,
-          `read was released by the budget, not the gate (took ${elapsed}ms)`,
+          elapsed < NO_WAIT_CEILING_MS,
+          `read returned without waiting on a pass past its hold (took ${elapsed}ms)`,
         );
       } finally {
         restore();
@@ -565,6 +648,39 @@ module(basename(import.meta.filename), function () {
         assert.true(
           elapsed >= GATE_RESOLVE_MS - 20,
           `unidentified read held for pending indexing (took ${elapsed}ms)`,
+        );
+      } finally {
+        restore();
+      }
+    });
+
+    // A signed-in writer's own passes each hold their reads for at most one
+    // budget, so the budget itself binds a read whose requester is unknown,
+    // which waits on every pending pass.
+    test('an unidentified read proceeds on the current index generation once the budget expires', async function (assert) {
+      let warm = await request
+        .get('/person-1')
+        .set('Accept', 'application/vnd.card+json');
+      assert.strictEqual(warm.status, 200, `warm-up GET: ${warm.text}`);
+
+      let restore = stubUpdaterGates(testRealm, {
+        all: () => NEVER,
+      });
+      try {
+        let startedAt = Date.now();
+        let response = await request
+          .get('/person-1')
+          .set('Accept', 'application/vnd.card+json')
+          .set('Authorization', 'Bearer not-a-real-token');
+        let elapsed = Date.now() - startedAt;
+        assert.strictEqual(response.status, 200, `HTTP 200: ${response.text}`);
+        assert.true(
+          elapsed >= DRAIN_BUDGET_MS - 50,
+          `read held for the drain budget (took ${elapsed}ms)`,
+        );
+        assert.true(
+          elapsed < DRAIN_BUDGET_MS + NO_WAIT_CEILING_MS,
+          `read was released by the budget, not the gate (took ${elapsed}ms)`,
         );
       } finally {
         restore();

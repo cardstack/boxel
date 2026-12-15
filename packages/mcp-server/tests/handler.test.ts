@@ -22,7 +22,10 @@ import type {
   McpTool,
   McpToolCallRecord,
   Telemetry,
+  ToolContext,
 } from '../src/types.ts';
+import { realmAccessWith } from '../src/realm-access.ts';
+import { LIST_WORKSPACES_TOOL_NAME } from '../src/tools/list-workspaces.ts';
 
 const READER: McpCaller = { scopes: ['boxel:read'] };
 const WRITER: McpCaller = { scopes: ['boxel:read', 'boxel:write'] };
@@ -49,31 +52,38 @@ const TEST_TOOLS = [
   testTool('test_unscoped', ''),
 ];
 
-const NO_TELEMETRY: Telemetry = { toolCall() {} };
+const NO_TELEMETRY: Telemetry = { toolCall() {}, toolThrew() {} };
 
 function buildHandler(
   tools?: McpTool[],
   telemetry: Telemetry = NO_TELEMETRY,
+  scopeIncludes?: Record<string, string[]>,
 ): McpHandler {
   return createMcpHandler({
-    realmAccess: {},
+    realmAccess: realmAccessWith({}),
     outcomes: {},
     limits: {},
     telemetry,
     docs: {},
     ...(tools ? { tools } : {}),
+    ...(scopeIncludes ? { scopeIncludes } : {}),
   });
 }
 
-// A telemetry that keeps each record it is told of, with its caller.
+// A telemetry that keeps each record it is told of, with its caller, and
+// each error a tool threw.
 function recording() {
   let calls: { record: McpToolCallRecord; caller: McpCaller }[] = [];
+  let thrown: { tool: string; error: unknown }[] = [];
   let telemetry: Telemetry = {
     toolCall(record, caller) {
       calls.push({ record, caller });
     },
+    toolThrew(tool, error) {
+      thrown.push({ tool, error });
+    },
   };
-  return { calls, telemetry };
+  return { calls, thrown, telemetry };
 }
 
 // A record without its latency, which differs from run to run.
@@ -149,10 +159,36 @@ test('ping answers with an empty result', async () => {
   assert.deepEqual(body.result, {});
 });
 
-test('tools/list lists no tools', async () => {
+test("tools/list lists the server's own tools", async () => {
   let { status, body } = await rpc(buildHandler(), 'tools/list');
   assert.equal(status, 200);
-  assert.deepEqual(body.result, { tools: [] });
+  assert.deepEqual(toolNames(body), [LIST_WORKSPACES_TOOL_NAME]);
+});
+
+test('a tool is handed the realm access the handler was built with', async () => {
+  let handed: unknown;
+  let realmAccess = realmAccessWith({});
+  let tool: McpTool = {
+    ...testTool('test_context', 'boxel:read'),
+    async call(_args, _caller, _report, context) {
+      handed = context.realmAccess;
+      return { content: [{ type: 'text', text: 'ok' }] };
+    },
+  };
+  let handler = createMcpHandler({
+    realmAccess,
+    outcomes: {},
+    limits: {},
+    telemetry: NO_TELEMETRY,
+    docs: {},
+    tools: [tool],
+  });
+  let { status } = await rpc(handler, 'tools/call', {
+    name: 'test_context',
+    arguments: {},
+  });
+  assert.equal(status, 200);
+  assert.strictEqual(handed, realmAccess);
 });
 
 for (let method of ['GET', 'DELETE']) {
@@ -190,6 +226,42 @@ test('tools/list lists only the tools whose scope the caller holds', async () =>
   assert.deepEqual(toolNames(reader), ['test_read']);
   let { body: writer } = await rpc(handler, 'tools/list', undefined, WRITER);
   assert.deepEqual(toolNames(writer), ['test_read', 'test_write']);
+});
+
+test('a scope the handler is told includes another holds its tools too', async () => {
+  let writeOnly: McpCaller = { scopes: ['boxel:write'] };
+  let exact = buildHandler(TEST_TOOLS);
+  let { body: alone } = await rpc(exact, 'tools/list', undefined, writeOnly);
+  assert.deepEqual(toolNames(alone), ['test_write'], 'none unless told');
+
+  let including = buildHandler(TEST_TOOLS, NO_TELEMETRY, {
+    'boxel:write': ['boxel:read'],
+  });
+  let { body: list } = await rpc(including, 'tools/list', undefined, writeOnly);
+  assert.deepEqual(toolNames(list), ['test_read', 'test_write']);
+  let { body: ran } = await rpc(
+    including,
+    'tools/call',
+    { name: 'test_read', arguments: {} },
+    writeOnly,
+  );
+  assert.deepEqual(ran.result.content, [
+    { type: 'text', text: 'test_read {}' },
+  ]);
+  let refused = await including(
+    post({
+      jsonrpc: '2.0',
+      id: 1,
+      method: 'tools/call',
+      params: { name: 'test_write', arguments: {} },
+    }),
+    READER,
+  );
+  assert.deepEqual(
+    refused,
+    { refused: 'insufficient-scope', scope: 'boxel:write', tool: 'test_write' },
+    'the included scope includes nothing back',
+  );
 });
 
 test('a tool that names no scope is never served', async () => {
@@ -241,9 +313,10 @@ test('a batch is refused, and nothing in it runs', async () => {
       args: Record<string, unknown>,
       caller: McpCaller,
       report: McpCallReport,
+      context: ToolContext,
     ) {
       ran.push(tool.definition.name);
-      return tool.call(args, caller, report);
+      return tool.call(args, caller, report, context);
     },
   }));
   let call = (id: number, name: string) => ({
@@ -391,7 +464,7 @@ test("a call refused for the caller's scopes is recorded as refused, naming the 
 });
 
 test('a tool that answers with an error, or throws, is recorded as an error, with nothing of its message', async () => {
-  let { calls, telemetry } = recording();
+  let { calls, thrown: thrownErrors, telemetry } = recording();
   let handler = buildHandler(
     [
       toolAnswering('test_is_error', async () => ({
@@ -413,7 +486,20 @@ test('a tool that answers with an error, or throws, is recorded as an error, wit
     name: 'test_throws',
     arguments: {},
   });
-  assert.equal(typeof thrown.error.code, 'number', 'the SDK answers a throw');
+  assert.equal(thrown.result.isError, true, 'a throw is answered as failed');
+  assert.deepEqual(thrown.result.structuredContent, {
+    refused: 'unavailable',
+    message: 'The tool could not complete the call. Try again.',
+  });
+  assert.ok(
+    !JSON.stringify(thrown).includes('secret plans'),
+    'the answer never holds what the tool threw',
+  );
+  assert.deepEqual(
+    thrownErrors.map(({ tool, error }) => [tool, (error as Error).message]),
+    [['test_throws', 'the card says: secret plans']],
+    'the telemetry is handed what it threw',
+  );
   assert.deepEqual(
     calls.map(({ record }) => withoutLatency(record)),
     [
@@ -423,7 +509,12 @@ test('a tool that answers with an error, or throws, is recorded as an error, wit
         outcome: 'error',
         resultBytes: bytesOf(isError.result),
       },
-      { tool: 'test_throws', scopes: WRITER.scopes, outcome: 'error' },
+      {
+        tool: 'test_throws',
+        scopes: WRITER.scopes,
+        outcome: 'error',
+        resultBytes: bytesOf(thrown.result),
+      },
     ],
   );
   assert.ok(
@@ -517,11 +608,22 @@ test('what a tool reports of its call is recorded, and its request key only as a
 });
 
 test('a telemetry that throws changes no answer', async () => {
-  let handler = buildHandler(TEST_TOOLS, {
-    toolCall() {
-      throw new Error('telemetry is down');
+  let handler = buildHandler(
+    [
+      ...TEST_TOOLS,
+      toolAnswering('test_throws', async () => {
+        throw new Error('the tool broke');
+      }),
+    ],
+    {
+      toolCall() {
+        throw new Error('telemetry is down');
+      },
+      toolThrew() {
+        throw new Error('the error tracker is down');
+      },
     },
-  });
+  );
   let { status, body } = await rpc(handler, 'tools/call', {
     name: 'test_read',
     arguments: {},
@@ -540,6 +642,11 @@ test('a telemetry that throws changes no answer', async () => {
     READER,
   );
   assert.equal((refused as McpScopeRefusal).refused, 'insufficient-scope');
+  let { body: failed } = await rpc(handler, 'tools/call', {
+    name: 'test_throws',
+    arguments: {},
+  });
+  assert.equal(failed.result.isError, true, 'a throw is still answered');
 });
 
 test('a call refused for its scopes keeps its request key hash', async () => {
@@ -578,7 +685,7 @@ test('a writeId reported before a tool throws is recorded with the error', async
     ],
     telemetry,
   );
-  await rpc(handler, 'tools/call', {
+  let { body } = await rpc(handler, 'tools/call', {
     name: 'test_write_then_throw',
     arguments: {},
   });
@@ -589,6 +696,7 @@ test('a writeId reported before a tool throws is recorded with the error', async
         tool: 'test_write_then_throw',
         scopes: WRITER.scopes,
         outcome: 'error',
+        resultBytes: bytesOf(body.result),
         writeId: 'w_1',
       },
     ],

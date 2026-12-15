@@ -72,6 +72,7 @@ import { usesEscape } from '@cardstack/host/utils/stack-item-focus';
 
 import consumeContext from '../../helpers/consume-context';
 
+import CreateFileModal from './create-file-modal';
 import DeleteModal from './delete-modal';
 import NeighborStackTriggerButton, {
   SearchSheetTriggers,
@@ -81,6 +82,7 @@ import OperatorModeStack from './stack';
 
 import SubmodeLayout from './submode-layout';
 
+import type CapabilitiesService from '../../services/capabilities';
 import type CardService from '../../services/card-service';
 import type FileUploadService from '../../services/file-upload';
 import type HostRouteLinksService from '../../services/host-route-links';
@@ -146,6 +148,7 @@ export default class InteractSubmode extends Component {
   declare private getCardCollection: getCardCollection;
   @consume(CardContextName) declare private cardContext: CardContext;
 
+  @service declare private capabilities: CapabilitiesService;
   @service declare private cardService: CardService;
   @service('file-upload') declare private fileUpload: FileUploadService;
   @service declare private toolService: ToolService;
@@ -283,11 +286,24 @@ export default class InteractSubmode extends Component {
       cardModeAfterCreation?: Format;
     },
   ): Promise<string | undefined> => {
+    let addOpts = { realm: opts?.realmURL?.href, localDir: opts?.localDir };
+    // A realm known to be readable and not writable takes the card only
+    // through a grant to create it. Such a card is created on its own and
+    // waited for: the realm refuses a card created as a side-load of another
+    // write from a caller it admits by a grant, as a field linking to the card
+    // would send it while it has no id. The id also says whether a grant lets
+    // the user edit it. A realm whose permissions aren't known yet reads as
+    // neither, and the card is created without waiting, as before.
+    let realmHref = addOpts.realm;
+    let throughPolicy =
+      !!realmHref &&
+      this.realm.canRead(realmHref) &&
+      !this.realm.canWrite(realmHref);
     let instance: CardDef;
     if (opts?.doc) {
-      instance = await this.store.addWithoutWaiting(opts.doc, {
-        realm: opts?.realmURL?.href,
-      });
+      instance = throughPolicy
+        ? await this.store.addWithoutPersisting(opts.doc, addOpts)
+        : await this.store.addWithoutWaiting(opts.doc, addOpts);
     } else {
       let CardKlass = await loadCardDef(
         codeRefWithAbsoluteIdentifier(
@@ -301,21 +317,35 @@ export default class InteractSubmode extends Component {
         },
       );
       instance = new CardKlass() as CardDef;
-      await this.store.addWithoutWaiting(instance, {
-        realm: opts?.realmURL?.href,
-        localDir: opts?.localDir,
-      });
+      if (!throughPolicy) {
+        await this.store.addWithoutWaiting(instance, addOpts);
+      }
     }
     let localId = instance[localIdSymbol];
+    let created: string | undefined = localId;
+    let canEdit = true;
+    if (throughPolicy) {
+      let saved = await this.store.add(instance, addOpts);
+      // A create the realm refused still opens, to show its error, but names
+      // no card for a field to link.
+      if (isCardInstance(saved) && saved.id) {
+        canEdit = await this.operatorModeStateService.canEditCardOnceAnswered(
+          saved.id,
+        );
+      } else {
+        created = undefined;
+        canEdit = false;
+      }
+    }
     let newItem = new StackItem({
       id: localId,
-      format: opts?.cardModeAfterCreation ?? 'edit',
+      format: opts?.cardModeAfterCreation ?? (canEdit ? 'edit' : 'isolated'),
       request: new Deferred(),
       stackIndex,
       type: 'card',
     });
     this.addToStack(newItem);
-    return localId;
+    return created;
   };
 
   private viewCard = (
@@ -851,6 +881,22 @@ export default class InteractSubmode extends Component {
       throw new Error(`"${specId}" is not a card instance.`);
     }
 
+    let absoluteRef = codeRefWithAbsoluteIdentifier(
+      spec.ref,
+      rri(specId),
+      undefined,
+      this.network.virtualNetwork,
+    );
+    if (
+      isResolvedCodeRef(absoluteRef) &&
+      (await this.createThroughPolicy(
+        absoluteRef,
+        spec.cardTitle ?? absoluteRef.name,
+      ))
+    ) {
+      return;
+    }
+
     // assumption: take actions in the right-most stack
     await this.createCard(this.rightMostStackIndex, spec.ref, rri(specId), {
       realmURL: this.operatorModeStateService.getWritableRealmURL(),
@@ -859,12 +905,71 @@ export default class InteractSubmode extends Component {
 
   private createNewFromRecentType = restartableTask(
     async (codeRef: ResolvedCodeRef) => {
+      if (await this.createThroughPolicy(codeRef, codeRef.name)) {
+        return;
+      }
       // assumption: take actions in the right-most stack
       this.createCard(this.rightMostStackIndex, codeRef, undefined, {
         realmURL: this.operatorModeStateService.getWritableRealmURL(),
       });
     },
   );
+
+  // The create dialog is rendered only once a create goes through it: it
+  // loads every known realm's info as it renders, which nothing else here
+  // needs.
+  @tracked private createFileModalShown = false;
+  #createFileModal = new Deferred<CreateFileModal>();
+
+  private setupCreateFileModal = (createFileModal: CreateFileModal) => {
+    this.#createFileModal.fulfill(createFileModal);
+  };
+
+  // A card created from the New menu in the open realm, where this session
+  // may read the realm but not write it, goes through the create dialog when
+  // the realm's policy lets it create the type somewhere there: the dialog
+  // offers the directories the grants name, and creates nowhere they don't
+  // reach. Answers whether it took the create; anywhere else the card is
+  // created in a realm this session may write, as before.
+  private async createThroughPolicy(
+    ref: ResolvedCodeRef,
+    displayName: string,
+  ): Promise<boolean> {
+    let realmURL = this.operatorModeStateService.openRealmURL;
+    if (
+      !realmURL ||
+      this.realm.canWrite(realmURL) ||
+      !this.realm.canRead(realmURL)
+    ) {
+      return false;
+    }
+    let paths = await this.capabilities.grantedPaths(realmURL, ref, 'create');
+    if (!this.capabilities.grantsCreateDirectory(paths)) {
+      return false;
+    }
+    this.createFileModalShown = true;
+    let createFileModal = await this.#createFileModal.promise;
+    let url = await createFileModal.createNewFile(
+      { id: 'card-instance', displayName: 'Card Instance' },
+      new URL(realmURL),
+      { displayName, ref },
+    );
+    if (url) {
+      // Opened to edit only where the store saves its edits: in a realm this
+      // session may write, or under an `update` grant on the card. A grant
+      // to create alone opens it to read.
+      let cardId = url.href.replace(/\.json$/, '');
+      let canEdit =
+        await this.operatorModeStateService.canEditCardOnceAnswered(cardId);
+      // assumption: take actions in the right-most stack
+      this.viewCard(
+        this.rightMostStackIndex,
+        cardId,
+        canEdit ? 'edit' : 'isolated',
+      );
+    }
+    return true;
+  }
   get rightMostStackIndex() {
     // assumption: take actions in the right-most stack
     let stackCount = this.operatorModeStateService.numberOfStacks();
@@ -954,6 +1059,12 @@ export default class InteractSubmode extends Component {
               this.showSearchWithTrigger
               search.openSearchToPrompt
             }}
+          />
+        {{/if}}
+        {{#if this.createFileModalShown}}
+          <CreateFileModal
+            @owner={{this}}
+            @onCreate={{this.setupCreateFileModal}}
           />
         {{/if}}
         {{#if this.cardToDelete}}

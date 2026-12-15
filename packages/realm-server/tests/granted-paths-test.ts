@@ -15,6 +15,7 @@ import {
 } from '@cardstack/runtime-common';
 import {
   AnonymousRequest,
+  checkCapabilities,
   grantedPaths,
   grantedPathsAdmit,
   listGrantedPaths,
@@ -878,6 +879,64 @@ module(basename(import.meta.filename), function () {
           // It reads `actor()`, which they have none of.
           ['whoami', 'none'],
           ['read', 'every'],
+        ],
+      );
+    });
+
+    test('a caller who isn’t signed in is answered no for a create aimed anywhere, granted or not', async function (assert) {
+      let policy = await compile([
+        {
+          grants: [
+            {
+              operation: 'create',
+              paths: ['blog/'],
+              where: 'actor() == "anonymous"',
+              actingUser: '"@writer:localhost"',
+            },
+          ],
+        },
+      ]);
+      let [create] = policy.rules[0].grants;
+      let anonymousRequest = new AnonymousRequest(
+        async () => ({ user: '@writer:localhost' }),
+        [
+          {
+            id: create.anonymous!.id,
+            path: create.path,
+            limit: {
+              requests: 10,
+              windowSeconds: 60,
+              requestsFrom: 'platform',
+              windowSecondsFrom: 'platform',
+            },
+          },
+        ],
+      );
+      let { answers } = await checkCapabilities(
+        stubCore(policy, { writers: ['@writer:localhost'] }),
+        [
+          { target: POST, operation: 'create', directory: 'blog/' },
+          { target: POST, operation: 'create', directory: 'drafts/' },
+          // A creation path the create doesn't allow them is placed by the
+          // realm too, not at the path it names.
+          { target: POST, operation: 'create', creationPath: 'blog/first' },
+        ],
+        {
+          caller: { kind: 'anonymous' },
+          anonymousRequest,
+          searchPrincipal: undefined,
+          coarseDeclined: 'writes',
+          writesDeclinedOutright: true,
+        },
+      );
+      // The realm places their card at its root, so the grant's directory
+      // answers as any other does.
+      assert.deepEqual(
+        answers.map(({ allowed, reason }) => [allowed, reason]),
+        [
+          [false, undefined],
+          [false, undefined],
+          [false, undefined],
         ],
       );
     });

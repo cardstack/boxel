@@ -93,7 +93,7 @@ export interface AutomationRealmDeclaration {
 }
 
 // The realms every run reads, whatever its card declares: the base and
-// catalog realms its cards' modules load from (ADR 026 §1.2).
+// catalog realms (ADR 026 §1.2).
 export const ALWAYS_READABLE_REALMS: readonly RealmIdentifier[] = [
   ri('@cardstack/base/'),
   ri('@cardstack/catalog/'),
@@ -280,6 +280,32 @@ export function readAutomationDeclaration(
       batchDeadlineMinutes,
     },
   };
+}
+
+// The script an automation card links, read on its own: undefined only when
+// the card links no script inside its realm. Whatever the card's other fields
+// hold, and whatever type its document claims, the link is read, so a card
+// that doesn't read as a declaration still names the script its automation
+// runs once it reads again.
+export function readAutomationScript(
+  card: {
+    url: string;
+    realmURL: string;
+    instance: Pick<CardResource, 'id' | 'relationships'>;
+  },
+  virtualNetwork?: ReadAutomationOptions['virtualNetwork'],
+): RealmResourceIdentifier | undefined {
+  return readScript(
+    {
+      url: card.url,
+      realmURL: card.realmURL,
+      types: null,
+      instance: card.instance as CardResource,
+    },
+    card.instance.id ?? rri(card.url),
+    virtualNetwork,
+    () => {},
+  );
 }
 
 function readTitle(cardInfo: unknown): { title?: string } {

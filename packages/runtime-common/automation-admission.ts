@@ -87,6 +87,7 @@ import {
   type RunAdmissionAnswer,
 } from './automation-admission-route.ts';
 import {
+  actAsPayerFromResume,
   runActsAsDirectWriter,
   type AutomationRun,
 } from './automation-runs.ts';
@@ -217,7 +218,9 @@ export async function admitRunIdentity(
     waited?: boolean;
   },
 ): Promise<
-  | { ok: true; automation: AutomationRow | undefined }
+  // `run` as admitted: a run that waited through a pause acts as whoever
+  // resumed its automation from here on.
+  | { ok: true; automation: AutomationRow | undefined; run: AutomationRun }
   | ({
       ok: false;
       pause?: () => Promise<unknown>;
@@ -274,12 +277,29 @@ export async function admitRunIdentity(
     // a resume made someone else the payer doesn't start as the old one; the
     // automation's next run acts as the new payer. A run that waited on a
     // batch through a pause acts as whoever resumed the automation (ADR 030
-    // §1.5), who is the payer from then on.
+    // §1.5), who is the payer from then on. The resume made it so for each
+    // run that was waiting; a run whose pass was still going at the resume,
+    // which the pause let finish or end on another batch, takes the payer
+    // here, at its next pass. Only a resume changes the payer, and only of
+    // a paused automation, so a waited run that acts as someone else went
+    // through that pause.
     if (kind === 'trigger' && automation.payer !== actsAs) {
-      return refuse(
-        'payer-changed',
-        "A resume changed the automation's payer after the trigger enqueued the run, so the run doesn't start acting as the previous payer",
-      );
+      let reassigned = waited
+        ? await actAsPayerFromResume(
+            dbAdapter,
+            run.id,
+            actsAs,
+            automation.payer,
+          )
+        : undefined;
+      if (!reassigned) {
+        return refuse(
+          'payer-changed',
+          "A resume changed the automation's payer after the trigger enqueued the run, so the run doesn't start acting as the previous payer",
+        );
+      }
+      run = reassigned;
+      actsAs = reassigned.actsAs;
     }
   }
   // Whether a refusal of the identity is the payer losing access, which
@@ -419,7 +439,7 @@ export async function admitRunIdentity(
       ),
     );
   }
-  return { ok: true, automation };
+  return { ok: true, automation, run };
 }
 
 // Why the script at `scriptURL`, whose text is `code`, can't run (step 3):

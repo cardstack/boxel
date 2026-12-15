@@ -21,6 +21,7 @@ import {
 } from '@cardstack/runtime-common/automation-run-log';
 import { RUN_COMMIT_PATH } from '@cardstack/runtime-common/run-overlay';
 import {
+  runCommitTokenFor,
   automationFixture,
   createAutomationRunToken,
   createJWT,
@@ -428,10 +429,14 @@ module(basename(import.meta.filename), function (hooks) {
         }),
       });
       assert.strictEqual(staged.status, 204, staged.text);
-      let committed = await asRun(token, RUN_COMMIT_PATH.slice(1), {
-        method: 'POST',
-        headers: { Accept: JSONAPI },
-      });
+      let committed = await asRun(
+        runCommitTokenFor(token),
+        RUN_COMMIT_PATH.slice(1),
+        {
+          method: 'POST',
+          headers: { Accept: JSONAPI },
+        },
+      );
       assert.strictEqual(committed.status, 200, committed.text);
 
       let log = JSON.stringify(await readRunLog(dbAdapter, run.id));

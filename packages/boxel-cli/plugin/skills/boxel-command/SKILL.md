@@ -19,17 +19,18 @@ This skill documents how to invoke that flow.
 ## CLI
 
 ```
-boxel run-command <command-specifier> --realm <realm-url> [--input '<json>'] [--json]
+boxel run-command <command-specifier> --realm <realm-url> [--with-realm <realm-url>]... [--input '<json>'] [--json]
 ```
 
 - `<command-specifier>` — the module path of the command (e.g. `@cardstack/boxel-host/commands/get-card-type-schema/default`).
 - `--realm` — the realm URL the command runs against. Required.
+- `--with-realm` — another realm the command reads or writes. Repeat it for each realm. The command's tab holds a session for the `--realm` realm, for the realm its module is served from, and for each `--with-realm` realm, and for no other realm. A command that reads a private realm the profile's user can reach fails unless that realm is named here. Public realms need no flag. A named realm the user has no permissions in refuses the command.
 - `--input` — JSON string passed as the command's input. Optional; some commands take no input. Keys map to the input card's field names. A `linksTo` field is given the target card's **ID string**, and a `linksToMany` field an **array of ID strings** — the host resolves each ID to the actual card before running the command.
 - `--json` — emit the raw response instead of the formatted summary.
 
 `run-command` works on a profile signed in with OAuth (what `boxel profile add` makes) or with a password. The command runs as the profile's user, with what that user may do in the realm.
 
-### Example
+### Examples
 
 ```
 boxel run-command @cardstack/boxel-host/commands/get-card-type-schema/default \
@@ -43,6 +44,15 @@ A command whose input has a `linksTo(CardDef)` field (here named `card`) takes t
 boxel run-command @cardstack/boxel-host/commands/capture-card/default \
   --realm http://localhost:4201/my-realm/ \
   --input '{"card":"http://localhost:4201/my-realm/Author/1","format":"isolated"}'
+```
+
+A command that reads cards in a second private realm names it:
+
+```
+boxel run-command @cardstack/boxel-host/commands/capture-card/default \
+  --realm http://localhost:4201/my-realm/ \
+  --with-realm http://localhost:4201/my-other-realm/ \
+  --input '{"card":"http://localhost:4201/my-other-realm/Author/1","format":"isolated"}'
 ```
 
 The same command captures a paged PDF with `"type":"pdf"`; `"media":"print"` lays it out under the card's print CSS (`@page`, `@media print`). The result's `url` serves the document. Add the `download` and `filename=<name>` query params to that URL to fetch it as an attachment under a name you choose:
@@ -66,6 +76,14 @@ let result = await client.runCommand(
   '@cardstack/boxel-host/commands/get-card-type-schema/default',
   { codeRef: { module: '<absolute-module-identifier>', name: 'StickyNote' } },
 );
+```
+
+The optional fifth argument names the other realms the command reads or writes, as `--with-realm` does:
+
+```ts
+await client.runCommand(realmServerUrl, realmUrl, command, input, {
+  realms: ['http://localhost:4201/my-other-realm/'],
+});
 ```
 
 Returns `{ status: 'ready' | 'error' | 'unusable', result?: string | null, error?: string | null }`. `result` is the command's serialized output (a JSON string — parse it yourself). `error` is set when `status !== 'ready'`.

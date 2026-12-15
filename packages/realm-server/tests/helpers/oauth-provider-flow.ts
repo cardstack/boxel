@@ -7,6 +7,8 @@ import { join } from 'path';
 import { dirSync } from 'tmp';
 import fsExtra from 'fs-extra';
 import supertest from 'supertest';
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import type { PgAdapter } from '@cardstack/postgres';
 import type { QueuePublisher, QueueRunner } from '@cardstack/runtime-common';
 import {
@@ -511,4 +513,51 @@ export function inProcessProviderTransport(
       );
     },
   };
+}
+
+// A fetch that sends each request to `server` in process, as the issuer's
+// host, for the MCP SDK's client.
+export function inProcessFetch(server: Server): typeof fetch {
+  return async (url, init = {}) => {
+    let { pathname, search } = new URL(url instanceof Request ? url.url : url);
+    let method = (init.method ?? 'GET').toLowerCase() as
+      | 'get'
+      | 'post'
+      | 'delete';
+    let request = supertest(server)
+      [method](`${pathname}${search}`)
+      .set('Host', OAUTH_TEST_SERVER_URL.host);
+    new Headers(init.headers).forEach((value, name) => {
+      request = request.set(name, value);
+    });
+    let response = init.body
+      ? await request.send(String(init.body))
+      : await request;
+    let headers = new Headers();
+    for (let [name, value] of Object.entries(response.headers)) {
+      for (let one of [value].flat()) {
+        headers.append(name, String(one));
+      }
+    }
+    return new Response(response.text ? response.text : null, {
+      status: response.status,
+      headers,
+    });
+  };
+}
+
+// The MCP SDK's own client, connected to `server`'s `/mcp` with a token. The
+// test closes it.
+export async function connectMcpClient(
+  server: Server,
+  token: string,
+): Promise<Client> {
+  let client = new Client({ name: 'mcp-test-client', version: '1.0.0' });
+  await client.connect(
+    new StreamableHTTPClientTransport(new URL(OAUTH_TEST_MCP), {
+      fetch: inProcessFetch(server),
+      requestInit: { headers: { Authorization: `Bearer ${token}` } },
+    }),
+  );
+  return client;
 }
