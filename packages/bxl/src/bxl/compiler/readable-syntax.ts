@@ -2532,9 +2532,10 @@ class Compiler {
     let needsRootBinding = false;
     // Set by an initial or chained field-resolve whose field is an
     // `array`-kind. A following `.field` suffix will then auto-iterate
-    // — see implicit [all] logic below. Any explicit `[...]` suffix
-    // (including `[all]`, `[row N]`, slices, predicates) clears the
-    // flag since the user has committed to a specific indexing shape.
+    // — see implicit [all] logic below. An explicit `[...]` suffix
+    // (`[all]`, `[row N]`, predicates) clears the flag, since the user
+    // has committed to a specific indexing shape. A slice sets it
+    // instead, so a following `.field` maps over the slice's items.
     let pendingImplicitArray = false;
 
     // `.field` and `?.field` resolve against the current `.` scope
@@ -2651,8 +2652,9 @@ class Compiler {
         // `[.lineItems[].lineTotal]`, matching the explicit `[all]` form.
         // `materialized = true` ensures the outer path loop closes the
         // bracket at end-of-path. `pendingImplicitArray` is cleared by
-        // any `[...]` suffix, so `"Line Item"[row 4].Quantity` stays
-        // single-element as the user intended.
+        // any `[...]` suffix other than a slice, so
+        // `"Line Item"[row 4].Quantity` stays single-element as the user
+        // intended, while `"Line Item"[0:2].SKU` maps over the slice.
         if (pendingImplicitArray && !materialized) {
           out = `[${out}[]`;
           materialized = true;

@@ -214,7 +214,7 @@ BXL keeps canonical jq valid and adds a schema-aware readable layer. Labels, one
 
 > **Legacy row shortcuts.** `[row N]` and `[item N]` still parse but solidify rewrites them to `[#N]`. Keep `[0]` / `[0:3]` (zero-based, jq-native) as the escape hatch when you need it.
 
-> **Range translation is intentional.** The preferred readable spelling is `[#4..#6]`: inclusive, one-based rows `4, 5, 6`. jq slices are zero-based and the end is exclusive, so the correct lowering is `[3:6]`, not `[3:5]`. Shorter `[#4..6]` remains accepted as an alias. A range or slice keeps the type of what it slices, as in jq: on text, `Customer.Name[#1..#4]` and `Customer.Name[0:4]` are both the first four characters.
+> **Range translation is intentional.** The preferred readable spelling is `[#4..#6]`: inclusive, one-based rows `4, 5, 6`. jq slices are zero-based and the end is exclusive, so the correct lowering is `[3:6]`, not `[3:5]`. Shorter `[#4..6]` remains accepted as an alias. A range or slice keeps the type of what it slices, as in jq: on text, `Customer.Name[#1..#4]` and `Customer.Name[0:4]` are both the first four characters. Text is counted in UTF-16 code units, so a character outside the Basic Multilingual Plane, such as an emoji, counts as two.
 
 ### Predicates: first-match and filter-all
 
