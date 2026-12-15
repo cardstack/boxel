@@ -442,9 +442,11 @@ function failureRefusal(failure: ProcedureFailure): RealmRefusal {
 }
 
 // The indexing errors report as the connector's answer: the route's JSON:API
-// document. The stored error documents keep their stacks: the realm withholds
-// them only from a caller it can't identify (`Disclosure.withholdStacks`),
-// and Clear records every OAuth caller it admits as an authenticated user.
+// document, with the stored error documents' stacks kept. The route withholds
+// them only from a caller the realm can't identify on a published realm
+// (`Disclosure.withholdStacks`). Keeping them here relies on Clear recording
+// every OAuth caller it admits as an authenticated user, so the connector
+// never meets that case; no test compares the two on a published realm.
 function reportOf(report: IndexingErrorsReport): JsonApiDocument {
   return report;
 }
