@@ -7,7 +7,8 @@ import type BoxelConnectService from '../services/boxel-connect';
 // Starts Boxel Connect as the app boots, before the router reads the address
 // a hand-off's code arrives in.
 export function initialize(appInstance: ApplicationInstance): void {
-  // Gate before lookup so a build without the flag instantiates nothing.
+  // Without the flag the service never starts: it asks no status and reads no
+  // storage. Other services inject it, so it may still be created.
   if (!ENV.featureFlags?.boxelConnect) {
     return;
   }

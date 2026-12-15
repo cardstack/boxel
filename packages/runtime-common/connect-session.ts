@@ -45,6 +45,10 @@ export const CONNECT_RENEWAL_LIMIT_DAYS = 30;
 // and be given the same successor, for a tab that raced the one that renewed.
 export const CONNECT_RENEWAL_GRACE_SEC = 30;
 
+// The path on a site's origin, without its leading slash, where its host page
+// takes a connect code from the address.
+export const CONNECT_RETURN_PATH = '_boxel-connect/return';
+
 // The error code of a 401 for a connect session the realm no longer accepts.
 export const CONNECT_SESSION_DEAD = 'connect-session-dead';
 

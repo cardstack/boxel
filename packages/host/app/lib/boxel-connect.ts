@@ -1,20 +1,21 @@
 import window from 'ember-window-mock';
 
+import { CONNECT_RETURN_PATH } from '@cardstack/runtime-common/connect-session';
+
 import { pageURL, withFragment } from '@cardstack/host/lib/secure-sign-in';
 import {
   ConnectDeviceLocalStorageKey,
+  ConnectFailedSessionStorageKey,
   ConnectNonceSessionStorageKey,
   ConnectSessionLocalStorageKey,
 } from '@cardstack/host/utils/local-storage-keys';
 
 // Boxel Connect on a site: a realm served whole at its own host URL. The
 // visitor signs in on the secure origin, which hands the site a single-use
-// code at `RETURN_PATH`. The site redeems it at its realm, with a nonce only
-// this tab knows, for a session that works on that realm alone. These are the
-// pieces that touch the address and storage; `services/boxel-connect.ts`
-// holds the state.
-
-export const RETURN_PATH = '/_boxel-connect/return';
+// code at `CONNECT_RETURN_PATH`. The site redeems it at its realm, with a
+// nonce only this tab knows, for a session that works on that realm alone.
+// These are the pieces that touch the address and storage;
+// `services/boxel-connect.ts` holds the state.
 
 // A connect session as the realm issues it.
 export interface ConnectSession {
@@ -89,6 +90,28 @@ export function takePendingConnect(): PendingConnect | undefined {
   return undefined;
 }
 
+// Notes that a hand-off failed, for the page this tab goes back to: going back
+// reloads the app, so nothing held in memory would reach it.
+export function noteHandOffFailed(): void {
+  try {
+    window.sessionStorage.setItem(ConnectFailedSessionStorageKey, 'true');
+  } catch {
+    // Where storage can't be reached, the visitor is only offered sign-in.
+  }
+}
+
+// Whether the hand-off this tab just came back from failed. Told once.
+export function takeHandOffFailed(): boolean {
+  try {
+    let failed =
+      window.sessionStorage.getItem(ConnectFailedSessionStorageKey) !== null;
+    window.sessionStorage.removeItem(ConnectFailedSessionStorageKey);
+    return failed;
+  } catch {
+    return false;
+  }
+}
+
 // The secure origin's sign-in, told to connect `site` (the page the visitor
 // is on). Everything rides in the fragment, which no server sees.
 export function connectEntryURL(
@@ -110,7 +133,7 @@ export function currentPageWithoutFragment(): string {
 }
 
 export function isReturnPath(): boolean {
-  return window.location.pathname === RETURN_PATH;
+  return window.location.pathname === `/${CONNECT_RETURN_PATH}`;
 }
 
 // The code in the return address's fragment, taken out of the address before
