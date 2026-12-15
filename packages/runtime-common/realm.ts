@@ -217,6 +217,8 @@ import {
 } from './diagnostic-session.ts';
 import {
   acceptedConnectClaims,
+  CONNECT_SESSION_RENEW_REALM_PATH,
+  CONNECT_SESSION_DEAD,
   CONNECT_SESSION_LIFETIME_SEC,
   CONNECT_SESSION_REALM_PATH,
   connectSessionSecret,
@@ -227,6 +229,7 @@ import {
 import {
   connectionState,
   endConnection,
+  renewConnection,
   setCurrentSession,
   spendConnectCode,
 } from './db-queries/connect-session-queries.ts';
@@ -741,6 +744,11 @@ import {
   type ConnectDisconnect,
   type EndConnectSessionInput,
 } from './realm-procedures/procedures/end-connect-session.ts';
+import {
+  renewConnectSession,
+  type ConnectRenewal,
+  type RenewConnectSessionInput,
+} from './realm-procedures/procedures/renew-connect-session.ts';
 import { PERMISSIONS_PATH_READ } from './realm-procedures/permissions-path.ts';
 import {
   decideAccess,
@@ -4046,6 +4054,43 @@ const connectDisconnectCodec: RealmCodec<
         }),
 };
 
+// The renewal's codec around `renewConnectSession`: the connect session is
+// the request's `Authorization` token. A renewal the procedure refuses is the
+// `connect-session-dead` answer a site reads, and Connect being off is a 404.
+const connectRenewCodec: RealmCodec<RenewConnectSessionInput, ConnectRenewal> =
+  {
+    target: (request) => ({ url: request.url }),
+    input: async (request) => ({
+      token: connectTokenOf(request),
+      url: request.url,
+    }),
+    encode: (result, { requestContext }) => {
+      if ('notFound' in result) {
+        return createResponse({
+          body: JSON.stringify({
+            errors: [{ status: '404', title: 'Not Found' }],
+          }),
+          init: {
+            status: 404,
+            headers: { 'content-type': SupportedMimeType.JSONAPI },
+          },
+          requestContext,
+        });
+      }
+      if ('dead' in result) {
+        return connectSessionDeadResponse(requestContext, result.dead);
+      }
+      return createResponse({
+        body: JSON.stringify(result.renewed),
+        init: {
+          status: 200,
+          headers: { 'content-type': SupportedMimeType.JSON },
+        },
+        requestContext,
+      });
+    },
+  };
+
 // A route as `Realm.routeDescriptions` lists it: a router route, the hashed
 // stylesheet serve under its path prefix, or the fallback file and module
 // serve for one method, which answers whatever path and media type no router
@@ -5090,6 +5135,14 @@ export class Realm {
         `/${CONNECT_SESSION_REALM_PATH}`,
         SupportedMimeType.JSON,
         this.serve(endConnectSession, connectDisconnectCodec),
+      )
+      // A site renews its connect session with the session itself, current
+      // or expired by less than a day. The procedure verifies its own session
+      // for the same reason (ADR 056 §1.3).
+      .post(
+        `/${CONNECT_SESSION_RENEW_REALM_PATH}`,
+        SupportedMimeType.JSON,
+        this.serve(renewConnectSession, connectRenewCodec),
       )
       // Signs the URLs of the capture serve, which the realm ACL alone admits
       // a caller to, so it is answered on the ACL alone too.
@@ -25123,6 +25176,34 @@ export class Realm {
     }
   }
 
+  // A connect session for `jti`, signed under the connect key.
+  #signConnectSession(session: {
+    user: string;
+    connection: string;
+    jti: string;
+  }): {
+    token: string;
+    expiresAt: string;
+    jti: string;
+  } {
+    let token = this.#adapter.createJWT(
+      {
+        user: session.user,
+        realm: this.url,
+        connection: session.connection,
+        jti: session.jti,
+      } as unknown as TokenClaims,
+      `${CONNECT_SESSION_LIFETIME_SEC}s`,
+      connectSessionSecret(this.#realmSecretSeed),
+    );
+    let { exp } = unverifiedConnectClaims(token) as { exp: number };
+    return {
+      token,
+      expiresAt: new Date(exp * 1000).toISOString(),
+      jti: session.jti,
+    };
+  }
+
   // What the realm's procedures read of it (ADR 055 §1.3), built once, for
   // every procedure `execute` runs.
   #hostForProcedures(): RealmProcedureHost {
@@ -25154,28 +25235,22 @@ export class Realm {
       connectEnabled: () => this.#connectEnabled(),
       spendConnectCode: (codeHash) =>
         spendConnectCode(this.#dbAdapter, { codeHash, realmURL: this.url }),
+      signConnectSession: (session) => this.#signConnectSession(session),
       mintConnectSession: async (spent) => {
-        let jti = crypto.randomUUID();
-        let token = this.#adapter.createJWT(
-          {
-            user: spent.user,
-            realm: this.url,
-            connection: spent.connection,
-            jti,
-          } as unknown as TokenClaims,
-          `${CONNECT_SESSION_LIFETIME_SEC}s`,
-          connectSessionSecret(this.#realmSecretSeed),
-        );
+        let session = this.#signConnectSession({
+          user: spent.user,
+          connection: spent.connection,
+          jti: crypto.randomUUID(),
+        });
         if (
           !(await setCurrentSession(this.#dbAdapter, {
             connection: spent.connection,
-            jti,
+            jti: session.jti,
           }))
         ) {
           return undefined;
         }
-        let { exp } = unverifiedConnectClaims(token) as { exp: number };
-        return { token, expiresAt: new Date(exp * 1000).toISOString() };
+        return { token: session.token, expiresAt: session.expiresAt };
       },
       connectClaimsOf: (token) => {
         try {
@@ -25192,6 +25267,22 @@ export class Realm {
         let claims = unverifiedConnectClaims(token);
         return claims ? acceptedConnectClaims(claims, this.url) : undefined;
       },
+      isConnectSessionRevoked: (claims) =>
+        isSessionRevoked(this.#dbAdapter, claims.user, claims.iat),
+      connectionStateOf: (claims) =>
+        connectionState(this.#dbAdapter, {
+          connection: claims.connection,
+          user: claims.user,
+          realmURL: this.url,
+        }),
+      renewConnectionOf: (claims) =>
+        renewConnection(this.#dbAdapter, {
+          connection: claims.connection,
+          user: claims.user,
+          realmURL: this.url,
+          presentedJti: claims.jti,
+          jti: crypto.randomUUID(),
+        }),
       endConnectSessionConnection: async (claims) => {
         await endConnection(this.#dbAdapter, {
           connection: claims.connection,

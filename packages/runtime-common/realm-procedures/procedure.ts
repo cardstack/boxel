@@ -2,7 +2,11 @@ import type { LocalPath, RealmPaths } from '../paths.ts';
 import type { RouteDescriptor } from '../router.ts';
 import type { AutomationRunCall, Kind, RequestContext } from '../realm.ts';
 import type { ConnectSessionClaims } from '../connect-session.ts';
-import type { SpentConnectCode } from '../db-queries/connect-session-queries.ts';
+import type {
+  ConnectionState,
+  RenewalOutcome,
+  SpentConnectCode,
+} from '../db-queries/connect-session-queries.ts';
 import type { Clearance } from './clearance.ts';
 import type { Procedure, ProcedureCall } from './contract.ts';
 import type { Refusal } from './refusal.ts';
@@ -70,6 +74,20 @@ export interface RealmProcedureHost {
   connectClaimsOf(token: string): ConnectSessionClaims | undefined;
   // Ends the connection a connect session names, as disconnected.
   endConnectSessionConnection(claims: ConnectSessionClaims): Promise<void>;
+  // Signs a connect session for `jti` under the connect key.
+  signConnectSession(session: {
+    user: string;
+    connection: string;
+    jti: string;
+  }): { token: string; expiresAt: string };
+  // Whether the visitor's sessions were revoked after the session was minted.
+  isConnectSessionRevoked(claims: ConnectSessionClaims): Promise<boolean>;
+  // The connection row a connect session names, in this realm.
+  connectionStateOf(
+    claims: ConnectSessionClaims,
+  ): Promise<ConnectionState | undefined>;
+  // Renews the connection a connect session names (see `renewConnection`).
+  renewConnectionOf(claims: ConnectSessionClaims): Promise<RenewalOutcome>;
 }
 
 // A realm procedure, as `executeProcedure` runs it: its descriptor and its

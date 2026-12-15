@@ -100,19 +100,22 @@ found, and MUST NOT verify its credential again. The policy gate judges an
 operation under the clearance's inputs (`Clearance.gateInputs`); it is not a
 second admission.
 
-One procedure MAY verify its credential after Clear: the one that serves
-`DELETE <realm>_connect-session` (ADR 052 §1.4), which takes the session as
-its input. It ends the connection of a connect session even once the
-session has expired, so that a visitor can always disconnect. Clear's
-connect-session admission refuses an expired session as dead, and is not asked
-about a route that answers without credentials, so it cannot admit this call.
-The procedure MUST verify the session's signature under the connect key and that
-it names this realm, MUST accept it expired, and MUST answer a call that
-presents none, or one that does not verify, as a session that is `signed-out`.
-It MUST end only the connection the session names. The exchange of a connect
-code (`POST <realm>_connect-session`) is no such exception: its code and nonce
-are the procedure's input, not a credential, so Clear admits it for any
-caller.
+Two procedures MAY verify their credential after Clear, each taking a connect
+session as its input: the one that serves `DELETE <realm>_connect-session` (ADR
+052 §1.4) and the one that serves `POST <realm>_connect-session/renew` (ADR 052
+§1.5). Clear's connect-session admission refuses an expired session as dead, and
+is not asked about a route that answers without credentials, so it cannot admit
+either call. The disconnect ends the connection of a connect session even once
+the session has expired, so that a visitor can always disconnect. The renewal
+accepts a session expired within the renewal window, or replaced within the
+grace, because a site renews a session that has run out, and judges it against
+the connection row. Each procedure MUST verify the session's signature under the
+connect key and that it names this realm, MUST accept it expired, and MUST
+answer a call that presents none, or one that does not verify, as a session that
+is `signed-out`. Each MUST act only on the connection the session names. The
+exchange of a connect code (`POST <realm>_connect-session`) is no such
+exception: its code and nonce are the procedure's input, not a credential, so
+Clear admits it for any caller.
 
 ### 1.4. The OAuth ceiling is Clear's
 
