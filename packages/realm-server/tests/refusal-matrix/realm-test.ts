@@ -323,7 +323,6 @@ function postureOf(description: DispatchDescription): string {
       'coarseReadOnly',
       'appliesArchivedSeal',
       'admitsVerifiedNonReaders',
-      'grantableBytes',
       'operationalEndpoint',
       'aclOnly',
       'takesRunWrites',

@@ -13,7 +13,6 @@ import {
   ANONYMOUS_CARD_UPDATE,
   ANONYMOUS_OPERATIONS,
   ANONYMOUS_SEARCH,
-  ANONYMOUS_STYLESHEET,
   ANONYMOUS_WRITE_CHECK,
   AnonymousAdmission,
   anonymousSourceOf,
@@ -408,9 +407,6 @@ import {
   maybeURL,
   insertPermissions,
   maybeHandleScopedCSSRequest,
-  isHashedScopedCSSRequest,
-  parseScopedCSSRequest,
-  scopedCSSInjectorSource,
   SCOPED_CSS_SERVING_PREFIX,
   authorizationMiddleware,
   internalKeyFor,
@@ -754,9 +750,29 @@ import {
   type StaleRenderingRow,
 } from './realm-procedures/procedures/indexing-errors.ts';
 import {
+  PERMISSIONS_PATH,
   PERMISSIONS_PATH_HEAD,
   PERMISSIONS_PATH_READ,
 } from './realm-procedures/permissions-path.ts';
+import {
+  CAPTURE_SERVE,
+  PARTIAL_WRITE_PATH_HEAD,
+  PARTIAL_WRITE_PATH_READ,
+  READ_SCOPED_CSS,
+  fileReadFor,
+  headFile,
+  headPermissionsPathFile,
+  namesFile,
+  namesStylesheet,
+  readFile,
+  readPermissionsPathFile,
+  readScopedCSS,
+  type FileRead,
+  type ReadFileInput,
+  type ScopedCSSRead,
+  type SourceReadShortcut,
+  type StoredRead,
+} from './realm-procedures/procedures/read-file.ts';
 import {
   headCard,
   headPermissionsPathCard,
@@ -1690,8 +1706,9 @@ const READINESS_CHECK_PATH = '/_readiness-check';
 //
 // The card+source read and the realm's fallback file and module serve consume
 // it path by path instead: for a file or a card's document, whose bytes a
-// `readSource` grant reaches, and for nothing else they serve (see
-// `GRANTABLE_BYTES`).
+// `readSource` grant reaches, and for nothing else they serve. Route choice
+// picks the descriptor for the path, so each path's posture is its own
+// descriptor's (see `readFileFor` and `UNROUTED_BYTES`).
 //
 // The hashed scoped-CSS serve consumes it too, and asks the gate nothing: a
 // stylesheet goes with the markup that references it, so every caller the
@@ -1768,31 +1785,12 @@ const OPERATIONS_READ: RouteDescriptor = {
   posture: { ...APPLIES_ARCHIVED_SEAL, anonymous: ANONYMOUS_OPERATIONS },
 };
 // Marks the routes that serve the file tree, which no policy grant reaches:
-// the directory listing, and the card+source read and its `HEAD` wherever
-// `GRANTABLE_BYTES` does not lift it. The fallback file and module serve is one
-// too, for a `GET` and a `HEAD`, on the same terms. See
+// the directory listing, and the card+source read and its `HEAD` of the
+// realm's root, which names no file. The fallback file and module serve is
+// one too, for a `GET` and a `HEAD` of the root. See
 // `RouteOptions.coarseReadOnly`.
 const COARSE_READ_ONLY = { coarseReadOnly: true } as const;
-// Marks the card+source read and its `HEAD`, which serve a file's or a card's
-// stored bytes, and a request naming a directory. A `readSource` grant reaches
-// the bytes and never the directory, so a request naming a file or a card's
-// document consumes the ACL's outcome and every other request the route takes
-// stays coarse-read-only (see `namesGrantableBytes`). The fallback file and
-// module serve divides the same way, for a `GET` and a `HEAD`.
-const GRANTABLE_BYTES = { coarseReadOnly: true, grantableBytes: true } as const;
 
-// Whether a byte route's read of `localPath` is one a `readSource` grant can
-// reach: any file, typed as the gate types it (see `policyFileDefCodeRef`). It
-// is decided from the name alone, before anything is read, so it says nothing
-// about what the path holds. A directory is not a file at all.
-//
-// A name this admits can still be one a reader's read would extend: the byte
-// routes try module extensions on a name that has none of its own, so a
-// reader's `./classroom` is the transpiled module and a reader's `room.v2` can
-// be redirected to `room.v2.json`. For a caller the ACL declined, the module
-// serve extends a name as it does for a reader, so the name a module is
-// imported by reaches it, and the gate judges the module it resolved to. The
-// card+source read reads the name exactly as named, so it reaches no redirect.
 // Whether two JSON texts hold the same value, whatever their whitespace or
 // key order. Text that doesn't parse holds no value to compare.
 function sameJSON(a: string, b: string): boolean {
@@ -1828,9 +1826,6 @@ function sameBytes(a: Uint8Array, b: Uint8Array): boolean {
     }
   }
   return true;
-}
-function namesGrantableBytes(localPath: LocalPath): boolean {
-  return localPath.slice(localPath.lastIndexOf('/') + 1) !== '';
 }
 // Whether the realm ACL's `refusal` was of a verified user's permission,
 // rather than of a request that authenticated nobody.
@@ -2442,6 +2437,18 @@ type CachedSourceRedirectEntry = {
 };
 
 type SourceCacheEntry = CachedSourceFileEntry | CachedSourceRedirectEntry;
+
+// What the card+source route keeps of one request between its decode and its
+// encode (see `Realm.#sourceReadState`): the name it asks for, whether it
+// bypasses the source cache, the cache's answer or the generations a fill is
+// compared against, and when the read began, for its serve-time line.
+type SourceReadState = {
+  name: LocalPath;
+  bypassCache: boolean;
+  cached?: SourceCacheEntry;
+  snapshot?: { pathGens: Map<LocalPath, number>; global: number };
+  timing?: { start: number; label: 'cache hit' | 'cache miss' };
+};
 
 type TranspiledModuleEntry = {
   canonicalPath: LocalPath;
@@ -3060,9 +3067,6 @@ function writeSizeType(
     ? writeSizeTypeOf(localPath, content)
     : 'file';
 }
-
-// The path the realm's permissions routes answer at (see `#chooseRoute`).
-const PERMISSIONS_PATH = '_permissions';
 
 // Why a path is not a caller's to write to, or undefined when it is. Every
 // reservation answers here so every surface that chooses a write destination —
@@ -3803,9 +3807,9 @@ export type RequestContext = {
   // carries the refusal the ACL made in `coarseRefusal`, and the realm answers
   // with exactly that refusal for any route that does not consume the outcome
   // (see `RouteOptions.consumesCoarseOutcome`). Unset for a realm-internal
-  // dispatch, which the ACL does not judge. A `HEAD` of bytes a grant can
-  // reach, which the ACL admits from anyone, records the refusal its re-ask
-  // at `read` got here as well (see `#grantableBytesHandle`).
+  // dispatch, which the ACL does not judge. A `HEAD` answered with a read's
+  // headers, which the ACL admits from anyone, records the refusal its re-ask
+  // at `read` got here as well (see `RouteOptions.headAsksRead`).
   coarseAllowed?: boolean;
   coarseRefusal?: AclDeclined;
   // For a request the ACL declined for writing, whether it would have allowed
@@ -4169,7 +4173,6 @@ export type DispatchDescription =
       coarseReadOnly: boolean;
       appliesArchivedSeal: boolean;
       admitsVerifiedNonReaders: boolean;
-      grantableBytes: boolean;
       operationalEndpoint: boolean;
       aclOnly: boolean;
       takesRunWrites: boolean;
@@ -4215,13 +4218,6 @@ function reservedWriteOf(choice: RouteChoice): string | undefined {
     : undefined;
 }
 
-// The flags of a byte route's read of a path whose bytes a `readSource`
-// grant can reach, in place of the route's own (see `#grantableBytesHandle`).
-const GRANTABLE_BYTES_ROUTE = {
-  consumesCoarseOutcome: true,
-  anonymous: ANONYMOUS_BYTES_READ,
-} as const;
-
 // How a request enters a dispatch made on its path alone, which declares a
 // descriptor per entry mode rather than one per route: a `HEAD`; a `GET`; a
 // write, which is each method that changes what the realm stores; or any
@@ -4244,29 +4240,17 @@ function entryModeOf(method: string): EntryMode {
 // router route registers (see `#chooseRoute`). Each catch-all declares one
 // per entry mode.
 //
-// The capture serve: a `GET` only, which the ACL alone admits a caller to.
-const CAPTURE_SERVE: RouteDescriptor = {
-  name: 'capture.serve',
-  level: 'read',
-  posture: {},
-};
-// The hashed stylesheet serve: a `GET` only, which consumes the ACL's
-// outcome and applies the archived seal itself (see `#routeFactsOf`).
-const STYLESHEET_SERVE: RouteDescriptor = {
-  name: 'stylesheet.serve',
-  level: 'read',
-  posture: { ...APPLIES_ARCHIVED_SEAL, anonymous: ANONYMOUS_STYLESHEET },
-};
+// The capture serve (`CAPTURE_SERVE`), a `GET` only, which the ACL alone
+// admits a caller to, and the hashed stylesheet serve, a `GET` only, which is
+// served from its procedure (`readScopedCSS`), are declared beside the source
+// read, which reaches both on their paths (see `readFileFor`).
+//
 // A file the realm is part-way through writing, which is never served: its
-// `HEAD` is coarse-read-only, as the fallback serve's is.
+// `HEAD` is coarse-read-only, as the fallback serve's of the root is.
 const PARTIAL_WRITE_PATH: Record<EntryMode, RouteDescriptor> = {
-  head: {
-    name: 'partial-write-path.head',
-    level: 'read',
-    posture: COARSE_READ_ONLY,
-  },
-  get: { name: 'partial-write-path.read', level: 'read', posture: {} },
-  other: { name: 'partial-write-path.read', level: 'read', posture: {} },
+  head: PARTIAL_WRITE_PATH_HEAD,
+  get: PARTIAL_WRITE_PATH_READ,
+  other: PARTIAL_WRITE_PATH_READ,
   write: { name: 'partial-write-path.write', level: 'write', posture: {} },
 };
 // A creation write to a reserved path, refused as a bad request, and the
@@ -4315,15 +4299,46 @@ const BARE_READINESS_PROBE: RouteDescriptor = {
   posture: { ...COARSE_READ_ONLY, ...OPERATIONAL_ENDPOINT },
 };
 // The fallback file and module serve, which answers whatever path and media
-// type no router route claimed: a `GET` or a `HEAD` serves stored bytes a
-// `readSource` grant can reach, a write changes the realm, and any other
+// type no router route claimed: a `GET` or a `HEAD` of the realm's root, which
+// names no file, is coarse-read-only, a write changes the realm, and any other
 // method is read for.
 const UNROUTED: Record<EntryMode, RouteDescriptor> = {
-  head: { name: 'unrouted.head', level: 'read', posture: GRANTABLE_BYTES },
-  get: { name: 'unrouted.read', level: 'read', posture: GRANTABLE_BYTES },
+  head: { name: 'unrouted.head', level: 'read', posture: COARSE_READ_ONLY },
+  get: { name: 'unrouted.read', level: 'read', posture: COARSE_READ_ONLY },
   write: { name: 'unrouted.write', level: 'write', posture: {} },
   other: { name: 'unrouted.other', level: 'read', posture: {} },
 };
+// The fallback serve's `GET` and `HEAD` of any other path, which serve stored
+// bytes a `readSource` grant can reach, as the card+source read's do: each
+// consumes the ACL's outcome, and the gate decides its read. The ACL lets
+// every `HEAD` through, so Clear asks the read question for one
+// (`RouteOptions.headAsksRead`).
+const UNROUTED_BYTES: Record<'head' | 'get', RouteDescriptor> = {
+  head: {
+    name: 'unrouted.head',
+    level: 'read',
+    posture: {
+      ...CONSUMES_COARSE_OUTCOME,
+      anonymous: ANONYMOUS_BYTES_READ,
+      headAsksRead: {
+        anonymous: ANONYMOUS_BYTES_READ,
+        skipsRealmInternal: true,
+      },
+    },
+  },
+  get: {
+    name: 'unrouted.read',
+    level: 'read',
+    posture: { ...CONSUMES_COARSE_OUTCOME, anonymous: ANONYMOUS_BYTES_READ },
+  },
+};
+// The fallback serve's descriptor for a request of `method` naming a file.
+function unroutedFileDescriptor(method: string): RouteDescriptor {
+  let mode = entryModeOf(method);
+  return mode === 'get' || mode === 'head'
+    ? UNROUTED_BYTES[mode]
+    : UNROUTED[mode];
+}
 
 type CoarseAdmission = (
   requestContext: RequestContext,
@@ -4567,6 +4582,8 @@ export class Realm {
   // lifetime, since the gate and the named queries key maps on it.
   #requestDefinitionLookup: ReturnType<typeof requestDefinitionLookup>;
   #sourceCache = new AliasCache<SourceCacheEntry>();
+  // Each card+source request's state between its decode and its encode.
+  #sourceReads = new WeakMap<Request, SourceReadState>();
   #directoryViewRefresher = new DirectoryViewRefresher(
     async (directory) => {
       let names: string[] = [];
@@ -4674,9 +4691,16 @@ export class Realm {
   // keyed by the handler the router holds, which the pipeline answers
   // through `executeProcedure` instead of running.
   #served = new WeakMap<RouteHandler, ServedAnswer>();
-  // A served route's answer for the permissions path, where it has one (see
-  // `#chooseRoute`).
-  #servedOnPermissionsPath = new WeakMap<RouteHandler, ServedRoute>();
+  // A served route's variants, which do its work under another descriptor on
+  // the paths that call for one (see `#serveByPath`): the route's answer for
+  // each path that has one, which route choice serves there.
+  #servedVariants = new WeakMap<
+    RouteHandler,
+    (localPath: LocalPath) => ServedRoute | undefined
+  >();
+  // The hashed stylesheet serve, which route choice picks on a request's path
+  // alone, served from its procedure.
+  #stylesheetServe: ServedRoute;
   // Refusals `#execute` read from a refusal class the work threw.
   #thrownRefusals = new WeakSet<Refusal>();
   // What the realm's procedures read of it (`#hostForProcedures`).
@@ -4984,6 +5008,7 @@ export class Realm {
     this.#dbAdapter = dbAdapter;
     this.#adapter = adapter;
     this.#procedureHost = this.#hostForProcedures();
+    this.#stylesheetServe = this.serve(readScopedCSS, this.#stylesheetCodec());
     this.#queue = queue;
     this.#virtualNetwork = virtualNetwork;
     this.#realmFor = realmFor;
@@ -5599,17 +5624,25 @@ export class Realm {
         level: 'read',
         posture: ACL_ONLY,
       })
+      // The card+source read and its `HEAD`, whose posture and level depend
+      // on the path each names (see `readFileFor`).
       .head(
         '/.*',
         SupportedMimeType.CardSource,
-        this.getSourceOrRedirect.bind(this),
-        { name: 'source.head', level: 'read', posture: GRANTABLE_BYTES },
+        this.#serveByPath(headFile, this.#sourceReadCodec(), (localPath) =>
+          localPath === PERMISSIONS_PATH
+            ? headPermissionsPathFile
+            : fileReadFor(localPath, 'HEAD'),
+        ),
       )
       .get(
         '/.*',
         SupportedMimeType.CardSource,
-        this.getSourceOrRedirect.bind(this),
-        { name: 'source.read', level: 'read', posture: GRANTABLE_BYTES },
+        this.#serveByPath(readFile, this.#sourceReadCodec(), (localPath) =>
+          localPath === PERMISSIONS_PATH
+            ? readPermissionsPathFile
+            : fileReadFor(localPath, 'GET'),
+        ),
       )
       .delete(
         '/.+',
@@ -12211,7 +12244,9 @@ export class Realm {
     let served =
       http.choice.kind === 'route'
         ? this.#served.get(http.choice.matched.handler)
-        : undefined;
+        : http.choice.kind === 'stylesheet'
+          ? this.#served.get(this.#stylesheetServe.handle)
+          : undefined;
     if (served) {
       return await served(requester, http);
     }
@@ -12292,7 +12327,7 @@ export class Realm {
         label,
         automation,
         ...(search ? { search } : {}),
-        route: this.#routeFactsOf(choice, localPath),
+        route: this.#routeFactsOf(choice),
         ...(runRoute ? { runRoute } : {}),
         anonymous: anonymousSourceOf(request),
       },
@@ -12587,14 +12622,10 @@ export class Realm {
     // where it would serve them a stylesheet, as the search seals them only
     // where a grant would answer with a row, so a hash it holds no stylesheet
     // for is not found whether or not the realm is archived.
-    if (
-      request.method === 'GET' &&
-      localPath.startsWith(SCOPED_CSS_SERVING_PREFIX) &&
-      isHashedScopedCSSRequest(localPath)
-    ) {
+    if (request.method === 'GET' && namesStylesheet(localPath)) {
       return {
         kind: 'stylesheet',
-        descriptor: STYLESHEET_SERVE,
+        descriptor: READ_SCOPED_CSS,
         described: SCOPED_CSS_SERVE,
       };
     }
@@ -12631,18 +12662,9 @@ export class Realm {
       }
       let descriptor = PERMISSIONS_PATH_CATCH_ALL[entryModeOf(request.method)];
       if (matched && this.#served.has(matched.handler)) {
-        let served = this.#servedOnPermissionsPath.get(matched.handler);
+        let served = this.#servedVariant(matched, localPath);
         if (served) {
-          return {
-            kind: 'route',
-            descriptor: served.descriptor,
-            matched: {
-              ...matched,
-              handler: served.handle,
-              descriptor: served.descriptor,
-            },
-            route: matched.registered,
-          };
+          return served;
         }
       } else if (matched) {
         return {
@@ -12684,12 +12706,14 @@ export class Realm {
     }
     let matched = this.#router.lookupRoute(request);
     if (matched) {
-      return {
-        kind: 'route',
-        descriptor: matched.descriptor,
-        matched,
-        route: matched.registered,
-      };
+      return (
+        this.#servedVariant(matched, localPath) ?? {
+          kind: 'route',
+          descriptor: matched.descriptor,
+          matched,
+          route: matched.registered,
+        }
+      );
     }
     // The health probe sent with no `Accept` its routes answer. It is told
     // nothing is there, in the words the file serve uses for a path that
@@ -12702,12 +12726,38 @@ export class Realm {
     }
     // The raw file serve and the transpiled module serve, both of which read
     // the stored bytes through the `readSource` operation, and any other
-    // method no route claimed.
+    // method no route claimed. A `GET` or a `HEAD` of a file is divided from
+    // the rest as the card+source read's is (see `namesFile`).
     return {
       kind: 'fallback',
-      descriptor: UNROUTED[entryModeOf(request.method)],
+      descriptor: namesFile(localPath)
+        ? unroutedFileDescriptor(request.method)
+        : UNROUTED[entryModeOf(request.method)],
       route: { method: request.method, mimeType: '*', path: '*' },
     };
+  }
+
+  // The choice of a served route's variant for `localPath`, where it has one:
+  // the same work under another descriptor, which the path's posture or level
+  // calls for (ADR 055 §1.2, see `#serveByPath`). Undefined where the route's
+  // own procedure answers the path.
+  #servedVariant(
+    matched: Route,
+    localPath: LocalPath,
+  ): RouteChoice | undefined {
+    let served = this.#servedVariants.get(matched.handler)?.(localPath);
+    return served
+      ? {
+          kind: 'route',
+          descriptor: served.descriptor,
+          matched: {
+            ...matched,
+            handler: served.handle,
+            descriptor: served.descriptor,
+          },
+          route: matched.registered,
+        }
+      : undefined;
   }
 
   // The facts of the route a choice names, which Clear judges the call by:
@@ -12715,16 +12765,13 @@ export class Realm {
   // are read from the choice and the path alone, so the HTTP side reads them
   // before Clear, and `#dispatchFor` binds the answer to them once Clear has
   // cleared the call.
-  #routeFactsOf(choice: RouteChoice, localPath: LocalPath): RouteFacts {
+  #routeFactsOf(choice: RouteChoice): RouteFacts {
     let { name } = choice.descriptor;
     let flags = routeFlagsOf(choice.descriptor.posture);
     switch (choice.kind) {
       case 'stylesheet':
         return { name, ...flags, described: choice.described };
       case 'route':
-        if (this.#servesGrantableBytes(choice, localPath)) {
-          return { ...GRANTABLE_BYTES_ROUTE, name, route: choice.route };
-        }
         return {
           name,
           route: choice.route,
@@ -12732,15 +12779,6 @@ export class Realm {
           answersWithoutCredentials: flags.operationalEndpoint,
         };
       case 'fallback':
-        // A `GET` or a `HEAD` of a file or a card's document is divided from
-        // the rest as the card+source read's is: it consumes the ACL's
-        // outcome, and the gate decides its read. Nothing else here consumes
-        // it, so a caller the ACL refused is refused as it refused them, and
-        // for a `GET` and a `HEAD` that refusal is the one a coarse-read-only
-        // route gives.
-        if (this.#servesGrantableBytes(choice, localPath)) {
-          return { ...GRANTABLE_BYTES_ROUTE, name, route: choice.route };
-        }
         return { name, route: choice.route, ...flags };
       default:
         return { name, ...flags };
@@ -12759,15 +12797,6 @@ export class Realm {
           ...routeFlagsOf(RUN_RESERVED_PATH_REFUSAL.posture),
         }
       : undefined;
-  }
-
-  // Whether a byte route's read reaches a path whose bytes a `readSource`
-  // grant can reach, which `#grantableBytesHandle` answers.
-  #servesGrantableBytes(choice: RouteChoice, localPath: LocalPath): boolean {
-    return (
-      routeFlagsOf(choice.descriptor.posture).grantableBytes &&
-      namesGrantableBytes(localPath)
-    );
   }
 
   // Binds the route Clear judged a cleared call by to the request it answers,
@@ -12816,9 +12845,15 @@ export class Realm {
             ),
         };
       case 'stylesheet':
+        // Served from its procedure (`readScopedCSS`), which the pipeline
+        // answers before it binds a dispatch.
         return {
           ...route,
-          handle: () => this.serveHashedScopedCSS(request, requestContext),
+          handle: async () => {
+            throw new Error(
+              `${route.name} is served through executeProcedure, not a dispatch`,
+            );
+          },
         };
       case 'partial-write-path':
         return {
@@ -12834,12 +12869,9 @@ export class Realm {
       }
       case 'route': {
         let { matched } = choice;
-        let serve = () => this.#router.handle(request, requestContext, matched);
         return {
           ...route,
-          handle: this.#servesGrantableBytes(choice, localPath)
-            ? this.#grantableBytesHandle(request, requestContext, serve)
-            : serve,
+          handle: () => this.#router.handle(request, requestContext, matched),
         };
       }
       case 'bare-probe':
@@ -12852,82 +12884,45 @@ export class Realm {
               `${this.#virtualNetwork.unresolveURL(request.url)} not found`,
             ),
         };
-      case 'fallback': {
-        let serve = () => this.fallbackHandle(request, requestContext);
+      case 'fallback':
         return {
           ...route,
-          handle: this.#servesGrantableBytes(choice, localPath)
-            ? this.#grantableBytesHandle(request, requestContext, serve)
-            : serve,
+          handle: async () =>
+            (await this.#policyUnavailableToDeclined(requestContext)) ??
+            (await this.fallbackHandle(request, requestContext)),
         };
-      }
     }
   }
 
-  // What answers a byte route's read of a path whose bytes a `readSource`
-  // grant can reach (see `GRANTABLE_BYTES`). It consumes the realm ACL's
-  // outcome, so a caller the ACL declined reaches the route wherever the
-  // realm's policy has them to judge, and the route reads the bytes for them
-  // through the gate.
-  //
-  // A `HEAD` passes the ACL whoever sends it, so it asks the read question
-  // here, as a `HEAD` of a card does. A caller the ACL would not let read the
-  // realm has that refusal recorded, and where it is admitted despite it, as
-  // a `GET` would be, is read for through the gate like their `GET`. Everyone
-  // else it refuses gets the discovery answer, as they do for every other path
-  // on the route.
-  //
-  // A declined caller is refused a policy that did not compile before the
-  // route opens anything, as the operations envelope refuses it before it
-  // resolves a target, so the 500 is the same for every path whether or not
-  // it holds a file.
-  #grantableBytesHandle(
-    request: Request,
+  // The fallback serve's answer to a caller the ACL declined in a realm whose
+  // policy did not compile: refused before the serve opens anything, as the
+  // operations envelope refuses it before it resolves a target, so the 500 is
+  // the same for every path whether or not it holds a file (the source read
+  // answers it the same way, as `policy-unavailable`). Undefined for anyone
+  // else.
+  async #policyUnavailableToDeclined(
     requestContext: RequestContext,
-    serve: () => Promise<ResponseWithNodeStream | Refusal>,
-  ): RequestDispatch['handle'] {
-    return async () => {
-      if (request.method === 'HEAD' && requestContext.coarseAllowed) {
-        let read = await this.#askHeld(requestContext, 'read');
-        if (read !== 'allowed') {
-          let { coarse } = read;
-          if (!coarse) {
-            return realmIdentityResponse(requestContext);
-          }
-          requestContext.coarseAllowed = false;
-          requestContext.coarseRefusal = coarse;
-          if (
-            !(await this.#admitsDespiteCoarseRefusal(
-              anonymousSourceOf(request),
-              requestContext,
-              {
-                anonymous: ANONYMOUS_BYTES_READ,
-              },
-            ))
-          ) {
-            return realmIdentityResponse(requestContext);
-          }
-          let turnedAway = this.#anonymous.turnedAway(requestContext);
-          if (turnedAway) {
-            return turnedAway;
-          }
-        }
-      }
-      if (
-        this.#coarseDeclined(requestContext) === 'all' &&
-        (await this.getCompiledPolicy())?.uncompilable
-      ) {
-        let { error } = policyUnavailable();
-        return responseWithError(
-          new CardError(error.detail, {
-            status: error.status,
-            title: error.title,
-          }),
-          requestContext,
-        );
-      }
-      return await serve();
-    };
+  ): Promise<Response | undefined> {
+    if (
+      this.#coarseDeclined(requestContext) !== 'all' ||
+      !(await this.getCompiledPolicy())?.uncompilable
+    ) {
+      return undefined;
+    }
+    return this.#policyUnavailableResponse(requestContext);
+  }
+
+  // The 500 a caller the realm's policy is judging gets when the policy did
+  // not compile.
+  #policyUnavailableResponse(requestContext: RequestContext): Response {
+    let { error } = policyUnavailable();
+    return responseWithError(
+      new CardError(error.detail, {
+        status: error.status,
+        title: error.title,
+      }),
+      requestContext,
+    );
   }
 
   // Records the ACL's verdict on the call at `requiredPermission`, the one
@@ -12981,11 +12976,9 @@ export class Realm {
   // `APPLIES_ARCHIVED_SEAL`).
   //
   // The ACL lets every `HEAD` through, so a route that answers one with a read
-  // asks the read question. The byte routes' `HEAD` then admits its caller
-  // through here (see `#grantableBytesHandle`), and Clear admits the
-  // card+json `HEAD`'s by the same test (see `RouteOptions.headAsksRead`). The
-  // seal answers a `HEAD` of a sealed realm before it is routed, so neither
-  // reaches one.
+  // asks the read question, and Clear admits the caller of such a `HEAD` by
+  // the same test (see `RouteOptions.headAsksRead`). The seal answers a `HEAD`
+  // of a sealed realm before it is routed, so none reaches one.
   //
   // Admitted means handed to the realm's policy, not granted: every operation
   // a consuming route resolves for this request is resolved with the ACL's
@@ -13260,9 +13253,11 @@ export class Realm {
     });
     return [
       ...this.#router.routes(),
-      describe(STYLESHEET_SERVE, SCOPED_CSS_SERVE),
+      describe(READ_SCOPED_CSS, SCOPED_CSS_SERVE),
+      // The fallback serve's `GET` and `HEAD` as they answer a file, which is
+      // every path but the realm's root (see `namesFile`).
       ...ROUTER_METHODS.map((method) =>
-        describe(UNROUTED[entryModeOf(method)], {
+        describe(unroutedFileDescriptor(method), {
           method,
           mimeType: '*' as const,
           path: '*' as const,
@@ -13294,16 +13289,14 @@ export class Realm {
     }
   }
 
-  // The name and level of the descriptor `request` would be judged under,
-  // without running it: a router route's, or that of a dispatch made on the
-  // request's path alone (a capture, a hashed stylesheet, a reserved or
-  // partially written path, the bare health probe, the fallback serve).
-  descriptorFor(request: Request): { name: string; level: RequiredPermission } {
-    let { name, level } = this.#chooseRoute(
-      request,
-      this.paths.local(new URL(request.url)),
-    ).descriptor;
-    return { name, level };
+  // The descriptor `request` would be judged under, without running it: a
+  // router route's, a served route's variant for the request's path, or that
+  // of a dispatch made on the request's path alone (a capture, a hashed
+  // stylesheet, a reserved or partially written path, the bare health probe,
+  // the fallback serve).
+  descriptorFor(request: Request): RouteDescriptor {
+    return this.#chooseRoute(request, this.paths.local(new URL(request.url)))
+      .descriptor;
   }
 
   // Requests for the root of the realm without a trailing slash aren't
@@ -13535,7 +13528,7 @@ export class Realm {
     requestContext: RequestContext,
   ): Promise<ModuleLoadResult> {
     // A caller the realm ACL declined, whose read the policy gate decides (see
-    // `#grantableBytesHandle`). A name resolves for them as it does for a
+    // `UNROUTED_BYTES`). A name resolves for them as it does for a
     // reader, module extensions included, so the name a module is imported by
     // reaches it, and the gate judges the path it resolved to.
     let gated = this.#coarseDeclined(requestContext) === 'all';
@@ -14926,87 +14919,6 @@ export class Realm {
       perf,
       disposition,
     );
-  }
-
-  // Serve a hashed scoped-CSS module request (the `_scoped-css/` serving
-  // space `scopedCSSServingHref` roots under this realm): look the stylesheet
-  // up by content hash among THIS realm's interned rows and answer with the
-  // same style-injecting JS module the inline form produces locally. The
-  // realm-scoped lookup is always satisfiable — indexing interned every
-  // stylesheet this realm's rows reference under this realm's own
-  // `realm_url` — and it keeps a caller from probing whether some other
-  // realm's stylesheet bytes exist by guessing hashes. The body is a pure
-  // function of the URL, so it caches as immutable; visibility follows realm
-  // readability like the sibling capture-serving route.
-  //
-  // A `.css` URL served as `text/javascript` is deliberate, not a mixup: the
-  // consumer is `loader.import`, so like any bundler's CSS import the URL
-  // must resolve to a JS module whose evaluation injects the `<style>` tag,
-  // and the content-type describes that body truthfully. The
-  // `.glimmer-scoped.css` suffix is the upstream `glimmer-scoped-css` naming
-  // that every scoped-CSS choke point keys on — in particular the Node-side
-  // loader answers such URLs with an empty module instead of fetching, so an
-  // injector that touches `document` never evaluates where none exists.
-  //
-  // Two caching decisions are load-bearing here, because a card's module graph
-  // pulls hundreds of these URLs on one page load and each is its own request.
-  //
-  // `varyOnAccept: false` — the body is keyed entirely by the URL's content
-  // hash, so the route never content-negotiates and must not claim it does
-  // (see `createResponse`: a declared-but-unhonored `Vary` makes differing
-  // `Accept` spellings evict each other's stored entry). This holds only
-  // because the realm-server's index handler exempts these paths from the
-  // `text/html` branch that answers realm URLs with the host app shell —
-  // without that exemption the same URL would have two bodies, and the
-  // year-long entry a browser stores could be either.
-  //
-  // No `ETag` — deliberately, and it is not an oversight to correct. The
-  // consumer is the loader, whose `cachedFetch` layer conditionalizes any
-  // request it holds a validator for by sending `If-None-Match`, and a
-  // caller-supplied conditional header makes the browser skip its own cache
-  // and revalidate against the server. `cachedFetch`'s store is a
-  // module-scoped Map that starts empty in a fresh JS context, so the cost is
-  // not the first fetch of a URL but every later one: a loader reset re-imports
-  // the module graph in the same context, and each of those hundreds of URLs
-  // then carries a validator and reaches the server instead of the browser
-  // cache. An `immutable` year-long response with no validator stays silent
-  // across all of them; the content hash in the URL is what makes that safe,
-  // since changed bytes arrive under a different URL rather than needing this
-  // one re-checked.
-  private async serveHashedScopedCSS(
-    request: Request,
-    requestContext: RequestContext,
-  ): Promise<ResponseWithNodeStream | Refusal> {
-    let pathname = new URL(request.url).pathname;
-    let parsed = parseScopedCSSRequest(pathname);
-    if (parsed.form !== 'hashed') {
-      return notFound(request, requestContext);
-    }
-    let rows = (await query(this.#dbAdapter, [
-      `SELECT css FROM scoped_css WHERE hash =`,
-      param(parsed.cssHash),
-      `AND realm_url =`,
-      param(this.url),
-      `LIMIT 1`,
-    ])) as { css: string }[];
-    if (rows.length === 0 || typeof rows[0].css !== 'string') {
-      return notFound(request, requestContext);
-    }
-    if (requestContext.archivedSeal) {
-      return sealRefusal(requestContext, requestContext.archivedSeal);
-    }
-    return createResponse({
-      body: scopedCSSInjectorSource(pathname, rows[0].css),
-      init: {
-        status: 200,
-        headers: {
-          'content-type': 'text/javascript',
-          'cache-control': `${mediaCacheVisibility(requestContext)}, max-age=31536000, immutable`,
-        },
-      },
-      requestContext,
-      varyOnAccept: false,
-    });
   }
 
   // The stage clocks `serveCapture` accumulates before the hit/miss
@@ -20032,311 +19944,345 @@ export class Realm {
     return this.paths.fileURL(`./${localPath}`).pathname;
   }
 
-  private async getSourceOrRedirect(
+  // The card+source read's codec, for its `GET` and its `HEAD` alike (ADR 055
+  // §1.1). The bytes and everything describing them are the `readSource`
+  // operation's, read by the procedure. What stays here is the response around
+  // them: which validator this route builds, the 304, the source cache, and
+  // the cache-status header, all of which are this route's own choices rather
+  // than facts about the file.
+  #sourceReadCodec(): RealmCodec<ReadFileInput, FileRead> {
+    return {
+      target: (request) => ({ url: request.url }),
+      input: async (request) => {
+        let state = this.#sourceReadState(request);
+        return {
+          url: request.url,
+          clientRequestId:
+            request.headers.get('X-Boxel-Client-Request-Id') ?? '',
+          // A `HEAD` asks for the metadata alone, but only where this route
+          // has no use of its own for the bytes. A cached read materializes
+          // them to fill the source cache, and it fills it for a `HEAD`
+          // exactly as for a `GET`, so the next `GET` of that path is served
+          // from cache either way, which is what a client observes. Asking for
+          // a body there and dropping it is the cost of leaving that alone.
+          ...(request.method === 'HEAD' && state.bypassCache
+            ? { headersOnly: true as const }
+            : {}),
+          shortcut: this.#sourceReadShortcut(state),
+        };
+      },
+      encode: (read, { request, requestContext }) =>
+        this.#encodeSourceRead(read, request, requestContext),
+      finish: (request) => {
+        let timing = this.#sourceReads.get(request)?.timing;
+        if (timing) {
+          this.#logRequestPerformance(request, timing.start, timing.label);
+        }
+      },
+    };
+  }
+
+  // What the card+source route keeps of one request between its decode and
+  // its encode: whether the source cache is bypassed, what the cache answered
+  // or the generations a fill compares against, and when the read began.
+  #sourceReadState(request: Request): SourceReadState {
+    let url = new URL(request.url);
+    let state: SourceReadState = {
+      name: this.paths.local(url),
+      bypassCache:
+        url.searchParams.has('noCache') ||
+        (!url.pathname.endsWith('.json') &&
+          !hasExecutableExtension(url.pathname)),
+    };
+    this.#sourceReads.set(request, state);
+    return state;
+  }
+
+  // The card+source route's part of the read (ADR 055 §1.1): the source cache.
+  // A request that bypasses it drops what it holds for the name. Otherwise a
+  // hit answers it, and a miss snapshots the cache generation BEFORE the first
+  // await for every candidate the read could resolve to. `invalidateCache`
+  // bumps the counter synchronously, so if it fires while the bytes are read,
+  // the comparison against the resolved path's snapshotted generation when
+  // the cache is filled catches the race and skips the fill (see
+  // `#encodeSourceRead`); otherwise the pre-invalidation bytes just read would
+  // re-fill the slot invalidate just cleared, serving a file that is already
+  // gone from disk. A request that bypasses the cache never fills it, so it
+  // needs no snapshot, nor does a caller the cache may not answer.
+  #sourceReadShortcut(state: SourceReadState): SourceReadShortcut {
+    return {
+      answer: async ({ name, read, may }) => {
+        if (may && state.bypassCache) {
+          let cachedEntry = this.#sourceCache.get(name);
+          if (cachedEntry) {
+            this.#dropSourceCacheEntry(cachedEntry.canonicalPath);
+          }
+        } else if (may) {
+          let cached = this.#sourceCache.get(name);
+          if (cached) {
+            state.cached = cached;
+            state.timing = { start: Date.now(), label: 'cache hit' };
+            return { kind: 'cached' };
+          }
+        }
+        state.timing = { start: Date.now(), label: 'cache miss' };
+        if (may && !state.bypassCache) {
+          state.snapshot = this.#snapshotSourceCacheGeneration(name);
+        }
+        return await read();
+      },
+    };
+  }
+
+  // The card+source route's response for what the read answered.
+  async #encodeSourceRead(
+    read: FileRead,
     request: Request,
     requestContext: RequestContext,
   ): Promise<ResponseWithNodeStream> {
-    let url = new URL(request.url);
-    // A run reads its own writes: a file it staged is served from its overlay,
-    // at the exact path it wrote.
-    let run = this.#runOverlay(requestContext);
-    if (run) {
-      let path = this.paths.local(url);
-      let staged = await readRunOverlayFile(this.#dbAdapter, run, path);
-      if (staged?.kind === 'removed') {
-        return notFound(request, requestContext, `${path} not found`);
-      }
-      if (staged) {
+    let state = this.#sourceReads.get(request)!;
+    let { name } = state;
+    // What a declined caller is told whichever check finds nothing to serve
+    // them (see `#bytesNotThere`).
+    let notThere =
+      this.#coarseDeclined(requestContext) === 'all'
+        ? this.#bytesNotThere(request, requestContext)
+        : undefined;
+    let missing = () =>
+      notThere ?? notFound(request, requestContext, `${name} not found`);
+    switch (read.kind) {
+      case 'staged':
         return this.#stagedFileResponse(
           request,
           requestContext,
-          path,
-          staged.content,
+          read.path,
+          read.content,
         );
-      }
-      // A path with no executable extension resolves among the files the run
-      // sees, with the fallbacks the realm's resolution tries below, in its
-      // order. So a card only the run created is redirected to, and a
-      // fallback the run removed isn't. A path the realm holds itself is
-      // served as the realm serves it.
-      if (!hasExecutableExtension(path)) {
-        let seen: LocalPath | undefined;
-        for (let candidate of [
-          path,
-          ...[...executableExtensions, '.json'].map(
-            (extension) => `${path}${extension}` as LocalPath,
-          ),
-        ]) {
-          if (await this.#runSees(run, candidate)) {
-            seen = candidate;
-            break;
-          }
-        }
-        if (!seen) {
-          return notFound(request, requestContext, `${path} not found`);
-        }
-        if (seen !== path) {
+      case 'run-missing':
+        return notFound(request, requestContext, `${name} not found`);
+      case 'run-redirect':
+        return createResponse({
+          body: null,
+          init: {
+            status: 302,
+            headers: { Location: this.redirectTarget(read.to) },
+          },
+          requestContext,
+        });
+      case 'policy-unavailable':
+        return this.#policyUnavailableResponse(requestContext);
+      case 'cached': {
+        let cached = state.cached!;
+        if (cached.type === 'redirect') {
           return createResponse({
             body: null,
             init: {
-              status: 302,
-              headers: { Location: this.redirectTarget(seen) },
+              status: cached.status,
+              headers: {
+                ...cached.headers,
+                [CACHE_HEADER]: CACHE_HIT_VALUE,
+              },
             },
             requestContext,
           });
         }
+        return await this.serveLocalFile(request, cached.ref, requestContext, {
+          defaultHeaders: {
+            ...cached.defaultHeaders,
+            [CACHE_HEADER]: CACHE_HIT_VALUE,
+          },
+          etagVariant: SOURCE_ETAG_VARIANT,
+          etagBase: cached.contentHash,
+        });
       }
-    }
-    // A caller the realm ACL declined, whose read the policy gate decides (see
-    // `#grantableBytesHandle`). They read the path exactly as named, with no
-    // extension fallback and so no redirect, and outside the source cache,
-    // which neither answers them nor keeps what was read for them. So nothing
-    // the route read or validated for a reader reaches them before the gate
-    // has admitted them, and nothing read for them reaches a reader. Once the
-    // gate admits them, their response is assembled as a reader's is.
-    let gated = this.#coarseDeclined(requestContext) === 'all';
-    let bypassCache =
-      url.searchParams.has('noCache') ||
-      (!url.pathname.endsWith('.json') &&
-        !hasExecutableExtension(url.pathname));
-    let localName = this.paths.local(url);
-    // What a declined caller is told whichever check below finds nothing to
-    // serve them, built once before any of them runs (see `#bytesNotThere`).
-    let notThere = gated
-      ? this.#bytesNotThere(request, requestContext)
-      : undefined;
-    if (gated) {
-      // The source cache is left as it is, for the reason above.
-    } else if (bypassCache) {
-      let cachedEntry = this.#sourceCache.get(localName);
-      if (cachedEntry) {
-        this.#dropSourceCacheEntry(cachedEntry.canonicalPath);
-      }
-    } else {
-      let cached = this.#sourceCache.get(localName);
-      if (cached) {
-        let start = Date.now();
-        try {
-          if (cached.type === 'redirect') {
-            return createResponse({
-              body: null,
-              init: {
-                status: cached.status,
-                headers: {
-                  ...cached.headers,
-                  [CACHE_HEADER]: CACHE_HIT_VALUE,
-                },
-              },
-              requestContext,
-            });
-          }
-          return await this.serveLocalFile(
-            request,
-            cached.ref,
-            requestContext,
-            {
-              defaultHeaders: {
-                ...cached.defaultHeaders,
-                [CACHE_HEADER]: CACHE_HIT_VALUE,
-              },
-              etagVariant: SOURCE_ETAG_VARIANT,
-              etagBase: cached.contentHash,
-            },
-          );
-        } finally {
-          this.#logRequestPerformance(request, start, 'cache hit');
-        }
-      }
-    }
-
-    let start = Date.now();
-    try {
-      // Always try executable extension fallbacks so that dotted filenames
-      // like "hello.test" resolve to "hello.test.gts". Only skip fallbacks
-      // when the URL already has an executable extension.
-      let alreadyHasExecutableExt = hasExecutableExtension(localName);
-      let fallbackExtensions =
-        alreadyHasExecutableExt || gated
-          ? []
-          : [...executableExtensions, '.json'];
-      // Snapshot the source-cache generation BEFORE the first await for every
-      // candidate getFileWithFallbacks could resolve to. invalidateCache(path)
-      // bumps the counter synchronously, so if it fires while we're reading
-      // bytes from disk (getFileWithFallbacks + materializeFileRef + the
-      // getCreatedTime query below) the post-read comparison against
-      // handle.path's snapshotted gen catches the race and we skip the cache
-      // write — otherwise the pre-invalidation bytes we just read would
-      // re-fill the slot invalidate just cleared, serving a file that is
-      // already gone from disk. bypassCache requests never set the cache, so
-      // they need no snapshot.
-      let sourceCacheGenSnapshot =
-        bypassCache || gated
-          ? undefined
-          : this.#snapshotSourceCacheGeneration(localName);
-      let handle = await this.getFileWithFallbacks(
-        localName,
-        fallbackExtensions,
-      );
-      if (!handle) {
-        return (
-          notThere ??
-          notFound(request, requestContext, `${localName} not found`)
-        );
-      }
-
-      if (handle.path !== localName) {
-        if (alreadyHasExecutableExt || gated) {
-          return (
-            notThere ??
-            notFound(request, requestContext, `${localName} not found`)
-          );
-        }
+      case 'missing':
+        return missing();
+      case 'redirect': {
         let headers = {
-          Location: this.redirectTarget(handle.path),
+          Location: this.redirectTarget(read.to),
           [CACHE_HEADER]: CACHE_MISS_VALUE,
         };
         let response = createResponse({
           body: null,
-          init: {
-            status: 302,
-            headers,
-          },
+          init: { status: 302, headers },
           requestContext,
         });
-        if (sourceCacheGenSnapshot) {
-          if (
-            !this.#sourceCacheGenerationChanged(
-              handle.path,
-              sourceCacheGenSnapshot,
-            )
-          ) {
-            this.#sourceCache.set(localName, {
+        let { snapshot } = state;
+        if (snapshot) {
+          if (!this.#sourceCacheGenerationChanged(read.to, snapshot)) {
+            this.#sourceCache.set(name, {
               type: 'redirect',
               status: 302,
               headers,
-              canonicalPath: handle.path,
+              canonicalPath: read.to,
             });
           } else {
             this.#log.info(
-              `Dropped stale #sourceCache redirect set for ${handle.path} (requested ${localName}) — invalidated during in-flight source read`,
+              `Dropped stale #sourceCache redirect set for ${read.to} (requested ${name}) — invalidated during in-flight source read`,
             );
           }
         }
         return response;
       }
-
-      // The bytes and everything describing them are the `readSource`
-      // operation's from here down. What stays here is the response around
-      // them: which validator this route builds, the 304, the source cache,
-      // and the cache-status header — all of which are this route's own
-      // choices rather than facts about the file.
-      //
-      // A `HEAD` asks for the metadata alone, but only where this route has no
-      // use of its own for the bytes. Below, a cached read materializes them to
-      // fill the source cache, and it fills it for a `HEAD` exactly as for a
-      // `GET` — so the next `GET` of that path is served from cache either way,
-      // which is what a client observes. Asking for a body there and dropping
-      // it is the cost of leaving that alone.
-      let headersOnly =
-        request.method === 'HEAD' && bypassCache ? (true as const) : undefined;
-      let source = await this.#readStoredSource(
-        this.#callerOf(request, requestContext),
-        handle.path,
-        { headersOnly, ...(gated ? this.#gatedRead(requestContext) : {}) },
-      );
-      if (!source) {
-        return (
-          notThere ??
-          notFound(request, requestContext, `${localName} not found`)
+      case 'file':
+        return await this.#encodeStoredSource(
+          read,
+          request,
+          requestContext,
+          state,
+          { notThere, missing },
         );
-      }
-      let served = this.#servableSource(handle, source);
-      let defaultHeaders: Record<string, string> = {
-        'content-type': source.contentType,
-        ...(source.created != null
-          ? { 'x-created': formatRFC7231(source.created * 1000) }
-          : {}),
-        [CACHE_HEADER]: CACHE_MISS_VALUE,
-      };
-      if (bypassCache) {
-        // Validated on the content, not on the modification time alone: the
-        // time is kept to the whole second, so a rewrite within the second a
-        // client last read would match its validator, answer 304, and leave it
-        // holding the bytes from before the write. That client is often a
-        // prerender tab reading a linked card for an index render, which would
-        // then commit a row built from the old bytes. This branch streams the
-        // file rather than hashing a copy, so the fingerprint is read off the
-        // file itself, in bounded ranges that leave the body's stream alone.
-        // Not the hash the realm recorded at write time: only the file's size
-        // vouches for that record, so an out-of-band rewrite of the same length
-        // would keep it.
-        return await this.serveLocalFile(request, served, requestContext, {
-          defaultHeaders,
-          etagVariant: SOURCE_ETAG_VARIANT,
-          etagBase: await contentHashFromRanges(handle),
-          createdAt: source.created,
-          notThere,
-        });
-      } else {
-        // Opened before it is read, so a file the stat still lists but another
-        // host has deleted is answered as missing rather than as a read that
-        // fails. The read below consumes the content this opened.
-        if (served.openContent && !(await served.openContent())) {
-          return (
-            notThere ??
-            notFound(request, requestContext, `${localName} not found`)
-          );
-        }
-        let cachedRef = await this.materializeFileRef(served);
-        // Test-only gate: park here (bytes read, cache not yet written) so the
-        // source-cache race test can fire invalidateCache before the set.
-        if (this.#testOnlySourceCacheDelay) {
-          await this.#testOnlySourceCacheDelay();
-        }
-        // Compute the content fingerprint while we have the body in
-        // memory — `cachedRef.content` is already a string/Uint8Array
-        // post-materialization, so this is a single hash with no extra I/O.
-        //
-        // The read reports a `version` for the same bytes, and this does not
-        // use it. The two are the same fingerprint of the same content, but
-        // they are reached differently: `version` prefers the hash the realm
-        // recorded at write time, which describes the file only while nothing
-        // has overwritten it out of band at its exact length. This value is
-        // hashed from the bytes about to be cached and sent, so the validator
-        // always describes what it is attached to. Which identity this route
-        // validates on is the route's to choose, and choosing the recorded one
-        // is a change to what a conditional request compares rather than a
-        // consequence of where the bytes now come from.
-        let contentHash = contentHashFromMaterializedRef(cachedRef);
-        if (
-          sourceCacheGenSnapshot &&
-          !this.#sourceCacheGenerationChanged(
-            handle.path,
-            sourceCacheGenSnapshot,
-          )
-        ) {
-          this.#sourceCache.set(localName, {
-            type: 'file',
-            ref: cachedRef,
-            defaultHeaders,
-            canonicalPath: handle.path,
-            contentHash,
-          });
-        } else if (sourceCacheGenSnapshot) {
-          this.#log.info(
-            `Dropped stale #sourceCache set for ${handle.path} — invalidated during in-flight source read`,
-          );
-        }
-        return await this.serveLocalFile(request, cachedRef, requestContext, {
-          defaultHeaders,
-          etagVariant: SOURCE_ETAG_VARIANT,
-          etagBase: contentHash,
-          createdAt: source.created,
-        });
-      }
-    } finally {
-      this.#logRequestPerformance(request, start, 'cache miss');
     }
+  }
+
+  // The card+source route's response for a file's stored bytes.
+  async #encodeStoredSource(
+    { handle, source }: Extract<StoredRead, { kind: 'file' }>,
+    request: Request,
+    requestContext: RequestContext,
+    state: SourceReadState,
+    {
+      notThere,
+      missing,
+    }: { notThere: Response | undefined; missing: () => Response },
+  ): Promise<ResponseWithNodeStream> {
+    let served = this.#servableSource(handle, source);
+    let defaultHeaders: Record<string, string> = {
+      'content-type': source.contentType,
+      ...(source.created != null
+        ? { 'x-created': formatRFC7231(source.created * 1000) }
+        : {}),
+      [CACHE_HEADER]: CACHE_MISS_VALUE,
+    };
+    if (state.bypassCache) {
+      // Validated on the content, not on the modification time alone: the
+      // time is kept to the whole second, so a rewrite within the second a
+      // client last read would match its validator, answer 304, and leave it
+      // holding the bytes from before the write. That client is often a
+      // prerender tab reading a linked card for an index render, which would
+      // then commit a row built from the old bytes. This branch streams the
+      // file rather than hashing a copy, so the fingerprint is read off the
+      // file itself, in bounded ranges that leave the body's stream alone.
+      // Not the hash the realm recorded at write time: only the file's size
+      // vouches for that record, so an out-of-band rewrite of the same length
+      // would keep it.
+      return await this.serveLocalFile(request, served, requestContext, {
+        defaultHeaders,
+        etagVariant: SOURCE_ETAG_VARIANT,
+        etagBase: await contentHashFromRanges(handle),
+        createdAt: source.created,
+        notThere,
+      });
+    }
+    // Opened before it is read, so a file the stat still lists but another
+    // host has deleted is answered as missing rather than as a read that
+    // fails. The read below consumes the content this opened.
+    if (served.openContent && !(await served.openContent())) {
+      return missing();
+    }
+    let cachedRef = await this.materializeFileRef(served);
+    // Test-only gate: park here (bytes read, cache not yet written) so the
+    // source-cache race test can fire invalidateCache before the set.
+    if (this.#testOnlySourceCacheDelay) {
+      await this.#testOnlySourceCacheDelay();
+    }
+    // Compute the content fingerprint while we have the body in memory —
+    // `cachedRef.content` is already a string/Uint8Array post-materialization,
+    // so this is a single hash with no extra I/O.
+    //
+    // The read reports a `version` for the same bytes, and this does not use
+    // it. The two are the same fingerprint of the same content, but they are
+    // reached differently: `version` prefers the hash the realm recorded at
+    // write time, which describes the file only while nothing has overwritten
+    // it out of band at its exact length. This value is hashed from the bytes
+    // about to be cached and sent, so the validator always describes what it
+    // is attached to. Which identity this route validates on is the route's to
+    // choose, and choosing the recorded one is a change to what a conditional
+    // request compares rather than a consequence of where the bytes now come
+    // from.
+    let contentHash = contentHashFromMaterializedRef(cachedRef);
+    let { snapshot } = state;
+    if (
+      snapshot &&
+      !this.#sourceCacheGenerationChanged(handle.path, snapshot)
+    ) {
+      this.#sourceCache.set(state.name, {
+        type: 'file',
+        ref: cachedRef,
+        defaultHeaders,
+        canonicalPath: handle.path,
+        contentHash,
+      });
+    } else if (snapshot) {
+      this.#log.info(
+        `Dropped stale #sourceCache set for ${handle.path} — invalidated during in-flight source read`,
+      );
+    }
+    return await this.serveLocalFile(request, cachedRef, requestContext, {
+      defaultHeaders,
+      etagVariant: SOURCE_ETAG_VARIANT,
+      etagBase: contentHash,
+      createdAt: source.created,
+    });
+  }
+
+  // The hashed stylesheet serve's codec. The body is a pure function of the
+  // URL, so it caches as immutable; see `readScopedCSS` for who is served it.
+  //
+  // A `.css` URL served as `text/javascript` is deliberate, not a mixup: the
+  // consumer is `loader.import`, so like any bundler's CSS import the URL
+  // must resolve to a JS module whose evaluation injects the `<style>` tag,
+  // and the content-type describes that body truthfully. The
+  // `.glimmer-scoped.css` suffix is the upstream `glimmer-scoped-css` naming
+  // that every scoped-CSS choke point keys on — in particular the Node-side
+  // loader answers such URLs with an empty module instead of fetching, so an
+  // injector that touches `document` never evaluates where none exists.
+  //
+  // Two caching decisions are load-bearing here, because a card's module graph
+  // pulls hundreds of these URLs on one page load and each is its own request.
+  //
+  // `varyOnAccept: false` — the body is keyed entirely by the URL's content
+  // hash, so the route never content-negotiates and must not claim it does
+  // (see `createResponse`: a declared-but-unhonored `Vary` makes differing
+  // `Accept` spellings evict each other's stored entry). This holds only
+  // because the realm-server's index handler exempts these paths from the
+  // `text/html` branch that answers realm URLs with the host app shell —
+  // without that exemption the same URL would have two bodies, and the
+  // year-long entry a browser stores could be either.
+  //
+  // No `ETag` — deliberately, and it is not an oversight to correct. The
+  // consumer is the loader, whose `cachedFetch` layer conditionalizes any
+  // request it holds a validator for by sending `If-None-Match`, and a
+  // caller-supplied conditional header makes the browser skip its own cache
+  // and revalidate against the server. `cachedFetch`'s store is a
+  // module-scoped Map that starts empty in a fresh JS context, so the cost is
+  // not the first fetch of a URL but every later one: a loader reset re-imports
+  // the module graph in the same context, and each of those hundreds of URLs
+  // then carries a validator and reaches the server instead of the browser
+  // cache. An `immutable` year-long response with no validator stays silent
+  // across all of them; the content hash in the URL is what makes that safe,
+  // since changed bytes arrive under a different URL rather than needing this
+  // one re-checked.
+  #stylesheetCodec(): RealmCodec<{ url: string }, ScopedCSSRead> {
+    return {
+      target: (request) => ({ url: request.url }),
+      input: async (request) => ({ url: request.url }),
+      encode: (read, { request, requestContext }) =>
+        read
+          ? createResponse({
+              body: read.source,
+              init: {
+                status: 200,
+                headers: {
+                  'content-type': 'text/javascript',
+                  'cache-control': `${mediaCacheVisibility(requestContext)}, max-age=31536000, immutable`,
+                },
+              },
+              requestContext,
+              varyOnAccept: false,
+            })
+          : notFound(request, requestContext),
+    };
   }
 
   private async removeCardSource(
@@ -25209,11 +25155,35 @@ export class Realm {
     onPermissionsPath: RealmProcedure<I, O>,
     codec: RealmCodec<I, O>,
   ): ServedRoute {
-    let served = this.serve(procedure, codec);
-    this.#servedOnPermissionsPath.set(
-      served.handle,
-      this.serve(onPermissionsPath, codec),
+    return this.#serveByPath(procedure, codec, (localPath) =>
+      localPath === PERMISSIONS_PATH ? onPermissionsPath : undefined,
     );
+  }
+
+  // Serves `procedure` as a route, and for each path `variantFor` names
+  // another procedure for, that procedure in its place: the same work under
+  // the descriptor that path's posture or level calls for (ADR 055 §1.2).
+  // Route choice asks `variantFor` of every request the route takes, before
+  // Clear, so the call is cleared under the variant's own descriptor.
+  #serveByPath<I, O>(
+    procedure: RealmProcedure<I, O>,
+    codec: RealmCodec<I, O>,
+    variantFor: (localPath: LocalPath) => RealmProcedure<I, O> | undefined,
+  ): ServedRoute {
+    let served = this.serve(procedure, codec);
+    let variants = new Map<RealmProcedure<I, O>, ServedRoute>();
+    this.#servedVariants.set(served.handle, (localPath) => {
+      let variant = variantFor(localPath);
+      if (!variant || variant === procedure) {
+        return undefined;
+      }
+      let route = variants.get(variant);
+      if (!route) {
+        route = this.serve(variant, codec);
+        variants.set(variant, route);
+      }
+      return route;
+    });
     return served;
   }
 
@@ -25459,6 +25429,46 @@ export class Realm {
       drainForIndexReport: (wait) => this.#drainForIndexReportWait(wait),
       indexingErrorRows: () => this.#indexingErrorRows(),
       staleRenderingRows: () => this.#staleRenderingRows(),
+      stagedFile: async (run, path) => {
+        let key = overlay(run);
+        return key
+          ? await readRunOverlayFile(this.#dbAdapter, key, path)
+          : undefined;
+      },
+      runSees: async (run, path) => {
+        let key = overlay(run);
+        return key ? await this.#runSees(key, path) : false;
+      },
+      policyUncompilable: async () =>
+        Boolean((await this.getCompiledPolicy())?.uncompilable),
+      findFile: (name, fallbacks) => this.getFileWithFallbacks(name, fallbacks),
+      readStoredSource: (
+        path,
+        {
+          actor,
+          clientRequestId,
+          headersOnly,
+          coarseDeclined,
+          anonymousRequest,
+        },
+      ) =>
+        this.#readStoredSource({ actor, clientRequestId }, path, {
+          ...(headersOnly ? { headersOnly } : {}),
+          ...(coarseDeclined ? { coarseDeclined } : {}),
+          ...(anonymousRequest ? { anonymousRequest } : {}),
+        }),
+      scopedCSS: async (hash) => {
+        let rows = (await query(this.#dbAdapter, [
+          `SELECT css FROM scoped_css WHERE hash =`,
+          param(hash),
+          `AND realm_url =`,
+          param(this.url),
+          `LIMIT 1`,
+        ])) as { css: string }[];
+        return rows.length > 0 && typeof rows[0].css === 'string'
+          ? rows[0].css
+          : undefined;
+      },
     };
   }
 

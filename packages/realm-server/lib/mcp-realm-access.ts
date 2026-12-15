@@ -33,6 +33,7 @@ import {
   type RealmAccess,
   type RealmRefusal,
   type RealmRefusalCode,
+  type SourceFile,
   type Workspace,
 } from '@cardstack/mcp-server/src/realm-access';
 import {
@@ -58,6 +59,15 @@ import {
   indexingErrors,
   type IndexingErrorsReport,
 } from '@cardstack/runtime-common/realm-procedures/procedures/indexing-errors';
+import {
+  readFileFor,
+  type FileRead,
+  type ReadFileInput,
+  type ScopedCSSRead,
+} from '@cardstack/runtime-common/realm-procedures/procedures/read-file';
+import type { OperationSourceBody } from '@cardstack/runtime-common/card-operations/types';
+import { inferContentType } from '@cardstack/runtime-common/infer-content-type';
+import type { LocalPath } from '@cardstack/runtime-common/paths';
 import { MCP_CHANNEL, type RealmServerMcpCaller } from './mcp-telemetry.ts';
 import { pseudonym } from './oauth-provider/events.ts';
 import type { ClearHost } from '../realm-procedures/clear.ts';
@@ -182,6 +192,34 @@ export function inProcessRealmAccess(
         },
       });
     },
+    // Through the realm's own `execute`, as the card+source route is served,
+    // under the procedure that serves the path (`readFileFor`), so a path's
+    // posture and level are the route's. A name the route redirects a reader
+    // to another file is followed once, as a client following the route's 302
+    // reads it, and cleared again for the file it resolved to. No run, no
+    // source cache and no validator reach an `/mcp` read.
+    readFile: async (input, caller) => {
+      let read = (url: string) =>
+        runInRealm(host, url, sourceReadOf, caller, {
+          input: ({ url }) => ({ url, clientRequestId: '' }),
+          answer: sourceFileOf,
+          failure: {
+            answer: 'The file could not be read. Try again.',
+            log: 'read a file',
+          },
+        });
+      let answer = await read(input.url);
+      if (!isRealmRefusal(answer) && 'follow' in answer) {
+        answer = await read(answer.follow);
+      }
+      if (!isRealmRefusal(answer) && 'follow' in answer) {
+        return {
+          refused: 'not-found',
+          message: `there is no file at ${input.url}`,
+        };
+      }
+      return answer;
+    },
     async listWorkspaces(_input, caller) {
       // Through the realm server's `execute`, as the route is served.
       let list = await runOnServer(
@@ -223,7 +261,11 @@ export function inProcessRealmAccess(
 async function runInRealm<I, O, T>(
   host: InProcessRealmAccessHost,
   named: string,
-  procedure: RealmProcedure<I, O>,
+  // The procedure, or how to pick it from the path the URL names in the realm
+  // that holds it, as route choice picks a route's variant for the path.
+  procedure:
+    | RealmProcedure<I, O>
+    | ((localPath: LocalPath) => RealmProcedure<I, O>),
   caller: RealmServerMcpCaller,
   {
     input,
@@ -231,7 +273,11 @@ async function runInRealm<I, O, T>(
     failure,
   }: {
     input: (target: RealmTarget) => I;
-    answer: (result: O, url: string) => T | RealmRefusal;
+    answer: (
+      result: O,
+      url: string,
+      realm: Realm,
+    ) => T | RealmRefusal | Promise<T | RealmRefusal>;
     failure: { answer: string; log: string };
   },
 ): Promise<T | RealmRefusal> {
@@ -260,7 +306,11 @@ async function runInRealm<I, O, T>(
       };
     }
     let target = { url: inRealm.href };
-    let executed = await realm.execute(procedure, {
+    let chosen =
+      typeof procedure === 'function'
+        ? procedure(realm.paths.local(inRealm))
+        : procedure;
+    let executed = await realm.execute(chosen, {
       requester,
       target,
       input: async () => input(target),
@@ -269,7 +319,7 @@ async function runInRealm<I, O, T>(
     if (isRefusal(executed)) {
       return connectorRefusal(executed);
     }
-    return answer(executed.result, target.url);
+    return await answer(executed.result, target.url, realm);
   } catch (e: unknown) {
     if (e instanceof ProcedureFailure) {
       return failureRefusal(e);
@@ -647,4 +697,102 @@ function codeOfStatus(status: number): RealmRefusalCode {
     default:
       return 'unavailable';
   }
+}
+
+// The source read that serves a path, as route choice picks it for a `GET`.
+function sourceReadOf(
+  localPath: LocalPath,
+): RealmProcedure<ReadFileInput, FileRead | ScopedCSSRead> {
+  return readFileFor(localPath, 'GET') as RealmProcedure<
+    ReadFileInput,
+    FileRead | ScopedCSSRead
+  >;
+}
+
+// The contract's answer for what a source read found: the file, read whole;
+// another file to read instead, which a reader is redirected to; nothing
+// there, worded as the route's 404; or a policy that did not compile, worded
+// as the route's 500.
+async function sourceFileOf(
+  read: FileRead | ScopedCSSRead,
+  url: string,
+  realm: Realm,
+): Promise<SourceFile | { follow: string } | RealmRefusal> {
+  let notThere: RealmRefusal = {
+    refused: 'not-found',
+    message: `there is no file at ${url}`,
+  };
+  if (!read) {
+    return notThere;
+  }
+  switch (read.kind) {
+    case 'stylesheet':
+      return { url, content: read.source, contentType: 'text/javascript' };
+    case 'staged':
+      return sourceFileFrom(url, inferContentType(read.path), read.content);
+    case 'missing':
+    case 'run-missing':
+      return notThere;
+    case 'redirect':
+    case 'run-redirect':
+      return { follow: realm.paths.fileURL(read.to).href };
+    case 'policy-unavailable':
+      return {
+        refused: 'unavailable',
+        message: "the workspace's policy could not be loaded",
+      };
+    case 'cached':
+      throw new Error(`bug: an /mcp read of ${url} was answered from a cache`);
+    case 'file':
+      return sourceFileFrom(
+        url,
+        read.source.contentType,
+        await bytesOf(read.source.body),
+        read.source.version ?? undefined,
+      );
+  }
+}
+
+// A file's bytes as the contract carries them: as text where they decode as
+// UTF-8, and as base64 where they don't.
+function sourceFileFrom(
+  url: string,
+  contentType: string,
+  bytes: string | Uint8Array,
+  version?: string,
+): SourceFile {
+  let file = { url, contentType, ...(version ? { version } : {}) };
+  if (typeof bytes === 'string') {
+    return { ...file, content: bytes };
+  }
+  try {
+    return {
+      ...file,
+      content: new TextDecoder('utf-8', { fatal: true }).decode(bytes),
+    };
+  } catch {
+    return {
+      ...file,
+      content: Buffer.from(bytes).toString('base64'),
+      encoding: 'base64',
+    };
+  }
+}
+
+// The whole of a read's body, whatever form the realm's file adapter
+// produced it in.
+async function bytesOf(
+  body: OperationSourceBody | undefined,
+): Promise<string | Uint8Array> {
+  if (body === undefined) {
+    throw new Error('bug: a source read for /mcp read no bytes');
+  }
+  if (typeof body === 'string' || body instanceof Uint8Array) {
+    return body;
+  }
+  let chunks: Uint8Array[] = [];
+  for await (let chunk of body as AsyncIterable<Uint8Array | string>) {
+    chunks.push(typeof chunk === 'string' ? Buffer.from(chunk) : chunk);
+  }
+  return Buffer.concat(chunks);
 }

@@ -286,9 +286,9 @@ export interface RouteOptions {
   // which is the one place anything may admit it. Every other route is
   // refused with the ACL's own refusal before its handler runs.
   consumesCoarseOutcome?: true;
-  // No policy grant reaches what the route serves: the file tree, and a
-  // file's stored bytes wherever `grantableBytes` does not hand them to the
-  // gate. Only the realm ACL admits a caller to it. In
+  // No policy grant reaches what the route serves: the file tree, and the
+  // realm's root where a byte read names it. Only the realm ACL admits a
+  // caller to it. In
   // a realm with a policy, a caller the ACL does not let read the realm is
   // told nothing is there, as they are told of every card no grant admits
   // them to, rather than that they may not look. A `HEAD`, which the ACL
@@ -315,12 +315,6 @@ export interface RouteOptions {
   // with none answers them with the ACL's refusal. A request that
   // authenticated nobody is told to authenticate either way.
   admitsVerifiedNonReaders?: true;
-  // The route serves a path's stored bytes, and for a path that names a file
-  // or a card's document those bytes are a `readSource` a policy grant can
-  // reach. A request for one consumes the ACL's outcome and is resolved
-  // through the gate, `HEAD` included. Every other path the route serves stays
-  // `coarseReadOnly`.
-  grantableBytes?: true;
   // The route is one of the realm's operational endpoints, which answer a
   // caller without credentials and keep working while the realm is archived:
   // the realm's credential check and its seal both let through a request the
@@ -357,7 +351,13 @@ export interface RouteOptions {
   // anonymous admission admits to `anonymous`'s operations, is admitted with
   // the ACL's refusal recorded, for the read to be gated as theirs; anyone
   // else gets the realm's discovery answer, which says nothing about the path.
-  headAsksRead?: { anonymous: AnonymousRouteOptions };
+  // With `skipsRealmInternal`, a realm-internal dispatch, which the ACL does
+  // not judge, is not asked: it reads the headers as the realm reads them,
+  // as the byte reads have always answered it.
+  headAsksRead?: {
+    anonymous: AnonymousRouteOptions;
+    skipsRealmInternal?: true;
+  };
 }
 
 export interface AnonymousRouteOptions {
@@ -391,7 +391,6 @@ export interface Route {
   coarseReadOnly: boolean;
   appliesArchivedSeal: boolean;
   admitsVerifiedNonReaders: boolean;
-  grantableBytes: boolean;
   operationalEndpoint: boolean;
   aclOnly: boolean;
   takesRunWrites: boolean;
@@ -409,7 +408,6 @@ export interface RouteDescription {
   coarseReadOnly: boolean;
   appliesArchivedSeal: boolean;
   admitsVerifiedNonReaders: boolean;
-  grantableBytes: boolean;
   operationalEndpoint: boolean;
   aclOnly: boolean;
   takesRunWrites: boolean;
@@ -425,7 +423,6 @@ export function routeFlagsOf(posture: RouteOptions) {
     coarseReadOnly: posture.coarseReadOnly === true,
     appliesArchivedSeal: posture.appliesArchivedSeal === true,
     admitsVerifiedNonReaders: posture.admitsVerifiedNonReaders === true,
-    grantableBytes: posture.grantableBytes === true,
     operationalEndpoint: posture.operationalEndpoint === true,
     aclOnly: posture.aclOnly === true,
     takesRunWrites: posture.takesRunWrites === true,
@@ -614,7 +611,6 @@ export class Router {
             coarseReadOnly: route.coarseReadOnly,
             appliesArchivedSeal: route.appliesArchivedSeal,
             admitsVerifiedNonReaders: route.admitsVerifiedNonReaders,
-            grantableBytes: route.grantableBytes,
             operationalEndpoint: route.operationalEndpoint,
             aclOnly: route.aclOnly,
             takesRunWrites: route.takesRunWrites,

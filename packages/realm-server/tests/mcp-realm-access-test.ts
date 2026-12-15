@@ -200,6 +200,7 @@ module(basename(import.meta.filename), function (hooks) {
       'searchEntries',
       'readCard',
       'indexingErrors',
+      'readFile',
     ],
     async readWorkspace() {
       return {

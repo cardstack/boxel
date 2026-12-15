@@ -124,11 +124,17 @@ export interface ReadFileInput {
   url: string;
 }
 
-// What source `GET` answers: the file's text, and the version header it
-// carries, which a write names in `ifMatch`.
+// What source `GET` answers: the file's stored bytes, as text where they are
+// text (a module, a card's document, a stylesheet's module) and as base64
+// where they are not (an image, say); the media type they are stored as; and
+// their version, the content hash a write names in `ifMatch`. `url` is the
+// file read, which a name with no extension resolves to as the route
+// redirects it.
 export interface SourceFile {
   url: string;
   content: string;
+  encoding?: 'base64';
+  contentType: string;
   version?: string;
 }
 
