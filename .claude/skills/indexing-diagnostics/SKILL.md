@@ -1813,7 +1813,7 @@ Each round re-visits under a render scope of its own (`<realm-url>@<job-id>~<rou
 
 Then the commit runs again and checks the peers that committed during the round. After 3 rounds that still find something stale, the commit goes ahead anyway. In the same transaction it inserts a follow-up `incremental-index` job for the URLs still stale, taking the lane (`concurrency_group` and `lane_family`), `priority` and `initiated_by` of the pass's own job row. The follow-up carries no `coalescedCallers`, so no write waits on it, and it announces its own pass when it lands: an incremental index event through the worker's event bridge, and `NOTIFY realm_index_updated`.
 
-Batches that cannot re-visit never check: the setup-phase error recording, the worker's failed-entry marking, a copy, and `prerender_html` jobs. A peer commits during a pass when another writer's pass of the realm, in its own writer lane, finishes first; a pass that no peer committed beside skips the check, and the validation fields are absent from its `phaseTimings`. One writer's own passes share a lane and run in order, so they never validate against each other.
+Batches that cannot re-visit never check: the setup-phase error recording, the worker's failed-entry marking, a copy, and `prerender_html` jobs. A peer commits during a pass when another writer's pass of the realm, in its own writer lane, finishes first; a pass that no peer committed beside skips the check, and the validation fields are absent from its `phaseTimings`. One writer's own passes in their own lane run in order, so they never validate against each other. A writer's fan-out lane (`…#user:<id>#fan-out`) runs beside it, though: a module pass, or the dependents a data pass left (`dependentsJobId` below), commits there while the writer's next save commits in their own lane, and the two validate against each other as two writers' passes do.
 
 **Where it is recorded.**
 
@@ -1823,6 +1823,7 @@ Batches that cannot re-visit never check: the setup-phase error recording, the w
   - `revisitCount`: URLs re-visited, summed across rounds.
   - `extendCount`: peer-committed URLs extended to, summed across rounds.
   - `followUpJobId`: present when the rounds ran out.
+- `jobs.result.phaseTimings.dependentsJobId` and `leftDependents`, present whether or not a check ran: a pass in a writer's own lane whose change reached more index dependents than `WRITER_PASS_DEPENDENTS_LIMIT` indexed only its changed files, and its commit enqueued `dependentsJobId` in the writer's fan-out lane over the `leftDependents` it left. That job carries them in `args.dependents`, with empty `args.changes`.
 - `boxel_index.diagnostics.validationRound` on every row a round wrote, tombstones included, alongside the pass's `passId`.
 - The ledger row the pass commits lists the extended URLs in `urls`. `base_generation` stays the generation it was set up against.
 - The `index-writer` logger writes one `info` line per round (`commit of <realm> rolled back for N peer commit(s) through generation G: re-visiting …`) and a `warn` when the rounds run out (`… enqueued follow-up job <id> to re-index them`, or `… no follow-up job to re-index them` under SQLite).

@@ -1339,6 +1339,26 @@ module(basename(import.meta.filename), function () {
       );
     });
 
+    test('a federated search too deep to rewrite is refused, not translated', async function (assert) {
+      // An upper-case host is a host URL in another form, which the boundary
+      // writes back into the body as the host URL before translating it.
+      // Written as text: serializing a value this deep overflows the stack.
+      let depth = 50000;
+      let response = await request
+        .post('/_federated-search')
+        .set('Accept', SupportedMimeType.CardJson)
+        .set('Content-Type', 'application/json')
+        .set('X-HTTP-Method-Override', 'QUERY')
+        .send(
+          `{"realms":${JSON.stringify([SPACE_HOST_URL.replace(SPACE_HOST, SPACE_HOST.toUpperCase())])},"filter":${'{"not":'.repeat(depth)}{"eq":{"item.name":"x"}}${'}'.repeat(depth)}}`,
+        );
+      assert.strictEqual(response.status, 400, response.text);
+      assert.true(
+        response.text.includes('Request body may nest at most 64 levels deep'),
+        response.text,
+      );
+    });
+
     test('a federated search naming an address below a host URL finds no realm', async function (assert) {
       let response = await federatedSearch(
         `${SPACE_HOST_URL}person-1/`,

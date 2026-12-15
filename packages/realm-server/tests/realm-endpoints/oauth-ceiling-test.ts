@@ -270,7 +270,10 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function (hooks) {
       },
       body: personCard('Van Gogh'),
     });
-    return await realm.clear(request, { isLocal: false, automation: false });
+    return await realm.clearRequest(request, {
+      isLocal: false,
+      automation: false,
+    });
   }
 
   function http() {
