@@ -14,6 +14,7 @@ import {
   hasExpired,
   isReturnPath,
   keepPendingConnect,
+  millisUntilExpiry,
   newNonce,
   nonceHash,
   storedSession,
@@ -22,6 +23,7 @@ import {
   takeReturnCode,
   type ConnectSession,
 } from '@cardstack/host/lib/boxel-connect';
+import { ConnectSessionLocalStorageKey } from '@cardstack/host/utils/local-storage-keys';
 
 import type HostModeService from './host-mode-service';
 import type NetworkService from './network';
@@ -38,6 +40,20 @@ export type ConnectStatus =
   | 'connected';
 
 const DEAD_SESSION_CODE = 'connect-session-dead';
+
+// A session is renewed once it has less than this left.
+const RENEW_BEFORE_MS = 10 * 60 * 1000;
+// How long the realm still renews a session after it expired. A session
+// expired by more than this is never presented.
+const RENEWABLE_AFTER_EXPIRY_MS = 24 * 60 * 60 * 1000;
+// How long to wait before renewing again when the realm couldn't be reached.
+const RENEW_RETRY_MS = 60 * 1000;
+// The longest a timer may wait.
+const MAX_TIMER_MS = 2 ** 31 - 1;
+
+// What a renewal came to: a new session, the realm's refusal (the session is
+// dropped), or no answer (the session is kept and renewal is tried again).
+type Renewal = 'renewed' | 'refused' | 'unreachable';
 
 // Boxel Connect on a site served at its own host URL: lets the visitor
 // connect their Boxel account to the site's realm, and holds the session the
@@ -61,6 +77,14 @@ export default class BoxelConnectService extends Service {
   // Sessions this page held that a realm refused, so a request still in
   // flight with one is never retried another way.
   private deadTokens = new Set<string>();
+  // The renewal this tab has in flight, so its callers share one request.
+  private renewal: Promise<Renewal> | undefined;
+  private renewTimer: ReturnType<typeof setTimeout> | undefined;
+  private onStorage = (event: StorageEvent) => {
+    if (event.key === null || event.key === ConnectSessionLocalStorageKey) {
+      this.adoptStoredSession();
+    }
+  };
 
   get isEnabled(): boolean {
     return (
@@ -88,8 +112,17 @@ export default class BoxelConnectService extends Service {
       await this.finishHandOff();
       return;
     }
-    this.restore();
+    // Tabs share the session in storage: one renews it, the others pick the
+    // new one up from here.
+    globalThis.addEventListener('storage', this.onStorage);
+    await this.restore();
     await this.checkStatus();
+  }
+
+  willDestroy(): void {
+    super.willDestroy();
+    globalThis.removeEventListener('storage', this.onStorage);
+    clearTimeout(this.renewTimer);
   }
 
   // Sends the visitor to the secure origin to sign in and allow the site.
@@ -144,7 +177,11 @@ export default class BoxelConnectService extends Service {
       return undefined;
     }
     let path = new URL(url).pathname;
-    if (/(^|\/)_federated-/.test(path) || path.endsWith('/_connect-session')) {
+    if (
+      /(^|\/)_federated-/.test(path) ||
+      path.endsWith('/_connect-session') ||
+      path.endsWith('/_connect-session/renew')
+    ) {
       return undefined;
     }
     return session.token;
@@ -186,26 +223,59 @@ export default class BoxelConnectService extends Service {
     if (!this.isConnectToken(token)) {
       return;
     }
-    let status: ConnectStatus = 'sign-in-again';
+    let status = await this.connectStatusOf(response);
+    if (this.session?.token !== token.replace(/^Bearer /, '')) {
+      return;
+    }
+    // A renewal in flight settles the session itself.
+    if (this.renewal) {
+      return;
+    }
+    // A session the realm says merely expired may still be renewed, which
+    // ends it itself when the realm refuses.
+    if (status === 'sign-in-again') {
+      await this.renewSession();
+      return;
+    }
+    this.end(status);
+  }
+
+  // Renews the session now rather than waiting for its time, once per tab and
+  // once across tabs. Resolves with how that went.
+  renewSession(): Promise<Renewal> {
+    this.renewal ??= this.renewAcrossTabs().finally(() => {
+      this.renewal = undefined;
+    });
+    return this.renewal;
+  }
+
+  // What a realm's 401 says the visitor has to do. A refusal that says nothing
+  // more still ends the session, as `sign-in-again`.
+  private async connectStatusOf(
+    response: Response,
+  ): Promise<'sign-in-again' | 'signed-out'> {
     try {
       let json = await response.clone().json();
       let error = json?.errors?.[0];
-      if (error?.code === DEAD_SESSION_CODE) {
-        status =
-          error?.meta?.connectStatus === 'signed-out'
-            ? 'signed-out'
-            : 'sign-in-again';
+      if (
+        error?.code === DEAD_SESSION_CODE &&
+        error?.meta?.connectStatus === 'signed-out'
+      ) {
+        return 'signed-out';
       }
     } catch {
-      // A refusal that says nothing more still ends the session.
+      // Nothing more to read.
     }
-    if (this.session?.token === token.replace(/^Bearer /, '')) {
-      this.drop(status);
-      this.error =
-        status === 'sign-in-again'
-          ? 'Your Boxel session for this site ended. Sign in again to continue.'
-          : 'This site is no longer connected to your Boxel account.';
-    }
+    return 'sign-in-again';
+  }
+
+  // The session is over: forgotten here, and the visitor told.
+  private end(status: 'sign-in-again' | 'signed-out'): void {
+    this.drop(status);
+    this.error =
+      status === 'sign-in-again'
+        ? 'Your Boxel session for this site ended. Sign in again to continue.'
+        : 'This site is no longer connected to your Boxel account.';
   }
 
   private covers(url: string): boolean {
@@ -221,19 +291,158 @@ export default class BoxelConnectService extends Service {
     );
   }
 
-  private restore(): void {
+  private async restore(): Promise<void> {
     let siteRealm = this.siteRealm!;
     let session = storedSession(siteRealm);
     if (!session) {
       return;
     }
+    // A visitor who comes back after the session expired is renewed before
+    // the page goes on, as long as the realm would still renew it.
     if (hasExpired(session)) {
-      forgetSession(siteRealm);
-      this.status = 'sign-in-again';
+      if (millisUntilExpiry(session) < -RENEWABLE_AFTER_EXPIRY_MS) {
+        forgetSession(siteRealm);
+        this.status = 'sign-in-again';
+        return;
+      }
+      this.session = session;
+      this.status = 'connected';
+      if ((await this.renewSession()) === 'unreachable') {
+        // Nothing to present until the realm can be reached again.
+        clearTimeout(this.renewTimer);
+        this.session = undefined;
+        this.status = 'sign-in-again';
+      }
       return;
     }
     this.session = session;
     this.status = 'connected';
+    this.scheduleRenewal();
+  }
+
+  // Takes the session another tab stored, or drops ours when another tab
+  // ended it.
+  private adoptStoredSession(): void {
+    let siteRealm = this.siteRealm;
+    if (!siteRealm) {
+      return;
+    }
+    let stored = storedSession(siteRealm);
+    if (!stored) {
+      if (this.session) {
+        this.deadTokens.add(this.session.token);
+        this.session = undefined;
+        this.status = 'signed-out';
+        clearTimeout(this.renewTimer);
+      }
+      return;
+    }
+    if (stored.token !== this.session?.token) {
+      if (this.session) {
+        this.deadTokens.add(this.session.token);
+      }
+      this.session = stored;
+      this.status = 'connected';
+      this.scheduleRenewal();
+    }
+  }
+
+  // Renews the session shortly before it expires.
+  private scheduleRenewal(retryIn?: number): void {
+    clearTimeout(this.renewTimer);
+    let session = this.session;
+    if (!session) {
+      return;
+    }
+    let wait = retryIn ?? millisUntilExpiry(session) - RENEW_BEFORE_MS;
+    this.renewTimer = setTimeout(
+      () => {
+        this.renewSession().catch((e) => {
+          console.error('Boxel Connect: could not renew the session', e);
+        });
+      },
+      Math.min(Math.max(wait, 0), MAX_TIMER_MS),
+    );
+  }
+
+  // One tab at a time renews: the tab that holds the lock renews, and the rest
+  // find the new session in storage when they get it. Without Web Locks every
+  // tab renews and the realm's grace answers the ones that raced.
+  private async renewAcrossTabs(): Promise<Renewal> {
+    let siteRealm = this.siteRealm;
+    if (!siteRealm || !this.session) {
+      return 'refused';
+    }
+    let presented = this.session.token;
+    let run = () => this.renewOnce(siteRealm, presented);
+    let locks = (globalThis.navigator as Navigator | undefined)?.locks;
+    return locks
+      ? await locks.request(`boxel-connect-renew:${siteRealm}`, run)
+      : await run();
+  }
+
+  private async renewOnce(
+    siteRealm: string,
+    presented: string,
+  ): Promise<Renewal> {
+    // Another tab may have renewed while this one waited its turn.
+    let stored = storedSession(siteRealm);
+    if (stored && stored.token !== presented && !hasExpired(stored)) {
+      this.adoptStoredSession();
+      return 'renewed';
+    }
+    let session = stored ?? this.session;
+    if (!session) {
+      return 'refused';
+    }
+    try {
+      let response = await this.network.fetch(
+        `${session.realm}_connect-session/renew`,
+        {
+          method: 'POST',
+          headers: {
+            Accept: 'application/json',
+            Authorization: `Bearer ${session.token}`,
+          },
+        },
+      );
+      if (response.ok) {
+        let json = await response.json();
+        if (
+          typeof json?.token === 'string' &&
+          typeof json?.user === 'string' &&
+          typeof json?.expiresAt === 'string'
+        ) {
+          let renewed: ConnectSession = {
+            token: json.token,
+            realm: session.realm,
+            user: json.user,
+            expiresAt: json.expiresAt,
+          };
+          this.deadTokens.add(session.token);
+          storeSession(siteRealm, renewed);
+          this.session = renewed;
+          this.status = 'connected';
+          this.error = undefined;
+          this.scheduleRenewal();
+          return 'renewed';
+        }
+      }
+      if (response.status === 401) {
+        this.end(await this.connectStatusOf(response));
+        return 'refused';
+      }
+    } catch (e) {
+      console.warn('Boxel Connect: could not renew the session', e);
+    }
+    // Not answered: keep the session and try again soon.
+    if (
+      this.session &&
+      !hasExpired(this.session, Date.now() - RENEWABLE_AFTER_EXPIRY_MS)
+    ) {
+      this.scheduleRenewal(RENEW_RETRY_MS);
+    }
+    return 'unreachable';
   }
 
   private async checkStatus(): Promise<void> {
@@ -324,6 +533,7 @@ export default class BoxelConnectService extends Service {
   }
 
   private drop(status: ConnectStatus): void {
+    clearTimeout(this.renewTimer);
     let session = this.session;
     if (session) {
       this.deadTokens.add(session.token);
