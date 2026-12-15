@@ -2119,7 +2119,7 @@
       ]
     },
     "shell.js": {
-      "bytes": 666552,
+      "bytes": 666974,
       "modules": [
         {
           "package": "@cardstack/boxel-icons@0.0.0",
@@ -2562,7 +2562,7 @@
         {
           "package": "@cardstack/secure-origin",
           "module": "src/security/connect.js",
-          "size": 3691
+          "size": 3823
         },
         {
           "package": "@cardstack/secure-origin",
@@ -2992,7 +2992,7 @@
         {
           "package": "@cardstack/secure-origin",
           "module": "src/shell/sign-in/connect-consent.gts",
-          "size": 6532
+          "size": 7067
         },
         {
           "package": "@cardstack/secure-origin",
