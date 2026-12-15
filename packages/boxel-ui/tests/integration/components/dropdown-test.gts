@@ -173,9 +173,11 @@ module('Integration | Component | dropdown', function (hooks) {
   });
 
   // The trigger's wrapper is absolutely positioned and the scroller isn't
-  // positioned. @initiallyOpened opens the menu without ember-basic-dropdown
-  // wiring up its own scroll listeners, so a menu that follows the scroll here
-  // is following BoxelDropdown's listener alone.
+  // positioned, so ember-basic-dropdown's walk up from the trigger starts at the
+  // wrapper and skips the scroller. A menu that follows the scroll here is
+  // following BoxelDropdown's listener. The menu is opened with @initiallyOpened
+  // because a click-opened menu also passes without the listener in this
+  // environment.
   test('an initially opened menu repositions when a scroll container of its trigger scrolls', async function (assert) {
     await render(
       <template>
