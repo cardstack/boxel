@@ -10375,10 +10375,12 @@ export class Realm {
       let lanes = await this.#capabilityLanes(request, requestContext);
       let { coarseDeclined } = lanes;
       // The caller is read once its write lane is settled. On a realm anyone
-      // may read, Clear admits the check without judging who is asking, and
-      // the write lane's re-ask is where the caller is first judged (an
-      // assume-user header honoured, a session's user recorded), so the
-      // actor, the search principal and the lanes all name that one user.
+      // may read but not write, Clear admits the check as a public read,
+      // which records nobody for a session asking to act as another user;
+      // the write lane's re-ask is where that session is first judged and
+      // the user it acts as recorded (`#ask`). Read after it, the actor the
+      // pairs are judged as, the search principal and the lanes all name
+      // that one user.
       let { actor } = this.#callerOf(request, requestContext);
       let who: CapabilityCaller = {
         caller: scopeCallerFor(actor),
