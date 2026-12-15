@@ -213,10 +213,13 @@ module('Integration | bundled Pret UI in cards', function (hooks) {
 
   test("a card's prerendered HTML records the scoped CSS of each Pret UI module in a three-module chain", async function (assert) {
     let { realm } = await setupPilotRealm();
-    let instance = await getInstance(realm, new URL(`${testRealmURL}pilot-1`));
-    let stylesheets = (instance?.deps ?? []).filter((dep) =>
-      dep.endsWith('.glimmer-scoped.css'),
-    );
+    // HTML serving reads a card's stylesheets from the deps its HTML render
+    // recorded, not from its index row's.
+    let stylesheets = (
+      await realm.realmIndexQueryEngine.instanceRenderDeps(
+        new URL(`${testRealmURL}pilot-1`),
+      )
+    ).filter((dep) => dep.endsWith('.glimmer-scoped.css'));
     for (let module of [
       'components/lookup',
       'components/record-face',
