@@ -890,6 +890,90 @@ module('Unit | Service | boxel-connect', function (hooks) {
       assert.strictEqual(renewals().length, 0);
     });
 
+    test('a refusal that arrives while another tab’s renewal holds the lock waits for it and takes up its successor rather than ending the session', async function (assert) {
+      holdSession();
+      window.location.href = PAGE;
+      let { connect, network } = services(this.owner);
+      mountSite(network, {
+        dead: { token: TOKEN, connectStatus: 'signed-out' },
+      });
+      await connect.start();
+      // Another tab is mid-renewal: it holds the lock, and the realm has
+      // already rotated the session, but the successor isn't stored yet.
+      let finishRenewal!: () => void;
+      let held = new Promise<void>((resolve) => (finishRenewal = resolve));
+      let acquired = new Promise<void>((resolve) => {
+        navigator.locks.request(`boxel-connect-renew:${SITE_REALM}`, () => {
+          resolve();
+          return held;
+        });
+      });
+      await acquired;
+      let pending = network.authedFetch(`${SITE_REALM}card.json`);
+      await waitUntil(() =>
+        requests.some((r) => r.url === `${SITE_REALM}card.json`),
+      );
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      assert.strictEqual(
+        connect.status,
+        'connected',
+        'not ended while waiting',
+      );
+      assert.strictEqual(connect.error, undefined);
+      window.localStorage.setItem(
+        'boxel-connect-session',
+        JSON.stringify({
+          [SITE_REALM]: {
+            token: RENEWED_TOKEN,
+            realm: SITE_REALM,
+            user: VISITOR,
+            expiresAt: LATER,
+          },
+        }),
+      );
+      finishRenewal();
+      let response = await pending;
+      assert.strictEqual(response.status, 200, 'sent again with the successor');
+      assert.strictEqual(connect.session?.token, RENEWED_TOKEN);
+      assert.strictEqual(connect.status, 'connected');
+      assert.strictEqual(connect.error, undefined);
+      assert.true(
+        window.localStorage
+          .getItem('boxel-connect-session')!
+          .includes(RENEWED_TOKEN),
+        'the successor stays stored for the other tabs',
+      );
+    });
+
+    test('taking up a session another tab stored clears the error an ended session left', async function (assert) {
+      holdSession();
+      window.location.href = PAGE;
+      let { connect, network } = services(this.owner);
+      mountSite(network, {
+        dead: { token: TOKEN, connectStatus: 'signed-out' },
+      });
+      await connect.start();
+      await network.authedFetch(`${SITE_REALM}card.json`);
+      assert.ok(connect.error, 'the visitor was told');
+      window.localStorage.setItem(
+        'boxel-connect-session',
+        JSON.stringify({
+          [SITE_REALM]: {
+            token: RENEWED_TOKEN,
+            realm: SITE_REALM,
+            user: VISITOR,
+            expiresAt: LATER,
+          },
+        }),
+      );
+      globalThis.dispatchEvent(
+        new StorageEvent('storage', { key: 'boxel-connect-session' }),
+      );
+      assert.strictEqual(connect.session?.token, RENEWED_TOKEN);
+      assert.strictEqual(connect.status, 'connected');
+      assert.strictEqual(connect.error, undefined, 'the stale error is gone');
+    });
+
     test('another tab’s renewal, announced through storage, is picked up', async function (assert) {
       holdSession();
       window.location.href = PAGE;

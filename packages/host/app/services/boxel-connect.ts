@@ -55,6 +55,11 @@ const RENEW_RETRY_MS = (CONNECT_RENEWAL_GRACE_SEC * 1000) / 3;
 // The longest a timer may wait.
 const MAX_TIMER_MS = 2 ** 31 - 1;
 
+// The Web Lock a renewal holds, per site, until it has stored its result.
+function renewalLockName(siteRealm: string): string {
+  return `boxel-connect-renew:${siteRealm}`;
+}
+
 // What a renewal came to: a new session, the realm's refusal (the session is
 // dropped), or no answer (the session is kept and renewal is tried again).
 type Renewal = 'renewed' | 'refused' | 'unreachable';
@@ -242,6 +247,13 @@ export default class BoxelConnectService extends Service {
     if (this.session?.token !== token.replace(/^Bearer /, '')) {
       return;
     }
+    // Another tab's renewal may have rotated the session at the realm without
+    // its successor stored yet: the renewal holds this lock until it stores
+    // it, so waiting for the lock settles which it was.
+    await this.untilRenewalLockFree();
+    if (this.session?.token !== token.replace(/^Bearer /, '')) {
+      return;
+    }
     // Another tab may have renewed the session before this one heard of it:
     // its successor, already stored, is taken up rather than ended.
     let stored = this.siteRealm ? storedSession(this.siteRealm) : undefined;
@@ -260,6 +272,14 @@ export default class BoxelConnectService extends Service {
       return;
     }
     this.end(status);
+  }
+
+  // Resolves once no tab holds the renewal lock for this site.
+  private async untilRenewalLockFree(): Promise<void> {
+    let locks = (globalThis.navigator as Navigator | undefined)?.locks;
+    if (locks && this.siteRealm) {
+      await locks.request(renewalLockName(this.siteRealm), () => {});
+    }
   }
 
   // Renews the session now rather than waiting for its time, once per tab and
@@ -365,6 +385,7 @@ export default class BoxelConnectService extends Service {
       }
       this.session = stored;
       this.status = 'connected';
+      this.error = undefined;
       this.scheduleRenewal();
     }
   }
@@ -399,7 +420,7 @@ export default class BoxelConnectService extends Service {
     let run = () => this.renewOnce(siteRealm, presented);
     let locks = (globalThis.navigator as Navigator | undefined)?.locks;
     return locks
-      ? await locks.request(`boxel-connect-renew:${siteRealm}`, run)
+      ? await locks.request(renewalLockName(siteRealm), run)
       : await run();
   }
 
