@@ -8,12 +8,20 @@
 // permission refusal its `403` one, each with the refusal's message, which
 // Clear words as the route's posture asks. An OAuth refusal is answered as the
 // Boxel API's own admission answers it (`lib/oauth-provider/boxel-api.ts`),
-// with the resource's challenge. Nothing here logs: a refusal is logged where
-// it is decided.
+// with the resource's challenge. A search's own refusals (a named query's
+// refusal, a malformed query) are answered with the search's error bodies.
+// Nothing here logs: a refusal is logged where it is decided.
 
 import type Koa from 'koa';
 import * as Sentry from '@sentry/node';
-import { logger, param, query } from '@cardstack/runtime-common';
+import {
+  buildSearchErrorResponse,
+  logger,
+  param,
+  query,
+  SupportedMimeType,
+} from '@cardstack/runtime-common';
+import { errorsDocument } from '@cardstack/runtime-common/card-operations';
 import {
   ClearFailed,
   type Executed,
@@ -35,6 +43,7 @@ import {
   sendResponseForForbiddenRequest,
   sendResponseForNotFound,
   sendResponseForUnauthorizedRequest,
+  setContextResponse,
 } from '../middleware/index.ts';
 import { pseudonym } from '../lib/oauth-provider/events.ts';
 import { tagGuard } from '../lib/route-guards.ts';
@@ -110,6 +119,18 @@ export async function answerRefusal(
     case 'not-found':
       await sendResponseForNotFound(ctxt, message);
       return;
+    case 'operation-refused':
+      await setContextResponse(
+        ctxt,
+        new Response(JSON.stringify(errorsDocument(reason.error)), {
+          status: reason.error.status,
+          headers: { 'content-type': SupportedMimeType.CardJson },
+        }),
+      );
+      return;
+    case 'invalid-query':
+      await setContextResponse(ctxt, buildSearchErrorResponse(message));
+      return;
     case 'index-unavailable':
     case 'rate-limited':
     case 'count-unavailable':
@@ -159,8 +180,11 @@ export interface ServeCodec<I, O, R extends Requester> {
   ): Promise<void>;
   // How a failure in the work (a Matrix server or a database that can't be
   // read) is answered, 503, and logged: the caller only by pseudonym, the
-  // error only in Sentry (ADR 011, ADR 054).
-  failure: { answer: string; log: string };
+  // error only in Sentry (ADR 011, ADR 054). A route whose failures Koa
+  // answers 500 leaves it out, and its failures to clear escape the same
+  // way, so the route answers every failure as it did before it moved
+  // (ADR 055 §1.5).
+  failure?: { answer: string; log: string };
 }
 
 // Reports a call that failed outright, whose caller is told only to try
@@ -271,6 +295,9 @@ export function serve<
     // Reading the target is part of clearing the call: a throw there (a
     // `realm_registry` that can't be read) is answered as Clear's own.
     let couldNotClear = async (cause: unknown) => {
+      if (!codec.failure) {
+        throw cause;
+      }
       reportFailure(
         log,
         `could not clear ${procedure.descriptor.name} for ${caller}`,
@@ -304,8 +331,11 @@ export function serve<
       });
     } catch (e: unknown) {
       if (e instanceof ClearFailed) {
-        await couldNotClear(e);
+        await couldNotClear(codec.failure ? e : e.cause);
         return;
+      }
+      if (!codec.failure) {
+        throw e;
       }
       reportFailure(log, `could not ${codec.failure.log} of ${caller}`, e);
       await sendResponseForError(

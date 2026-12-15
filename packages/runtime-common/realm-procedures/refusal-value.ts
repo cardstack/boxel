@@ -3,6 +3,7 @@
 // `isRefusal` (the shared contract, `contract.ts`) can be loaded first
 // without loading the realm through `router.ts`.
 
+import type { OperationError } from '../card-operations/types.ts';
 import type { Requester } from './requester.ts';
 
 // The three kinds of refusal clearance makes. A kind records which decision
@@ -30,7 +31,8 @@ export type RefusalKind = (typeof REFUSAL_KINDS)[number];
 // admission's refusals in the order they are checked (lookup, route map,
 // scope, ceiling, assume-user); then a target that is malformed or not there;
 // then the three that end a call for want of something the realm needs, not
-// for want of permission: its index, and the anonymous budget. A reason is
+// for want of permission: its index, and the anonymous budget; then the two a
+// search makes of the query it was sent. A reason is
 // always the decision's own: what the caller is shown of it is Disclose's
 // (`Refusal.shown`).
 export type RefusalReason =
@@ -80,7 +82,15 @@ export type RefusalReason =
   | { code: 'rate-limited'; retryAfterSeconds: number }
   // A caller the realm admitted without a session whose budget could not be
   // read, so the call was not counted and not run.
-  | { code: 'count-unavailable' };
+  | { code: 'count-unavailable' }
+  // A named query's own refusal, as the operation worded it: the declaration
+  // names no such operation, its parameters are wrong, it needs a signed-in
+  // caller. Answered as the JSON:API error it is, at its status, so a client
+  // reads its `code`.
+  | { code: 'operation-refused'; error: OperationError }
+  // A search whose query or rendering is malformed, answered with the search
+  // error body and the refusal's message.
+  | { code: 'invalid-query' };
 
 export type RefusalReasonCode = RefusalReason['code'];
 
@@ -101,6 +111,8 @@ export const REFUSAL_REASON_CODES = [
   'index-unavailable',
   'rate-limited',
   'count-unavailable',
+  'operation-refused',
+  'invalid-query',
 ] as const satisfies readonly RefusalReasonCode[];
 
 // Every code of the union is listed above: a code added to `RefusalReason`

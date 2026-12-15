@@ -14,6 +14,7 @@ import {
 import type { RealmOAuthResource } from '../oauth-route-admission.ts';
 import type { RequestContext } from '../realm.ts';
 import { SupportedMimeType } from '../router.ts';
+import { buildSearchErrorBody, searchErrorHeaders } from '../search-utils.ts';
 import { shownMessage } from './disclose.ts';
 import type { Refusal, RefusalReason, ShownAs } from './refusal.ts';
 
@@ -160,6 +161,21 @@ export function httpResponseFor(
         requestContext,
         anonymousCountRefusal({ kind: 'unavailable' }),
       );
+    case 'operation-refused':
+      return createResponse({
+        body: JSON.stringify(errorsDocument(reason.error)),
+        init: {
+          status: reason.error.status,
+          headers: { 'content-type': SupportedMimeType.CardJson },
+        },
+        requestContext,
+      });
+    case 'invalid-query':
+      return createResponse({
+        body: JSON.stringify(buildSearchErrorBody(message)),
+        init: { status: 400, headers: searchErrorHeaders() },
+        requestContext,
+      });
     default: {
       let unknown: never = reason;
       throw new Error(`unknown refusal reason ${JSON.stringify(unknown)}`);
