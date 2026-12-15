@@ -903,6 +903,11 @@ export async function runGlintCheck(
           maxBuffer: 10 * 1024 * 1024,
         },
         (error, stdout, stderr) => {
+          // Node kills the child on a maxBuffer overflow too; don't call that a timeout.
+          if (error?.code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER') {
+            reject(new Error('ember-tsc output exceeded 10 MB'));
+            return;
+          }
           if (child.killed || error?.killed) {
             reject(
               new GlintTimeoutError(
@@ -1146,7 +1151,7 @@ function walkWorkspaceFiles(root: string, visit: (rel: string) => void): void {
     for (let entry of entries) {
       let full = join(dir, entry.name);
       if (entry.isDirectory()) {
-        // Mirrors what realm sync uploads: no dot-dirs (.boxel-history, .git), no node_modules.
+        // Skips dot-directories (.boxel-history, .git) and node_modules, as realm sync does.
         if (entry.name.startsWith('.') || entry.name === 'node_modules')
           continue;
         walk(full);
