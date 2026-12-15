@@ -90,54 +90,7 @@ module('Integration | card-chooser | select all', function (hooks) {
   }
 
   test('Select All skips cards the list hides because they are in an error state', async function (assert) {
-    let loader = getService('loader-service').loader;
-    let cardApi = await loader.import<
-      typeof import('@cardstack/base/card-api')
-    >('@cardstack/base/card-api');
-    let { CardDef, field, contains } = cardApi;
-    let { default: StringField } = await loader.import<
-      typeof import('@cardstack/base/string')
-    >('@cardstack/base/string');
-    class Fine extends CardDef {
-      static displayName = 'Fine';
-      @field label = contains(StringField);
-    }
-    await setupIntegrationTestRealm({
-      mockMatrixUtils,
-      contents: {
-        'realm.json': realmConfigCardJSON({ name: 'Select All Realm' }),
-        'cards.gts': { Fine },
-        'Fine/one.json': new Fine({ cardTitle: 'One' }),
-        'Fine/two.json': new Fine({ cardTitle: 'Two' }),
-        'Fine/broken.json': new Fine({ cardTitle: 'Broken' }),
-      },
-    });
-    getService('operator-mode-state-service').restore({
-      stacks: [[{ id: `${testRealmURL}Fine/one`, format: 'isolated' }]],
-    });
-    await renderComponent(
-      class TestDriver extends GlimmerComponent {
-        <template><OperatorMode @onClose={{noop}} /></template>
-      },
-    );
-    await waitFor(`[data-test-stack-card="${testRealmURL}Fine/one"]`);
-
-    // The search marks one card's rendering as an error, as it does for a card
-    // that fails to render.
-    let store = getService('store');
-    let searchEntries = store.searchEntries.bind(store);
-    store.searchEntries = async (...args) => {
-      let doc = await searchEntries(...args);
-      for (let resource of doc.included ?? []) {
-        if (
-          resource.type === HtmlResourceType &&
-          resource.id.includes('Fine/broken')
-        ) {
-          resource.attributes.isError = true;
-        }
-      }
-      return doc;
-    };
+    await setup('Fine/one');
 
     let chosen = chooseCard(
       {
@@ -183,9 +136,9 @@ module('Integration | card-chooser | select all', function (hooks) {
     );
     await settled();
     // The Recents grid renders every entry, errored ones included.
-    const recents = '[data-section-sid="recents"]';
-    await waitFor(`${recents} [data-test-item-button]`);
-    await click(`${recents} [data-test-item-button]`);
+    const brokenRecent = `[data-test-recent-card-result="${testRealmURL}Fine/broken"]`;
+    await waitFor(brokenRecent);
+    await click(brokenRecent);
     await click('[data-test-selection-dropdown-trigger]');
     await waitFor('[data-test-boxel-menu-item-text="Select All"]');
     await click('[data-test-boxel-menu-item-text="Select All"]');
