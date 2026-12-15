@@ -35,15 +35,17 @@ export async function endConnectionsForHostURL(
   hostURLId: string,
   reason: EndedConnectionsReason,
 ): Promise<void> {
+  // Consents before connections: the order every writer of the two tables
+  // takes their rows in, so a Disconnect can't deadlock with this.
+  await q([
+    `UPDATE realm_connect_consents SET cleared_at = now()`,
+    `WHERE cleared_at IS NULL AND host_url_id =`,
+    param(hostURLId),
+  ]);
   await q([
     `UPDATE realm_connections SET ended_at = now(), ended_reason =`,
     param(reason),
     `WHERE ended_at IS NULL AND host_url_id =`,
-    param(hostURLId),
-  ]);
-  await q([
-    `UPDATE realm_connect_consents SET cleared_at = now()`,
-    `WHERE cleared_at IS NULL AND host_url_id =`,
     param(hostURLId),
   ]);
 }

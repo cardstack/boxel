@@ -1,5 +1,5 @@
 import type { DBAdapter } from '../db.ts';
-import { param, query } from '../expression.ts';
+import { dbAdapterQuerier, param, query } from '../expression.ts';
 import {
   CONNECT_RENEWAL_GRACE_SEC,
   CONNECT_RENEWAL_LIMIT_DAYS,
@@ -137,27 +137,50 @@ export async function endConnection(
   }: { connection: string; user: string; realmURL: string; reason: string },
 ): Promise<boolean> {
   let clears = CONSENT_CLEARING_REASONS.includes(reason);
-  let rows = await query(dbAdapter, [
-    `WITH ended AS (UPDATE realm_connections SET ended_at = now(), ended_reason =`,
-    param(reason),
-    `WHERE ended_at IS NULL AND id =`,
-    param(connection),
-    `AND user_id =`,
-    param(user),
-    `AND realm_url =`,
-    param(withSlash(realmURL)),
-    `RETURNING id, user_id, realm_url, host_url_id)`,
-    ...(clears
-      ? [
-          `, cleared AS (UPDATE realm_connect_consents k SET cleared_at = now()`,
-          `FROM ended e WHERE k.cleared_at IS NULL AND k.user_id = e.user_id`,
-          `AND k.realm_url = e.realm_url AND k.host_url_id = e.host_url_id`,
-          `RETURNING k.user_id)`,
-        ]
-      : []),
-    `SELECT id FROM ended`,
-  ]);
-  return rows.length > 0;
+  // Every writer of these two tables takes the consent row before the
+  // connection row, so none can wait on the other's lock. Issuing a code locks
+  // the consent and then writes the connection, and turning a host URL's
+  // switch off clears the consents before ending the connections. A
+  // transaction of its own (the lock key is only this connection's, so no
+  // other writer waits on it) holds the consent while the statement below
+  // ends the connection.
+  return await dbAdapter.withWriteLock(
+    `connect-end:${connection}`,
+    async (txQuerier) => {
+      let q = txQuerier ?? dbAdapterQuerier(dbAdapter);
+      if (clears) {
+        await q([
+          `SELECT 1 FROM realm_connect_consents k JOIN realm_connections c`,
+          `ON k.user_id = c.user_id AND k.realm_url = c.realm_url`,
+          `AND k.host_url_id = c.host_url_id`,
+          `WHERE c.id =`,
+          param(connection),
+          `AND k.cleared_at IS NULL FOR UPDATE OF k`,
+        ]);
+      }
+      let rows = await q([
+        `WITH ended AS (UPDATE realm_connections SET ended_at = now(), ended_reason =`,
+        param(reason),
+        `WHERE ended_at IS NULL AND id =`,
+        param(connection),
+        `AND user_id =`,
+        param(user),
+        `AND realm_url =`,
+        param(withSlash(realmURL)),
+        `RETURNING id, user_id, realm_url, host_url_id)`,
+        ...(clears
+          ? [
+              `, cleared AS (UPDATE realm_connect_consents k SET cleared_at = now()`,
+              `FROM ended e WHERE k.cleared_at IS NULL AND k.user_id = e.user_id`,
+              `AND k.realm_url = e.realm_url AND k.host_url_id = e.host_url_id`,
+              `RETURNING k.user_id)`,
+            ]
+          : []),
+        `SELECT id FROM ended`,
+      ]);
+      return rows.length > 0;
+    },
+  );
 }
 
 export type RenewalOutcome =

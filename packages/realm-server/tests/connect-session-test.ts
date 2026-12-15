@@ -18,6 +18,7 @@ import {
   setupPermissionedRealmCached,
 } from './helpers/index.ts';
 import { secureSessionAuth } from './helpers/secure-session.ts';
+import { endConnection } from '@cardstack/runtime-common/db-queries/connect-session-queries';
 import { endConnectionsForHostURL } from '../lib/boxel-connect.ts';
 import {
   connectSite,
@@ -525,6 +526,45 @@ module(basename(import.meta.filename), function (hooks) {
         `SELECT COUNT(*)::int AS count FROM realm_connections WHERE device_id = 'second-device'`,
       ])) as { count: number }[];
       assert.strictEqual(count, 0, 'no connection is written');
+    });
+
+    test('a Disconnect landing while a code is being issued for the same device does not deadlock', async function (assert) {
+      let { token } = await connect();
+      let connection = claimsOf(token).connection;
+      let found = await connectSite(db, new URL(`${SITE}/`));
+      let site = (found as { ok: ConnectSite }).ok;
+      let ended: Promise<boolean> | undefined;
+      // Issuing a code locks the standing consent and then writes the
+      // device's connection row. This holds the first and waits, with the
+      // Disconnect already running, before writing the second.
+      await db.withWriteLock(hostURLsLockKey(site.realmId), async (tx) => {
+        let q: Querier = tx ?? dbAdapterQuerier(db);
+        await q([
+          `SELECT 1 FROM realm_connect_consents WHERE user_id =`,
+          param(WRITER),
+          `AND cleared_at IS NULL FOR UPDATE`,
+        ]);
+        ended = endConnection(db, {
+          connection,
+          user: WRITER,
+          realmURL: REALM,
+          reason: 'disconnected',
+        });
+        ended.catch(() => {});
+        await new Promise((resolve) => setTimeout(resolve, 1500));
+        await q([
+          `UPDATE realm_connections SET device_label = 'Renamed' WHERE id =`,
+          param(connection),
+        ]);
+      });
+      assert.true(await ended, 'the Disconnect ended the connection');
+      let row = await connectionRow(token);
+      assert.strictEqual(row.ended_reason, 'disconnected');
+      assert.notStrictEqual(
+        (await consentRow(WRITER)).cleared_at,
+        null,
+        'and cleared the consent',
+      );
     });
 
     test('removing the host URL keeps its cleared consents', async function (assert) {

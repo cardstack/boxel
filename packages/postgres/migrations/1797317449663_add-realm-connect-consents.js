@@ -7,7 +7,7 @@
 // session and a host URL losing Connect clear it; a connection that merely ran
 // out of renewals does not. The row is kept once cleared, so "has this visitor
 // ever connected to this site" stays answerable, and is updated in place when
-// the visitor allows again. Deleting the host URL deletes its consents.
+// the visitor allows again. Deleting the host URL keeps its cleared consents.
 //
 // Server-only, and excluded from the SQLite schema dump.
 
