@@ -222,7 +222,6 @@ import {
   connectSessionSecret,
   presentsAsConnectSession,
   unverifiedConnectClaims,
-  type ConnectSessionClaims,
   type ConnectStatus,
 } from './connect-session.ts';
 import {
@@ -737,6 +736,11 @@ import {
   type ConnectExchange,
   type ConnectExchangeInput,
 } from './realm-procedures/procedures/exchange-connect-code.ts';
+import {
+  endConnectSession,
+  type ConnectDisconnect,
+  type EndConnectSessionInput,
+} from './realm-procedures/procedures/end-connect-session.ts';
 import { PERMISSIONS_PATH_READ } from './realm-procedures/permissions-path.ts';
 import {
   decideAccess,
@@ -4011,6 +4015,37 @@ const connectExchangeCodec: RealmCodec<ConnectExchangeInput, ConnectExchange> =
     },
   };
 
+// The token a request's `Authorization` carries, as `Bearer <token>` or as
+// the bare token, which the host's realm auth sends.
+function connectTokenOf(request: Request): string | undefined {
+  let header = request.headers.get('Authorization')?.trim();
+  if (!header) {
+    return undefined;
+  }
+  return header.startsWith('Bearer ')
+    ? header.slice('Bearer '.length).trim()
+    : header;
+}
+
+// The disconnect's codec around `endConnectSession`: the connect session is
+// the request's `Authorization` token, and a call with no live session is the
+// `connect-session-dead` answer a site reads.
+const connectDisconnectCodec: RealmCodec<
+  EndConnectSessionInput,
+  ConnectDisconnect
+> = {
+  target: (request) => ({ url: request.url }),
+  input: async (request) => ({ token: connectTokenOf(request) }),
+  encode: (result, { requestContext }) =>
+    'dead' in result
+      ? connectSessionDeadResponse(requestContext, result.dead)
+      : createResponse({
+          body: null,
+          init: { status: 204 },
+          requestContext,
+        }),
+};
+
 // A route as `Realm.routeDescriptions` lists it: a router route, the hashed
 // stylesheet serve under its path prefix, or the fallback file and module
 // serve for one method, which answers whatever path and media type no router
@@ -4350,18 +4385,6 @@ export interface ServedRealm {
 // its retries (`transientRenderRetriesExhausted`). Postgres only, like the
 // `_indexing-errors` query that reads it.
 const transientRetriesExhaustedSQL = `(jsonb_typeof(diagnostics->'transientRenderFailure') = 'array' AND COALESCE((diagnostics->>'transientRenderFailureRenders')::int, 1) > ${TRANSIENT_RENDER_FAILURE_RETRY_CAP})`;
-
-// The token a request's `Authorization` carries, as `Bearer <token>` or as
-// the bare token, which the host's realm auth sends.
-function connectTokenOf(request: Request): string | undefined {
-  let header = request.headers.get('Authorization')?.trim();
-  if (!header) {
-    return undefined;
-  }
-  return header.startsWith('Bearer ')
-    ? header.slice('Bearer '.length).trim()
-    : header;
-}
 
 export class Realm {
   #startedUp = new Deferred<void>();
@@ -5054,9 +5077,10 @@ export class Realm {
         },
       )
       // Boxel Connect (ADR 052): a site exchanges its single-use connect
-      // code for a connect session, served from its procedure, which admits
-      // any caller, and disconnects with that session, which checks its own
-      // credential so an expired session still disconnects (ADR 056 §1.3).
+      // code for a connect session, and disconnects with that session. Both
+      // are served from procedures that admit any caller. The disconnect
+      // verifies its own session so an expired one still disconnects (ADR 056
+      // §1.3).
       .post(
         `/${CONNECT_SESSION_REALM_PATH}`,
         SupportedMimeType.JSON,
@@ -5065,12 +5089,7 @@ export class Realm {
       .delete(
         `/${CONNECT_SESSION_REALM_PATH}`,
         SupportedMimeType.JSON,
-        this.endConnectSession.bind(this),
-        {
-          name: 'connect-session.delete',
-          level: 'write',
-          posture: OPERATIONAL_ENDPOINT,
-        },
+        this.serve(endConnectSession, connectDisconnectCodec),
       )
       // Signs the URLs of the capture serve, which the realm ACL alone admits
       // a caller to, so it is answered on the ACL alone too.
@@ -11962,52 +11981,6 @@ export class Realm {
   async getRealmOwnerUsername(): Promise<string> {
     let userId = await this.getRealmOwnerUserId();
     return getMatrixUsername(userId);
-  }
-
-  // DELETE `_connect-session` (ADR 052): a site ends its own connection with
-  // the connect session it holds, expired or not. Clear's connect-session
-  // admission refuses an expired session, so this route, which answers
-  // without credentials, verifies the session itself (ADR 056 §1.3).
-  private async endConnectSession(
-    request: Request,
-    requestContext: RequestContext,
-  ): Promise<Response> {
-    let tokenString = connectTokenOf(request);
-    let claims: ConnectSessionClaims | undefined;
-    if (tokenString && presentsAsConnectSession(tokenString)) {
-      try {
-        this.#adapter.verifyJWT(
-          tokenString,
-          connectSessionSecret(this.#realmSecretSeed),
-        );
-        claims = acceptedConnectClaims(
-          unverifiedConnectClaims(tokenString)!,
-          this.url,
-        );
-      } catch (e: any) {
-        // An expired session still disconnects: its signature verified.
-        if (e?.constructor?.name === 'TokenExpiredError') {
-          claims = acceptedConnectClaims(
-            unverifiedConnectClaims(tokenString)!,
-            this.url,
-          );
-        }
-      }
-    }
-    if (!claims) {
-      return connectSessionDeadResponse(requestContext, 'signed-out');
-    }
-    await endConnection(this.#dbAdapter, {
-      connection: claims.connection,
-      user: claims.user,
-      realmURL: this.url,
-      reason: 'disconnected',
-    });
-    return createResponse({
-      body: null,
-      init: { status: 204 },
-      requestContext,
-    });
   }
 
   private async createSession(
@@ -25203,6 +25176,29 @@ export class Realm {
         }
         let { exp } = unverifiedConnectClaims(token) as { exp: number };
         return { token, expiresAt: new Date(exp * 1000).toISOString() };
+      },
+      connectClaimsOf: (token) => {
+        try {
+          this.#adapter.verifyJWT(
+            token,
+            connectSessionSecret(this.#realmSecretSeed),
+          );
+        } catch (e: any) {
+          // An expired session still disconnects: its signature verified.
+          if (e?.constructor?.name !== 'TokenExpiredError') {
+            return undefined;
+          }
+        }
+        let claims = unverifiedConnectClaims(token);
+        return claims ? acceptedConnectClaims(claims, this.url) : undefined;
+      },
+      endConnectSessionConnection: async (claims) => {
+        await endConnection(this.#dbAdapter, {
+          connection: claims.connection,
+          user: claims.user,
+          realmURL: this.url,
+          reason: 'disconnected',
+        });
       },
     };
   }

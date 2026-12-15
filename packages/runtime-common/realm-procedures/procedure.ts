@@ -1,6 +1,7 @@
 import type { LocalPath, RealmPaths } from '../paths.ts';
 import type { RouteDescriptor } from '../router.ts';
 import type { AutomationRunCall, Kind, RequestContext } from '../realm.ts';
+import type { ConnectSessionClaims } from '../connect-session.ts';
 import type { SpentConnectCode } from '../db-queries/connect-session-queries.ts';
 import type { Clearance } from './clearance.ts';
 import type { Procedure, ProcedureCall } from './contract.ts';
@@ -63,6 +64,12 @@ export interface RealmProcedureHost {
   mintConnectSession(
     spent: SpentConnectCode,
   ): Promise<{ token: string; expiresAt: string } | undefined>;
+  // The claims of a connect session whose signature verifies under the
+  // connect key and which names this realm, expired or not; undefined
+  // otherwise.
+  connectClaimsOf(token: string): ConnectSessionClaims | undefined;
+  // Ends the connection a connect session names, as disconnected.
+  endConnectSessionConnection(claims: ConnectSessionClaims): Promise<void>;
 }
 
 // A realm procedure, as `executeProcedure` runs it: its descriptor and its
