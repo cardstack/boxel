@@ -91,7 +91,11 @@ import { mayNameRealmPolicy } from '../../lib/realm-policy-pointer.ts';
 import { resolveRealmsForFederatedRequest } from '../../lib/realm-routing.ts';
 import { admitAnonymousCallers } from '../authorize-realms.ts';
 import type { ServerClearance, Subject } from '../clearance.ts';
-import type { ServerDescriptor, ServerProcedure } from '../procedure.ts';
+import type {
+  AdmittedRequester,
+  ServerDescriptor,
+  ServerProcedure,
+} from '../procedure.ts';
 import type { RealmServerDeps } from '../server.ts';
 
 const log = logger('realm-server:search');
@@ -173,19 +177,19 @@ export interface PreparedSearch {
 // Both procedures' posture: a caller who presented no credential may search
 // what anyone may read, and what a realm's policy opens to it; a realm the
 // caller can't read is carried, so each realm answers for itself.
-const posture: ServerDescriptor['posture'] = {
+const posture = {
   callers: 'user-or-anonymous',
   unreadableRealms: 'carry',
-};
+} as const satisfies ServerDescriptor<'user-or-anonymous'>['posture'];
 
-export const searchEntriesDescriptor: ServerDescriptor = {
+export const searchEntriesDescriptor: ServerDescriptor<'user-or-anonymous'> = {
   name: 'searchEntries',
   level: 'read',
   target: 'realms',
   posture,
 };
 
-export const searchCardsDescriptor: ServerDescriptor = {
+export const searchCardsDescriptor: ServerDescriptor<'user-or-anonymous'> = {
   name: 'searchCards',
   level: 'read',
   target: 'realms',
@@ -207,19 +211,19 @@ type Reads = Pick<
   'reconciler' | 'realmsRootPath' | 'virtualNetwork' | 'linkShapePolicy'
 >;
 
-type Clearance = ServerClearance<Requester>;
+type Clearance = ServerClearance<AdmittedRequester<'user-or-anonymous'>>;
 
 export const searchEntries: ServerProcedure<
   SearchEntriesInput,
   PreparedSearch,
-  Requester,
+  'user-or-anonymous',
   Reads
 > = defineProcedure(searchEntriesDescriptor, searchEntriesRun);
 
 export const searchCards: ServerProcedure<
   SearchCardsInput,
   PreparedSearch,
-  Requester,
+  'user-or-anonymous',
   Reads
 > = defineProcedure(searchCardsDescriptor, searchCardsRun);
 

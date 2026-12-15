@@ -684,6 +684,7 @@ import {
 } from './realm-procedures/disclose.ts';
 import {
   ClearFailed,
+  ProcedureFailure,
   executeProcedure,
   type ClearCall,
   type Executed,
@@ -24667,12 +24668,16 @@ export class Realm {
         } catch (e) {
           // Clear's own failure goes up as it would from the pipeline, so the
           // error logged is the one Clear met. Anything the decode or the work
-          // threw is answered as a handler's throw is (`Router.answerThrown`).
+          // threw is answered as a handler's throw is (`Router.answerThrown`):
+          // a failure the work worded as the realm's own error at its status,
+          // in its words (ADR 055 §1.3).
           if (e instanceof ClearFailed) {
             throw e.cause;
           }
           return await this.#answerServedThrow(
-            e,
+            e instanceof ProcedureFailure
+              ? new CardError(e.message, { status: e.status })
+              : e,
             request,
             state,
             descriptor.level,

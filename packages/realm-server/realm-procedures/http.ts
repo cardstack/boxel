@@ -24,7 +24,9 @@ import {
 import { errorsDocument } from '@cardstack/runtime-common/card-operations';
 import {
   ClearFailed,
+  ProcedureFailure,
   type Executed,
+  type ProcedureFailureStatus,
 } from '@cardstack/runtime-common/realm-procedures/contract';
 import type { ChallengeWording } from '@cardstack/runtime-common/realm-procedures/http';
 import {
@@ -32,10 +34,7 @@ import {
   type Refusal,
   type RefusalReason,
 } from '@cardstack/runtime-common/realm-procedures/refusal';
-import type {
-  Requester,
-  UserRequester,
-} from '@cardstack/runtime-common/realm-procedures/requester';
+import type { Requester } from '@cardstack/runtime-common/realm-procedures/requester';
 import {
   requesterOfRequest,
   sendResponseForBadRequest,
@@ -43,6 +42,7 @@ import {
   sendResponseForForbiddenRequest,
   sendResponseForNotFound,
   sendResponseForUnauthorizedRequest,
+  sendResponseForUnprocessableEntity,
   setContextResponse,
 } from '../middleware/index.ts';
 import { pseudonym } from '../lib/oauth-provider/events.ts';
@@ -50,7 +50,11 @@ import { tagGuard } from '../lib/route-guards.ts';
 import { normalizeRealmURL } from '../utils/realm-url.ts';
 import type { ClearHost } from './clear.ts';
 import type { ServerClearance, Target } from './clearance.ts';
-import type { ServerProcedure } from './procedure.ts';
+import type {
+  AdmittedRequester,
+  ServerCallers,
+  ServerProcedure,
+} from './procedure.ts';
 import { execute, type RealmServerDeps } from './server.ts';
 
 const log = logger('realm-server');
@@ -119,6 +123,15 @@ export async function answerRefusal(
     case 'not-found':
       await sendResponseForNotFound(ctxt, message);
       return;
+    case 'conflict':
+      await sendResponseForError(ctxt, 409, 'Conflict', message);
+      return;
+    case 'unprocessable':
+      await sendResponseForUnprocessableEntity(ctxt, message);
+      return;
+    case 'too-early':
+      await sendResponseForError(ctxt, 425, 'Too Early', message);
+      return;
     case 'operation-refused':
       await setContextResponse(
         ctxt,
@@ -142,6 +155,29 @@ export async function answerRefusal(
       throw new Error(`unknown refusal reason ${JSON.stringify(unknown)}`);
     }
   }
+}
+
+// The reason phrase each status a procedure fails with is answered with.
+const FAILURE_STATUS_TEXT: Record<ProcedureFailureStatus, string> = {
+  500: 'System Error',
+  502: 'Bad Gateway',
+  503: 'Service Unavailable',
+  504: 'Gateway Timeout',
+};
+
+// The answer for a failure the work threw (ADR 055 §1.3): its status, and
+// its message as the server's usual error body. The work reported it where
+// it decided it, so it isn't reported again.
+export async function answerFailure(
+  ctxt: Koa.Context,
+  failure: ProcedureFailure,
+): Promise<void> {
+  await sendResponseForError(
+    ctxt,
+    failure.status,
+    FAILURE_STATUS_TEXT[failure.status],
+    failure.message,
+  );
 }
 
 // The resource's challenge, which an OAuth refusal needs: a route that can
@@ -178,12 +214,12 @@ export interface ServeCodec<I, O, R extends Requester> {
     result: O,
     clearance: ServerClearance<R>,
   ): Promise<void>;
-  // How a failure in the work (a Matrix server or a database that can't be
-  // read) is answered, 503, and logged: the caller only by pseudonym, the
-  // error only in Sentry (ADR 011, ADR 054). A route whose failures Koa
-  // answers 500 leaves it out, and its failures to clear escape the same
-  // way, so the route answers every failure as it did before it moved
-  // (ADR 055 §1.5).
+  // How a failure in the work that it didn't word as a `ProcedureFailure`
+  // (a Matrix server or a database that can't be read) is answered, 503,
+  // and logged: the caller only by pseudonym, the error only in Sentry (ADR
+  // 011, ADR 054). A route whose failures Koa answers 500 leaves it out, and
+  // its failures to clear escape the same way, so the route answers every
+  // failure as it did before it moved (ADR 055 §1.5).
   failure?: { answer: string; log: string };
 }
 
@@ -264,7 +300,8 @@ function targetRefusal(
 // this reads the target, runs the procedure through `execute`,
 // which clears the call and decodes the input after, and answers the result
 // or the refusal through the one mapper. A throw from Clear is answered as
-// a check that didn't run; a throw from the work as the route's own
+// a check that didn't run; a `ProcedureFailure` the work throws with its own
+// status and words; any other throw from the work as the route's own
 // failure. The handler carries the `cleared` guard tag, with what Clear
 // admits by, so the refusal matrix lists the route by its posture.
 //
@@ -274,12 +311,12 @@ function targetRefusal(
 export function serve<
   I,
   O,
-  R extends Requester = UserRequester,
+  C extends ServerCallers = 'user',
   H extends Partial<RealmServerDeps> = RealmServerDeps,
 >(
-  procedure: ServerProcedure<I, O, R, H>,
+  procedure: ServerProcedure<I, O, C, H>,
   server: ClearHost & Pick<RealmServerDeps, 'oauthResource'> & NoInfer<H>,
-  codec: ServeCodec<I, O, R>,
+  codec: ServeCodec<I, O, AdmittedRequester<C>>,
 ): (ctxt: Koa.Context, next: Koa.Next) => Promise<void> {
   let challenge = server.oauthResource?.challenge;
   let handler = async function (ctxt: Koa.Context, _next: Koa.Next) {
@@ -321,7 +358,7 @@ export function serve<
       await answerRefusal(ctxt, target, challenge);
       return;
     }
-    let executed: Executed<O, ServerClearance<R>>;
+    let executed: Executed<O, ServerClearance<AdmittedRequester<C>>>;
     try {
       executed = await execute(server, procedure, {
         requester,
@@ -332,6 +369,10 @@ export function serve<
     } catch (e: unknown) {
       if (e instanceof ClearFailed) {
         await couldNotClear(codec.failure ? e : e.cause);
+        return;
+      }
+      if (e instanceof ProcedureFailure) {
+        await answerFailure(ctxt, e);
         return;
       }
       if (!codec.failure) {

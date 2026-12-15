@@ -11,6 +11,7 @@ scope:
   - packages/realm-server/middleware/index.ts
   - packages/realm-server/handlers/**
   - packages/realm-server/lib/oauth-provider/serve.ts
+  - packages/realm-server/lib/answer-sink.ts
 ---
 
 # 055. Serve every route as an adapter over a procedure that declares its descriptor
@@ -74,17 +75,30 @@ level (ADR 006 §1.2). "Operation" stays the card operations' word
 A procedure MUST NOT read a credential, seek clearance, build an HTTP
 response, or throw a refusal. A refusal the policy gate throws while the
 procedure works MUST be caught at the procedure's boundary and returned as a
-`Refusal`. Nothing but a server's Clear MAY make a clearance: a clearance
-carries a brand (`Minted`) that only `mint` sets, and `mint` and
-`clearanceFrom` MUST be imported only where a Clear is written and in tests.
-A server's Clear MUST be run only by its server: `clearRealmCall` by
-`realm.ts`, the realm server's `clear` by its runner
-(`packages/realm-server/realm-procedures/server.ts`) and its adapter. Each
-package's lint holds these rules, and refuses a cast that names a clearance
-type. A procedure's host MUST be a `Pick` of its server's one host interface
-(the realm's `RealmProcedureHost`, the realm server's `RealmServerDeps`), so
-it states what it reads and is tested without its server. A procedure MUST NOT
-import `Realm`.
+`Refusal`. A refusal the work returns MUST name what it refuses by a reason of
+its own (`RefusalReason`, `realm-procedures/refusal-value.ts`): what the call
+asked conflicts with what is there (`conflict`), can't be done as asked
+(`unprocessable`), or isn't ready yet (`too-early`), beside the reasons Clear
+gives. What fails rather than refuses, because the server or an upstream
+couldn't serve a call Clear admitted, MUST be thrown, never returned as a
+refusal. A failure the work words for its caller is a `ProcedureFailure`
+(`realm-procedures/contract.ts`) with its status (500, 502, 503 or 504), which
+every transport answers in those words: HTTP at that status, `/mcp` as
+`unavailable`. The work reports it where it decides it, so no transport
+reports it again. Any other throw is answered as the route's own failure.
+Nothing but a server's Clear MAY make a clearance: a clearance carries a brand
+(`Minted`) that only `mint` sets, and `mint` and `clearanceFrom` MUST be
+imported only where a Clear is written and in tests. A server's Clear MUST be
+run only by its server: `clearRealmCall` by `realm.ts`, the realm server's
+`clear` by its runner (`packages/realm-server/realm-procedures/server.ts`) and
+its adapter. Each package's lint holds these rules, and refuses a cast that
+names a clearance type. A procedure's host MUST be a `Pick` of its server's
+one host interface (the realm's `RealmProcedureHost`, the realm server's
+`RealmServerDeps`), so it states what it reads and is tested without its
+server. A procedure MUST NOT import `Realm`. A procedure whose answer goes out
+as it arrives, as a forward's does, MUST write it to the answer sink its codec
+hands it as input (`AnswerSink`, `packages/realm-server/lib/answer-sink.ts`),
+which the transport implements, and never to a response.
 
 ### 1.4. The clearance an adapter hands over
 

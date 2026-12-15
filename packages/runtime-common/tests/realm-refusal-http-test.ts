@@ -1,7 +1,13 @@
 import type { SharedTests } from '../helpers/index.ts';
 import type { RealmPermissions } from '../index.ts';
 import type { Realm, RequestContext } from '../realm.ts';
-import { badRequest, notFound, systemError } from '../error.ts';
+import {
+  CardError,
+  badRequest,
+  notFound,
+  responseWithError,
+  systemError,
+} from '../error.ts';
 import { rri } from '../realm-identifiers.ts';
 import { refusalOf, refusalOfThrown } from '../realm-procedures/clearance.ts';
 import {
@@ -86,6 +92,9 @@ const SAMPLES: { [code in RefusalReasonCode]: RefusalReason } = {
   'assume-user': { code: 'assume-user' },
   'invalid-input': { code: 'invalid-input' },
   'not-found': { code: 'not-found', id: `${REALM}missing/` },
+  conflict: { code: 'conflict' },
+  unprocessable: { code: 'unprocessable' },
+  'too-early': { code: 'too-early' },
   'index-unavailable': { code: 'index-unavailable' },
   'rate-limited': { code: 'rate-limited', retryAfterSeconds: 7 },
   'count-unavailable': { code: 'count-unavailable' },
@@ -117,12 +126,16 @@ const noRefusalCarriesAResponse: [
 void noRefusalCarriesAResponse;
 
 // The reasons the inverse never reads: a malformed or missing target, worded
-// as the route words its own 400 and 404, and the index being unavailable,
-// worded as any failure's 500, which the inverse cannot tell from a route's
-// answer.
+// as the route words its own 400 and 404, what a procedure's work refuses of
+// the call, worded as the route words its own 409, 422 and 425, and the index
+// being unavailable, worded as any failure's 500, which the inverse cannot
+// tell from a route's answer.
 const NOT_READ_BACK = new Set<RefusalReasonCode>([
   'invalid-input',
   'not-found',
+  'conflict',
+  'unprocessable',
+  'too-early',
   'index-unavailable',
   'operation-refused',
   'invalid-query',
@@ -279,6 +292,9 @@ const tests = Object.freeze({
         | 'not-a-direct-writer'
         | 'invalid-input'
         | 'not-found'
+        | 'conflict'
+        | 'unprocessable'
+        | 'too-early'
         | 'index-unavailable'
         | 'rate-limited'
         | 'count-unavailable'
@@ -388,6 +404,31 @@ const tests = Object.freeze({
         ),
         await bytesWithoutStacksOf(notFound(new Request(url), requestContext)),
       );
+    },
+
+  'what the work refuses of the call is the realm’s own error, at its status':
+    async (assert) => {
+      let requestContext = context();
+      for (let [code, status, title] of [
+        ['conflict', 409, 'Conflict'],
+        ['unprocessable', 422, 'Unprocessable Entity'],
+        ['too-early', 425, 'Too Early'],
+      ] as const) {
+        let response = httpResponseFor(refusal({ code }, `refused: ${code}`), {
+          requestContext,
+        });
+        assert.strictEqual(response.status, status, `${code}: status`);
+        assert.deepEqual(
+          await bytesWithoutStacksOf(response),
+          await bytesWithoutStacksOf(
+            responseWithError(
+              new CardError(`refused: ${code}`, { status, title }),
+              requestContext,
+            ),
+          ),
+          `${code}: worded as the realm words an error`,
+        );
+      }
     },
 
   'the index being unavailable is the realm’s 500 with the message': async (

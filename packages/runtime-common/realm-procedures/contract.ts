@@ -176,6 +176,29 @@ export class ClearFailed extends Error {
   }
 }
 
+// The statuses a procedure's work may fail with: an error of the server's
+// own (500), an upstream that refused or answered badly (502), a service the
+// work needs that can't be reached or isn't configured (503), and an
+// upstream that didn't answer in time (504).
+export type ProcedureFailureStatus = 500 | 502 | 503 | 504;
+
+// Thrown by a procedure's work when the call fails rather than is refused
+// (ADR 055 §1.3): the work couldn't do what Clear admitted, for a reason of
+// the server's or of an upstream's, not the caller's. `message` is worded
+// for the caller, and every transport answers with it: HTTP with `status`
+// and the message as the server's usual error body, `/mcp` as
+// `unavailable`. The work logs and reports the failure where it decides
+// it, so a transport answers it without reporting it again. Anything else
+// the work throws is answered as the route's own failure.
+export class ProcedureFailure extends Error {
+  status: ProcedureFailureStatus;
+  constructor(status: ProcedureFailureStatus, message: string) {
+    super(message);
+    this.name = 'ProcedureFailure';
+    this.status = status;
+  }
+}
+
 // Runs a procedure for a call: clears it once with its server's Clear,
 // decodes the rest of its input, runs the work over the server's host (ADR
 // 055 §1.5). The one place a clearance meets a procedure, whichever way the

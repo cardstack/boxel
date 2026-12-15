@@ -35,11 +35,10 @@ import {
   type RealmRefusalCode,
   type Workspace,
 } from '@cardstack/mcp-server/src/realm-access';
-import type { ProcedureHost } from '@cardstack/runtime-common/realm-procedures/contract';
-import type {
-  Requester,
-  UserRequester,
-} from '@cardstack/runtime-common/realm-procedures/requester';
+import {
+  ProcedureFailure,
+  type ProcedureHost,
+} from '@cardstack/runtime-common/realm-procedures/contract';
 import {
   isRefusal,
   type Refusal,
@@ -214,6 +213,9 @@ async function runInRealm<O>(
     }
     return executed.result;
   } catch (e: unknown) {
+    if (e instanceof ProcedureFailure) {
+      return failureRefusal(e);
+    }
     reportFailure(
       log,
       `could not ${failure.log} for user ${pseudonym(caller.oauthCaller.userId)}`,
@@ -227,12 +229,13 @@ async function runInRealm<O>(
 // `runInRealm`. The realm server's `execute` clears the call with its Clear,
 // as the route's is cleared, for the requester the `/mcp` controller built.
 // Its refusal is mapped to the connector's code, a result that isn't there
-// is `not-found` worded by `notFound`, and a call that fails outright, in
+// is `not-found` worded by `notFound`, a failure the work worded is
+// `unavailable` in its words, and any other call that fails outright, in
 // Clear or in the work, is `unavailable` worded by `failure`, as the route
 // words its 503.
 async function runOnServer<I, O, H extends Partial<RealmServerDeps>>(
   host: ClearHost & NoInfer<H>,
-  procedure: ServerProcedure<I, O | undefined, UserRequester, H>,
+  procedure: ServerProcedure<I, O | undefined, 'user', H>,
   caller: RealmServerMcpCaller,
   call: { target: Target; input: I },
   {
@@ -258,6 +261,9 @@ async function runOnServer<I, O, H extends Partial<RealmServerDeps>>(
     }
     return executed.result;
   } catch (e: unknown) {
+    if (e instanceof ProcedureFailure) {
+      return failureRefusal(e);
+    }
     reportFailure(
       log,
       `could not ${failure.log} of user ${pseudonym(caller.oauthCaller.userId)}`,
@@ -297,7 +303,12 @@ async function runSearch<I>(
   caller: RealmServerMcpCaller,
   named: readonly string[] | undefined,
   call: (realms: string[]) => {
-    procedure: ServerProcedure<I, PreparedSearch, Requester, SearchReads>;
+    procedure: ServerProcedure<
+      I,
+      PreparedSearch,
+      'user-or-anonymous',
+      SearchReads
+    >;
     input: I;
   },
 ): Promise<JsonApiDocument | RealmRefusal> {
@@ -381,6 +392,9 @@ async function runSearch<I>(
       searchRequest.end();
     }
   } catch (e: unknown) {
+    if (e instanceof ProcedureFailure) {
+      return failureRefusal(e);
+    }
     reportFailure(
       log,
       `could not ${SEARCH_FAILURE.log} for user ${pseudonym(caller.oauthCaller.userId)}`,
@@ -388,6 +402,12 @@ async function runSearch<I>(
     );
     return { refused: 'unavailable', message: SEARCH_FAILURE.answer };
   }
+}
+
+// A failure the work worded (ADR 055 §1.3), with its words: the work
+// reported it where it decided it, so it isn't reported again.
+function failureRefusal(failure: ProcedureFailure): RealmRefusal {
+  return { refused: 'unavailable', message: failure.message };
 }
 
 // A reachable realm as a workspace of the connection: its actions, already
@@ -458,6 +478,13 @@ function codeOf({ reason }: Refusal): RealmRefusalCode {
       return 'invalid-input';
     case 'not-found':
       return 'not-found';
+    // Named as the connector names the statuses they are answered with.
+    case 'conflict':
+      return 'version-conflict';
+    case 'unprocessable':
+      return 'invalid-input';
+    case 'too-early':
+      return 'unavailable';
     case 'rate-limited':
       return 'rate-limited';
     // The realm could not serve the call for want of its index or of a

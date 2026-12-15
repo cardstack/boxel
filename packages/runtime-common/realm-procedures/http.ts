@@ -146,6 +146,23 @@ export function httpResponseFor(
         }),
         requestContext,
       );
+    case 'conflict':
+      return responseWithError(
+        new CardError(message, { status: 409 }),
+        requestContext,
+      );
+    case 'unprocessable':
+      return responseWithError(
+        new CardError(message, { status: 422 }),
+        requestContext,
+      );
+    case 'too-early':
+      // Named here: the status table `CardError` reads its title from has
+      // no 425.
+      return responseWithError(
+        new CardError(message, { status: 425, title: 'Too Early' }),
+        requestContext,
+      );
     case 'index-unavailable':
       return systemError({ requestContext, message });
     case 'rate-limited':
@@ -286,10 +303,11 @@ export interface WordedRefusal {
 // are worded the same), and a 403 `insufficient_scope` is
 // `insufficient-scope` (the ceiling's is worded the same, with its own scope
 // list). The sign-in mask reads as the authentication refusal it masks. Never
-// a `400`, a `404`, a `500` or a `200`: those are worded as the route words a
-// malformed or missing target, a failure, or the realm-identity answer, which
-// the mapper gives the same bytes for (the not-found and discovery masks, the
-// index being unavailable) but cannot tell from a route's own answer.
+// a `400`, `404`, `409`, `422`, `425`, `500` or `200`: those are worded as the
+// route words a malformed or missing target, its own errors, a failure, or
+// the realm-identity answer, which the mapper gives the same bytes for (the
+// not-found and discovery masks, the index being unavailable) but cannot tell
+// from a route's own answer.
 export async function refusalFromHttpResponse(
   response: Response,
 ): Promise<WordedRefusal | undefined> {
