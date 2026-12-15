@@ -352,8 +352,8 @@ export interface RouteOptions {
   // the ACL's refusal recorded, for the read to be gated as theirs; anyone
   // else gets the realm's discovery answer, which says nothing about the path.
   // With `skipsRealmInternal`, a realm-internal dispatch, which the ACL does
-  // not judge, is not asked: it reads the headers as the realm reads them,
-  // as the byte reads have always answered it.
+  // not judge, is not asked: it gets the read's headers, as the realm reads
+  // them.
   headAsksRead?: {
     anonymous: AnonymousRouteOptions;
     skipsRealmInternal?: true;

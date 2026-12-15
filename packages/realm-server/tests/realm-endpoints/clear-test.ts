@@ -2263,8 +2263,10 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function (hooks) {
         }
         return response;
       };
-      // The route's answer, as the contract would carry it: a redirect
-      // followed once, as a client follows it.
+      // The route's answer: the file read, its bytes (as base64, to compare
+      // whatever their encoding) and media type, with a redirect followed
+      // once, as a client follows it; or the refusal, by the connector's
+      // code.
       let routeAnswer = async (
         target: Realm,
         url: string,
@@ -2272,24 +2274,15 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function (hooks) {
         requester: Parameters<typeof connectorRefusal>[0]['requester'],
       ): Promise<unknown> => {
         let response = await send(target, url, presented);
+        let read = url;
         if (response.status === 302) {
-          response = await send(
-            target,
-            new URL(response.headers.get('Location')!, url).href,
-            presented,
-          );
+          read = new URL(response.headers.get('Location')!, url).href;
+          response = await send(target, read, presented);
         }
         if (response.status === 200) {
-          let bytes = await bodyOf(response);
-          let text: string | undefined;
-          try {
-            text = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
-          } catch {
-            text = undefined;
-          }
           return {
-            content: text ?? Buffer.from(bytes).toString('base64'),
-            ...(text === undefined ? { encoding: 'base64' } : {}),
+            url: read,
+            bytes: Buffer.from(await bodyOf(response)).toString('base64'),
             contentType: response.headers.get('content-type'),
           };
         }
@@ -2368,18 +2361,34 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function (hooks) {
                 caller.requester,
               );
               let connector = await access.readFile({ url }, caller);
+              let at = `${kind} | ${label} | ${what}`;
+              if (isRealmRefusal(connector)) {
+                assert.deepEqual({ refused: connector.refused }, route, at);
+                continue;
+              }
               assert.deepEqual(
-                isRealmRefusal(connector)
-                  ? { refused: connector.refused }
-                  : {
-                      content: connector.content,
-                      ...(connector.encoding
-                        ? { encoding: connector.encoding }
-                        : {}),
-                      contentType: connector.contentType,
-                    },
+                {
+                  url: connector.url,
+                  bytes:
+                    connector.encoding === 'base64'
+                      ? connector.content
+                      : Buffer.from(connector.content).toString('base64'),
+                  contentType: connector.contentType,
+                },
                 route,
-                `${kind} | ${label} | ${what}`,
+                at,
+              );
+              // Only bytes that aren't text are carried as base64, and every
+              // stored file carries the version a write names in `ifMatch`.
+              assert.strictEqual(
+                connector.encoding,
+                path === 'read-file-test.bin' ? 'base64' : undefined,
+                `${at}: encoding`,
+              );
+              assert.strictEqual(
+                typeof connector.version,
+                path === stylesheet ? 'undefined' : 'string',
+                `${at}: version`,
               );
             }
           }
@@ -2390,13 +2399,37 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function (hooks) {
     });
 
     // Over HTTP a source read of the permissions path asks for administer,
-    // as every request to it the permissions routes don't answer does, and
-    // `/mcp` picks the same procedure for that path, so it asks the same:
-    // past what a `boxel:read` token reaches, on either side.
-    test('asks for administer at the permissions path, through the route and through /mcp', async function (assert) {
+    // as every request to it the permissions routes don't answer does. `/mcp`
+    // names a file, never that URL, so its read asks for its own level there,
+    // as for any file (ADR 057 §1.1).
+    test('keeps the permissions path for an administrator over HTTP, and reads it at read through /mcp', async function (assert) {
       let target = started.realms.private;
       let origin = new URL(target.url).origin;
       let url = `${target.url}_permissions`;
+      let send = async (method: 'GET' | 'HEAD', token: string) =>
+        await target.handle(
+          new Request(url, {
+            method,
+            headers: {
+              Accept: SupportedMimeType.CardSource,
+              Authorization: `Bearer ${token}`,
+              [CLIENT_IP_HEADER]: '127.0.0.1',
+            },
+          }),
+        );
+      let reader = realmSession(target, READER, ['read']);
+      let owner = realmSession(target, OWNER, ['read', 'write', 'realm-owner']);
+      assert.deepEqual(
+        {
+          readerGET: (await send('GET', reader))?.status,
+          readerHEAD: (await send('HEAD', reader))?.status,
+          ownerGET: (await send('GET', owner))?.status,
+          ownerHEAD: (await send('HEAD', owner))?.status,
+        },
+        { readerGET: 403, readerHEAD: 403, ownerGET: 404, ownerHEAD: 404 },
+        'a reader is refused either, which asks for administer; the owner is admitted, and the realm holds no such file',
+      );
+
       let mcp = buildRegistry(origin).find(
         (resource) => resourcePath(resource) === MCP_RESOURCE_PATH,
       ) as OAuthResource;
@@ -2417,15 +2450,7 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function (hooks) {
       if (!lookup.ok) {
         throw new Error('the token did not resolve');
       }
-      let response = await target.handle(
-        new Request(url, {
-          headers: {
-            Accept: SupportedMimeType.CardSource,
-            Authorization: `Bearer ${token}`,
-            [CLIENT_IP_HEADER]: '127.0.0.1',
-          },
-        }),
-      );
+      let response = await send('GET', token);
       assert.strictEqual(
         response?.status,
         403,
@@ -2435,7 +2460,7 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function (hooks) {
         response?.headers
           .get('WWW-Authenticate')
           ?.includes('insufficient_scope'),
-        "past its scope's ceiling",
+        'past what its scopes reach, which is never administer',
       );
       let connector = await access.readFile(
         { url },
@@ -2447,8 +2472,8 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function (hooks) {
       );
       assert.strictEqual(
         isRealmRefusal(connector) ? connector.refused : 'read',
-        'ceiling-exceeded',
-        "a reader's token is refused the read through /mcp too, past the same ceiling",
+        'not-found',
+        "a reader's token is admitted to the read through /mcp, and the realm holds no such file",
       );
     });
   });

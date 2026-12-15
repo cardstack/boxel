@@ -759,14 +759,12 @@ import {
   PARTIAL_WRITE_PATH_HEAD,
   PARTIAL_WRITE_PATH_READ,
   READ_SCOPED_CSS,
-  fileReadFor,
   headFile,
-  headPermissionsPathFile,
   namesFile,
   namesStylesheet,
   readFile,
-  readPermissionsPathFile,
   readScopedCSS,
+  sourceRouteReadFor,
   type FileRead,
   type ReadFileInput,
   type ScopedCSSRead,
@@ -4595,9 +4593,10 @@ export class Realm {
     { exists: (path) => this.#adapter.exists(path) },
   );
   // Per-path generation counters for #sourceCache — the source-read analogue
-  // of #transpiledModuleCacheGenerations below. getSourceOrRedirect reads
-  // bytes from disk under an `await` (getFileWithFallbacks + materializeFileRef)
-  // and only then calls #sourceCache.set. An invalidateCache(path) that fires
+  // of #transpiledModuleCacheGenerations below. The source read reads bytes
+  // from disk under an `await` (its resolution in `read-file.ts`, then
+  // materializeFileRef in `#encodeStoredSource`) and only then calls
+  // #sourceCache.set. An invalidateCache(path) that fires
   // inside that window — e.g. a concurrent DELETE removing the file while a
   // worker's indexing fetch of the same source is still in flight — clears the
   // slot synchronously, but the in-flight read's set would otherwise re-fill it
@@ -5625,23 +5624,19 @@ export class Realm {
         posture: ACL_ONLY,
       })
       // The card+source read and its `HEAD`, whose posture and level depend
-      // on the path each names (see `readFileFor`).
+      // on the path each names (see `sourceRouteReadFor`).
       .head(
         '/.*',
         SupportedMimeType.CardSource,
         this.#serveByPath(headFile, this.#sourceReadCodec(), (localPath) =>
-          localPath === PERMISSIONS_PATH
-            ? headPermissionsPathFile
-            : fileReadFor(localPath, 'HEAD'),
+          sourceRouteReadFor(localPath, 'HEAD'),
         ),
       )
       .get(
         '/.*',
         SupportedMimeType.CardSource,
         this.#serveByPath(readFile, this.#sourceReadCodec(), (localPath) =>
-          localPath === PERMISSIONS_PATH
-            ? readPermissionsPathFile
-            : fileReadFor(localPath, 'GET'),
+          sourceRouteReadFor(localPath, 'GET'),
         ),
       )
       .delete(
@@ -6841,7 +6836,7 @@ export class Realm {
   #testOnlyTranspileDelay?: () => Promise<void>;
 
   // Test-only gate for the source-cache set-after-invalidate race: when set,
-  // getSourceOrRedirect awaits the returned promise AFTER it has read the file
+  // the source read awaits the returned promise AFTER it has read the file
   // bytes from disk but BEFORE it writes #sourceCache. Lets the race test park
   // a source read mid-flight, fire invalidateCache concurrently, then release
   // — deterministically reproducing the window the generation guard closes,
@@ -7019,7 +7014,7 @@ export class Realm {
 
   // Source-cache analogue of #dropTranspiledModuleEntry: bump the path's
   // generation BEFORE clearing the slot so a concurrent in-flight source read
-  // — already past its generation snapshot in getSourceOrRedirect — observes
+  // — already past its generation snapshot in `#sourceReadShortcut` — observes
   // the new value at persist time and drops its #sourceCache.set instead of
   // re-filling the slot we're about to empty.
   #dropSourceCacheEntry(canonicalPath: LocalPath): void {
@@ -7082,10 +7077,10 @@ export class Realm {
     return fingerprint;
   }
 
-  // Snapshot generations for every path getSourceOrRedirect's
-  // getFileWithFallbacks could resolve to: the request's localPath plus each
-  // executable extension and ".json" when the request is extensionless (the
-  // exact fallback set getSourceOrRedirect passes). The post-read check keys
+  // Snapshot generations for every path the source read's resolution could
+  // resolve to: the request's localPath plus each executable extension and
+  // ".json" when the request is extensionless (the exact fallback set
+  // `readStoredBytes` in `read-file.ts` passes to `findFile`). The post-read check keys
   // on the resolved canonicalPath, so snapshotting all candidates catches the
   // race whether the request was extensionless or carried its extension —
   // same reasoning as #snapshotModuleCacheGeneration.
@@ -11903,7 +11898,7 @@ export class Realm {
         // resulting from-scratch-index job fans HTTP source reads
         // through the LB, which can route to a still-warm
         // pre-deploy peer whose `#sourceCache` was populated from
-        // pre-rsync bytes. `getSourceOrRedirect` would return those
+        // pre-rsync bytes. The source read would return those
         // stale bytes and the reindex would persist them into
         // `boxel_index.pristine_doc` plus sticky `error_doc` rows
         // that survive past fleet stabilization (see CS-11245 for
@@ -15288,10 +15283,11 @@ export class Realm {
           ...(coarseDeclined ? { coarseDeclined } : {}),
           route,
         },
-        // No route reaching here validates on the read's `version` — each
-        // builds its own validator from a fingerprint of the file, hashed from
-        // the bytes it caches or read off the handle it resolved — so none
-        // should pay to have one read off disk for it.
+        // No HTTP route reaching here validates on the read's `version` —
+        // each builds its own validator from a fingerprint of the file,
+        // hashed from the bytes it caches or read off the handle it resolved
+        // — and `/mcp`'s read, which holds the whole body, hashes that, so
+        // none should pay to have one read off disk for it.
         { ...opts, skipContentFingerprint: true },
       );
     } catch (e) {

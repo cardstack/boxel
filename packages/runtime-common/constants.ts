@@ -31,6 +31,7 @@ export const skillsIndexLocalPath = 'index.md';
 // (boxel-cli) can import; re-exported here for everything else.
 export {
   executableExtensions,
+  hasExecutableExtension,
   trimExecutableExtension,
 } from './executable-extensions.ts';
 

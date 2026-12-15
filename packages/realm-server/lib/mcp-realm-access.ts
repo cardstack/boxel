@@ -60,12 +60,13 @@ import {
   type IndexingErrorsReport,
 } from '@cardstack/runtime-common/realm-procedures/procedures/indexing-errors';
 import {
-  readFileFor,
+  connectorReadFor,
   type FileRead,
   type ReadFileInput,
   type ScopedCSSRead,
 } from '@cardstack/runtime-common/realm-procedures/procedures/read-file';
-import type { OperationSourceBody } from '@cardstack/runtime-common/card-operations/types';
+import { computeContentHash } from '@cardstack/runtime-common/content-hash';
+import type { FileRef } from '@cardstack/runtime-common/realm';
 import { inferContentType } from '@cardstack/runtime-common/infer-content-type';
 import type { LocalPath } from '@cardstack/runtime-common/paths';
 import { MCP_CHANNEL, type RealmServerMcpCaller } from './mcp-telemetry.ts';
@@ -193,8 +194,10 @@ export function inProcessRealmAccess(
       });
     },
     // Through the realm's own `execute`, as the card+source route is served,
-    // under the procedure that serves the path (`readFileFor`), so a path's
-    // posture and level are the route's. A name the route redirects a reader
+    // under the procedure that serves the path (`connectorReadFor`), so a
+    // path's posture and level are the route's, but at the permissions path,
+    // which a call never names as an endpoint (ADR 057 §1.1). A name the
+    // route redirects a reader
     // to another file is followed once, as a client following the route's 302
     // reads it, and cleared again for the file it resolved to. No run, no
     // source cache and no validator reach an `/mcp` read.
@@ -699,11 +702,13 @@ function codeOfStatus(status: number): RealmRefusalCode {
   }
 }
 
-// The source read that serves a path, as route choice picks it for a `GET`.
+// The source read that serves a path for `/mcp` (`connectorReadFor`). The
+// stylesheet serve takes a narrower input and host than the file reads, which
+// `ReadFileInput` and the realm's host both satisfy, so the two are run as one.
 function sourceReadOf(
   localPath: LocalPath,
 ): RealmProcedure<ReadFileInput, FileRead | ScopedCSSRead> {
-  return readFileFor(localPath, 'GET') as RealmProcedure<
+  return connectorReadFor(localPath) as RealmProcedure<
     ReadFileInput,
     FileRead | ScopedCSSRead
   >;
@@ -729,7 +734,12 @@ async function sourceFileOf(
     case 'stylesheet':
       return { url, content: read.source, contentType: 'text/javascript' };
     case 'staged':
-      return sourceFileFrom(url, inferContentType(read.path), read.content);
+      return sourceFileFrom(
+        url,
+        inferContentType(read.path),
+        read.content,
+        computeContentHash(read.content),
+      );
     case 'missing':
     case 'run-missing':
       return notThere;
@@ -743,13 +753,27 @@ async function sourceFileOf(
       };
     case 'cached':
       throw new Error(`bug: an /mcp read of ${url} was answered from a cache`);
-    case 'file':
+    case 'file': {
+      // Opened before it is read, as the route opens it, so a file the stat
+      // still lists but another host has deleted is not there rather than a
+      // read that fails.
+      let { handle } = read;
+      let opened = handle.openContent
+        ? await handle.openContent()
+        : { content: handle.content };
+      if (!opened) {
+        return notThere;
+      }
+      let bytes = await bytesOf(opened.content);
+      // The read reports a version only where the realm recorded one for
+      // these bytes, and the whole body is here to hash otherwise.
       return sourceFileFrom(
         url,
         read.source.contentType,
-        await bytesOf(read.source.body),
-        read.source.version ?? undefined,
+        bytes,
+        read.source.version ?? computeContentHash(bytes),
       );
+    }
   }
 }
 
@@ -766,9 +790,13 @@ function sourceFileFrom(
     return { ...file, content: bytes };
   }
   try {
+    // A byte-order mark is kept, so the text is the file's bytes exactly.
     return {
       ...file,
-      content: new TextDecoder('utf-8', { fatal: true }).decode(bytes),
+      content: new TextDecoder('utf-8', {
+        fatal: true,
+        ignoreBOM: true,
+      }).decode(bytes),
     };
   } catch {
     return {
@@ -779,14 +807,9 @@ function sourceFileFrom(
   }
 }
 
-// The whole of a read's body, whatever form the realm's file adapter
+// The whole of a file's content, whatever form the realm's file adapter
 // produced it in.
-async function bytesOf(
-  body: OperationSourceBody | undefined,
-): Promise<string | Uint8Array> {
-  if (body === undefined) {
-    throw new Error('bug: a source read for /mcp read no bytes');
-  }
+async function bytesOf(body: FileRef['content']): Promise<string | Uint8Array> {
   if (typeof body === 'string' || body instanceof Uint8Array) {
     return body;
   }

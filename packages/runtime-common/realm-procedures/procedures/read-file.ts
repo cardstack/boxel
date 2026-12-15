@@ -11,8 +11,9 @@
 // file's bytes are what a `readSource` grant can reach, the realm's root names
 // no file, the permissions path asks for administer, and a stylesheet goes
 // with the markup that references it. Each of those is its own procedure value
-// with its own descriptor (ADR 055 §1.2), and `readFileFor` picks one from the
-// path alone, before Clear, for route choice and `/mcp` alike.
+// with its own descriptor (ADR 055 §1.2), picked from the path alone, before
+// Clear: `readFileFor` gives the HTTP choice, and `connectorReadFor` gives
+// `/mcp`'s, which differs from it only at the permissions path (ADR 057 §1.1).
 //
 // The read answers a run from what it staged, resolves a name with no
 // executable extension among the files the caller may be redirected to, and
@@ -32,7 +33,10 @@ import {
 } from '../../anonymous-admission.ts';
 import type { AnonymousRequest } from '../../card-operations/anonymous-request.ts';
 import type { OperationSourceResult } from '../../card-operations/types.ts';
-import { executableExtensions } from '../../executable-extensions.ts';
+import {
+  executableExtensions,
+  hasExecutableExtension,
+} from '../../executable-extensions.ts';
 import {
   isCaptureServingPath,
   isPartialWritePath,
@@ -83,15 +87,16 @@ export const HEAD_FILE: RealmDescriptor = {
   },
 };
 
-// The realm's root names no file, so no grant reaches it: the read of it is
-// coarse read only (`RouteOptions.coarseReadOnly`), and a caller the ACL does
-// not let read the realm is refused as the ACL refused them.
-export const READ_ROOT_FILE: RealmDescriptor = {
+// A path ending in `/`, the realm's root or any directory, names no file, so no
+// grant reaches it: the read of it is coarse read only
+// (`RouteOptions.coarseReadOnly`), and a caller the ACL does not let read the
+// realm is refused as the ACL refused them.
+export const READ_DIRECTORY_PATH: RealmDescriptor = {
   name: 'source.read',
   level: 'read',
   posture: { coarseReadOnly: true },
 };
-export const HEAD_ROOT_FILE: RealmDescriptor = {
+export const HEAD_DIRECTORY_PATH: RealmDescriptor = {
   name: 'source.head',
   level: 'read',
   posture: { coarseReadOnly: true },
@@ -169,7 +174,10 @@ export type StoredRead =
 
 // What `readFile` and `headFile` answer: a run's own staged file; nothing the
 // run sees at the path; another name the run sees, which it is redirected to;
-// a realm whose policy did not compile, for a caller the policy is judging;
+// a realm whose policy did not compile, for a caller the policy is judging
+// (a result rather than a thrown `ProcedureFailure`, so that each adapter
+// keeps its own wording of it: the HTTP route's 500 titled "Policy
+// unavailable", as every operation words it, and `/mcp`'s `unavailable`);
 // what reading the stored bytes found; or the source cache's answer, which
 // only the route's codec reads.
 export type FileRead =
@@ -208,12 +216,13 @@ export const readFile: RealmProcedure<ReadFileInput, FileRead, Reads> =
   defineProcedure(READ_FILE, read);
 export const headFile: RealmProcedure<ReadFileInput, FileRead, Reads> =
   defineProcedure(HEAD_FILE, read);
-export const readRootFile: RealmProcedure<ReadFileInput, FileRead, Reads> =
-  defineProcedure(READ_ROOT_FILE, read);
-export const headRootFile: RealmProcedure<ReadFileInput, FileRead, Reads> =
-  defineProcedure(HEAD_ROOT_FILE, read);
+export const readDirectoryPath: RealmProcedure<ReadFileInput, FileRead, Reads> =
+  defineProcedure(READ_DIRECTORY_PATH, read);
+export const headDirectoryPath: RealmProcedure<ReadFileInput, FileRead, Reads> =
+  defineProcedure(HEAD_DIRECTORY_PATH, read);
 // The same read, at the level an HTTP request to the realm's permissions path
-// asks for (ADR 055 §1.2).
+// asks for (ADR 055 §1.2). Only route choice serves it: `/mcp` names a file,
+// never an endpoint's URL, and reads it at its own level (ADR 057 §1.1).
 export const readPermissionsPathFile: RealmProcedure<
   ReadFileInput,
   FileRead,
@@ -238,11 +247,12 @@ export const readScopedCSS: RealmProcedure<
   Pick<RealmProcedureHost, 'scopedCSS'>
 > = defineProcedure(READ_SCOPED_CSS, readStylesheet);
 
-// The procedure that answers a source read of `localPath`, for a `GET` or a
-// `HEAD`, chosen from the path alone in the order the realm's dispatch tries
-// them (see `Realm.#chooseRoute`): a capture or a hashed stylesheet on its
-// path prefix (a `GET` only), the permissions path, a partially written file,
-// the realm's root, and any other file.
+// The procedure that answers an HTTP source read of `localPath`, for a `GET`
+// or a `HEAD`, chosen from the path alone in the order the realm's dispatch
+// tries them (see `Realm.#chooseRoute`): a capture or a hashed stylesheet on
+// its path prefix (a `GET` only), and a partially written file, which the
+// realm's dispatch answers before any route; then what the card+source route
+// serves the path with (`sourceRouteReadFor`).
 export function readFileFor(
   localPath: LocalPath,
   method: 'GET' | 'HEAD',
@@ -254,16 +264,37 @@ export function readFileFor(
   if (get && namesStylesheet(localPath)) {
     return readScopedCSS;
   }
-  if (localPath === PERMISSIONS_PATH) {
-    return get ? readPermissionsPathFile : headPermissionsPathFile;
-  }
   if (isPartialWritePath(localPath)) {
     return get ? readPartialWritePath : headPartialWritePath;
+  }
+  return sourceRouteReadFor(localPath, method);
+}
+
+// The procedure the card+source route serves `localPath` with: at the
+// permissions path, the read at the level an HTTP request there asks for;
+// anywhere else, the file read (`fileReadFor`).
+export function sourceRouteReadFor(
+  localPath: LocalPath,
+  method: 'GET' | 'HEAD',
+): RealmProcedure<ReadFileInput, FileRead, Reads> {
+  if (localPath === PERMISSIONS_PATH) {
+    return method === 'GET' ? readPermissionsPathFile : headPermissionsPathFile;
   }
   return fileReadFor(localPath, method);
 }
 
-// The file read of a path the card+source route takes: the realm's root, or
+// The procedure `/mcp`'s `readFile` runs for `localPath`: the HTTP `GET`'s,
+// but at the permissions path the file read, at its own level, since a call
+// names a file and never an endpoint's URL (ADR 057 §1.1).
+export function connectorReadFor(
+  localPath: LocalPath,
+): RealmProcedure<ReadFileInput, FileRead, Reads> | typeof readScopedCSS {
+  return localPath === PERMISSIONS_PATH
+    ? fileReadFor(localPath, 'GET')
+    : readFileFor(localPath, 'GET');
+}
+
+// The file read of `localPath`: a path ending in `/`, which names no file, or
 // any other path, which names a file whose bytes a `readSource` grant can
 // reach (see `namesFile`).
 export function fileReadFor(
@@ -271,7 +302,7 @@ export function fileReadFor(
   method: 'GET' | 'HEAD',
 ): RealmProcedure<ReadFileInput, FileRead, Reads> {
   if (!namesFile(localPath)) {
-    return method === 'GET' ? readRootFile : headRootFile;
+    return method === 'GET' ? readDirectoryPath : headDirectoryPath;
   }
   return method === 'GET' ? readFile : headFile;
 }
@@ -434,10 +465,4 @@ async function readStylesheet(
     return refusal;
   }
   return { kind: 'stylesheet', source: scopedCSSInjectorSource(pathname, css) };
-}
-
-function hasExecutableExtension(path: string): boolean {
-  return executableExtensions.some(
-    (extension) => path.endsWith(extension) && !path.endsWith('.d.ts'),
-  );
 }
