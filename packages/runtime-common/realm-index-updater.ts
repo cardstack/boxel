@@ -444,8 +444,10 @@ export class RealmIndexUpdater {
   // would otherwise have every read in the budget after each save wait out
   // the rest of it, for a pass that could not land in time.
   //
-  // Settles with whether every pass it waited on landed, rather than the
-  // hold of one ending first.
+  // Resolves true when every pass it waited on landed, and false when the
+  // hold of any of them ended first. It waits only on the passes pending
+  // when it is called: a pass the writer registers afterwards neither delays
+  // it nor changes its result.
   incrementalIndexingInitiatedBy(
     user: string,
     opts?: { holdsForMs?: number },

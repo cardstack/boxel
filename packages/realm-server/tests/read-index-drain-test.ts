@@ -45,7 +45,10 @@ const NEVER: Promise<void> = new Promise(() => {});
 function stubUpdaterGates(
   realm: Realm,
   stubs: {
-    initiatedBy?: (user: string) => Promise<void> | undefined;
+    initiatedBy?: (
+      user: string,
+      opts?: { holdsForMs?: number },
+    ) => Promise<boolean | void> | undefined;
     all?: () => Promise<void> | undefined;
   },
 ): () => void {
@@ -189,6 +192,34 @@ module(basename(import.meta.filename), function () {
         assert.true(
           elapsed >= GATE_RESOLVE_MS - 20,
           `read held until the writer's own job settled (took ${elapsed}ms)`,
+        );
+      } finally {
+        restore();
+      }
+    });
+
+    test("the writer's read asks the updater to hold each pass only for the read budget", async function (assert) {
+      let warm = await getPersonAs('hassan', ['read', 'write']);
+      assert.strictEqual(warm.status, 200, `warm-up GET: ${warm.text}`);
+
+      // The writer's pass is past its hold when asked with the realm's read
+      // budget, and never lands otherwise: a read that asked for no hold
+      // would wait out the whole budget.
+      let restore = stubUpdaterGates(testRealm, {
+        initiatedBy: (user, opts) =>
+          user === 'hassan' && opts?.holdsForMs !== DRAIN_BUDGET_MS
+            ? NEVER
+            : undefined,
+        all: () => NEVER,
+      });
+      try {
+        let startedAt = Date.now();
+        let response = await getPersonAs('hassan', ['read', 'write']);
+        let elapsed = Date.now() - startedAt;
+        assert.strictEqual(response.status, 200, `HTTP 200: ${response.text}`);
+        assert.true(
+          elapsed < NO_WAIT_CEILING_MS,
+          `read returned without waiting on a pass past its hold (took ${elapsed}ms)`,
         );
       } finally {
         restore();

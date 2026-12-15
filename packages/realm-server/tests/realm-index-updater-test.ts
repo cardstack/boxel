@@ -409,6 +409,46 @@ module(basename(import.meta.filename), function (hooks) {
     await updater.incrementalIndexing();
   });
 
+  test('a hold reports its passes landed when they do, whatever the writer registers during it', async function (assert) {
+    let { queue, waiters } = makeStubQueue();
+    let updater = new RealmIndexUpdater({
+      realm: makeStubRealm(),
+      dbAdapter: {} as DBAdapter,
+      queue,
+    });
+    let writer = '@test-writer:localhost';
+    let holdsForMs = 10_000;
+
+    let first = await updater.enqueueUpdate(
+      [new URL(`${realmURL}Person/mango.json`)],
+      { initiatedBy: writer },
+    );
+    first.settled.catch(() => {});
+    let held = updater.incrementalIndexingInitiatedBy(writer, { holdsForMs });
+    assert.notStrictEqual(held, undefined, 'the pending pass holds');
+
+    let second = await updater.enqueueUpdate(
+      [new URL(`${realmURL}Person/van-gogh.json`)],
+      { initiatedBy: writer },
+    );
+    second.settled.catch(() => {});
+    waiters[0].rejectFromResult(serializedWorkerError);
+
+    // A hold still open after the wait counts as a failure, as does one that
+    // reports its pass did not land.
+    let landed = await Promise.race([
+      held!,
+      new Promise<boolean>((resolve) => setTimeout(() => resolve(false), 2000)),
+    ]);
+    assert.true(
+      landed,
+      'the hold ends when the pass it waited on lands, and reports it landed, though a later pass of the writer is still pending',
+    );
+
+    waiters[1].rejectFromResult(serializedWorkerError);
+    await updater.incrementalIndexing();
+  });
+
   test('an instance-only pass is outside the write-path gate', async function (assert) {
     let { queue, waiters } = makeStubQueue();
     let updater = new RealmIndexUpdater({
