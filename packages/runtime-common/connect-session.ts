@@ -30,6 +30,21 @@ export const CONNECT_CODE_LIFETIME_SEC = 60;
 // on with the connect session itself (DELETE).
 export const CONNECT_SESSION_REALM_PATH = '_connect-session';
 
+// The realm route a site renews its connect session on (POST), presenting the
+// session itself.
+export const CONNECT_SESSION_RENEW_REALM_PATH = `${CONNECT_SESSION_REALM_PATH}/renew`;
+
+// How long past its expiry a connect session may still be renewed.
+export const CONNECT_RENEWAL_EXPIRED_WINDOW_SEC = 24 * 60 * 60;
+
+// How long a connection renews after its visitor last signed in on the
+// secure origin for the site.
+export const CONNECT_RENEWAL_LIMIT_DAYS = 30;
+
+// How long after a session was replaced it may be presented for renewal again
+// and be given the same successor, for a tab that raced the one that renewed.
+export const CONNECT_RENEWAL_GRACE_SEC = 30;
+
 // The path on a site's origin, without its leading slash, where its host page
 // takes a connect code from the address.
 export const CONNECT_RETURN_PATH = '_boxel-connect/return';

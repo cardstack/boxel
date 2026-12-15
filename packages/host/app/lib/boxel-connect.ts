@@ -202,3 +202,9 @@ export function hasExpired(session: ConnectSession, now = Date.now()) {
   let end = Date.parse(session.expiresAt);
   return !Number.isFinite(end) || end <= now;
 }
+
+// How long until the session expires; negative once it has.
+export function millisUntilExpiry(session: ConnectSession, now = Date.now()) {
+  let end = Date.parse(session.expiresAt);
+  return Number.isFinite(end) ? end - now : Number.NEGATIVE_INFINITY;
+}

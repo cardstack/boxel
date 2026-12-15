@@ -1,5 +1,9 @@
 import type { DBAdapter } from '../db.ts';
 import { param, query } from '../expression.ts';
+import {
+  CONNECT_RENEWAL_GRACE_SEC,
+  CONNECT_RENEWAL_LIMIT_DAYS,
+} from '../connect-session.ts';
 
 // The rows behind Boxel Connect (ADR 052): `realm_connections`, one per
 // visitor, realm, host URL and device, and `realm_connect_codes`, the
@@ -104,6 +108,7 @@ export async function setCurrentSession(
     `UPDATE realm_connections SET current_jti =`,
     param(jti),
     `, current_jti_issued_at = now(), last_signed_in_at = now()`,
+    `, previous_jti = NULL, previous_jti_rotated_at = NULL`,
     `WHERE ended_at IS NULL AND id =`,
     param(connection),
     `RETURNING id`,
@@ -134,4 +139,111 @@ export async function endConnection(
     `RETURNING id`,
   ]);
   return rows.length > 0;
+}
+
+export type RenewalOutcome =
+  // The presented session was the current one, and `jti` replaced it.
+  | { outcome: 'renewed'; jti: string }
+  // The presented session was replaced moments ago: `jti` is the session that
+  // replaced it, which no one has renewed yet.
+  | { outcome: 'raced'; jti: string }
+  // The visitor last signed in on the secure origin too long ago.
+  | { outcome: 'sign-in-again' }
+  // The presented session was already renewed, so the connection is now ended.
+  | { outcome: 'reused' }
+  // The connection is gone, or has ended.
+  | { outcome: 'ended' };
+
+// Renews the connection's session: `jti` replaces `presentedJti` when that is
+// the current session and the visitor last signed in within the renewal limit.
+// A session that was replaced within the grace, and whose successor has not
+// itself been renewed, is given that successor. Presenting a replaced session
+// any other time ends the connection as `reused`, since someone else holds a
+// copy. Nothing here looks at the visitor's sign-in on the secure origin: the
+// row is what is checked.
+export async function renewConnection(
+  dbAdapter: DBAdapter,
+  {
+    connection,
+    user,
+    realmURL,
+    presentedJti,
+    jti,
+  }: {
+    connection: string;
+    user: string;
+    realmURL: string;
+    presentedJti: string;
+    jti: string;
+  },
+): Promise<RenewalOutcome> {
+  let identity = [
+    `c.id =`,
+    param(connection),
+    `AND c.user_id =`,
+    param(user),
+    `AND c.realm_url =`,
+    param(withSlash(realmURL)),
+  ];
+  // One statement, so two renewals of the same session can't both win.
+  let renewed = await query(dbAdapter, [
+    `UPDATE realm_connections c SET previous_jti = c.current_jti,`,
+    `previous_jti_rotated_at = now(), current_jti =`,
+    param(jti),
+    `, current_jti_issued_at = now(), last_renewed_at = now()`,
+    `FROM realm_host_urls h`,
+    `WHERE h.id = c.host_url_id AND h.connect_enabled AND c.ended_at IS NULL`,
+    `AND c.current_jti =`,
+    param(presentedJti),
+    `AND c.last_signed_in_at > now() - (`,
+    param(CONNECT_RENEWAL_LIMIT_DAYS),
+    `::int * interval '1 day') AND`,
+    ...identity,
+    `RETURNING c.id`,
+  ]);
+  if (renewed.length > 0) {
+    return { outcome: 'renewed', jti };
+  }
+  let [row] = (await query(dbAdapter, [
+    `SELECT c.ended_at, c.current_jti, c.previous_jti, h.connect_enabled,`,
+    `c.last_signed_in_at > now() - (`,
+    param(CONNECT_RENEWAL_LIMIT_DAYS),
+    `::int * interval '1 day') AS within_limit,`,
+    `c.previous_jti_rotated_at > now() - (`,
+    param(CONNECT_RENEWAL_GRACE_SEC),
+    `::int * interval '1 second') AS within_grace`,
+    `FROM realm_connections c`,
+    `LEFT JOIN realm_host_urls h ON h.id = c.host_url_id`,
+    `WHERE`,
+    ...identity,
+  ])) as {
+    ended_at: unknown;
+    current_jti: string | null;
+    previous_jti: string | null;
+    connect_enabled: boolean | null;
+    within_limit: boolean | null;
+    within_grace: boolean | null;
+  }[];
+  if (!row || row.ended_at != null || row.connect_enabled !== true) {
+    return { outcome: 'ended' };
+  }
+  if (row.current_jti === presentedJti) {
+    // Current, and refused above only for the renewal limit.
+    return { outcome: 'sign-in-again' };
+  }
+  if (row.previous_jti === presentedJti && row.current_jti) {
+    if (row.within_grace === true && row.within_limit === true) {
+      return { outcome: 'raced', jti: row.current_jti };
+    }
+    if (row.within_grace === true) {
+      return { outcome: 'sign-in-again' };
+    }
+  }
+  await endConnection(dbAdapter, {
+    connection,
+    user,
+    realmURL,
+    reason: 'reused',
+  });
+  return { outcome: 'reused' };
 }

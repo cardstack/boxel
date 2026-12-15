@@ -147,9 +147,10 @@ export default class NetworkService extends Service {
   }
 
   // A realm's 401 to a request that carried a site's connect session ends
-  // that session (`services/boxel-connect.ts`). Inside the authorization
-  // middleware, so it sees the session the request carried; that middleware
-  // never retries such a refusal.
+  // that session, or renews it when it merely expired
+  // (`services/boxel-connect.ts`). Inside the authorization middleware, so it
+  // sees the session the request carried; that middleware sends the request
+  // again only with the session a renewal replaced it with.
   private connectSessionMiddleware(): FetcherMiddlewareHandler {
     return async (req, next) => {
       let response = await next(req);

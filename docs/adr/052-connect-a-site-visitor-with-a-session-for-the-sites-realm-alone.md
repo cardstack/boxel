@@ -87,6 +87,29 @@ with no session, even on a realm anyone may read.
 whether or not the session has expired. Ending one connection MUST NOT end
 the visitor's other sessions or connections.
 
+### 1.5. Renewing
+
+A site MUST be able to renew its connect session without navigating, by
+presenting the session, current or expired by less than 24 hours, at the realm
+(`POST <realm>_connect-session/renew`), and the realm MUST answer a new session
+while the row is live. Each renewal MUST replace the row's current session, so
+the one presented stops working. Renewal follows ADR 021 §1.9's rule for
+refresh tokens, and "used" means used to renew: no other request MUST write the
+row. Presenting a session that was already renewed MUST end the connection
+(`ended_reason` `reused`), with one exception: within 30 seconds of the
+renewal, measured from it and recorded atomically, presenting it again MUST be
+answered with the session that replaced it, while that session has not itself
+been renewed.
+
+A connection MUST renew for at most 30 days after the visitor last signed in on
+the secure origin for the site, and after that renewal MUST be refused. Renewal
+MUST check the connection row, the visitor's session revocations and the
+Connect switches, and MUST NOT check the visitor's sign-in on the secure
+origin, so Disconnect, a revocation or turning Connect off stops it at once. A
+refusal MUST be the 401 of §1.3: `sign-in-again` when the visitor merely has to
+connect again (the session expired more than 24 hours ago, or the 30 days ran
+out), `signed-out` otherwise.
+
 ## 2. Rationale
 
 A site's pages load the realm's card code as ordinary page JavaScript, beside

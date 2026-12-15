@@ -212,6 +212,26 @@ module(basename(import.meta.filename), function (hooks) {
       .set('Authorization', `Bearer ${token}`);
   }
 
+  function renew(token: string) {
+    return request
+      .post('/test/_connect-session/renew')
+      .set('Accept', SupportedMimeType.JSON)
+      .set('Authorization', `Bearer ${token}`);
+  }
+
+  async function connectionRow(token: string) {
+    let [row] = (await query(db, [
+      `SELECT ended_at, ended_reason, current_jti, last_renewed_at FROM realm_connections WHERE id =`,
+      param(claimsOf(token).connection),
+    ])) as {
+      ended_at: unknown;
+      ended_reason: string | null;
+      current_jti: string;
+      last_renewed_at: unknown;
+    }[];
+    return row;
+  }
+
   function assertDead(
     assert: Assert,
     response: { status: number; body: any; text: string },
@@ -597,6 +617,231 @@ module(basename(import.meta.filename), function (hooks) {
       let { token } = await connect();
       let response = await write(token, OWNER);
       assert.strictEqual(response.status, 403, response.text);
+    });
+  });
+
+  module('renewal', function () {
+    test('a renewed session works, and the one it replaced stops', async function (assert) {
+      let first = await connect();
+      let renewed = await renew(first.token);
+      assert.strictEqual(renewed.status, 200, renewed.text);
+      assert.notStrictEqual(renewed.body.token, first.token);
+      assert.strictEqual(renewed.body.user, WRITER);
+      assert.strictEqual(renewed.body.realm, REALM);
+      assert.strictEqual(
+        claimsOf(renewed.body.token).connection,
+        claimsOf(first.token).connection,
+        'the same connection',
+      );
+      assert.strictEqual((await read(renewed.body.token)).status, 200);
+      assert.strictEqual(
+        (await write(renewed.body.token)).status,
+        204,
+        'it still writes as the visitor',
+      );
+      assertDead(assert, await read(first.token), 'signed-out', 'replaced');
+      let row = await connectionRow(first.token);
+      assert.strictEqual(row.ended_at, null, 'the connection is live');
+      assert.notStrictEqual(row.last_renewed_at, null);
+    });
+
+    test('a session that expired less than a day ago renews, and one that expired longer ago must sign in again', async function (assert) {
+      let { token } = await connect();
+      let claims = claimsOf(token);
+      let now = Math.floor(Date.now() / 1000);
+      let expired = (hoursAgo: number) =>
+        forgedSession(
+          { connection: claims.connection, jti: claims.jti },
+          { iat: now - hoursAgo * 3600 - 3600, lifetime: 3600 },
+        );
+      assertDead(
+        assert,
+        await renew(expired(25)),
+        'sign-in-again',
+        'expired 25 hours ago',
+      );
+      let renewed = await renew(expired(10));
+      assert.strictEqual(renewed.status, 200, renewed.text);
+      assert.strictEqual((await read(renewed.body.token)).status, 200);
+    });
+
+    test('presenting a session that was already renewed ends the connection', async function (assert) {
+      let first = await connect();
+      let second = await renew(first.token);
+      assert.strictEqual(second.status, 200, second.text);
+      // Past the grace, and the real site has renewed again.
+      await query(db, [
+        `UPDATE realm_connections SET previous_jti_rotated_at = now() - interval '1 minute' WHERE id =`,
+        param(claimsOf(first.token).connection),
+      ]);
+      assertDead(
+        assert,
+        await renew(first.token),
+        'signed-out',
+        'a copy was used',
+      );
+      let row = await connectionRow(first.token);
+      assert.notStrictEqual(row.ended_at, null, 'the connection ended');
+      assert.strictEqual(row.ended_reason, 'reused');
+      assertDead(
+        assert,
+        await read(second.body.token),
+        'signed-out',
+        'the real site is signed out too',
+      );
+      assertDead(
+        assert,
+        await renew(second.body.token),
+        'signed-out',
+        'and cannot renew',
+      );
+    });
+
+    test('a session renewed again after its successor was renewed ends the connection even within the grace', async function (assert) {
+      let first = await connect();
+      let second = await renew(first.token);
+      let third = await renew(second.body.token);
+      assert.strictEqual(third.status, 200, third.text);
+      assertDead(
+        assert,
+        await renew(first.token),
+        'signed-out',
+        'two renewals back',
+      );
+      assert.notStrictEqual((await connectionRow(first.token)).ended_at, null);
+    });
+
+    test('a racing tab presenting the replaced session within the grace gets the same successor', async function (assert) {
+      let first = await connect();
+      let winner = await renew(first.token);
+      let racer = await renew(first.token);
+      assert.strictEqual(racer.status, 200, racer.text);
+      assert.strictEqual(
+        claimsOf(racer.body.token).jti,
+        claimsOf(winner.body.token).jti,
+        'the same successor',
+      );
+      assert.strictEqual((await read(racer.body.token)).status, 200);
+      assert.strictEqual((await read(winner.body.token)).status, 200);
+      assert.strictEqual(
+        (await connectionRow(first.token)).ended_at,
+        null,
+        'the connection is live',
+      );
+    });
+
+    test('renewal is refused with sign-in-again 30 days after the visitor signed in, and allowed before', async function (assert) {
+      let { token } = await connect();
+      let connection = claimsOf(token).connection;
+      await query(db, [
+        `UPDATE realm_connections SET last_signed_in_at = now() - interval '29 days' WHERE id =`,
+        param(connection),
+      ]);
+      let renewed = await renew(token);
+      assert.strictEqual(renewed.status, 200, renewed.text);
+      await query(db, [
+        `UPDATE realm_connections SET last_signed_in_at = now() - interval '31 days' WHERE id =`,
+        param(connection),
+      ]);
+      assertDead(
+        assert,
+        await renew(renewed.body.token),
+        'sign-in-again',
+        'day 31',
+      );
+      assert.strictEqual(
+        (await connectionRow(token)).ended_at,
+        null,
+        'the row is not ended by it',
+      );
+    });
+
+    test('signing in again starts the 30 days over', async function (assert) {
+      let first = await connect();
+      let connection = claimsOf(first.token).connection;
+      await query(db, [
+        `UPDATE realm_connections SET last_signed_in_at = now() - interval '31 days' WHERE id =`,
+        param(connection),
+      ]);
+      assertDead(assert, await renew(first.token), 'sign-in-again', 'day 31');
+      let again = await connect();
+      assert.strictEqual(claimsOf(again.token).connection, connection);
+      assert.strictEqual((await renew(again.token)).status, 200);
+    });
+
+    test('Disconnect, a revocation, or Connect off stops renewal at once', async function (assert) {
+      let one = await connect();
+      assert.strictEqual((await disconnect(one.token)).status, 204);
+      assertDead(assert, await renew(one.token), 'signed-out', 'disconnected');
+
+      let two = await connect();
+      await query(db, [
+        `UPDATE realm_host_urls SET connect_enabled = false WHERE id =`,
+        param(siteHostURLId),
+      ]);
+      assertDead(assert, await renew(two.token), 'signed-out', 'host URL off');
+      await query(db, [
+        `UPDATE realm_host_urls SET connect_enabled = true WHERE id =`,
+        param(siteHostURLId),
+      ]);
+      process.env.BOXEL_CONNECT_ENABLED = 'false';
+      assert.strictEqual((await renew(two.token)).status, 404, 'server off');
+      process.env.BOXEL_CONNECT_ENABLED = 'true';
+    });
+
+    test('a session minted before the visitor’s sessions were revoked cannot renew', async function (assert) {
+      let { token } = await connect();
+      await query(db, [
+        `INSERT INTO users (matrix_user_id, sessions_revoked_at) VALUES (`,
+        param(WRITER),
+        `, EXTRACT(EPOCH FROM now())::bigint + 60)`,
+        `ON CONFLICT (matrix_user_id) DO UPDATE SET sessions_revoked_at = EXCLUDED.sessions_revoked_at`,
+      ]);
+      assertDead(assert, await renew(token), 'signed-out', 'revoked');
+      assert.strictEqual((await connectionRow(token)).ended_at, null);
+    });
+
+    test('only a genuine connect session renews', async function (assert) {
+      let { token } = await connect();
+      let claims = claimsOf(token);
+      assertDead(
+        assert,
+        await request
+          .post('/test/_connect-session/renew')
+          .set('Accept', SupportedMimeType.JSON),
+        'signed-out',
+        'no session',
+      );
+      assertDead(
+        assert,
+        await renew(
+          jwt.sign(
+            {
+              user: WRITER,
+              realm: REALM,
+              connection: claims.connection,
+              jti: claims.jti,
+            },
+            'not the realm secret',
+            { expiresIn: 3600 },
+          ),
+        ),
+        'signed-out',
+        'forged',
+      );
+      assertDead(
+        assert,
+        await renew(
+          forgedSession({
+            realm: OTHER_REALM,
+            connection: claims.connection,
+            jti: claims.jti,
+          }),
+        ),
+        'signed-out',
+        'another realm',
+      );
+      assert.strictEqual((await read(token)).status, 200, 'untouched');
     });
   });
 
