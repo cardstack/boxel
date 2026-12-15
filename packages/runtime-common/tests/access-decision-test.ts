@@ -747,6 +747,25 @@ const tests = Object.freeze({
       );
     },
 
+  'an operational endpoint identifies no one by a connect session, whichever realm it names':
+    async (assert) => {
+      for (let realm of [REALM, OTHER_REALM]) {
+        assert.deepEqual(
+          verdict(
+            await decideAccess(
+              sessionUser(WRITER, { realm }, { presentsAs: 'connect' }),
+              'read',
+              ROWS,
+              call({ answersWithoutCredentials: true }),
+              host(),
+            ),
+          ),
+          allowed(),
+          realm,
+        );
+      }
+    },
+
   'an operational endpoint takes a diagnostic or render session’s write, which an open write refuses':
     async (assert) => {
       for (let presentsAs of ['diagnostic', 'render'] as const) {

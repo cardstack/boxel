@@ -22,6 +22,10 @@ module(basename(import.meta.filename), function () {
       await runSharedTest(accessDecisionTests, assert, {});
     });
 
+    test('an operational endpoint identifies no one by a connect session, whichever realm it names', async function (assert) {
+      await runSharedTest(accessDecisionTests, assert, {});
+    });
+
     test('an expired, invalid or rejected credential is refused on the main path', async function (assert) {
       await runSharedTest(accessDecisionTests, assert, {});
     });
