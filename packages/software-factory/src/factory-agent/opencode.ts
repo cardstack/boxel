@@ -25,7 +25,15 @@
 import { createServer as createHttpServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { randomUUID } from 'node:crypto';
-import { realpathSync } from 'node:fs';
+import {
+  existsSync,
+  mkdirSync,
+  realpathSync,
+  renameSync,
+  writeFileSync,
+} from 'node:fs';
+import { homedir } from 'node:os';
+import { join } from 'node:path';
 
 import {
   AiCreditsNotAllowedError,
@@ -260,7 +268,10 @@ export class OpencodeFactoryAgent implements LoopAgent {
     if (this.config.openRouterApiKey) {
       providerConfig = buildProviderConfig(
         this.config.model,
-        'https://openrouter.ai/api/v1',
+        // OPENROUTER_BASE_URL points the direct path at another
+        // OpenRouter-compatible endpoint, such as a local stand-in in tests.
+        process.env.OPENROUTER_BASE_URL?.trim() ||
+          'https://openrouter.ai/api/v1',
         `Bearer ${this.config.openRouterApiKey}`,
         'OpenRouter (direct)',
       );
@@ -326,8 +337,14 @@ export class OpencodeFactoryAgent implements LoopAgent {
     // was invoked from instead of the realm workspace, and we'd see
     // "Read /Users/.../packages/software-factory/Projects/foo.json"
     // (which doesn't exist) rather than the workspace path.
+    let configHome = prepareOpencodeConfigHome();
     let originalCwd = process.cwd();
     process.chdir(resolvedDir);
+    // The subprocess inherits its environment the same way, so this is
+    // where opencode is pointed at the factory's own config home (see
+    // `prepareOpencodeConfigHome`).
+    let originalConfigHome = process.env.XDG_CONFIG_HOME;
+    process.env.XDG_CONFIG_HOME = configHome;
     try {
       this.opencode = await createOpencodeServer({
         config: {
@@ -353,6 +370,11 @@ export class OpencodeFactoryAgent implements LoopAgent {
       });
     } finally {
       process.chdir(originalCwd);
+      if (originalConfigHome === undefined) {
+        delete process.env.XDG_CONFIG_HOME;
+      } else {
+        process.env.XDG_CONFIG_HOME = originalConfigHome;
+      }
     }
     this.client = createOpencodeClient({ baseUrl: this.opencode.url });
     // Reuse the same canonical path for `session.list` / `session.status`
@@ -427,8 +449,12 @@ export class OpencodeFactoryAgent implements LoopAgent {
       // propagation: a `session.error` (e.g. 401 from the model API)
       // resolves `sessionErrored`, which short-circuits the run below
       // and returns `blocked` instead of letting the loop spin.
+      // Aborted once the turn is over; it closes this turn's `/event`
+      // connection and stops its `waitForSessionIdle` poller.
+      let turnEnded = new AbortController();
       let stopEventLog = subscribeForLogging(
         client,
+        turnEnded.signal,
         sessionId,
         (message) => {
           sessionErrorMessage = message;
@@ -496,7 +522,7 @@ export class OpencodeFactoryAgent implements LoopAgent {
         await Promise.race([
           signalCaptured,
           sessionErrored,
-          waitForSessionIdle(client, sessionId, workspaceDir),
+          waitForSessionIdle(client, turnEnded.signal, sessionId, workspaceDir),
         ]);
       } finally {
         // Best-effort drain so sockets close cleanly when they can,
@@ -508,6 +534,14 @@ export class OpencodeFactoryAgent implements LoopAgent {
         // whole point of having a fallback signal in the first place.
         await Promise.race([promptPromise, delay(POST_RACE_DRAIN_MS)]);
         await Promise.race([stopEventLog, delay(POST_RACE_DRAIN_MS)]);
+        // Close this turn's `/event` connection. Leaving the loop over the
+        // SDK's SSE stream doesn't close it, and opencode queues every bus
+        // event in memory for each subscriber that has stopped reading, so
+        // each turn's abandoned connection grows the opencode process
+        // until the machine runs out of memory. This also stops the
+        // turn's `waitForSessionIdle` poller when another signal won the
+        // race above.
+        turnEnded.abort();
       }
     } finally {
       this.currentHooks = undefined;
@@ -628,6 +662,60 @@ export class OpencodeFactoryAgent implements LoopAgent {
     }
     return assembleImplementPrompt({ context, loader: this.promptLoader });
   }
+}
+
+/**
+ * The `XDG_CONFIG_HOME` the factory starts opencode with. It lives in the
+ * user's own home directory: opencode runs the plugins, commands and MCP
+ * servers it finds there, so no other user may be able to create it.
+ */
+export function factoryOpencodeConfigHome(home = homedir()): string {
+  return join(home, '.cache', 'boxel-factory', 'opencode-config');
+}
+
+/**
+ * Returns an `XDG_CONFIG_HOME` for the opencode subprocess whose
+ * `opencode/` config directory already reads as installed.
+ *
+ * On startup opencode installs `@opencode-ai/plugin` into its global config
+ * directory unless that directory has a `node_modules` and a lockfile that
+ * lists the package. The install runs on opencode's main thread, and into an
+ * empty directory (a fresh HOME, as on CI) it spins for minutes and grows
+ * the process by gigabytes: opencode answers no requests meanwhile, and on
+ * a 16 GB machine it runs out of memory. The factory needs neither that
+ * package nor the user's global opencode config (its own config arrives
+ * through `OPENCODE_CONFIG_CONTENT`), so opencode gets a config home whose
+ * install check passes without installing anything.
+ */
+function prepareOpencodeConfigHome(): string {
+  let configHome = factoryOpencodeConfigHome();
+  let configDir = join(configHome, 'opencode');
+  mkdirSync(join(configDir, 'node_modules'), { recursive: true, mode: 0o700 });
+  let dependencies = { '@opencode-ai/plugin': '*' };
+  writeFileIfMissing(
+    join(configDir, 'package.json'),
+    JSON.stringify({ dependencies }),
+  );
+  writeFileIfMissing(
+    join(configDir, 'package-lock.json'),
+    JSON.stringify({
+      lockfileVersion: 3,
+      packages: { '': { dependencies } },
+    }),
+  );
+  return configHome;
+}
+
+/**
+ * A user's factory runs share the config home, and another run's opencode may
+ * be reading these files: write through a temporary file and rename it into
+ * place, so a reader never sees a partly written file.
+ */
+function writeFileIfMissing(path: string, content: string): void {
+  if (existsSync(path)) return;
+  let temp = `${path}.${process.pid}.${randomUUID()}`;
+  writeFileSync(temp, content);
+  renameSync(temp, path);
 }
 
 /**
@@ -814,10 +902,12 @@ function serializeSignalResult(result: unknown): unknown {
  * transition, so a few seconds of no change reliably means the model +
  * tool loop has gone idle. The `directory` query must match the
  * canonical realpath opencode normalized at create time (`/var →
- * /private/var` on macOS), already resolved by the caller.
+ * /private/var` on macOS), already resolved by the caller. Returns when
+ * `signal` aborts, so a turn that ended another way stops polling.
  */
 async function waitForSessionIdle(
   client: { session: { list: (opts?: any) => Promise<unknown> } },
+  signal: AbortSignal,
   sessionId: string,
   workspaceDir: string,
 ): Promise<void> {
@@ -846,7 +936,7 @@ async function waitForSessionIdle(
   let lastHeartbeat = Date.now();
   let lastHeartbeatUpdated: number | undefined;
 
-  while (true) {
+  while (!signal.aborted) {
     if (Date.now() - started > MAX_WAIT_MS) {
       throw new Error(
         `Timed out after ${MAX_WAIT_MS}ms waiting for opencode session ${sessionId} to settle.`,
@@ -924,17 +1014,23 @@ function num(v: unknown): number {
  * + native tool invocations + session.idle for our session. Best-effort
  * — completion detection still uses `time.updated` polling, this is
  * purely for visibility into what the model is doing during long opus
- * runs.
+ * runs. The connection stays open until `signal` aborts, even after this
+ * returns.
  */
 async function subscribeForLogging(
-  client: { event: { subscribe: () => Promise<unknown> } },
+  client: {
+    event: {
+      subscribe: (options: { signal: AbortSignal }) => Promise<unknown>;
+    };
+  },
+  signal: AbortSignal,
   sessionId: string,
   onError?: (message: string) => void,
   onUsage?: (usage: TurnUsage) => void,
 ): Promise<void> {
   let events: { stream: AsyncIterable<unknown> };
   try {
-    events = (await client.event.subscribe()) as {
+    events = (await client.event.subscribe({ signal })) as {
       stream: AsyncIterable<unknown>;
     };
   } catch {

@@ -60,7 +60,8 @@ take, then the route map for an HTTP call, scope, ceiling, assume-user); the
 run-write gate; the capture-URL token or the realm ACL, whose decision is
 recorded; the archived seal for a caller the ACL allowed; policy and anonymous
 admission for a caller the ACL declined, then the seal for one they admit; a
-non-reader's `HEAD`; the index being available; and the anonymous budget. A
+non-reader's `HEAD`; the index being available; the read question for a
+`HEAD` its route answers with a read's headers; and the anonymous budget. A
 new check MUST be added inside Clear, at its place in that order, and MUST NOT
 be added to a route or an entry point. Two refusals carry out a decision Clear
 made at a point only the route knows, and are not admission checks: the seal
