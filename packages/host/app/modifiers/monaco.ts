@@ -147,6 +147,9 @@ export default class Monaco extends Modifier<Signature> {
         enabled: false,
       },
       theme: 'boxel-monaco-dark-theme',
+      // Monaco skips invisible characters inside comments and strings in a trusted
+      // workspace, but lint (no-irregular-whitespace) flags them there too.
+      unicodeHighlight: { includeComments: true, includeStrings: true },
       ...editorDisplayOptions,
     };
 
