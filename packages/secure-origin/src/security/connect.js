@@ -5,7 +5,9 @@
 // id for this browser (`device`). Once the visitor is signed in here, the
 // window shows what the site would get (`POST /_connect-preview`) and, when
 // they allow it, asks the realm server for a single-use code
-// (`POST /_connect-code`) and goes to the site's return address with it. The
+// (`POST /_connect-code`) and goes to the site's return address with it. A
+// visitor whose consent for the site's workspace stands (the preview says
+// `remembered`) is not asked again: the window asks for the code at once. The
 // site redeems the code, with its nonce, for a session for its own realm
 // alone. Cancel goes back to the page the visitor started on with nothing.
 //
@@ -120,10 +122,11 @@ export function forgetConnect() {
 }
 
 // What connecting `site` would give it, under the window's own session:
-// `{ origin, workspaces: [{ url, name, iconURL, permission }] }`. A site that
+// `{ origin, remembered, workspaces: [{ url, name, iconURL, permission }] }`,
+// where `remembered` says the visitor's consent for it stands. A site that
 // can't connect is refused with a 4xx naming why, and every site with a bare
 // 404 while Connect is off for the server (`isConnectRefusal`).
-/** @returns {Promise<{ origin: string, workspaces: { url: string, name: string, iconURL?: string | null, permission: string }[] }>} */
+/** @returns {Promise<{ origin: string, remembered?: boolean, workspaces: { url: string, name: string, iconURL?: string | null, permission: string }[] }>} */
 export async function connectPreview(config, site) {
   return await authorizedRequest(config, '_connect-preview', {
     body: { site },
@@ -133,15 +136,19 @@ export async function connectPreview(config, site) {
 // A single-use code for `connect`, and the site's address to hand it back to.
 // The address must be the site's own return path, on the site's own origin:
 // anything else the realm server answered is refused here, so the code never
-// goes anywhere but the site that asked for it.
+// goes anywhere but the site that asked for it. `allowed` says the visitor
+// allowed the site on the consent screen just now; without it the realm
+// server issues the code only on their standing consent, and refuses with
+// `consent-required` otherwise.
 /** @returns {Promise<{ code: string, returnURL: string }>} */
-export async function connectCode(config, connect) {
+export async function connectCode(config, connect, { allowed = false } = {}) {
   let json = await authorizedRequest(config, '_connect-code', {
     body: {
       site: connect.site,
       deviceId: connect.device,
       deviceLabel: deviceLabel(),
       nonceHash: connect.nonceHash,
+      allowed,
     },
   });
   let returnURL = checkedReturnURL(json?.returnURL, connect.site);
@@ -180,6 +187,12 @@ const REFUSALS = new Set([
   'not-whole-origin',
   'unknown-site',
 ]);
+
+// Whether `e` is the realm server saying the visitor's consent doesn't stand
+// any more, so the consent screen must be shown.
+export function isConsentRequired(e) {
+  return e?.status === 403 && e?.code === 'consent-required';
+}
 
 // Whether `e` is the realm server saying the site can't connect. A 404 is
 // Connect being off for the whole server, which names no reason.

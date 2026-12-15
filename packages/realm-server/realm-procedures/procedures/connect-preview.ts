@@ -13,6 +13,7 @@ import { findRealm } from '../../lib/realm-routing.ts';
 import {
   connectPermission,
   connectSite,
+  hasConnectConsent,
   type ConnectRefusal,
 } from '../../lib/connect-sessions.ts';
 import type { UserRequester } from '@cardstack/runtime-common/realm-procedures/requester';
@@ -35,6 +36,9 @@ type Reads = Pick<
 
 export interface ConnectPreview {
   origin: string;
+  // The visitor's consent for this site and workspace stands, so the secure
+  // origin asks for the code without showing the consent screen.
+  remembered: boolean;
   workspaces: {
     url: string;
     name: string;
@@ -87,6 +91,10 @@ async function connectPreviewRun(
   let info = realm ? await realm.getRealmInfo() : undefined;
   return {
     origin: site.origin,
+    remembered: await hasConnectConsent(host.dbAdapter, {
+      user: clearance.requester.bearer,
+      site,
+    }),
     workspaces: [
       {
         url: site.realmURL,

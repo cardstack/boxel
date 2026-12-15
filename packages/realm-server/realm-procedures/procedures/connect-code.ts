@@ -2,7 +2,8 @@
 // `POST /_connect-code`, which the route's adapter
 // (`handlers/handle-connect.ts`) and any caller in the process call alike.
 //
-// It records the visitor's connection and answers the single-use code the
+// It records the visitor's connection (and, when they allowed the site just
+// now, their consent for it) and answers the single-use code the
 // site exchanges at its realm for a connect session (ADR 052), with the URL
 // the secure origin sends the visitor back to. Like the preview, it is the
 // visitor's own, asked of Clear's secure window session, and it admits
@@ -17,6 +18,7 @@ import {
 import { CONNECT_RETURN_PATH } from '@cardstack/runtime-common/connect-session';
 import {
   connectSite,
+  hasConnectConsent,
   issueConnectCode,
   type ConnectRefusal,
 } from '../../lib/connect-sessions.ts';
@@ -35,6 +37,9 @@ export interface ConnectCodeInput {
   deviceId: string;
   deviceLabel?: string;
   nonceHash: string;
+  // The visitor allowed the site on the consent screen. Without it, the code
+  // is issued only on the visitor's standing consent for the site.
+  allowed: boolean;
 }
 
 // What the procedure reads: the database, and the store its rate limit is
@@ -46,6 +51,7 @@ type Reads = Pick<RealmServerDeps, 'dbAdapter'> & {
 export type ConnectCodeOutcome =
   | { code: string; returnURL: string }
   | { notConnectable: ConnectRefusal }
+  | { consentRequired: true }
   | { tooManyRequests: { retryAfterSeconds: number } }
   | { unavailable: true };
 
@@ -86,6 +92,9 @@ async function connectCodeRun(
     return { notConnectable: found.refused };
   }
   let { ok: site } = found;
+  if (!input.allowed && !(await hasConnectConsent(dbAdapter, { user, site }))) {
+    return { consentRequired: true };
+  }
   let taken = await rateLimitStore.take(
     counterKey('connect-code', user, site.origin),
     CONNECT_CODE_LIMIT,
@@ -101,9 +110,13 @@ async function connectCodeRun(
     deviceId: input.deviceId,
     deviceLabel: input.deviceLabel,
     nonceHash: input.nonceHash,
+    allowed: input.allowed,
   });
-  if (!code) {
+  if (code === 'connect-off') {
     return { notConnectable: 'connect-off' };
+  }
+  if (code === 'consent-required') {
+    return { consentRequired: true };
   }
   return {
     code,

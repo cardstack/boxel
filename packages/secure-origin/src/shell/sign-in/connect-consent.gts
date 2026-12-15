@@ -2,7 +2,10 @@
 // sign-in to connect its visitor (`security/connect.js`). It shows the site's
 // origin and each workspace the site would act in as the visitor, as the
 // realm server describes them, with what the site could do there. Allow gets
-// a single-use code and goes back to the site's return address with it;
+// a single-use code and goes back to the site's return address with it. A
+// visitor whose consent for the site stands (the realm server says
+// `remembered`) never sees the screen: the code is asked for at once, still
+// under the secure session this window just checked.
 // Cancel goes back to the page the visitor started on with nothing. A site the
 // realm server won't connect ends here, never going back. Nor does this page
 // offer a way back until the realm server has named the site's origin: the
@@ -18,6 +21,7 @@ import {
   connectPreview,
   forgetConnect,
   isConnectRefusal,
+  isConsentRequired,
 } from '../../security/connect.js';
 import { readConfig } from '../../security/session.js';
 import AuthButton from '../../components/auth-button.gts';
@@ -259,6 +263,10 @@ export default class ConnectConsent extends Component<Signature> {
       this.failed(e, this.load);
       return;
     }
+    if (preview.remembered === true) {
+      await this.issue(false, this.load);
+      return;
+    }
     this.page.state = {
       name: 'consent',
       origin: preview.origin,
@@ -266,19 +274,44 @@ export default class ConnectConsent extends Component<Signature> {
     };
   };
 
-  private allow = async () => {
+  private allow = () => this.issue(true, this.allow);
+
+  // Asks for the code and goes back to the site with it. `allowed` is the
+  // visitor pressing Allow; otherwise their remembered consent stands in. If
+  // that was cleared meanwhile, the consent screen is shown after all.
+  private async issue(allowed: boolean, retry: () => void) {
     this.page.state = { name: 'connecting' };
     let answer;
     try {
-      answer = await connectCode(this.config, this.args.connect);
+      answer = await connectCode(this.config, this.args.connect, { allowed });
     } catch (e) {
-      this.failed(e, this.allow);
+      if (!allowed && isConsentRequired(e)) {
+        await this.askConsent();
+        return;
+      }
+      this.failed(e, retry);
       return;
     }
     forgetConnect();
     // Replaced, not pushed: Back from the site mustn't land on this page.
     navigation.replace(answer.returnURL);
-  };
+  }
+
+  // Shows the consent screen for a connect the visitor hasn't allowed.
+  private async askConsent() {
+    let preview;
+    try {
+      preview = await connectPreview(this.config, this.args.connect.site);
+    } catch (e) {
+      this.failed(e, this.load);
+      return;
+    }
+    this.page.state = {
+      name: 'consent',
+      origin: preview.origin,
+      workspaces: preview.workspaces ?? [],
+    };
+  }
 
   private cancel = () => {
     if (!this.siteConfirmed) {

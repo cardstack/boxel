@@ -24,16 +24,24 @@ export type EndedConnectionsReason =
   | 'not-canonical'
   | 'unmounted';
 
-// Ends every live connection made from a host URL, recording why. It runs in
-// the transaction that turns the host URL's switch off, moves the canonical
-// mark away from it, or removes it, so the change and the end commit
-// together. A realm already refuses their sessions once the host URL loses
-// Connect; this records that they ended.
+// Ends every live connection made from a host URL, recording why, and clears
+// the visitors' consent for the site, so a host URL that turns Connect on
+// again asks them afresh. It runs in the transaction that turns the host
+// URL's switch off, moves the canonical mark away from it, or removes it, so
+// the change and the end commit together. A realm already refuses their
+// sessions once the host URL loses Connect; this records that they ended.
 export async function endConnectionsForHostURL(
   q: Querier,
   hostURLId: string,
   reason: EndedConnectionsReason,
 ): Promise<void> {
+  // Consents before connections: the order every writer of the two tables
+  // takes their rows in, so a Disconnect can't deadlock with this.
+  await q([
+    `UPDATE realm_connect_consents SET cleared_at = now()`,
+    `WHERE cleared_at IS NULL AND host_url_id =`,
+    param(hostURLId),
+  ]);
   await q([
     `UPDATE realm_connections SET ended_at = now(), ended_reason =`,
     param(reason),

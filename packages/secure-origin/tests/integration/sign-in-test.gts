@@ -7,6 +7,7 @@ import {
   settled,
   triggerEvent,
   waitFor,
+  waitUntil,
 } from '@ember/test-helpers';
 import { module, test } from 'qunit';
 import { setupRenderingTest } from 'ember-qunit';
@@ -1644,6 +1645,7 @@ module('Integration | sign-in', function (hooks) {
       assert.strictEqual(code?.body.site, SITE);
       assert.strictEqual(code?.body.deviceId, DEVICE);
       assert.strictEqual(code?.body.nonceHash, NONCE_HASH);
+      assert.true(code?.body.allowed, 'the visitor allowed it');
       assert.strictEqual(typeof code?.body.deviceLabel, 'string');
       assert.deepEqual(navigations, [{ how: 'replace', url: RETURN_URL }]);
       assert.strictEqual(
@@ -1651,6 +1653,63 @@ module('Integration | sign-in', function (hooks) {
         null,
         'the connect is forgotten once handed back',
       );
+    });
+
+    test('a visitor whose consent stands goes back to the site with no consent screen', async function (assert) {
+      storeSession(SESSION);
+      let server = serve(
+        NO_GOOGLE,
+        {
+          'POST _connect-preview': () =>
+            json(200, {
+              origin: 'https://site.example.test',
+              remembered: true,
+              workspaces: [],
+            }),
+        },
+        CODE,
+        { 'GET _secure-session': () => json(200, { data: {} }) },
+      );
+      visitShell(`sign-in${connectFragment()}`);
+      await render(SignInPage);
+      await waitUntil(() => navigations.length > 0);
+      assert.deepEqual(navigations, [{ how: 'replace', url: RETURN_URL }]);
+      assert.dom('[data-test-secure-connect-allow]').doesNotExist();
+      let code = server.requests.find((r) => r.path === '_connect-code');
+      assert.false(code?.body.allowed, 'it is not the visitor allowing it');
+      assert.strictEqual(code?.body.nonceHash, NONCE_HASH);
+      assert.strictEqual(sessionStorage.getItem('boxel-secure-connect'), null);
+    });
+
+    test('a consent cleared since the preview shows the consent screen', async function (assert) {
+      storeSession(SESSION);
+      serve(
+        NO_GOOGLE,
+        {
+          'POST _connect-preview': () =>
+            json(200, {
+              origin: 'https://site.example.test',
+              remembered: true,
+              workspaces: [
+                {
+                  url: 'https://realms.example.test/someone/attendance/',
+                  name: 'Attendance',
+                  iconURL: null,
+                  permission: 'write',
+                },
+              ],
+            }),
+        },
+        {
+          'POST _connect-code': () =>
+            refusal(403, 'consent-required', 'the visitor has not allowed it'),
+        },
+        { 'GET _secure-session': () => json(200, { data: {} }) },
+      );
+      visitShell(`sign-in${connectFragment()}`);
+      await render(SignInPage);
+      await waitFor('[data-test-secure-connect-allow]');
+      assert.deepEqual(navigations, [], 'nothing went back to the site');
     });
 
     test('a signed-out window signs in first, then asks for consent', async function (assert) {
