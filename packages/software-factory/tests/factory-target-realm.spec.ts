@@ -13,7 +13,7 @@ import type { AddressInfo } from 'node:net';
 
 import { SupportedMimeType } from '@cardstack/runtime-common/supported-mime-type';
 
-import { FACTORY_OPENCODE_CONFIG_HOME } from '../src/factory-agent/opencode.ts';
+import { factoryOpencodeConfigHome } from '../src/factory-agent/opencode.ts';
 
 import { expect, test } from './fixtures.ts';
 import {
@@ -195,7 +195,11 @@ test('factory:go creates a target realm and bootstraps project artifacts end-to-
     // exhaust the machine's memory.
     expect(
       readdirSync(
-        join(FACTORY_OPENCODE_CONFIG_HOME, 'opencode', 'node_modules'),
+        join(
+          factoryOpencodeConfigHome(tempProfileHome),
+          'opencode',
+          'node_modules',
+        ),
       ),
       'opencode installs nothing into the factory config home',
     ).toEqual([]);

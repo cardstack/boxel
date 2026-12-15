@@ -32,7 +32,7 @@ import {
   renameSync,
   writeFileSync,
 } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { homedir } from 'node:os';
 import { join } from 'node:path';
 
 import {
@@ -660,11 +660,14 @@ export class OpencodeFactoryAgent implements LoopAgent {
   }
 }
 
-/** The `XDG_CONFIG_HOME` the factory starts opencode with. */
-export const FACTORY_OPENCODE_CONFIG_HOME = join(
-  tmpdir(),
-  'boxel-factory-opencode-config',
-);
+/**
+ * The `XDG_CONFIG_HOME` the factory starts opencode with. It lives in the
+ * user's own home directory: opencode runs the plugins, commands and MCP
+ * servers it finds there, so no other user may be able to create it.
+ */
+export function factoryOpencodeConfigHome(home = homedir()): string {
+  return join(home, '.cache', 'boxel-factory', 'opencode-config');
+}
 
 /**
  * Returns an `XDG_CONFIG_HOME` for the opencode subprocess whose
@@ -681,8 +684,9 @@ export const FACTORY_OPENCODE_CONFIG_HOME = join(
  * install check passes without installing anything.
  */
 function prepareOpencodeConfigHome(): string {
-  let configDir = join(FACTORY_OPENCODE_CONFIG_HOME, 'opencode');
-  mkdirSync(join(configDir, 'node_modules'), { recursive: true });
+  let configHome = factoryOpencodeConfigHome();
+  let configDir = join(configHome, 'opencode');
+  mkdirSync(join(configDir, 'node_modules'), { recursive: true, mode: 0o700 });
   let dependencies = { '@opencode-ai/plugin': '*' };
   writeFileIfMissing(
     join(configDir, 'package.json'),
@@ -695,11 +699,11 @@ function prepareOpencodeConfigHome(): string {
       packages: { '': { dependencies } },
     }),
   );
-  return FACTORY_OPENCODE_CONFIG_HOME;
+  return configHome;
 }
 
 /**
- * Several factory runs share the config home, and another run's opencode may
+ * A user's factory runs share the config home, and another run's opencode may
  * be reading these files: write through a temporary file and rename it into
  * place, so a reader never sees a partly written file.
  */
