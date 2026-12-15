@@ -50,6 +50,10 @@ import type {
   RealmTarget,
 } from '@cardstack/runtime-common/realm-procedures/procedure';
 import { listDirectory } from '@cardstack/runtime-common/realm-procedures/procedures/list-directory';
+import {
+  indexingErrors,
+  type IndexingErrorsResult,
+} from '@cardstack/runtime-common/realm-procedures/procedures/indexing-errors';
 import { MCP_CHANNEL, type RealmServerMcpCaller } from './mcp-telemetry.ts';
 import { pseudonym } from './oauth-provider/events.ts';
 import type { ClearHost } from '../realm-procedures/clear.ts';
@@ -117,13 +121,40 @@ export function inProcessRealmAccess(
     // §1.1).
     listDirectory: (input, caller) =>
       runInRealm(host, input.url, listDirectory, caller, {
+        input: (target) => target,
         // The route answers this 404.
-        notFound: (url) => `there is no directory at ${url}`,
+        answer: (listing, url) =>
+          listing ?? {
+            refused: 'not-found',
+            message: `there is no directory at ${url}`,
+          },
         failure: {
           answer: 'The directory could not be listed. Try again.',
           log: 'list a directory',
         },
       }),
+    // Through the realm's own `execute`, as the indexing errors route is
+    // served, waiting on indexing as a request that doesn't ask to skip the
+    // wait does. The filter to one write's pass isn't served yet.
+    indexingErrors: (input, caller) => {
+      let filter = (['touchedBy', 'waitMs'] as const).filter(
+        (key) => input[key] !== undefined,
+      );
+      if (filter.length > 0) {
+        return Promise.resolve({
+          refused: 'not-implemented',
+          message: `indexingErrors does not take ${filter.join(' or ')} yet`,
+        });
+      }
+      return runInRealm(host, input.realm, indexingErrors, caller, {
+        input: () => ({ skipIndexWait: false }),
+        answer: reportOf,
+        failure: {
+          answer: 'The indexing errors could not be read. Try again.',
+          log: 'read indexing errors',
+        },
+      });
+    },
     async listWorkspaces(_input, caller) {
       // Through the realm server's `execute`, as the route is served.
       let list = await runOnServer(
@@ -154,26 +185,29 @@ export function inProcessRealmAccess(
 // Runs a realm procedure for a call that names a URL: the one place a call
 // the realm serves is reshaped for the connector (ADR 057 §1.1). The URL is
 // held to a realm this server serves, and named as that realm names itself;
-// the realm's `execute` clears the call with the realm's own Clear, as the
-// route's is cleared, for the requester the `/mcp` controller built. Its
-// refusal is mapped to the connector's code, a result that isn't there is
-// `not-found` worded by `notFound`, and a call that fails outright is
+// the procedure's input is built from it (`input`), and the realm's `execute`
+// clears the call with the realm's own Clear, as the route's is cleared, for
+// the requester the `/mcp` controller built. Its refusal is mapped to the
+// connector's code, and its result to the contract's answer (`answer`), which
+// words what isn't there as the route does. A call that fails outright is
 // `unavailable` worded by `failure`, as the route words its 503, with the
 // error reported to Sentry and the user named in the log line only by
 // pseudonym.
-async function runInRealm<O>(
+async function runInRealm<I, O, T>(
   host: InProcessRealmAccessHost,
   named: string,
-  procedure: RealmProcedure<RealmTarget, O | undefined>,
+  procedure: RealmProcedure<I, O>,
   caller: RealmServerMcpCaller,
   {
-    notFound,
+    input,
+    answer,
     failure,
   }: {
-    notFound: (url: string) => string;
+    input: (target: RealmTarget) => I;
+    answer: (result: O, url: string) => T | RealmRefusal;
     failure: { answer: string; log: string };
   },
-): Promise<O | RealmRefusal> {
+): Promise<T | RealmRefusal> {
   let url: URL;
   try {
     url = new URL(named);
@@ -202,16 +236,13 @@ async function runInRealm<O>(
     let executed = await realm.execute(procedure, {
       requester,
       target,
-      input: async () => target,
+      input: async () => input(target),
       transport: 'mcp',
     });
     if (isRefusal(executed)) {
       return connectorRefusal(executed);
     }
-    if (executed.result === undefined) {
-      return { refused: 'not-found', message: notFound(target.url) };
-    }
-    return executed.result;
+    return answer(executed.result, target.url);
   } catch (e: unknown) {
     if (e instanceof ProcedureFailure) {
       return failureRefusal(e);
@@ -408,6 +439,16 @@ async function runSearch<I>(
 // reported it where it decided it, so it isn't reported again.
 function failureRefusal(failure: ProcedureFailure): RealmRefusal {
   return { refused: 'unavailable', message: failure.message };
+}
+
+// The indexing errors report as the connector's answer: the route's JSON:API
+// document. An `/mcp` call is never a run's, so it is never one that staged
+// files.
+function reportOf(result: IndexingErrorsResult): JsonApiDocument {
+  if (result.kind !== 'report') {
+    throw new Error(`an /mcp indexing errors read was answered ${result.kind}`);
+  }
+  return result.report;
 }
 
 // A reachable realm as a workspace of the connection: its actions, already

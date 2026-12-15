@@ -1,0 +1,270 @@
+// `indexingErrors`: what is wrong in a realm's index, as a procedure (ADR 055
+// §1.1, §1.3). The work of the indexing errors route (`GET _indexing-errors`
+// with `application/vnd.api+json`). The route serves it through
+// `Realm.serve`, and `/mcp`'s in-process access runs it through
+// `Realm.execute`, each under the clearance the realm's Clear granted the
+// call, so both give one answer for one requester (ADR 057 §1.1).
+//
+// The report covers the whole realm: every index row that failed to index or
+// carries a finding (broken links, unparseable frontmatter, tool schemas that
+// failed, transient render failures that used up their retries), and every
+// rendering whose transient render failures used up theirs. It waits first,
+// bounded, on the indexing a caller is most likely asking about (see
+// `RealmProcedureHost.drainForIndexReport`), and says when indexing was still
+// in flight as it answered.
+//
+// A run that has staged a file or a removal in the realm gets no report (ADR
+// 027 §1.3): the index holds only what the realm made from its committed
+// files, so the report would describe files the run no longer sees. The route
+// answers that as it always has, with a 406.
+//
+// The stored error documents keep their stacks here. Whether a caller is shown
+// them is the HTTP adapter's disclosure rule (`Disclosure.withholdStacks`).
+
+import type { SerializedError } from '../../error.ts';
+import { transientRenderRetriesExhausted } from '../../error.ts';
+import { withoutQueueClaim } from '../../jobs/queue-claim.ts';
+import type { Clearance } from '../clearance.ts';
+import { defineProcedure } from '../contract.ts';
+import type {
+  RealmDescriptor,
+  RealmProcedure,
+  RealmProcedureHost,
+} from '../procedure.ts';
+
+export interface IndexingErrorsInput {
+  // Answer from the index as it stands, without waiting on indexing: a
+  // request that asks not to wait, or one from inside a render.
+  skipIndexWait: boolean;
+}
+
+// An index row the report reads: one that failed to index or carries a
+// finding.
+export interface IndexingErrorRow {
+  url: string;
+  type: string;
+  has_error: boolean | null;
+  error_doc: SerializedError | null;
+  diagnostics: Record<string, unknown> | null;
+}
+
+// A rendering whose transient render failures used up their retries.
+export interface StaleRenderingRow {
+  url: string;
+  type: string;
+  diagnostics: Record<string, unknown> | null;
+}
+
+export type IndexingFindingType =
+  | 'indexing-error'
+  | 'broken-link'
+  | 'frontmatter-error'
+  | 'tool-schema-error'
+  | 'transient-render-retries-exhausted';
+
+// One finding, as a JSON:API resource.
+export interface IndexingFinding {
+  type: IndexingFindingType;
+  id: string;
+  attributes: Record<string, unknown>;
+}
+
+// The report, as the route's JSON:API document.
+export interface IndexingErrorsReport {
+  data: IndexingFinding[];
+  meta: {
+    // Present when the report answered while indexing was still in flight,
+    // so rows a pending pass rewrites may still change.
+    indexPending?: true;
+    // How many index rows and renderings are stale because their transient
+    // render failures used up their retries.
+    transientRenderRetriesExhausted: number;
+  };
+}
+
+export type IndexingErrorsResult =
+  | { kind: 'report'; report: IndexingErrorsReport }
+  // The caller is a run that has staged files in the realm.
+  | { kind: 'run-staged' };
+
+// The report reads the index alone, which no policy grant opens, so the
+// realm ACL alone decides who may read it (`RouteOptions.aclOnly`).
+export const INDEXING_ERRORS: RealmDescriptor = {
+  name: 'indexing-errors.read',
+  level: 'read',
+  posture: { aclOnly: true },
+};
+
+// What the procedure reads of the realm.
+type Reads = Pick<
+  RealmProcedureHost,
+  | 'runHasStaged'
+  | 'drainForIndexReport'
+  | 'indexingErrorRows'
+  | 'staleRenderingRows'
+>;
+
+export const indexingErrors: RealmProcedure<
+  IndexingErrorsInput,
+  IndexingErrorsResult,
+  Reads
+> = defineProcedure(INDEXING_ERRORS, report);
+
+async function report(
+  { skipIndexWait }: IndexingErrorsInput,
+  clearance: Clearance,
+  host: Reads,
+): Promise<IndexingErrorsResult> {
+  let { run } = clearance;
+  if (run && (await host.runHasStaged(run))) {
+    return { kind: 'run-staged' };
+  }
+  // A caller that pushes a fix and polls the report straight away sees the
+  // error the fix cleared go, or a fresh failure from the same write.
+  let { indexPending } = await host.drainForIndexReport({
+    user: clearance.effectiveUser,
+    anonymous: clearance.anonymous === true,
+    skipWait: skipIndexWait,
+  });
+  let rowFindings = (await host.indexingErrorRows()).flatMap(findingsOf);
+  let renderingFindings = (await host.staleRenderingRows()).map(
+    (row): IndexingFinding => ({
+      type: 'transient-render-retries-exhausted',
+      id: `html::${row.type}::${row.url}::transient-render-retries-exhausted`,
+      attributes: {
+        url: row.url,
+        entryType: row.type,
+        channel: 'html',
+        failedRenders: row.diagnostics?.transientRenderFailureRenders ?? null,
+        transientRenderError: row.diagnostics?.transientRenderError ?? null,
+      },
+    }),
+  );
+  let data = [...renderingFindings, ...rowFindings];
+  return {
+    kind: 'report',
+    report: {
+      data,
+      meta: {
+        ...(indexPending ? { indexPending: true } : {}),
+        transientRenderRetriesExhausted: data.filter(
+          (finding) => finding.type === 'transient-render-retries-exhausted',
+        ).length,
+      },
+    },
+  };
+}
+
+// The findings one index row carries. A single row can carry more than one
+// independent finding — e.g. a markdown skill with both unparseable
+// frontmatter and a broken card reference in its body — and each is its own
+// resource, so a consumer filtering by `type` (the JSON CLI, or anyone
+// selecting only 'broken-link') never loses a signal just because it
+// co-occurs with another.
+//
+// 'indexing-error' = row.has_error = TRUE (rendered/indexed badly).
+//   Any brokenLinks ride along as an attribute since the row's headline is
+//   the render failure, not the dead targets.
+// 'broken-link' = the index row is healthy but the rendered card has dead
+//   linksTo/linksToMany targets surfaced by render.meta.
+// 'frontmatter-error' = the index row is healthy but the file's YAML
+//   frontmatter wouldn't parse, so anything it declared was dropped.
+// 'tool-schema-error' = the index row is healthy but one or more of the
+//   skill's frontmatter tools failed schema generation, so those tools won't
+//   be callable until fixed.
+// 'transient-render-retries-exhausted' = the row kept its last good content
+//   because its visit kept failing transiently through every retry.
+// All classes share the (entryType, url) key; the discriminator lets
+// consumers branch on which attributes to read.
+function findingsOf(row: IndexingErrorRow): IndexingFinding[] {
+  let brokenLinks =
+    row.diagnostics && Array.isArray(row.diagnostics.brokenLinks)
+      ? (row.diagnostics.brokenLinks as unknown[])
+      : null;
+  let frontmatterParseError =
+    row.diagnostics &&
+    typeof row.diagnostics.frontmatterParseError === 'object' &&
+    row.diagnostics.frontmatterParseError !== null
+      ? (row.diagnostics.frontmatterParseError as Record<string, unknown>)
+      : null;
+  let toolSchemaErrors =
+    row.diagnostics && Array.isArray(row.diagnostics.toolSchemaErrors)
+      ? (row.diagnostics.toolSchemaErrors as unknown[])
+      : null;
+  // Source of truth is the row's `has_error` column: the query admits rows
+  // with `has_error = TRUE` OR diagnostic findings, so a row can arrive here
+  // with `has_error = FALSE` but non-empty diagnostics. Branching on
+  // `row.error_doc != null` instead would silently drop any row where
+  // `has_error = TRUE` but `error_doc` is NULL.
+  let hasError = row.has_error === true;
+  let baseAttributes = {
+    url: row.url,
+    entryType: row.type,
+    // Any reader of the realm can call this (see `withoutQueueClaim`).
+    diagnostics: row.diagnostics
+      ? withoutQueueClaim(row.diagnostics)
+      : row.diagnostics,
+  };
+  let findings: {
+    type: IndexingFindingType;
+    attributes: Record<string, unknown>;
+  }[] = [];
+  if (hasError) {
+    let attributes: Record<string, unknown> = {
+      ...baseAttributes,
+      errorDoc: row.error_doc,
+    };
+    if (brokenLinks && brokenLinks.length > 0) {
+      attributes.brokenLinks = brokenLinks;
+    }
+    findings.push({ type: 'indexing-error', attributes });
+  } else {
+    if (frontmatterParseError) {
+      findings.push({
+        type: 'frontmatter-error',
+        attributes: { ...baseAttributes, frontmatterParseError },
+      });
+    }
+    if (toolSchemaErrors && toolSchemaErrors.length > 0) {
+      findings.push({
+        type: 'tool-schema-error',
+        attributes: { ...baseAttributes, toolSchemaErrors },
+      });
+    }
+    if (brokenLinks && brokenLinks.length > 0) {
+      findings.push({
+        type: 'broken-link',
+        attributes: { ...baseAttributes, brokenLinks },
+      });
+    }
+    if (
+      Array.isArray(row.diagnostics?.transientRenderFailure) &&
+      transientRenderRetriesExhausted(
+        row.diagnostics?.transientRenderFailureRenders as number,
+      )
+    ) {
+      findings.push({
+        type: 'transient-render-retries-exhausted',
+        attributes: {
+          ...baseAttributes,
+          channel: 'index',
+          failedRenders: row.diagnostics?.transientRenderFailureRenders,
+          transientRenderError: row.diagnostics?.transientRenderError,
+        },
+      });
+    }
+  }
+  return findings.map((finding) => ({
+    type: finding.type,
+    // `(type, url)` is the boxel_index PK partition; encoding both keeps the
+    // JSON:API resource id unique when the same URL fails as both 'instance'
+    // and 'file'. When a single row yields more than one finding the finding
+    // class is appended too, so the two resources don't collide on a shared
+    // id.
+    id:
+      findings.length > 1
+        ? `${row.type}::${row.url}::${finding.type}`
+        : `${row.type}::${row.url}`,
+    attributes: finding.attributes,
+  }));
+}

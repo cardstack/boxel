@@ -153,7 +153,7 @@ module(basename(import.meta.filename), function (hooks) {
 
   let harness: RealmAccessHarness<RealmServerMcpCaller> = {
     access: () => inProcessRealmAccess(mcpHost(db)),
-    served: ['listDirectory', 'searchCards', 'searchEntries'],
+    served: ['listDirectory', 'searchCards', 'searchEntries', 'indexingErrors'],
     async userWith(seeds: readonly WorkspaceSeed[], { readOnly = false } = {}) {
       let user = await registerListUser('mcp-access');
       // The `users` row admits only a user with a Boxel account here.
@@ -227,6 +227,36 @@ module(basename(import.meta.filename), function (hooks) {
       await access.listDirectory({ url: 'not a url' }, caller),
     );
     assert.strictEqual(notAURL.refused, 'invalid-input');
+  });
+
+  // A workspace's indexing errors name its URL, looked up the same way; the
+  // answers a realm gives are `clear-test.ts`'s ('reading indexing errors
+  // through /mcp'). The filter to one write isn't served yet, whatever the
+  // workspace.
+  test('indexing errors of a workspace no realm on this server holds are not found, a URL that is none is invalid, and a filter is not implemented', async function (assert) {
+    let access = inProcessRealmAccess(mcpHost(db));
+    let caller = callerOf('@mcp-indexing-errors:localhost', ['boxel:read']);
+    let realm = 'http://127.0.0.1:4444/no-such-realm/';
+    let offServer = refusalIn(await access.indexingErrors({ realm }, caller));
+    assert.strictEqual(offServer.refused, 'not-found');
+    let notAURL = refusalIn(
+      await access.indexingErrors({ realm: 'not a url' }, caller),
+    );
+    assert.strictEqual(notAURL.refused, 'invalid-input');
+    for (let filter of [
+      { touchedBy: 'client-request-1' },
+      { waitMs: 1000 },
+      { touchedBy: 'client-request-1', waitMs: 1000 },
+    ]) {
+      let filtered = refusalIn(
+        await access.indexingErrors({ realm, ...filter }, caller),
+      );
+      assert.strictEqual(
+        filtered.refused,
+        'not-implemented',
+        `${JSON.stringify(filter)} is not implemented`,
+      );
+    }
   });
 
   // The procedure refuses a caller whose credential can't list, and the

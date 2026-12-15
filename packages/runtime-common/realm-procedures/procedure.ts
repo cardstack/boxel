@@ -3,6 +3,10 @@ import type { RouteDescriptor } from '../router.ts';
 import type { AutomationRunCall, Kind, RequestContext } from '../realm.ts';
 import type { Clearance } from './clearance.ts';
 import type { Procedure, ProcedureCall } from './contract.ts';
+import type {
+  IndexingErrorRow,
+  StaleRenderingRow,
+} from './procedures/indexing-errors.ts';
 import type { Refusal } from './refusal.ts';
 
 // What a realm procedure declares about itself, beside its code: its name,
@@ -49,6 +53,25 @@ export interface RealmProcedureHost {
   lastModified(path: LocalPath): Promise<number | undefined>;
   createdAt(path: LocalPath): Promise<number | undefined>;
   warn(message: string): void;
+  // Whether the run has staged a file or a removal in this realm; never for
+  // a run that may only read it.
+  runHasStaged(run: AutomationRunCall): Promise<boolean>;
+  // The wait a report on the realm's index takes before reading it, and
+  // whether indexing was still in flight when it stopped waiting (see
+  // `Realm.drainForIndexReport`). `user` is the user the call acts as;
+  // `anonymous` is a caller that presented no credential, which has no pass
+  // of its own to wait on. A call with neither, a realm-internal dispatch,
+  // waits on every pass. `skipWait` answers from the index as it stands.
+  drainForIndexReport(read: {
+    user: string | undefined;
+    anonymous: boolean;
+    skipWait: boolean;
+  }): Promise<{ indexPending: boolean }>;
+  // The realm's index rows that failed to index or carry a finding, and its
+  // renderings whose transient render failures used up their retries, each
+  // ordered by type and URL.
+  indexingErrorRows(): Promise<IndexingErrorRow[]>;
+  staleRenderingRows(): Promise<StaleRenderingRow[]>;
 }
 
 // A realm procedure, as `executeProcedure` runs it: its descriptor and its

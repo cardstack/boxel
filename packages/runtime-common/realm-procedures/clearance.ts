@@ -99,6 +99,9 @@ export interface Clearance extends BaseClearance {
   // The caller the realm's policy admitted though the call authenticated
   // nobody.
   anonymousCaller?: AnonymousCaller;
+  // The call presented no credential at all (`RequestContext.anonymous`), so
+  // it has no write of its own in flight for a read to wait on.
+  anonymous?: true;
   gateInputs: GateInputs;
   // Asks whether the caller may act at `level`, after Clear admitted the call
   // at its own: a `HEAD` asking whether it may read, `_capabilities` asking
@@ -376,6 +379,7 @@ export function clearanceFrom(
     ...(draft.anonymousCaller
       ? { anonymousCaller: draft.anonymousCaller }
       : {}),
+    ...(draft.anonymous ? { anonymous: true as const } : {}),
     gateInputs: {
       caller: scopeCallerFor(draft.authenticatedUser ?? ''),
       coarseDeclined,
