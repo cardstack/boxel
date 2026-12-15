@@ -4085,6 +4085,11 @@ const PATIENT_MODULE = `
 
     @operation static chart = { base: 'read' };
 
+    @operation static consult = {
+      base: 'callApi',
+      url: 'https://api.example.com/consults',
+    };
+
     @operation static northWard = {
       base: 'query',
       query: { filter: { on: () => Patient, eq: { ward: 'north' } } },
@@ -6226,7 +6231,7 @@ try {
 
       assert.strictEqual(
         JSON.parse(result.scriptResult!),
-        '"transferTo" is not an operation Patient carries on the type itself: it acts on one of its cards, so it is invoked on that card. On the type it carries: create',
+        '"transferTo" is not an operation Patient carries on the type itself: it acts on one of its cards, so it is invoked on that card. On the type it carries: consult, create',
       );
     });
 
@@ -6397,6 +6402,72 @@ await realm.operations.invokeBatchOperation([
       );
     });
 
+    // How many `_operations` requests for `operation` the realm has at once
+    // while the script runs. Each is held until a second one arrives, or for
+    // a second when none does.
+    async function mostAtOnce(operation: string, code: string) {
+      let url = `${testRealmURL}_operations`;
+      let inFlight = 0;
+      let most = 0;
+      let open!: () => void;
+      let opened = new Promise<void>((resolve) => (open = resolve));
+      let handler = async (request: Request) => {
+        if (request.url !== url) {
+          return null;
+        }
+        let body = await request.clone().text();
+        if (!body.includes(`"${operation}"`)) {
+          return null;
+        }
+        inFlight += 1;
+        most = Math.max(most, inFlight);
+        if (inFlight === 2) {
+          open();
+        }
+        await Promise.race([
+          opened,
+          new Promise((resolve) => setTimeout(resolve, 1000)),
+        ]);
+        inFlight -= 1;
+        return null;
+      };
+      let network = getService('network');
+      network.virtualNetwork.mount(handler, { prepend: true });
+      try {
+        await run(code);
+      } finally {
+        network.virtualNetwork.unmount(handler);
+      }
+      return most;
+    }
+
+    test('callApi operations a script sends together are out at the same time, and writes still go one at a time', async function (assert) {
+      assert.strictEqual(
+        await mostAtOnce(
+          'consult',
+          `
+await Promise.allSettled([
+  realm.operations.invoke('Patient/ana', 'consult'),
+  realm.operations.invoke('Patient/ben', 'consult'),
+]);`,
+        ),
+        2,
+        'the second callApi is sent while the first waits for its answer',
+      );
+      assert.strictEqual(
+        await mostAtOnce(
+          'transferTo',
+          `
+await Promise.all([
+  realm.operations.invoke('Patient/ana', 'transferTo', { ward: 'ICU' }),
+  realm.operations.invoke('Patient/ben', 'transferTo', { ward: 'ICU' }),
+]);`,
+        ),
+        1,
+        'the second write is sent only once the first is answered',
+      );
+    });
+
     test('a read-based operation answers the document', async function (assert) {
       let result = await run(`
 let answer = await realm.operations.invoke('Patient/ana', 'chart');
@@ -6419,7 +6490,7 @@ try {
 
       assert.strictEqual(
         JSON.parse(result.scriptResult!),
-        '"discharge" is not an operation Patient declares. It declares: amend, chart, recordVitals, transferTo',
+        '"discharge" is not an operation Patient declares. It declares: amend, chart, consult, recordVitals, transferTo',
       );
     });
 
