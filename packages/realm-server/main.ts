@@ -2,6 +2,7 @@ import './instrument.ts';
 import './setup-logger.ts'; // This should be first
 import './lib/wtfnode-on-signal.ts';
 import { DEFAULT_GOOGLE_ISSUER } from './lib/google-sign-in.ts';
+import { readConnectEnabled } from './lib/boxel-connect.ts';
 import {
   readAuthorizationLimit,
   readDeviceCodeLimit,
@@ -524,6 +525,9 @@ const oauthDeviceCodeLimit = oauthProvider
 const oauthLoopbackNetworkCheck = oauthProvider
   ? readLoopbackNetworkCheck(process.env)
   : undefined;
+
+// Boxel Connect, on only where BOXEL_CONNECT_ENABLED is `true`.
+const connectEnabled = readConnectEnabled(process.env);
 
 let hrefs = urlMappings.map(([from, to]) => [from.href, to.href]);
 let publishableRealms = publishableRealmURLs.map((url) => new URL(String(url)));
@@ -1098,6 +1102,7 @@ const reportHostShellToManager = async (dbAdapter: PgAdapter) => {
     ...(secureOriginURL ? { secureOriginURL: new URL(secureOriginURL) } : {}),
     secureOriginAppOrigins: (secureOriginAppOrigin ?? []).map(String),
     ...(googleSignIn ? { googleSignIn } : {}),
+    connectEnabled,
     ...(oauthProvider
       ? {
           oauthProvider,
