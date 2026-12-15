@@ -218,7 +218,6 @@ import {
 import {
   acceptedConnectClaims,
   CONNECT_SESSION_RENEW_REALM_PATH,
-  CONNECT_SESSION_DEAD,
   CONNECT_SESSION_LIFETIME_SEC,
   CONNECT_SESSION_REALM_PATH,
   connectSessionSecret,
