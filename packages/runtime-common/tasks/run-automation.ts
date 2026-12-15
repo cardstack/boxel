@@ -982,6 +982,21 @@ async function attemptRun(
       { atAdmission: false },
     );
   }
+  // Puts the run back to waiting on its latest batch, once that batch's
+  // backoff has passed, which grows with each try. The tick starts only a
+  // waiting run that has a batch, so a run with none ends instead of
+  // waiting with nothing to start it again.
+  let holdOnBatchBackoff = async (reason: string, message: string) => {
+    let [latest] = (await listAIBatchesForRun(dbAdapter, runId)).slice(-1);
+    if (!latest) {
+      return await fail(
+        reason,
+        `The run's pass ended because ${message}, and the run has no batch to wait on, so nothing the run wrote was saved`,
+      );
+    }
+    await recordAIBatchUnreadable(dbAdapter, latest.batchId);
+    return await hold(reason, message, { atAdmission: false });
+  };
   if (outcome.state === 'waiting' && outcome.batchNotDue) {
     // A pass that started before its batch was due, as an attempt that took
     // the pass over right after its submit does: nothing it staged lands,
@@ -997,14 +1012,9 @@ async function attemptRun(
     // results, which the run must use. Nothing the pass staged lands; the
     // tick starts the pass again once the batch's backoff has passed, which
     // grows with each try.
-    let [latest] = (await listAIBatchesForRun(dbAdapter, runId)).slice(-1);
-    if (latest) {
-      await recordAIBatchUnreadable(dbAdapter, latest.batchId);
-    }
-    return await hold(
+    return await holdOnBatchBackoff(
       BATCH_UNREADABLE_REASON,
       "the run's batch completed, and its results couldn't be read from OpenRouter",
-      { atAdmission: false },
     );
   }
   if (outcome.state === 'waiting' && outcome.journalUnreachable) {
@@ -1021,14 +1031,9 @@ async function attemptRun(
     // Nothing the pass staged lands; the tick starts the pass again on the
     // same backoff as an unreadable batch, so a failure that persists
     // doesn't take a tab every minute.
-    let [latest] = (await listAIBatchesForRun(dbAdapter, runId)).slice(-1);
-    if (latest) {
-      await recordAIBatchUnreadable(dbAdapter, latest.batchId);
-    }
-    return await hold(
+    return await holdOnBatchBackoff(
       JOURNAL_UNREACHABLE_REASON,
       "the run's tab couldn't reach the realm server to read the run's journal",
-      { atAdmission: false },
     );
   }
   if (outcome.state === 'waiting') {

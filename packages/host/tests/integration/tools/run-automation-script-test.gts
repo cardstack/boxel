@@ -45,6 +45,7 @@ import RunAutomationTool, {
 } from '@cardstack/host/tools/run-automation';
 import RunRealmCodeTool, {
   BatchNotReadableYet,
+  JournalNotReachable,
   clickRequiredCallsIn,
   runAutomationScript,
   type AutomationRealmIO,
@@ -1943,6 +1944,59 @@ return 'done';`);
     } finally {
       network.virtualNetwork.unmount(handler);
       realm.token = originalToken;
+    }
+  });
+
+  test("a journal read the run stopped fails as it was stopped, and one whose answer's body breaks off is a read that got no answer", async function (assert) {
+    let network = getService('network');
+    let claims = btoa(
+      JSON.stringify({
+        run: { id: 'run-1' },
+        realmServerURL: 'http://journal.test/',
+      }),
+    );
+    let controller = new AbortController();
+    let answer: 'stopped' | 'broken body' = 'stopped';
+    let handler = async (request: Request) => {
+      if (request.url !== 'http://journal.test/_run-journal') {
+        return null;
+      }
+      if (answer === 'stopped') {
+        controller.abort();
+        throw new TypeError('Failed to fetch');
+      }
+      return new Response(
+        new ReadableStream({
+          pull(stream) {
+            stream.error(new TypeError('network error'));
+          },
+        }),
+        { status: 200 },
+      );
+    };
+    network.virtualNetwork.mount(handler, { prepend: true });
+    try {
+      let tool = new RunAutomationTool(getService('tool-service').toolContext);
+      let read = tool['runTokenJournalRead'](`header.${claims}.signature`);
+
+      let stopped = await read(controller.signal).then(
+        () => undefined,
+        (error: unknown) => error,
+      );
+      assert.true(stopped instanceof TypeError, 'the stop rethrows as it was');
+      assert.false(
+        stopped instanceof JournalNotReachable,
+        'a stopped read is no read to ask again',
+      );
+
+      answer = 'broken body';
+      await assert.rejects(
+        read(new AbortController().signal),
+        (error: unknown) => error instanceof JournalNotReachable,
+        'a body that breaks off is asked again like a dropped connection',
+      );
+    } finally {
+      network.virtualNetwork.unmount(handler);
     }
   });
 

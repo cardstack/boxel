@@ -2536,6 +2536,29 @@ module(basename(import.meta.filename), function (hooks) {
       ['error', 'journal-unreachable'],
       'a pass that sent a request ends the run',
     );
+
+    // The tick starts only a waiting run that has a batch, so one with none
+    // ends rather than waiting with nothing to start it again.
+    let orphan = await pendAgain(
+      await waitOnBatch(await newRun(BATCHED, { trigger: 'nightly' })),
+    );
+    await query(dbAdapter, [
+      'DELETE FROM ai_batches WHERE run_id =',
+      param(orphan.id),
+    ]);
+    let orphaned = await attempt(orphan, {
+      reservationId: 10,
+      answer: (input) => ({
+        state: 'waiting',
+        journalUnreachable: true,
+        ...(input.replayFrom ? { replayedFrom: input.replayFrom } : {}),
+      }),
+    });
+    assert.deepEqual(
+      [orphaned.state, orphaned.reason],
+      ['error', 'journal-unreachable'],
+      'a run with no batch to wait on ends',
+    );
   });
 
   test('a pause leaves a waiting run as it is, and a pass that starts while its automation is paused or waiting for a key approval is held rather than ended', async function (assert) {
