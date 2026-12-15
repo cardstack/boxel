@@ -918,8 +918,10 @@ class Approve extends Component<{ Args: ApproveArgs }> {
         font-size: var(--boxel-font-size-xs);
         font-weight: 600;
       }
+      /* The summary wraps, so the caret keeps to its first line. */
       .request {
         margin-inline-start: var(--boxel-sp-lg);
+        --pretui-collapsible-caret-align: baseline;
       }
       /* The line wraps rather than being cut short, in the page's own
          weight rather than the bolder one the disclosure sets for its

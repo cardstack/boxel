@@ -30,6 +30,8 @@ import type {
 import type { Realm } from './realm.ts';
 import { RealmPaths, isPartialWritePath, realmConfigHrefFor } from './paths.ts';
 import { ignore, type Ignore } from './ignore.ts';
+import { settledBy } from './settled-by.ts';
+import { trimExecutableExtension } from './executable-extensions.ts';
 
 // One file's place in an index job's change set: whether the file is there to
 // be visited or gone. A job carries a set of these rather than one operation
@@ -149,6 +151,13 @@ type IncrementalPass = PendingPass & {
   // re-renders the module's dependents, so their index rows describe the old
   // module until it settles. See `incrementalIndexingAffectingIndexedValues`.
   changesModules?: boolean;
+  // The changed modules' URLs without their extensions, the way a card's
+  // index row names the modules it was built from.
+  changedModuleHrefs?: string[];
+  // This process's count of incremental passes when the pass registered, so
+  // a gate can tell the passes registered after some read from the ones it
+  // saw. See `incrementalIndexingAffectingIndexedValues`.
+  seq: number;
 };
 
 // What a pass over changed modules runs before anything else, handed the
@@ -220,6 +229,7 @@ export class RealmIndexUpdater {
   // Every deferred, from-scratch included, also carries a `PendingPass` so
   // `describeIndexing()` can name what a stalled wait is stuck behind.
   #incrementalIndexingDeferreds = new Map<Deferred<void>, IncrementalPass>();
+  #incrementalPassSeq = 0;
   #fullIndexingDeferreds = new Map<Deferred<void>, PendingPass>();
 
   constructor({
@@ -414,14 +424,60 @@ export class RealmIndexUpdater {
   // system-originated jobs are pending: those jobs can only make the caller's
   // read fresher-than-requested, never wrong, because the production index
   // rows stay live (and consistent) until the pass's swap lands.
-  incrementalIndexingInitiatedBy(user: string): Promise<void> | undefined {
-    let pending = [...this.#incrementalIndexingDeferreds.entries()]
-      .filter(([, { initiatedBy }]) => initiatedBy === user)
-      .map(([deferred]) => deferred.promise);
+  //
+  // `holdsForMs` bounds how long each pass counts, measured from when the
+  // pass was registered rather than from this call. A pass can run for many
+  // minutes — a module's fan-out re-indexes every card built on the module,
+  // a card's re-indexes every card that links to it — and it can sit queued
+  // in the writer's lane behind their earlier passes for as long again. A
+  // reader sees none of it until the pass commits. Counted for its whole
+  // length, every read the writer makes would wait out its own budget and
+  // then serve the old row anyway; bounded from the pass's registration, the
+  // reads in a short pass still see its rows, and once a pass has outlived
+  // the bound no read waits on it again.
+  //
+  // A pass cannot land before the writer's older passes in its lane, since a
+  // lane runs one pass at a time: a save made while an earlier pass of the
+  // writer's runs is queued behind it. So the bound runs from when the
+  // oldest pass still pending in that lane registered, not from the pass's
+  // own registration. A writer who keeps saving while one long pass runs
+  // would otherwise have every read in the budget after each save wait out
+  // the rest of it, for a pass that could not land in time.
+  //
+  // Resolves true when every pass it waited on landed, and false when the
+  // hold of any of them ended first. It waits only on the passes pending
+  // when it is called: a pass the writer registers afterwards neither delays
+  // it nor changes its result.
+  incrementalIndexingInitiatedBy(
+    user: string,
+    opts?: { holdsForMs?: number },
+  ): Promise<boolean> | undefined {
+    let holdsFor = opts?.holdsForMs;
+    let now = Date.now();
+    let passes = [...this.#incrementalIndexingDeferreds.entries()].filter(
+      ([, { initiatedBy }]) => initiatedBy === user,
+    );
+    // The earliest registration still pending in each of the writer's lanes:
+    // their own lane, and their fan-out lane for passes over modules.
+    let laneStartedAt = new Map<boolean, number>();
+    for (let [, { changesModules, registeredAt }] of passes) {
+      let lane = changesModules === true;
+      laneStartedAt.set(
+        lane,
+        Math.min(laneStartedAt.get(lane) ?? registeredAt, registeredAt),
+      );
+    }
+    let pending = passes.flatMap(([deferred, { changesModules }]) => {
+      if (holdsFor === undefined) {
+        return [deferred.promise.then(() => true)];
+      }
+      let until = laneStartedAt.get(changesModules === true)! + holdsFor;
+      return until > now ? [settledBy(deferred.promise, until)] : [];
+    });
     if (pending.length === 0) {
       return undefined;
     }
-    return Promise.all(pending).then(() => undefined);
+    return Promise.all(pending).then((landed) => landed.every(Boolean));
   }
 
   // Awaits only the incremental passes that can move what a staging
@@ -507,16 +563,54 @@ export class RealmIndexUpdater {
   // is eventually consistent by contract (see the card-operations core's
   // `indexedCardValues`), and a module change is the one case where the row
   // would otherwise be stale with nothing written to the card at all.
-  incrementalIndexingAffectingIndexedValues(): Promise<void> | undefined {
+  //
+  // `dependsOnModules` narrows that to the module passes the cards being read
+  // were built from: the modules their index rows name, extension-less, as
+  // read when this process had registered `asOf` passes (see
+  // `modulePassesPending`). A pass over a module none of them depends on
+  // re-renders other cards, so their rows are as current before it lands as
+  // after, and the batch waits for it only until its definition phase has
+  // run, as any write does. A module pass registered after the read is
+  // waited for to its end whatever it touches: a pass the batch waited for
+  // can have added an import the read could not see, and a pass over that
+  // import is one of these. Absent, every module pass is waited for to its
+  // end.
+  incrementalIndexingAffectingIndexedValues(opts?: {
+    dependsOnModules?: { modules: Set<string>; asOf: number };
+  }): Promise<void> | undefined {
+    let dependsOn = opts?.dependsOnModules;
     let pending = [...this.#incrementalIndexingDeferreds.entries()]
-      .map(([deferred, { changesModules, stagingHold }]) =>
-        changesModules ? deferred.promise : stagingHold?.promise,
+      .map(
+        ([
+          deferred,
+          { changesModules, changedModuleHrefs, seq, stagingHold },
+        ]) =>
+          changesModules &&
+          (!dependsOn ||
+            seq > dependsOn.asOf ||
+            (changedModuleHrefs ?? []).some((href) =>
+              dependsOn.modules.has(href),
+            ))
+            ? deferred.promise
+            : stagingHold?.promise,
       )
       .filter((promise): promise is Promise<void> => promise !== undefined);
     if (pending.length === 0) {
       return undefined;
     }
     return Promise.all(pending).then(() => undefined);
+  }
+
+  // How many incremental passes this process has registered, and whether any
+  // pass over changed modules is pending now. A reader that narrows its wait
+  // by what it read names the count it read against.
+  modulePassesPending(): { pending: boolean; asOf: number } {
+    return {
+      pending: [...this.#incrementalIndexingDeferreds.values()].some(
+        ({ changesModules }) => changesModules,
+      ),
+      asOf: this.#incrementalPassSeq,
+    };
   }
 
   // Ends `pass`'s hold on the write-path gate, if it still has one.
@@ -727,10 +821,18 @@ export class RealmIndexUpdater {
       fileCount: changes.length,
       firstFile: changes[0]?.url.href,
       initiatedBy: opts?.initiatedBy ?? undefined,
+      seq: ++this.#incrementalPassSeq,
       ...(changedModules.length > 0 || changesRealmConfig
         ? { stagingHold: new Deferred<void>() }
         : {}),
-      ...(changedModules.length > 0 ? { changesModules: true } : {}),
+      ...(changedModules.length > 0
+        ? {
+            changesModules: true,
+            changedModuleHrefs: changedModules.map(({ url }) =>
+              trimExecutableExtension(url.href),
+            ),
+          }
+        : {}),
     };
     // Registered before the definition phase starts, so a write that comes to
     // stage while it runs waits for it.

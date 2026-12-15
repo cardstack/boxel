@@ -4,7 +4,10 @@ import {
   type StdioOptions,
 } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { createServer as createNetServer } from 'node:net';
+import {
+  createServer as createNetServer,
+  type Server as NetServer,
+} from 'node:net';
 import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { join, relative, resolve } from 'node:path';
 
@@ -437,64 +440,79 @@ export type PortReservation = {
   release(): Promise<void>;
 };
 
-export async function findAndHoldAvailablePort(): Promise<PortReservation> {
-  return await new Promise<PortReservation>((resolveOuter, rejectOuter) => {
-    // Immediately destroy any incoming connection. The holder exists only
-    // to keep the kernel from handing the port to a sibling allocator;
-    // accepting traffic would let an unsuspecting HTTP client (e.g. the
-    // indexing-progress poller) connect to a socket with no HTTP server
-    // behind it and hang waiting for a response that never comes.
-    // Destroying on connect surfaces as ECONNRESET on the client side,
-    // which fetch reports as a TypeError — the poller's catch handler
-    // treats that as a transient failure and tries again on the next
-    // tick.
-    let server = createNetServer((socket) => socket.destroy());
+const portHolderLog = logger('software-factory:harness:port-holder');
+
+/**
+ * Bind a server that only reserves `port` (0 for an OS-chosen one) and
+ * serves nothing. `host` defaults to the dual-stack wildcard. Resolves with
+ * the listening server; rejects with the bind error (EADDRINUSE and so on)
+ * once the server is closed, so callers decide what a taken port means.
+ *
+ * A client can still connect while the port is held: an HTTP client polling
+ * a server that hasn't bound yet, or the compat proxy retrying a request
+ * after the realm child it targeted has exited. The holder resets each such
+ * connection at once, which the client sees as ECONNRESET and can retry.
+ * Left open, the client's request sits unread, so the holder never sees the
+ * client close the connection, even after it gives up (undici after 300s).
+ * `server.close()` in the holder's release then never resolves, and the
+ * child the port was held for never spawns.
+ */
+export async function listenPortHolder(
+  port: number,
+  host?: string,
+): Promise<NetServer> {
+  return await new Promise<NetServer>((resolvePromise, rejectPromise) => {
+    let server = createNetServer((socket) => {
+      portHolderLog.info(
+        `reset a connection from ${socket.remoteAddress}:${socket.remotePort} ` +
+          `to held port ${port || '(OS-chosen)'}; nothing serves this port while it is held`,
+      );
+      socket.resetAndDestroy();
+    });
     let onError = (error: NodeJS.ErrnoException) => {
-      server.close();
-      rejectOuter(error);
+      // The bind failed, so the server never listened — close() hits the
+      // not-running case. Guard it so a synchronous throw here can't strand
+      // the promise without settling it.
+      try {
+        server.close();
+      } catch {
+        // never listened — nothing to close
+      }
+      rejectPromise(error);
     };
     server.once('error', onError);
-    // Bind wildcard rather than 127.0.0.1 so the kernel only hands us a
-    // port that is free on every interface. Without this, the holder
-    // could occupy `127.0.0.1:X` while another process still has a
-    // lingering bind on `::X` (e.g. a previous worker-manager whose
-    // dual-stack socket the kernel hasn't fully reaped). The next child
-    // — which calls `server.listen(X)` without a host and therefore
-    // binds `:::X` — would then crash with EADDRINUSE. Selecting on the
-    // wildcard guarantees the chosen port is unused on the same scope
-    // the child will bind.
-    server.listen(0, () => {
-      let address = server.address();
-      if (!address || typeof address === 'string') {
-        server.close();
-        rejectOuter(new Error('Unable to determine allocated port'));
-        return;
-      }
+    let onListening = () => {
       server.off('error', onError);
       // Swallow late errors after a successful bind so they don't surface
       // as unhandled 'error' events.
       server.on('error', () => {});
-      let released = false;
-      resolveOuter({
-        port: address.port,
-        release: () =>
-          new Promise<void>((resolveClose, rejectClose) => {
-            if (released) {
-              resolveClose();
-              return;
-            }
-            released = true;
-            server.close((closeError) => {
-              if (closeError) {
-                rejectClose(closeError);
-              } else {
-                resolveClose();
-              }
-            });
-          }),
-      });
-    });
+      resolvePromise(server);
+    };
+    if (host === undefined) {
+      server.listen(port, onListening);
+    } else {
+      server.listen(port, host, onListening);
+    }
   });
+}
+
+export async function findAndHoldAvailablePort(): Promise<PortReservation> {
+  // Bind wildcard rather than 127.0.0.1 so the kernel only hands us a
+  // port that is free on every interface. Without this, the holder
+  // could occupy `127.0.0.1:X` while another process still has a
+  // lingering bind on `::X` (e.g. a previous worker-manager whose
+  // dual-stack socket the kernel hasn't fully reaped). The next child
+  // — which calls `server.listen(X)` without a host and therefore
+  // binds `:::X` — would then crash with EADDRINUSE. Selecting on the
+  // wildcard guarantees the chosen port is unused on the same scope
+  // the child will bind.
+  let server = await listenPortHolder(0);
+  let address = server.address();
+  if (!address || typeof address === 'string') {
+    server.close();
+    throw new Error('Unable to determine allocated port');
+  }
+  return reservationFor(server, address.port);
 }
 
 /**
@@ -510,64 +528,48 @@ export async function findAndHoldAvailablePort(): Promise<PortReservation> {
  * immediately and names its holder rather than failing opaquely later.
  */
 export async function holdSpecificPort(port: number): Promise<PortReservation> {
-  return await new Promise<PortReservation>((resolveOuter, rejectOuter) => {
-    let server = createNetServer((socket) => socket.destroy());
-    let onError = (error: NodeJS.ErrnoException) => {
-      // The bind failed, so the server never listened — close() hits the
-      // not-running case. Guard it so a synchronous throw here can't strand
-      // the outer promise without settling it.
-      try {
-        server.close();
-      } catch {
-        // never listened — nothing to close
+  let server: NetServer;
+  try {
+    server = await listenPortHolder(port);
+  } catch (error) {
+    let nodeError = error as NodeJS.ErrnoException;
+    if (nodeError.code === 'EADDRINUSE') {
+      let diagnostic = await diagnosePortConflict(port).catch(() => '');
+      if (diagnostic) {
+        nodeError.message = `${nodeError.message}\n${diagnostic}`;
       }
-      if (error.code === 'EADDRINUSE') {
-        diagnosePortConflict(port)
-          .catch(() => '')
-          .then((diagnostic) => {
-            if (diagnostic) {
-              error.message = `${error.message}\n${diagnostic}`;
-            }
-            rejectOuter(error);
-          });
-        return;
-      }
-      rejectOuter(error);
-    };
-    server.once('error', onError);
-    server.listen(port, () => {
-      server.off('error', onError);
-      // Swallow late errors after a successful bind so they don't surface
-      // as unhandled 'error' events.
-      server.on('error', () => {});
-      // Report the actually-bound port. For a concrete non-zero port that's
-      // the requested number; if a caller ever passes 0, listen() picks an
-      // ephemeral port and this reports the real one instead of a misleading
-      // 0.
-      let address = server.address();
-      let boundPort =
-        address && typeof address !== 'string' ? address.port : port;
-      let released = false;
-      resolveOuter({
-        port: boundPort,
-        release: () =>
-          new Promise<void>((resolveClose, rejectClose) => {
-            if (released) {
-              resolveClose();
-              return;
-            }
-            released = true;
-            server.close((closeError) => {
-              if (closeError) {
-                rejectClose(closeError);
-              } else {
-                resolveClose();
-              }
-            });
-          }),
-      });
-    });
-  });
+    }
+    throw error;
+  }
+  // Report the actually-bound port. For a concrete non-zero port that's
+  // the requested number; if a caller ever passes 0, listen() picks an
+  // ephemeral port and this reports the real one instead of a misleading
+  // 0.
+  let address = server.address();
+  let boundPort = address && typeof address !== 'string' ? address.port : port;
+  return reservationFor(server, boundPort);
+}
+
+function reservationFor(server: NetServer, port: number): PortReservation {
+  let released = false;
+  return {
+    port,
+    release: () =>
+      new Promise<void>((resolveClose, rejectClose) => {
+        if (released) {
+          resolveClose();
+          return;
+        }
+        released = true;
+        server.close((closeError) => {
+          if (closeError) {
+            rejectClose(closeError);
+          } else {
+            resolveClose();
+          }
+        });
+      }),
+  };
 }
 
 /**

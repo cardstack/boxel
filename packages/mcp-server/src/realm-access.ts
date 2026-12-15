@@ -220,9 +220,14 @@ export interface CheckCapabilitiesInput {
 
 export type Capabilities = Record<string, unknown>;
 
-// `_indexing-errors`.
+// `_indexing-errors`: what is wrong in the workspace's index. `touchedBy`
+// (a write's client request id) narrows it to what that write's index pass
+// touched, waiting on the pass for at most `waitMs`; an implementation that
+// doesn't filter refuses either `not-implemented`.
 export interface IndexingErrorsInput {
   realm: string;
+  touchedBy?: string;
+  waitMs?: number;
 }
 
 // `/_create-realm`: the workspace's endpoint (its path segment under the

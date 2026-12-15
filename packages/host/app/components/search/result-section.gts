@@ -9,14 +9,22 @@ import HistoryIcon from '@cardstack/boxel-icons/history';
 import { eq } from '@cardstack/pretui/helpers';
 import { modifier } from 'ember-modifier';
 import pluralize from 'pluralize';
+import { trackedFunction } from 'reactiveweb/function';
 
 import { Button, GridContainer } from '@cardstack/boxel-ui/components';
 import { cn, type FittedFormatId } from '@cardstack/boxel-ui/helpers';
 
-import type { RenderableSearchEntryLike } from '@cardstack/runtime-common';
+import {
+  ensureTrailingSlash,
+  isResolvedCodeRef,
+  type RenderableSearchEntryLike,
+} from '@cardstack/runtime-common';
+import { codeRefWithAbsoluteIdentifier } from '@cardstack/runtime-common/code-ref';
 
 import RealmURLTooltip from '@cardstack/host/components/realm-url-tooltip';
 import { urlForRealmLookup } from '@cardstack/host/lib/utils';
+import type CapabilitiesService from '@cardstack/host/services/capabilities';
+import type NetworkService from '@cardstack/host/services/network';
 import type RealmService from '@cardstack/host/services/realm';
 import { UNKNOWN_REALM_NAME } from '@cardstack/host/services/realm';
 
@@ -122,6 +130,8 @@ interface Signature {
 // fallback).
 export default class ResultSection extends Component<Signature> {
   @service declare realm: RealmService;
+  @service declare private capabilities: CapabilitiesService;
+  @service declare private network: NetworkService;
 
   recentsIcon = HistoryIcon;
 
@@ -305,8 +315,64 @@ export default class ResultSection extends Component<Signature> {
   }
 
   showCreateForRealm = (realmUrl: string): boolean => {
-    return !!this.args.offerToCreate && this.realm.canWrite(realmUrl);
+    return (
+      !!this.args.offerToCreate &&
+      (this.realm.canWrite(realmUrl) ||
+        this.policyCreateDirectory.value != null)
+    );
   };
+
+  // For a workspace this session may read but not write, the directory its
+  // grants let it create the offered type in: the first one `grantedPaths`
+  // names that the realm agrees to a create aimed at, relative to the realm
+  // with a trailing slash, or '' for the root. Undefined where no grant
+  // reaches, and where the realm doesn't answer, since then nothing says the
+  // create could land anywhere.
+  private policyCreateDirectory = trackedFunction(
+    this,
+    async (): Promise<string | undefined> => {
+      let realmUrl = this.realmSection?.realmUrl;
+      let offer = this.args.offerToCreate;
+      if (
+        !offer ||
+        !realmUrl ||
+        this.realm.canWrite(realmUrl) ||
+        !this.realm.canRead(realmUrl)
+      ) {
+        return undefined;
+      }
+      let type = codeRefWithAbsoluteIdentifier(
+        offer.ref,
+        offer.relativeTo,
+        undefined,
+        this.network.virtualNetwork,
+      );
+      if (!isResolvedCodeRef(type)) {
+        return undefined;
+      }
+      let realmURL = ensureTrailingSlash(realmUrl);
+      let directories = this.capabilities.grantedCreateDirectories(
+        await this.capabilities.grantedPaths(realmURL, type, 'create'),
+        type,
+      );
+      if (directories.length === 0) {
+        return undefined;
+      }
+      try {
+        let answers = await this.capabilities.check(
+          realmURL,
+          directories.map((directory) => ({
+            target: { module: type.module, name: type.name },
+            operation: 'create',
+            ...(directory ? { directory } : {}),
+          })),
+        );
+        return directories.find((_, index) => answers[index]?.allowed);
+      } catch {
+        return undefined;
+      }
+    },
+  );
 
   isCardSelected = (cardUrl: string): boolean => {
     const selected = this.args.selectedCards;
@@ -339,10 +405,16 @@ export default class ResultSection extends Component<Signature> {
       );
     }
     const { ref, relativeTo } = this.args.offerToCreate;
+    // In a workspace this session may not write, the card is created where
+    // a grant lets it be, which the store names without a trailing slash.
+    let directory = this.realm.canWrite(realmUrl)
+      ? undefined
+      : this.policyCreateDirectory.value?.replace(/\/$/, '');
     return {
       ref,
       relativeTo: relativeTo ? relativeTo.href : undefined,
       realmURL: realmUrl,
+      ...(directory ? { localDir: directory } : {}),
     };
   };
 

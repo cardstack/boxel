@@ -2404,6 +2404,7 @@ export type CreateNewCard = (
     isLinkedCard?: boolean;
     doc?: LooseSingleCardDocument;
     realmURL?: URL;
+    localDir?: LocalPath;
   },
 ) => Promise<string | undefined>;
 

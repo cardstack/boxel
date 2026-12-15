@@ -14,6 +14,7 @@ import {
   buildRegistry,
 } from '../../lib/oauth-provider/registry.ts';
 import { bearerChallenge } from '../../lib/oauth-provider/resource.ts';
+import { withDisclosure } from '@cardstack/runtime-common/realm-procedures/disclose';
 
 // Every refusal the matrix recorded (`realm.json`) that the refusal mapper
 // words, read back into its reason by the mapper's inverse and worded again,
@@ -21,7 +22,8 @@ import { bearerChallenge } from '../../lib/oauth-provider/resource.ts';
 // change to the mapper that moves a refusal's bytes fails here, against the
 // recording, without a server. A recorded answer the inverse does not read
 // is a route's own answer (a 400 for a body that isn't JSON, a 403 of the
-// run-commit check), or one the escape hatch carries, and is left alone.
+// run-commit check), or one worded as a route words its own (a 404, the
+// discovery answer), and is left alone.
 
 interface Recording {
   headers: Record<string, Record<string, string>>;
@@ -57,15 +59,17 @@ const SERVER_FILLS: Record<string, string> = {
 // The realms whose ACL lets anyone read (`permissionsOf` in `harness.ts`).
 const PUBLIC_REALMS = ['public', 'archived-public'];
 
-// How many of the recording's answers the inverse reads, by reason: the
-// coverage this test gives. A change to the recording or to the inverse
-// that moves these is a deliberate one, re-counted here.
+// How many of the recording's answers the inverse reads, by reason, or by
+// the mask Disclose put on it: the coverage this test gives. A change to the
+// recording or to the inverse that moves these is a deliberate one,
+// re-counted here.
 const WORDED: Record<string, number> = {
   'authentication-required': 576,
   archived: 71,
   'token-refused': 110,
   forbidden: 76,
   'insufficient-scope': 48,
+  'shown as sign-in': 14,
 };
 
 // The recording names the realm `<realm>/` and the server `<origin>`. The
@@ -84,12 +88,12 @@ const challenge: ChallengeWording = (options) =>
 // so any of them serves.
 function contextFor(cells: string[]): RequestContext {
   let realms = cells.map((cell) => cell.split(' | ')[0]);
-  return {
+  return withDisclosure({
     realm: { url: REALM, isPublished: false } as Realm,
     permissions: realms.some((realm) => PUBLIC_REALMS.includes(realm))
       ? { '*': ['read'] }
       : {},
-  };
+  });
 }
 
 module(`refusal-matrix/${basename(import.meta.filename)}`, function () {
@@ -109,13 +113,17 @@ module(`refusal-matrix/${basename(import.meta.filename)}`, function () {
       if (!refusal) {
         continue;
       }
-      worded[refusal.reason.code] = (worded[refusal.reason.code] ?? 0) + 1;
+      let key = refusal.shown
+        ? `shown as ${refusal.shown.as}`
+        : refusal.reason.code;
+      worded[key] = (worded[key] ?? 0) + 1;
       let cells = cellsAnswering(recording, id);
       let response = httpResponseFor(
         {
           refusal: true,
           kind: 'final',
           reason: refusal.reason,
+          ...(refusal.shown ? { shown: refusal.shown } : {}),
           requester: { kind: 'unidentified' },
           message: refusal.message ?? '',
         },

@@ -2,6 +2,7 @@ import QUnit from 'qunit';
 const { module, test } = QUnit;
 import { basename } from 'path';
 import { SupportedMimeType } from '@cardstack/runtime-common';
+import { RUN_JOURNAL_PATH } from '@cardstack/runtime-common/automation-run-journal';
 import {
   AI_BATCH_CALLBACK_PATH,
   AI_BATCHES_PATH,
@@ -177,6 +178,13 @@ const SERVER_PROBES: ServerProbe[] = [
     path: AI_BATCHES_PATH,
     contentType: SupportedMimeType.JSON,
     body: '{}',
+  },
+  {
+    // A run's reads of its batch path, which Clear admits at read.
+    label: `GET ${RUN_JOURNAL_PATH}`,
+    lands: `GET ${RUN_JOURNAL_PATH}`,
+    method: 'GET',
+    path: RUN_JOURNAL_PATH,
   },
   {
     label: `POST ${OAUTH_SIGN_IN_TOKEN_PATH} (sign in as you)`,

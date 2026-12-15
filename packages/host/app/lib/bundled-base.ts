@@ -305,6 +305,7 @@ export const BUNDLED_BASE_MODULES: Record<
   'gts-file-def': () => import('@cardstack/base/gts-file-def'),
   'helpers/clock': () => import('@cardstack/base/helpers/clock'),
   'helpers/country': () => import('@cardstack/base/helpers/country'),
+  'helpers/date-labels': () => import('@cardstack/base/helpers/date-labels'),
   'helpers/currency-symbols': () =>
     import('@cardstack/base/helpers/currency-symbols'),
   'helpers/sanitized-html': () =>

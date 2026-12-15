@@ -1270,7 +1270,11 @@ module(basename(import.meta.filename), function () {
       assert.ok(instance!.resourceCreatedAt, 'resourceCreatedAt is set');
     });
 
-    test('sets urls containing encoded CSS for deps for an instance', async function (assert) {
+    // The stylesheets an instance's code imports are dependencies of its HTML,
+    // which is served with them, and not of its index row, whose deps exist
+    // for invalidation and keep the realm's modules the card is built from.
+    test('keeps scoped CSS deps on an instance HTML row and out of its index row', async function (assert) {
+      let baseline = await maxPrerenderHtmlJobId(testDbAdapter, realm.url);
       await realm.write(
         'fancy.json',
         JSON.stringify({
@@ -1288,11 +1292,27 @@ module(basename(import.meta.filename), function () {
         }),
       );
 
-      let entry = await realm.realmIndexQueryEngine.instance(
-        new URL(`${testRealm}fancy`),
-      );
+      await settlePrerenderHtmlJobs(testDbAdapter, realm.url, {
+        afterJobId: baseline,
+      });
+
+      let fancyURL = new URL(`${testRealm}fancy`);
+      let entry = await realm.realmIndexQueryEngine.instance(fancyURL);
       assert.strictEqual(entry?.type, 'instance', 'fancy instance is indexed');
-      let deps = entry?.type === 'instance' ? (entry.deps ?? []) : [];
+      let indexDeps = entry?.type === 'instance' ? (entry.deps ?? []) : [];
+      assert.deepEqual(
+        indexDeps.filter((dep) => dep.endsWith('.glimmer-scoped.css')),
+        [],
+        'the index row has no scoped CSS deps',
+      );
+      for (let module of [/\/fancy-person(\.gts)?$/, /\/person(\.gts)?$/]) {
+        assert.true(
+          indexDeps.some((dep) => module.test(dep)),
+          `the index row keeps the module ${module} as a dep`,
+        );
+      }
+
+      let deps = await realm.realmIndexQueryEngine.instanceRenderDeps(fancyURL);
 
       let assertCssDependency = (
         deps: string[],
@@ -1301,7 +1321,7 @@ module(basename(import.meta.filename), function () {
       ) => {
         assert.true(
           !!deps.find((dep) => pattern.test(dep)),
-          `css for ${fileName} is in the deps`,
+          `css for ${fileName} is in the HTML row's deps`,
         );
       };
 
@@ -1359,6 +1379,42 @@ module(basename(import.meta.filename), function () {
       dependencies.forEach(({ pattern, fileName }) => {
         assertCssDependency(deps, pattern, fileName);
       });
+    });
+
+    test("an errored instance's error carries the stylesheets of its last good render", async function (assert) {
+      let instance = (module: string) =>
+        JSON.stringify({
+          data: {
+            attributes: { firstName: 'Fancy' },
+            meta: { adoptsFrom: { module, name: 'FancyPerson' } },
+          },
+        });
+      let baseline = await maxPrerenderHtmlJobId(testDbAdapter, realm.url);
+      await realm.write('fancy-breaks.json', instance(rri('./fancy-person')));
+      await settlePrerenderHtmlJobs(testDbAdapter, realm.url, {
+        afterJobId: baseline,
+      });
+      baseline = await maxPrerenderHtmlJobId(testDbAdapter, realm.url);
+      await realm.write('fancy-breaks.json', instance('./no-such-module'));
+      await settlePrerenderHtmlJobs(testDbAdapter, realm.url, {
+        afterJobId: baseline,
+      });
+
+      let result = await realm.realmIndexQueryEngine.cardDocument(
+        new URL(`${testRealm}fancy-breaks`),
+      );
+      assert.strictEqual(result?.type, 'error', 'the card reads as an error');
+      let error = result?.type === 'error' ? result.error : undefined;
+      assert.ok(
+        error?.lastKnownGoodHtml,
+        'the error keeps the last good render',
+      );
+      assert.true(
+        (error?.scopedCssUrls ?? []).some((href) =>
+          /fancy-person\.gts.*\.glimmer-scoped\.css$/.test(href),
+        ),
+        `the error's stylesheets include the card's own: ${error?.scopedCssUrls.join(', ')}`,
+      );
     });
 
     test('will not invalidate non-json/non-executable files', async function (assert) {
@@ -6412,7 +6468,7 @@ module(basename(import.meta.filename), function () {
             instanceErrors: realm.realmIndexUpdater.stats.instanceErrors,
           },
           {
-            filesIndexed: 2,
+            filesIndexed: 3,
             fileErrors: 0,
             instancesIndexed: 1,
             instanceErrors: 0,

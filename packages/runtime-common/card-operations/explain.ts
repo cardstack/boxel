@@ -1,4 +1,6 @@
 import { isCodeRef } from '../card-document-shape.ts';
+import { jsonNestsDeeperThan } from '../json-validation.ts';
+import { MAX_SEARCH_PAYLOAD_DEPTH } from '../search-utils.ts';
 import type { CodeRef, ResolvedCodeRef } from '../code-ref.ts';
 import { ensureTrailingSlash, type LocalPath } from '../paths.ts';
 import { runWithSearchTimeBudget, SearchBoundError } from '../search-bounds.ts';
@@ -306,8 +308,7 @@ export async function explainOperation(
     // it failed to index included: that card exists, and the gate refuses it
     // for the row it has. A file is explained, and gated, as the file it is
     // whatever its extension, so its `update` is answered as the verbatim
-    // write routes that write it decide it. The operations envelope judges a
-    // path the extension table doesn't name as a card, and refuses the update.
+    // write routes and the operations envelope that write it decide it.
     if (!isRealmPathOperation(question.operation)) {
       stored = await storedAs(targetCore, target);
       if (!stored) {
@@ -1927,6 +1928,13 @@ function searchQuestionIn(
     if (!isPlainRecord(filter) || on !== undefined || params !== undefined) {
       throw invalid(
         `an ad-hoc search runs as \`query\` on the types its filter anchors to, so \`search\` carries its \`filter\` and nothing else`,
+      );
+    }
+    // Explaining the search walks the filter by recursion before it is
+    // validated, so its depth is bounded here, as a search body's is.
+    if (jsonNestsDeeperThan(filter, MAX_SEARCH_PAYLOAD_DEPTH)) {
+      throw invalid(
+        `\`search.filter\` may nest at most ${MAX_SEARCH_PAYLOAD_DEPTH} levels deep`,
       );
     }
     return { filter: filter as SearchEntryWireFilter };

@@ -13,15 +13,13 @@ import {
 import { settledWithin, STAGING_WIDTH } from './coordinator.ts';
 import {
   canonicalizeTarget,
-  loadPolicyToGate,
   newOperationScope,
   resolveGatedOperation,
   rootLanding,
   resolveOperation,
   resolvedTypeOf,
   resolvesToWrite,
-  updatesStoredFile,
-  updateTurnsOnStoredFile,
+  storedFileUpdateOptions,
   type CoarseDeclined,
   type GatedOperation,
   type OperationCore,
@@ -30,11 +28,7 @@ import {
 } from './dispatch.ts';
 import { needsActor } from './envelope.ts';
 import { GateTrace } from './gate-trace.ts';
-import {
-  isRealmPathRef,
-  storedWriteRefusal,
-  type LoadedPolicy,
-} from './gate.ts';
+import { isRealmPathRef, storedWriteRefusal } from './gate.ts';
 import { ANONYMOUS_ACTOR } from './anonymous-actor.ts';
 import { grantedPaths } from './granted-paths.ts';
 import { principalQueryScope, type SearchPrincipal } from './policy-query.ts';
@@ -309,18 +303,14 @@ async function decide(
     let trace = bare ? new GateTrace() : undefined;
     let gateScope = trace ? pairScope.derive({ trace }) : pairScope;
     // An `update` of a file is judged as the file stored at its URL, as the
-    // verbatim write routes that carry it out judge it, whatever its extension
-    // names (see `updatesStoredFile`). For a caller whose writes the policy
-    // judges, the policy the gate decides on is loaded first, so an update no
-    // grant covers at the path reads nothing stored there.
-    let loaded: LoadedPolicy | undefined;
-    let asFile = false;
-    if (check.operation === 'update' && updateTurnsOnStoredFile(core, target)) {
-      if (gateScope.coarseDeclined !== 'none') {
-        loaded = await loadPolicyToGate(core, gateScope, check.operation);
-      }
-      asFile = await updatesStoredFile(core, target, gateScope, loaded);
-    }
+    // verbatim write routes that carry it out judge it (see
+    // `storedFileUpdateOptions`).
+    let storedFile = await storedFileUpdateOptions(
+      core,
+      target,
+      check.operation,
+      gateScope,
+    );
     let gated: GatedOperation;
     try {
       gated = await resolveGatedOperation(
@@ -336,8 +326,7 @@ async function decide(
             ...aimOf(check),
             ...(bare ? { mintIds: true } : {}),
           }),
-          ...(asFile ? { asFile: true as const } : {}),
-          ...(loaded ? { loaded } : {}),
+          ...storedFile,
         },
       );
     } catch (e: unknown) {

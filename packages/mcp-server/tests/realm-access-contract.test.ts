@@ -1,6 +1,6 @@
 // The contract suite (`src/realm-access-contract.ts`) run against an
 // in-memory reference implementation of `RealmAccess`, which holds each
-// user's workspace list and permissions in a map. This proves the suite
+// user's workspace list and permissions in a map, and one workspace's files. This proves the suite
 // itself, and is the one implementation the package can test without a realm
 // server. The realm server runs the same suite against its in-process
 // implementation.
@@ -11,10 +11,14 @@ import { test } from 'node:test';
 import type { McpCaller } from '../src/types.ts';
 import {
   realmAccessWith,
+  type JsonApiDocument,
+  type JsonApiResource,
   type RealmAccess,
+  type RealmRefusal,
   type Workspace,
 } from '../src/realm-access.ts';
 import {
+  READ_WORKSPACE,
   realmAccessContract,
   type RealmAccessHarness,
   type WorkspaceSeed,
@@ -34,6 +38,10 @@ interface Stored {
   actions: Set<'read' | 'write'>;
 }
 
+// The workspaces whose files the reference holds, by URL: each file's path in
+// the workspace, and what it holds.
+type Files = Map<string, Map<string, string>>;
+
 // The reference implementation. It answers as the realm server's does: the
 // list in order; a workspace only where the user may do something there,
 // an archived one only where they may write it; each workspace's actions
@@ -41,8 +49,47 @@ interface Stored {
 // connection may do nothing in left out.
 function memoryRealmAccess(
   store: Map<string, Stored[]>,
+  files: Files,
 ): RealmAccess<MemoryCaller> {
   return realmAccessWith<MemoryCaller>({
+    async readCard({ url }, caller) {
+      let found = workspaceOf(store, files, url, caller);
+      if ('refused' in found) {
+        return found;
+      }
+      let stored = found.files.get(`${found.path}.json`);
+      if (stored === undefined) {
+        return { refused: 'not-found', message: `there is no card at ${url}` };
+      }
+      let { data } = JSON.parse(stored) as { data: JsonApiResource };
+      return { data: { ...data, id: url } };
+    },
+    async listDirectory({ url }, caller) {
+      let found = workspaceOf(store, files, url, caller);
+      if ('refused' in found) {
+        return found;
+      }
+      let prefix = found.path === '' ? '' : `${found.path.replace(/\/$/, '')}/`;
+      let relationships: Record<string, unknown> = {};
+      for (let path of [...found.files.keys()].sort()) {
+        if (!path.startsWith(prefix)) {
+          continue;
+        }
+        let [name, ...rest] = path.slice(prefix.length).split('/');
+        let kind = rest.length > 0 ? 'directory' : 'file';
+        relationships[kind === 'directory' ? `${name}/` : name] = {
+          links: { related: `${url}${name}${kind === 'directory' ? '/' : ''}` },
+          meta: { kind },
+        };
+      }
+      if (Object.keys(relationships).length === 0) {
+        return {
+          refused: 'not-found',
+          message: `there is no directory at ${url}`,
+        };
+      }
+      return { data: { id: url, type: 'directory', relationships } };
+    },
     async listWorkspaces(_input, caller) {
       let ceiling = caller.scopes.includes('boxel:write')
         ? 'write'
@@ -79,15 +126,129 @@ function memoryRealmAccess(
       }
       return { workspaces };
     },
+    searchCards: async (input) =>
+      memorySearch(store, input.query, input.realms),
+    searchEntries: async (input) =>
+      memorySearch(store, input.query, input.realms),
   });
+}
+
+// A search, as the reference holds it: no workspace stores a card, so every
+// search answers no rows. The realms it names must each be a workspace this
+// store holds, and with none named it searches the caller's own.
+// The members a card query's filter is built from.
+const FILTER_MEMBERS = new Set([
+  'type',
+  'on',
+  'eq',
+  'contains',
+  'range',
+  'any',
+  'every',
+  'not',
+  'matches',
+]);
+
+function memorySearch(
+  store: Map<string, Stored[]>,
+  query: Record<string, unknown>,
+  realms: readonly string[] | undefined,
+): JsonApiDocument | RealmRefusal {
+  if (realms !== undefined) {
+    if (realms.length === 0) {
+      return {
+        refused: 'invalid-input',
+        message: 'realms must be supplied in request body',
+      };
+    }
+    let held = new Set(
+      [...store.values()].flatMap((stored) => stored.map(({ url }) => url)),
+    );
+    let unknown = realms.filter((url) => !held.has(url));
+    if (unknown.length > 0) {
+      return {
+        refused: 'not-found',
+        message: `Realms not found: ${unknown.join(', ')}`,
+      };
+    }
+  }
+  let { filter } = query;
+  if (
+    filter !== undefined &&
+    (typeof filter !== 'object' ||
+      filter === null ||
+      Object.keys(filter).some((member) => !FILTER_MEMBERS.has(member)))
+  ) {
+    return {
+      refused: 'invalid-input',
+      message: 'Invalid query: unknown filter member',
+    };
+  }
+  return { data: [], meta: { page: { total: 0 } } };
+}
+
+// The workspace that holds `url`, and the caller's read of it: a URL that is
+// not one is invalid, one no workspace holds is not found, and a caller
+// whose user may not read the workspace is refused.
+function workspaceOf(
+  store: Map<string, Stored[]>,
+  files: Files,
+  url: string,
+  caller: MemoryCaller,
+): { files: Map<string, string>; path: string } | RealmRefusal {
+  if (!URL.canParse(url)) {
+    return { refused: 'invalid-input', message: `${url} is not a URL` };
+  }
+  let workspace = [...files.keys()].find((held) => url.startsWith(held));
+  if (!workspace) {
+    return { refused: 'not-found', message: `no workspace holds ${url}` };
+  }
+  let mine = (store.get(caller.user) ?? []).find(
+    (stored) => stored.url === workspace,
+  );
+  if (!mine?.actions.has('read')) {
+    return {
+      refused: 'forbidden',
+      message: `you may not read ${workspace}`,
+    };
+  }
+  return { files: files.get(workspace)!, path: url.slice(workspace.length) };
 }
 
 function harness(): RealmAccessHarness<MemoryCaller> {
   let store = new Map<string, Stored[]>();
-  let access = memoryRealmAccess(store);
+  let files: Files = new Map();
+  let access = memoryRealmAccess(store, files);
   let users = 0;
-  return {
+  let readWorkspaceURL = `${BASE}read/`;
+  files.set(
+    readWorkspaceURL,
+    new Map([
+      [
+        `${READ_WORKSPACE.card}.json`,
+        JSON.stringify({
+          data: {
+            type: 'card',
+            attributes: { firstName: READ_WORKSPACE.firstName },
+            meta: { adoptsFrom: { module: './person', name: 'Person' } },
+          },
+        }),
+      ],
+      [`${READ_WORKSPACE.directory}/${READ_WORKSPACE.file}`, '# Notes\n'],
+    ]),
+  );
+  let self: RealmAccessHarness<MemoryCaller> = {
     access: () => access,
+    served: ['searchCards', 'searchEntries', 'readCard', 'listDirectory'],
+    async readWorkspace() {
+      return {
+        url: readWorkspaceURL,
+        reader: await self.userWith([
+          { url: readWorkspaceURL, permission: 'read' },
+        ]),
+        stranger: await self.userWith([]),
+      };
+    },
     async userWith(seeds: readonly WorkspaceSeed[], { readOnly = false } = {}) {
       let user = `@user-${users++}:memory.example`;
       store.set(
@@ -117,6 +278,7 @@ function harness(): RealmAccessHarness<MemoryCaller> {
       }
     },
   };
+  return self;
 }
 
 for (let [name, run] of Object.entries(realmAccessContract(harness(), BASE))) {

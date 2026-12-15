@@ -10,6 +10,7 @@ import { TrackedMap } from 'tracked-built-ins';
 
 import {
   CAPABILITY_CHECK_CAP,
+  getCardDirectoryName,
   identifyCard,
   isResolvedCodeRef,
   rri,
@@ -478,6 +479,35 @@ export default class CapabilitiesService
       paths === 'every' ||
       (Array.isArray(paths) && paths.some((path) => path.endsWith('/')))
     );
+  }
+
+  // The directories a create of `type` may be aimed at under `paths`, as
+  // `grantedPaths` answers them for a create: relative to the realm, each
+  // with a trailing slash, and the realm root as ''. A grant names where a
+  // card lands, which is beneath its type's directory in the directory the
+  // create is aimed at, so a grant on that type directory is the directory
+  // above it. A path that names one file is no directory to aim at.
+  grantedCreateDirectories(
+    paths: GrantedPathsAnswer['paths'] | undefined,
+    type: ResolvedCodeRef,
+  ): string[] {
+    if (paths === 'every') {
+      return [''];
+    }
+    if (!Array.isArray(paths)) {
+      return [];
+    }
+    let typeDirectory = `${getCardDirectoryName(type)}/`;
+    let aimedAt = paths
+      .filter((path) => path.endsWith('/'))
+      .map((path) =>
+        path === typeDirectory
+          ? ''
+          : path.endsWith(`/${typeDirectory}`)
+            ? path.slice(0, -typeDirectory.length)
+            : path,
+      );
+    return [...new Set(aimedAt)];
   }
 
   async #post(

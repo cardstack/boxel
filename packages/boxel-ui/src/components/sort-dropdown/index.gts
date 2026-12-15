@@ -31,6 +31,7 @@ export default class SortDropdown extends Component<Signature> {
             <BoxelButton
               @kind='secondary-light'
               class='sort-button'
+              data-test-sort-dropdown-trigger
               {{bindings}}
             >
               {{if @selectedOption @selectedOption.displayName 'Please Select'}}
@@ -68,6 +69,7 @@ export default class SortDropdown extends Component<Signature> {
           border-radius: var(--boxel-border-radius);
           min-width: 200px;
           justify-content: flex-start;
+          gap: var(--boxel-sp-xs);
           padding-left: var(--boxel-sp-sm);
           padding-right: var(--boxel-sp-sm);
         }

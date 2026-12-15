@@ -1103,8 +1103,10 @@ export interface GatedOperation {
 // as whatever its extension names. A verbatim write sets it for a path that
 // holds no card document: the extension table does not name every file a
 // realm stores (a `.css`, a `.yml`), and a path it doesn't name would
-// otherwise be judged as a card. Explain sets it for such a file too, so it
-// answers as the verbatim write that would carry the operation out.
+// otherwise be judged as a card. The operations envelope and the capability
+// check set it for an `update` of such a file through
+// `storedFileUpdateOptions`, and explain sets it for one too, so each answers
+// as the verbatim write that would carry the operation out.
 //
 // A route that writes a card sets `cardRoute`. The route answers with the card
 // its write left, or carries out the bytes it was sent at the path it names,
@@ -2301,6 +2303,33 @@ export async function updatesStoredFile(
     }
   }
   return (await storedAs(core, target, scope)) === 'file';
+}
+
+// The options under which `name` on `target` is resolved where an `update` of
+// a file is judged as the file stored at its URL, as the verbatim write routes
+// that carry it out judge it, whatever its extension names (see
+// `updatesStoredFile`). For a caller whose writes the policy judges, the
+// policy the gate decides on is loaded first and returned for the gate to
+// decide on, so an update no grant covers at the path reads nothing stored
+// there. Anything else resolves with neither option.
+export async function storedFileUpdateOptions(
+  core: OperationCore,
+  target: OperationTarget,
+  name: string,
+  scope: OperationScope,
+): Promise<Pick<GatedResolveOptions, 'asFile' | 'loaded'>> {
+  if (name !== 'update' || !updateTurnsOnStoredFile(core, target)) {
+    return {};
+  }
+  let loaded =
+    scope.coarseDeclined === 'none'
+      ? undefined
+      : await loadPolicyToGate(core, scope, name);
+  let asFile = await updatesStoredFile(core, target, scope, loaded);
+  return {
+    ...(asFile ? { asFile: true as const } : {}),
+    ...(loaded ? { loaded } : {}),
+  };
 }
 
 // Where a history operation's target is in the realm: `''` for the realm's

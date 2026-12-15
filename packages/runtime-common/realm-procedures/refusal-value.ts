@@ -1,0 +1,219 @@
+// A refusal as a value, and how to tell one from a result (ADR 055 §1.3,
+// ADR 056 §1.2). This module imports no values, so a module that needs only
+// `isRefusal` (the shared contract, `contract.ts`) can be loaded first
+// without loading the realm through `router.ts`.
+
+import type { OperationError } from '../card-operations/types.ts';
+import type { Requester } from './requester.ts';
+
+// The three kinds of refusal clearance makes. A kind records which decision
+// the check made (ADR 056 §1.2), which the HTTP mapper and the refusal matrix
+// read. Nothing runs after a refusal Clear returns, so a kind never says what
+// may still admit the call.
+// - `unauthenticated`: nobody signed in, or a credential the realm could not
+//   accept, where one it accepts might have been admitted.
+// - `insufficient`: a known user whose permission fell short.
+// - `final`: a refusal no credential or grant could have changed. An OAuth
+//   caller's ceiling, a delegated or diagnostic session asked to write, a run
+//   the run's row refuses, a revoked session, administration, and an archived
+//   realm's seal are all final.
+export const REFUSAL_KINDS = [
+  'unauthenticated',
+  'insufficient',
+  'final',
+] as const;
+export type RefusalKind = (typeof REFUSAL_KINDS)[number];
+
+// Why a call was refused, as a code precise enough that the HTTP response
+// the realm gives for it can be built from it alone (`http.ts`), and that an
+// in-process caller can act on without parsing HTTP. The first four are the
+// refusals the realm's permission check makes; the next seven are the OAuth
+// admission's refusals in the order they are checked (lookup, route map,
+// scope, ceiling, assume-user); then a target that is malformed or not there;
+// then the three a procedure's work refuses of what the call asked; then the
+// three that end a call for want of something the realm needs, not for want
+// of permission: its index, and the anonymous budget; then the two a search
+// makes of the query it was sent. A reason is always the decision's own:
+// what the caller is shown of it is Disclose's
+// (`Refusal.shown`).
+export type RefusalReason =
+  // A credential the realm cannot accept, or none where one is needed.
+  | { code: 'authentication-required' }
+  // A caller the realm knows, whose permission falls short, or a credential
+  // that may not do this (a read-only session asked to write, a run asked to
+  // administer).
+  | { code: 'forbidden' }
+  // The realm is archived and sealed to this caller.
+  | { code: 'archived' }
+  // The person an automation run acts as is not a direct writer of the
+  // run's realm; the run ends.
+  | { code: 'not-a-direct-writer' }
+  // An OAuth token sent in the query string or a form body (RFC 6750 §2).
+  | { code: 'token-not-in-header' }
+  // A form body too large to look through for a token.
+  | { code: 'form-body-too-large' }
+  // The provider's lookup refused the token: unknown, expired, revoked, or
+  // for another resource.
+  | { code: 'token-refused' }
+  // No scope of the resource maps the route the router selected.
+  | { code: 'route-not-mapped' }
+  // The token's scopes don't reach the route. `scope` names the scopes that
+  // would (any one of them).
+  | { code: 'insufficient-scope'; scope: string[] }
+  // The token's scopes don't reach the level the call needs. `scope` names
+  // the scopes that would (any one of them); empty where none can, as for
+  // administering a realm.
+  | { code: 'ceiling-exceeded'; scope: string[] }
+  // An OAuth caller asked to act as another user, which none may.
+  | { code: 'assume-user' }
+  // What the call named is not well formed: a URL that is none, a body that
+  // isn't JSON. A codec's target reader and a procedure refuse it; answered
+  // 400 by each server's own wording.
+  | { code: 'invalid-input' }
+  // What the call named is not there: a realm this server doesn't serve, a
+  // directory the realm doesn't hold. Answered 404 by each server's own
+  // wording; `id` names what wasn't found, where the answer carries it.
+  | { code: 'not-found'; id?: string }
+  // What the call asked conflicts with what is already there: a run that
+  // has submitted all the batches it may, or whose last batch no pass has
+  // read. Answered 409.
+  | { code: 'conflict' }
+  // What the call asked is well formed but can't be done as asked: a batch
+  // whose cost can't be estimated, a request over a run's caps. Answered
+  // 422.
+  | { code: 'unprocessable' }
+  // What the call asked for isn't ready yet, and asking again later may
+  // find it: a batch still being answered before its deadline. Answered
+  // 425.
+  | { code: 'too-early' }
+  // An automation run asked for a report on the whole realm from the index
+  // after staging files there (ADR 027 §1.3): the index holds only what the
+  // realm made from its committed files, so the report would describe files
+  // the run no longer sees. Answered 406; `id` is the URL the call named.
+  | { code: 'run-staged'; id: string }
+  // The realm's index is not available, so nothing it would answer from it
+  // can be answered.
+  | { code: 'index-unavailable' }
+  // A caller the realm admitted without a session whose address has used up
+  // the realm's anonymous budget for now. `retryAfterSeconds` is when it may
+  // try again.
+  | { code: 'rate-limited'; retryAfterSeconds: number }
+  // A caller the realm admitted without a session whose budget could not be
+  // read, so the call was not counted and not run.
+  | { code: 'count-unavailable' }
+  // A named query's own refusal, as the operation worded it: the declaration
+  // names no such operation, its parameters are wrong, it needs a signed-in
+  // caller. Answered as the JSON:API error it is, at its status, so a client
+  // reads its `code`.
+  | { code: 'operation-refused'; error: OperationError }
+  // A search whose query or rendering is malformed, answered with the search
+  // error body and the refusal's message.
+  | { code: 'invalid-query' };
+
+export type RefusalReasonCode = RefusalReason['code'];
+
+export const REFUSAL_REASON_CODES = [
+  'authentication-required',
+  'forbidden',
+  'archived',
+  'not-a-direct-writer',
+  'token-not-in-header',
+  'form-body-too-large',
+  'token-refused',
+  'route-not-mapped',
+  'insufficient-scope',
+  'ceiling-exceeded',
+  'assume-user',
+  'invalid-input',
+  'not-found',
+  'conflict',
+  'unprocessable',
+  'too-early',
+  'run-staged',
+  'index-unavailable',
+  'rate-limited',
+  'count-unavailable',
+  'operation-refused',
+  'invalid-query',
+] as const satisfies readonly RefusalReasonCode[];
+
+// Every code of the union is listed above: a code added to `RefusalReason`
+// without being listed fails to compile here.
+type UnlistedReasonCode = Exclude<
+  RefusalReasonCode,
+  (typeof REFUSAL_REASON_CODES)[number]
+>;
+const everyReasonCodeListed: [UnlistedReasonCode] extends [never]
+  ? true
+  : never = true;
+void everyReasonCodeListed;
+
+// What a refusal is shown to its caller as, where that is not its reason:
+// the mask Disclose puts on it (`disclose.ts`), so the caller learns no more
+// than the realm tells anyone the same mask covers. The refusal keeps its
+// reason and kind, which logs and in-process readers read.
+// - `not-found`: told `id` is not there, as of a card no grant admits and of
+//   one that does not exist.
+// - `sign-in`: told to authenticate, in the form a route's own refusals take
+//   in a realm with a policy (an `actor-required` error).
+// - `discovery`: a `HEAD` given the realm-identity answer, which says nothing
+//   about the path.
+export type ShownAs =
+  | { as: 'not-found'; id: string }
+  | { as: 'sign-in' }
+  | { as: 'discovery' };
+
+export const SHOWN_AS = [
+  'not-found',
+  'sign-in',
+  'discovery',
+] as const satisfies readonly ShownAs['as'][];
+
+type UnlistedShownAs = Exclude<ShownAs['as'], (typeof SHOWN_AS)[number]>;
+const everyShownAsListed: [UnlistedShownAs] extends [never] ? true : never =
+  true;
+void everyShownAsListed;
+
+// A refusal as a value. It keeps the requester it refused and the user the
+// call acted as, so the policy can judge that user by who they are, and so a
+// log or a response names the same caller the decision was about. The
+// `refusal` mark tells it from a result that happens to share its keys.
+export interface Refusal {
+  refusal: true;
+  kind: RefusalKind;
+  reason: RefusalReason;
+  requester: Requester;
+  // The user the call acted as when it was refused: the requester's bearer,
+  // or the assumed user under assume-user. The policy judges this user, not
+  // the bearer. Unset when the call authenticated nobody.
+  effectiveUser?: string;
+  message: string;
+  // What the caller is shown in place of the reason, set only by Disclose.
+  shown?: ShownAs;
+}
+
+// What a procedure returns: its result, or a refusal as a value (ADR 055
+// §1.3). Tell them apart with `isRefusal`.
+export type Result<T> = T | Refusal;
+
+export function isRefusal(value: unknown): value is Refusal {
+  return (
+    typeof value === 'object' &&
+    value !== null &&
+    'refusal' in value &&
+    value.refusal === true &&
+    'kind' in value &&
+    (REFUSAL_KINDS as readonly unknown[]).includes(value.kind) &&
+    'reason' in value &&
+    typeof value.reason === 'object' &&
+    value.reason !== null &&
+    'code' in value.reason &&
+    (REFUSAL_REASON_CODES as readonly unknown[]).includes(value.reason.code) &&
+    (!('shown' in value) ||
+      value.shown === undefined ||
+      (typeof value.shown === 'object' &&
+        value.shown !== null &&
+        'as' in value.shown &&
+        (SHOWN_AS as readonly unknown[]).includes(value.shown.as)))
+  );
+}

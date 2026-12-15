@@ -36,6 +36,7 @@ import {
 } from '../jobs/prerender-html.ts';
 import type { JobInfo, Stats, IndexPhaseTimings } from '../worker.ts';
 import { queueClaimOf, type QueueClaim } from '../jobs/queue-claim.ts';
+import { fanOutLaneOf } from '../jobs/lane-family.ts';
 import {
   addRunIndexingUsage,
   chargeRunIndexing,
@@ -94,24 +95,34 @@ export interface CoalescedCaller extends JSONTypes.Object {
   // only of their own writes. No event carries it.
   initiatedBy: string | null;
   // Whether this caller announces the pass to subscribers the moment it
-  // lands. False for a pass that is only a step in a larger write (the
-  // module→instance flush), whose caller announces later, once its closing
-  // pass has run, or never, if that pass fails. The first caller for which
+  // lands. False for a caller that asked for no realm events, and for a pass
+  // that is only a step toward a later one its caller runs and announces;
+  // no write runs such a step now. The first caller for which
   // this is true announces the pass for everyone; see `SharedIndexPass`.
   announcesPass: boolean;
 }
 
 export interface IncrementalArgs extends WorkerArgs {
   changes: IncrementalChange[];
+  // URLs the pass re-indexes because something they depend on changed, not
+  // because their own bytes moved: the dependents an earlier pass left to
+  // this one (see `IndexRunner`'s `dependentsLane`). The pass visits them as
+  // it visits `changes`. They are kept apart from `changes` because a wait
+  // for a file's bytes to be indexed reads `changes` (see
+  // `awaitRealmIndexSettled`'s `changedURLs`), and a pass re-rendering a card
+  // whose file did not move cannot be indexing bytes its row does not
+  // describe. Empty on every other pass; read as empty when absent, as on a
+  // job enqueued before the field existed. Non-optional for the same reason
+  // `deferPrerenderHtml` is.
+  dependents: string[];
   ignoreData: Record<string, string>;
   coalescedCallers: CoalescedCaller[];
   // When true, this pass enqueues no prerender_html job of its own: it
   // returns its invalidation set on `deferredPrerenderHtml` instead, for a
-  // later pass in the same write to carry. Set by the module→instance flush
-  // inside a mixed batch write, whose dependents include the very instances
-  // the write is about to overwrite — rendering them now would render content
-  // that is already stale, and the write's own pass renders them again
-  // moments later. False on every other index path. Non-optional, like
+  // later pass in the same write to carry, for a write whose earlier pass
+  // would render content the write is about to overwrite. No write sets it
+  // now; a worker still honors it for a job an older realm server queued.
+  // Non-optional, like
   // FromScratchArgs's `clearLastModified`, so the args object still satisfies
   // WorkerArgs's JSON-shape index signature (which rejects `undefined`).
   deferPrerenderHtml: boolean;
@@ -343,6 +354,14 @@ function mergeCoalescedCallers(
   return [...callers.values()];
 }
 
+// `IncrementalArgs.dependents`, read loosely: absent, or anything but a list,
+// is none.
+export function parseDependents(dependents: unknown): string[] {
+  return Array.isArray(dependents)
+    ? dependents.filter((url): url is string => typeof url === 'string')
+    : [];
+}
+
 function parseIncrementalArgsForCoalesce(
   args: unknown,
 ): IncrementalArgs | undefined {
@@ -354,6 +373,7 @@ function parseIncrementalArgsForCoalesce(
     realmUsername,
     ignoreData,
     changes,
+    dependents,
     coalescedCallers,
     deferPrerenderHtml,
     carriedPrerenderHtmlChanges,
@@ -376,6 +396,7 @@ function parseIncrementalArgsForCoalesce(
     realmUsername,
     ignoreData: ignoreData as Record<string, string>,
     changes: changes as IncrementalChange[],
+    dependents: parseDependents(dependents),
     coalescedCallers: Array.isArray(coalescedCallers)
       ? (coalescedCallers as CoalescedCaller[])
       : [],
@@ -454,6 +475,12 @@ function chooseIncrementalCoalesceDecision(
             existingArgs.changes,
             incomingArgs.changes,
           ),
+          dependents: [
+            ...new Set([
+              ...existingArgs.dependents,
+              ...incomingArgs.dependents,
+            ]),
+          ],
           coalescedCallers: mergeCoalescedCallers(
             existingArgs.coalescedCallers,
             incomingArgs.coalescedCallers,
@@ -723,6 +750,7 @@ function followUpIncrementalArgs(
     realmURL,
     realmUsername,
     changes,
+    dependents: [],
     ignoreData,
     coalescedCallers: [],
     deferPrerenderHtml: false,
@@ -1038,6 +1066,7 @@ const incrementalIndex: Task<
       runIndexing || args.receivedHandOff
         ? undefined
         : PassHandoff.for({ dbAdapter, queuePublisher, jobInfo, log });
+    let dependentsLane = fanOutLaneOf(jobInfo);
     let currentRun = new IndexRunner({
       realmURL: new URL(realmURL),
       reader,
@@ -1049,6 +1078,11 @@ const incrementalIndex: Task<
       reportStatus,
       onProgress: reportProgress,
       ...(handoff ? { handoff } : {}),
+      // A pass in the writer's own lane leaves a wide fan-out to the writer's
+      // fan-out lane, so the writer's next save doesn't queue behind it. A
+      // pass indexing a run's commit is charged for its own work, dependents
+      // included, so it keeps them.
+      ...(dependentsLane && !runIndexing ? { dependentsLane } : {}),
       // See fromScratchIndex — same fire-and-forget early enqueue.
       onInvalidationsReady: ({
         changes: htmlChanges,
@@ -1110,6 +1144,7 @@ const incrementalIndex: Task<
       ignoreData: args.ignoreData,
       realmOwnerUserId: userId,
     });
+    let changed = new Set(changes.map(({ url }) => url));
     let pass: IncrementalResult;
     try {
       pass = await IndexRunner.incremental(currentRun, {
@@ -1117,6 +1152,9 @@ const incrementalIndex: Task<
           operation,
           url: new URL(url),
         })),
+        dependents: parseDependents(args.dependents)
+          .filter((url) => !changed.has(url))
+          .map((url) => new URL(url)),
       });
     } catch (err) {
       if (!(err instanceof PassHandedOff)) {
