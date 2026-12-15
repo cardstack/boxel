@@ -571,6 +571,36 @@ module(basename(import.meta.filename), function (hooks) {
     );
   });
 
+  test("the realm's host routes answer a visitor where its policy opens a card to them, without their warnings, and a signed-in non-member as a realm with none", async function (assert) {
+    let path = `${new URL(GOVERNED).pathname}_host-routes`;
+    let owner = await request
+      .get(path)
+      .set('Accept', 'application/json')
+      .set(
+        'Authorization',
+        `Bearer ${createJWT(governedRealm(), OWNER, ['read', 'write', 'realm-owner'])}`,
+      );
+    assert.strictEqual(owner.status, 200, owner.text);
+
+    let visitor = await request.get(path).set('Accept', 'application/json');
+    assert.strictEqual(visitor.status, 200, visitor.text);
+    assert.deepEqual(
+      visitor.body.routes,
+      owner.body.routes,
+      'a visitor is sent the routes a host page carries',
+    );
+    assert.deepEqual(visitor.body.warnings, [], 'and none of their warnings');
+
+    let stranger = await request
+      .get(path)
+      .set('Accept', 'application/json')
+      .set(
+        'Authorization',
+        `Bearer ${createJWT(governedRealm(), '@stranger:localhost', [])}`,
+      );
+    assert.strictEqual(stranger.status, 404, stranger.text);
+  });
+
   test("the realm's info answers a visitor where its policy opens a card to them, and only with how it presents itself", async function (assert) {
     let info = await request
       .get(`${new URL(GOVERNED).pathname}_info`)

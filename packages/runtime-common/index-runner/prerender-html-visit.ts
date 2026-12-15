@@ -1656,6 +1656,17 @@ async function renderAsAnonymous({
       },
     };
   }
+  if (!cardSource) {
+    // Without its source the render would read the card's stored bytes with
+    // no session, which such a visitor may be refused while they may read
+    // the card, and the refusal would read as code they may not load.
+    return {
+      status: 'error',
+      diagnostics: {
+        message: 'the card is too large to hand its source to the render',
+      },
+    };
+  }
   let response: RenderVisitResponse;
   try {
     response = await prerenderer.prerenderVisit({
@@ -1669,9 +1680,7 @@ async function renderAsAnonymous({
       ...(renderScope !== undefined ? { renderScope } : {}),
       visitType: 'prerender-html',
       renderOptions,
-      ...(cardSource
-        ? { cardSource: withLinksAsServed(cardSource, served) }
-        : {}),
+      cardSource: withLinksAsServed(cardSource, served),
       ...(jobPriority !== undefined ? { priority: jobPriority } : {}),
       jobId: `${jobInfo.jobId}.${jobInfo.reservationId}`,
     });
@@ -1689,8 +1698,10 @@ async function renderAsAnonymous({
   if (cardError || !card) {
     let status = cardError?.error?.status;
     // The card's own read was admitted above and its source handed to the
-    // render, and a link that is refused is an empty spot rather than an
-    // error, so a refusal here is of the code the card itself runs.
+    // render, and a link in its realm that such a visitor may not follow was
+    // left out of that source, so a refusal here is of the code the card
+    // itself runs, or of a linked card in another realm, which a refusal
+    // also leaves with no copy (see remediation 062).
     let unloadable = status === 401 || status === 403;
     return {
       status: unloadable ? 'unloadable-code' : 'error',
