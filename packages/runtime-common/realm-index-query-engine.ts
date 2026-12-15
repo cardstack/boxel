@@ -275,9 +275,9 @@ type Options = {
   // served, such as an indexing pass, and for a render, which reads as the
   // realm's owner (ADR 051): those fetch as the owner.
   crossRealmReader?: CrossRealmReader;
-  // Fires when this pass fetched from another realm as `crossRealmReader`.
-  // The document then holds what that realm let this reader have, so a cache
-  // must not hand it to anyone else.
+  // Fires when this pass fetched from another realm, as `crossRealmReader` or,
+  // without one, as the realm's owner. The document then holds what that realm
+  // let that reader have, so a cache must not hand it to anyone else.
   onCrossRealmRead?: () => void;
 } & QueryOptions;
 
@@ -416,15 +416,15 @@ export class RealmIndexQueryEngine {
     this.#fetchFor = fetchFor;
   }
 
-  // The fetch a cross-realm read in this pass makes, reporting a read made as
-  // a served reader.
+  // The fetch a cross-realm read in this pass makes, reporting each read.
   #crossRealmFetch(opts: Options | undefined): typeof globalThis.fetch {
     let fetch = this.#fetchFor(opts?.crossRealmReader);
-    if (!opts?.crossRealmReader) {
+    let onCrossRealmRead = opts?.onCrossRealmRead;
+    if (!onCrossRealmRead) {
       return fetch;
     }
     return (input, init) => {
-      opts.onCrossRealmRead?.();
+      onCrossRealmRead();
       return fetch(input, init);
     };
   }

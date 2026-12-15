@@ -172,9 +172,9 @@ export interface PreparedSearch {
   };
   // Who the body is for, and whether computing it read a card in another
   // realm as them (see `CrossRealmReader`), which the live cache keys such a
-  // body by. Absent for a realm-authority principal, which reads as the
-  // realm's owner.
-  reader?: { key: string; readOtherRealm: () => boolean };
+  // body by. A realm-authority principal reads as the realm's owner, and is a
+  // reader of its own.
+  reader: { key: string; readOtherRealm: () => boolean };
   // Runs the search and serializes its document, cut off at the live search
   // time budget unless it runs inside a render (`SearchBoundError`).
   compute(): Promise<string>;
@@ -1055,14 +1055,10 @@ async function prepare(
     ...searchOpts,
     ...(loggingCorrelationId !== null ? { loggingCorrelationId } : {}),
     ...(timings ? { timings } : {}),
-    ...(crossRealmReader
-      ? {
-          crossRealmReader,
-          onCrossRealmRead: () => {
-            readOtherRealm = true;
-          },
-        }
-      : {}),
+    ...(crossRealmReader ? { crossRealmReader } : {}),
+    onCrossRealmRead: () => {
+      readOtherRealm = true;
+    },
   };
 
   // Built from the query the search will actually run — the page ceiling
@@ -1166,14 +1162,10 @@ async function prepare(
     working,
     itemQuery,
     cacheKeyOpts,
-    ...(crossRealmReader
-      ? {
-          reader: {
-            key: JSON.stringify(crossRealmReader),
-            readOtherRealm: () => readOtherRealm,
-          },
-        }
-      : {}),
+    reader: {
+      key: JSON.stringify(crossRealmReader ?? { realmAuthority: true }),
+      readOtherRealm: () => readOtherRealm,
+    },
     typeAnchors: refusal ? refusal.typeAnchors : parsed.typeAnchors,
     shape,
     timings,

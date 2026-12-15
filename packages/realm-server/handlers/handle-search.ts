@@ -24,6 +24,7 @@ import type { Requester } from '@cardstack/runtime-common/realm-procedures/reque
 import {
   attributeSearchRequest,
   fetchRequestFromContext,
+  readmitSearch,
   releaseSearchAdmission,
   requesterOfRequest,
   setContextResponse,
@@ -195,6 +196,11 @@ export default function searchCodec(opts: {
         },
       });
     } catch (e) {
+      // Shed while taking a slot again, which answered the request.
+      if (e instanceof SearchShedOnReadmit) {
+        emitTelemetry();
+        return;
+      }
       // The per-request time budget fired inside `compute`. A time-budgeted
       // search is never cacheable (cacheable ⟹ during-prerender ⟹ no budget), so
       // this only surfaces on the fresh-compute path and leaves no cache entry.
@@ -217,6 +223,10 @@ export default function searchCodec(opts: {
     }
   }
 }
+
+// A search the admission gate shed when it took a slot again to compute its
+// own body (see `readmitSearch`). The gate has already answered it.
+class SearchShedOnReadmit extends Error {}
 
 // The job-scoped cache + ETag/304 protocol for the federated search
 // handler. Caching is gated on:
@@ -372,6 +382,11 @@ async function respondWithJobScopedSearchCache(
       opts: { ...(args.opts as Record<string, unknown>), generations },
       populate: runSearch,
       ...(args.liveSearch.reader ? { reader: args.liveSearch.reader } : {}),
+      readmit: async () => {
+        if (!(await readmitSearch(ctxt))) {
+          throw new SearchShedOnReadmit();
+        }
+      },
       // A joiner or a hit holds no result document of its own, so it stops
       // counting toward the search admission ceiling here rather than when
       // its response ends; the ceiling is then a bound on concurrent

@@ -362,6 +362,21 @@ export function httpLogging(ctxt: Koa.Context, next: Koa.Next) {
 // handler can hand the slot back before the response ends.
 const SEARCH_ADMISSION_RELEASE = 'searchAdmissionRelease';
 
+// Where `searchAdmission` leaves the way to take a slot again (see
+// `readmitSearch`).
+const SEARCH_READMIT = 'searchReadmit';
+
+// Take a slot again for a search that handed its slot back to join another
+// request's computation and then has to compute after all: the live-search
+// cache's joiner that was handed a body made for another reader. It waits for
+// a slot as an arriving search does. Answers false when none freed in time,
+// having answered the request as shed, and true for a request that already
+// holds a slot or that the gate never saw.
+export async function readmitSearch(ctxt: Koa.Context): Promise<boolean> {
+  let readmit = ctxt.state[SEARCH_READMIT];
+  return typeof readmit === 'function' ? await readmit() : true;
+}
+
 // Hand back the admission slot a search request holds, if it holds one. A
 // request that the live-search cache satisfies from another request's
 // computation — a `join` or a `hit` — builds no result document of its own, so
@@ -506,6 +521,25 @@ export async function searchAdmission(ctxt: Koa.Context, next: Koa.Next) {
     searchRequest = undefined;
   };
   ctxt.state[SEARCH_ADMISSION_RELEASE] = releaseSlot;
+  ctxt.state[SEARCH_READMIT] = async () => {
+    if (release) {
+      return true;
+    }
+    let waitedFrom = Date.now();
+    let admitted = isIndexing
+      ? admitSearchUnconditionally()
+      : await admitSearch();
+    if (!admitted) {
+      await shedSearch(ctxt, Date.now() - waitedFrom);
+      return false;
+    }
+    if (closed) {
+      admitted();
+    } else {
+      release = admitted;
+    }
+    return true;
+  };
   // `finish` fires on a fully-sent response; `close` covers a connection
   // torn down before that, so neither count can leak on an abort.
   ctxt.res.on('finish', end);

@@ -65,8 +65,8 @@ export type LiveSearchCacheSummary = ResponseCacheSummary;
 // realm let its reader have. Such a body is kept only under its reader's own
 // key, and once a query is seen to produce one, later requests for it look up
 // their reader's key from the start. A request that joined the computation
-// before that was known, and got a body made for someone else, computes its
-// own.
+// before that was known, and got a body made for someone else, takes an
+// admission slot again and computes its own.
 //
 // One deliberate looseness: `_federated-search` drops a realm that fails to
 // mount rather than failing the whole request, so a body computed during a
@@ -150,6 +150,10 @@ export class LiveSearchCache {
     opts: unknown | undefined;
     populate: () => Promise<string>;
     reader?: { key: string; readOtherRealm: () => boolean };
+    // Takes back the admission slot a joiner handed back, before a joiner
+    // that was handed a body made for another reader computes its own.
+    // Rejects to abandon the request.
+    readmit?: () => Promise<void>;
     onOutcome?: (outcome: LiveSearchOutcome) => void;
   }): Promise<{ body: string; outcome: LiveSearchOutcome }> {
     let { reader } = args;
@@ -175,12 +179,13 @@ export class LiveSearchCache {
       return { body: value.body, outcome };
     }
     // Joined a computation made for another reader before this query was
-    // known to read another realm. Its admission was already handed back as a
-    // joiner's, so this computation goes uncounted, which happens only on a
-    // query's first burst.
+    // known to read another realm. Its admission slot went back as a
+    // joiner's, so it takes one again, and its outcome is this lookup's.
+    await args.readmit?.();
     let own = await this.#cache.getOrPopulate({
       key: readerKey,
       populate: () => compute(readerKey),
+      ...(args.onOutcome ? { onOutcome: args.onOutcome } : {}),
     });
     return { body: own.value.body, outcome: own.outcome };
   }

@@ -23953,13 +23953,11 @@ export class Realm {
             ? { anonymousRequest: caller.anonymousRequest }
             : {}),
           ...(caller.crossRealmReader
-            ? {
-                crossRealmReader: caller.crossRealmReader,
-                onCrossRealmRead: () => {
-                  readOtherRealm = true;
-                },
-              }
+            ? { crossRealmReader: caller.crossRealmReader }
             : {}),
+          onCrossRealmRead: () => {
+            readOtherRealm = true;
+          },
         },
       );
     } catch (e) {

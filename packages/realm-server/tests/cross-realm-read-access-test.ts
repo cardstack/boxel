@@ -188,7 +188,12 @@ module(basename(import.meta.filename), function (hooks) {
       .set('Authorization', bearer(caller));
   }
 
-  async function federatedSearch(caller: Caller, type: string, name: string) {
+  async function federatedSearch(
+    caller: Caller,
+    type: string,
+    name: string,
+    page?: { size: number; number: number },
+  ) {
     return await request
       .post('/_federated-search')
       .set('Accept', SupportedMimeType.CardJson)
@@ -205,6 +210,7 @@ module(basename(import.meta.filename), function (hooks) {
         filter: { 'item.on': { module: `${NOTES}${type}`, name } },
         realms: [NOTES],
         fields: { entry: ['item'] },
+        ...(page ? { page } : {}),
       });
   }
 
@@ -371,4 +377,31 @@ module(basename(import.meta.filename), function (hooks) {
       );
     });
   }
+
+  // Requests that arrive together share one computation in the card document
+  // cache and in the live search cache, so these are sent at once: each
+  // caller must still get only what they may read, whichever of them
+  // computed.
+  test('a card read made at the same moment as the owner’s gets its own document', async function (assert) {
+    let [owner, reader] = await Promise.all([
+      readCard('owner', 'finders/one'),
+      readCard('reader', 'finders/one'),
+    ]);
+    assert.true(owner.text.includes(MARKER), 'owner: the vault card is there');
+    assert.false(reader.text.includes(MARKER), 'reader: it is not');
+  });
+
+  test('a federated search made at the same moment as the owner’s gets its own body', async function (assert) {
+    // A page no other test asks for, so the live cache meets this query for
+    // the first time with both requests in flight.
+    let page = { size: 7, number: 0 };
+    let [owner, writer, reader] = await Promise.all([
+      federatedSearch('owner', 'finder', 'Finder', page),
+      federatedSearch('writer', 'finder', 'Finder', page),
+      federatedSearch('reader', 'finder', 'Finder', page),
+    ]);
+    assert.true(owner.text.includes(MARKER), 'owner: the vault card is there');
+    assert.false(writer.text.includes(MARKER), 'writer: it is not');
+    assert.false(reader.text.includes(MARKER), 'reader: it is not');
+  });
 });

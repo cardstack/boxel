@@ -76,8 +76,8 @@ export type CardJsonAssembly =
       // between the two cannot leave a projection filed under a card's
       // ordinary validator.
       projected: boolean;
-      // Whether assembling it read a card from another realm as the reader it
-      // is served to (see `CrossRealmReader`). The body then holds what that
+      // Whether assembling it read a card from another realm, as the reader it
+      // is served to or as the realm's owner (see `CrossRealmReader`). The body then holds what that
       // realm let this reader have, so it is never retained, and a request
       // that joined its assembly assembles its own.
       readOtherRealm: boolean;
