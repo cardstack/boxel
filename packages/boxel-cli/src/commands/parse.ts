@@ -1237,6 +1237,18 @@ export function formatParseWarning(warning: string): string {
   return `${DIM}warning${RESET} ${hangingIndent('warning ', warning)}`;
 }
 
+/** `--timeout <seconds>` → ms; throws on anything but a positive number. */
+export function parseTimeoutOption(
+  raw: string | undefined,
+): number | undefined {
+  if (raw === undefined) return undefined;
+  let seconds = Number(raw);
+  if (!(Number.isFinite(seconds) && seconds > 0)) {
+    throw new Error('--timeout must be a positive number of seconds');
+  }
+  return seconds * 1000;
+}
+
 export function registerParseCommand(program: Command): void {
   program
     .command('parse')
@@ -1262,14 +1274,12 @@ export function registerParseCommand(program: Command): void {
     .option('--json', 'Output structured JSON result')
     .action(async (path: string | undefined, opts: ParseCliOptions) => {
       let result: ParseRealmResult;
-      let timeoutSeconds =
-        opts.timeout === undefined ? undefined : Number(opts.timeout);
-      if (
-        timeoutSeconds !== undefined &&
-        !(Number.isFinite(timeoutSeconds) && timeoutSeconds > 0)
-      ) {
+      let timeoutMs: number | undefined;
+      try {
+        timeoutMs = parseTimeoutOption(opts.timeout);
+      } catch (err) {
         console.error(
-          `${FG_RED}Error:${RESET} --timeout must be a positive number of seconds`,
+          `${FG_RED}Error:${RESET} ${err instanceof Error ? err.message : String(err)}`,
         );
         process.exit(1);
       }
@@ -1277,7 +1287,7 @@ export function registerParseCommand(program: Command): void {
         result = await parseRealm(opts.realm, {
           ...(path ? { path } : {}),
           ...(opts.workspace ? { workspace: opts.workspace } : {}),
-          ...(timeoutSeconds ? { timeoutMs: timeoutSeconds * 1000 } : {}),
+          ...(timeoutMs ? { timeoutMs } : {}),
         });
       } catch (err) {
         console.error(

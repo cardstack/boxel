@@ -5,6 +5,8 @@ import { afterEach, describe, expect, it } from 'vitest';
 
 import {
   discoverWorkspaceGtsFiles,
+  parseRealm,
+  parseTimeoutOption,
   runGlintCheck,
 } from '../../src/commands/parse.ts';
 
@@ -31,5 +33,27 @@ describe('boxel parse timeout', () => {
         timeoutMs: 1,
       }),
     ).rejects.toThrow(/timed out after 0\.001s/);
+  });
+});
+
+describe('boxel parse timeout reporting', () => {
+  it('parseRealm blames (all files), not the first .gts, on a timeout', async () => {
+    dir = mkdtempSync(join(tmpdir(), 'parse-ws-'));
+    writeFileSync(join(dir, 'a.gts'), 'export const a = 1;');
+    let result = await parseRealm(undefined, { workspace: dir, timeoutMs: 1 });
+    expect(result.errors).toHaveLength(1);
+    expect(result.errors[0].file).toBe('(all files)');
+    expect(result.errors[0].message).toMatch(/timed out/);
+  });
+});
+
+describe('--timeout option', () => {
+  it('converts seconds to ms', () => {
+    expect(parseTimeoutOption('300')).toBe(300_000);
+    expect(parseTimeoutOption(undefined)).toBeUndefined();
+  });
+
+  it.each(['0', '-5', 'abc', 'Infinity', ''])('refuses %j', (raw) => {
+    expect(() => parseTimeoutOption(raw)).toThrow(/positive number/);
   });
 });
