@@ -1050,6 +1050,10 @@ class RealmFsSession {
   // Research calls and transforms run outside the queue: they touch no file,
   // so they cannot race one. `idle` still waits for them.
   private unqueuedInFlight = new Set<Promise<unknown>>();
+  // Operation calls not yet answered. A `callApi` among them may have given
+  // its turn in the queue back, and the realm still carries it out, so the end
+  // of a run, Stop included, waits for these as it waits for the queue.
+  private operationsInFlight = new Set<Promise<unknown>>();
   // Each file this run changed: its text before the first change and after
   // the last, in the order of the first change. The transcript shows them
   // as diffs and Undo puts them back.
@@ -1217,10 +1221,9 @@ class RealmFsSession {
     result.then(release, release);
     this.queue = turn;
     if (OPERATION_METHODS.has(method)) {
-      // One that gave its turn back is no longer waited on by the queue.
       let tracked = result.catch(() => undefined);
-      this.unqueuedInFlight.add(tracked);
-      tracked.finally(() => this.unqueuedInFlight.delete(tracked));
+      this.operationsInFlight.add(tracked);
+      tracked.finally(() => this.operationsInFlight.delete(tracked));
     }
     return result;
   }
@@ -1272,14 +1275,18 @@ class RealmFsSession {
 
   // Settles once every call already made has finished or been refused.
   idle(): Promise<unknown> {
-    return Promise.all([this.queue, ...this.unqueuedInFlight]);
+    return Promise.all([
+      this.queue,
+      ...this.operationsInFlight,
+      ...this.unqueuedInFlight,
+    ]);
   }
 
-  // Settles once every queued call (each save and delete among them) has
-  // finished or been refused. Research calls, transforms and `callApi`
-  // operations that gave their turn back are not waited on.
+  // Settles once every queued call (each save and delete among them) and
+  // every operation call has finished or been refused. Research calls and
+  // transforms are not waited on.
   queueSettled(): Promise<unknown> {
-    return this.queue;
+    return Promise.all([this.queue, ...this.operationsInFlight]);
   }
 
   // Called with each milestone, count and console line an automation run
@@ -4868,8 +4875,9 @@ export default class RunRealmCodeTool extends HostBaseTool<
     ]);
   }
   // the session's calls settled, or Stop's grace over. Stop never cuts the
-  // wait for a save or delete already under way, so the result reports
-  // every change the realm got; only research is given up on.
+  // wait for a save, delete or operation already under way, so the result
+  // reports every change the realm got and every operation it ran; only
+  // research is given up on.
   private async idleOrStopped(session: RealmFsSession): Promise<unknown> {
     await Promise.race([session.idle(), this.stopGrace]);
     return session.queueSettled();

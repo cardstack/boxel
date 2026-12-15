@@ -6403,9 +6403,9 @@ await realm.operations.invokeBatchOperation([
     });
 
     // How many `_operations` requests for `operation` the realm has at once
-    // while the script runs. Each is held until a second one arrives, or for
-    // a second when none does.
-    async function mostAtOnce(operation: string, code: string) {
+    // while the script runs. Each is held until `openAt` are out at once, or
+    // for a second when that many never are.
+    async function mostAtOnce(operation: string, code: string, openAt = 2) {
       let url = `${testRealmURL}_operations`;
       let inFlight = 0;
       let most = 0;
@@ -6421,7 +6421,7 @@ await realm.operations.invokeBatchOperation([
         }
         inFlight += 1;
         most = Math.max(most, inFlight);
-        if (inFlight === 2) {
+        if (inFlight === openAt) {
           open();
         }
         await Promise.race([
@@ -6494,6 +6494,79 @@ await Promise.allSettled([
         2,
         'a callApi on a type is sent while another waits for its answer',
       );
+    });
+
+    test('a run has at most 8 callApi operations out at once', async function (assert) {
+      assert.strictEqual(
+        await mostAtOnce(
+          'consult',
+          `
+await Promise.allSettled(
+  ['ana', 'ben', 'cleo', 'dev', 'ana', 'ben', 'cleo', 'dev', 'ana'].map(
+    (name) => realm.operations.invoke('Patient/' + name, 'consult'),
+  ),
+);`,
+          Infinity,
+        ),
+        8,
+      );
+    });
+
+    test('Stop waits for the callApi operations a run has out', async function (assert) {
+      let url = `${testRealmURL}_operations`;
+      let out = 0;
+      let answered = false;
+      let release!: () => void;
+      let released = new Promise<void>((resolve) => (release = resolve));
+      let handler = async (request: Request) => {
+        if (request.url !== url) {
+          return null;
+        }
+        if (!(await request.clone().text()).includes('"consult"')) {
+          return null;
+        }
+        out += 1;
+        await released;
+        answered = true;
+        return null;
+      };
+      let network = getService('network');
+      network.virtualNetwork.mount(handler, { prepend: true });
+      try {
+        let command = new RunRealmCodeTool(
+          getService('tool-service').toolContext,
+        );
+        let endedBeforeAnswers: boolean | undefined;
+        let ended = command
+          .execute({
+            realm: testRealmURL,
+            roomId: '!room:example.com',
+            code: `
+await Promise.allSettled([
+  realm.operations.invoke('Patient/ana', 'consult'),
+  realm.operations.invoke('Patient/ben', 'consult'),
+]);`,
+          })
+          .then(
+            () => 'returned',
+            (error: Error) => error.message,
+          )
+          .finally(() => (endedBeforeAnswers = !answered));
+        await waitUntil(() => out === 2, { timeout: 10000 });
+        command.stop();
+        // Past Stop's grace, after which only the run's own calls hold it.
+        await new Promise((resolve) => setTimeout(resolve, 4000));
+        release();
+        let outcome = await ended;
+        assert.true(/stopped/i.test(outcome), outcome);
+        assert.false(
+          endedBeforeAnswers,
+          'the run ends only once the realm has answered its callApi operations',
+        );
+      } finally {
+        release();
+        network.virtualNetwork.unmount(handler);
+      }
     });
 
     test('a read-based operation answers the document', async function (assert) {
