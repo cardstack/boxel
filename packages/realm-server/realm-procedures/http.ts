@@ -147,6 +147,7 @@ export async function answerRefusal(
     case 'invalid-query':
       await setContextResponse(ctxt, buildSearchErrorResponse(message));
       return;
+    case 'run-staged':
     case 'index-unavailable':
     case 'rate-limited':
     case 'count-unavailable':
