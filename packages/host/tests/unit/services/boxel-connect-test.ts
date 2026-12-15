@@ -118,6 +118,10 @@ module('Unit | Service | boxel-connect', function (hooks) {
     refusesExchange?: boolean;
     // A realm request carrying this is refused as a dead connect session.
     dead?: { token: string; connectStatus: 'sign-in-again' | 'signed-out' };
+    // What a realm's `_search` answers, by the realm's URL.
+    searchAnswers?: Record<string, unknown>;
+    // Realms whose `_search` fails outright.
+    searchFailures?: string[];
   }
 
   // The realm server's `_connect-status` and the site's realm.
@@ -187,6 +191,23 @@ module('Unit | Service | boxel-connect', function (hooks) {
             },
             { status: 401, headers },
           );
+        }
+        if (
+          request.method === 'QUERY' &&
+          options.searchFailures?.includes(headers['x-boxel-realm-url'])
+        ) {
+          return Response.json(
+            { errors: [{ status: '500' }] },
+            { status: 500, headers },
+          );
+        }
+        if (request.method === 'QUERY' && options.searchAnswers) {
+          let answer =
+            options.searchAnswers[headers['x-boxel-realm-url']] ??
+            options.searchAnswers['*'];
+          if (answer) {
+            return Response.json(answer, { status: 200, headers });
+          }
         }
         return Response.json(
           { data: [], included: [], meta: { page: { total: 0 } } },
@@ -490,6 +511,207 @@ module('Unit | Service | boxel-connect', function (hooks) {
     assert.strictEqual(
       window.localStorage.getItem('boxel-connect-session'),
       '{}',
+    );
+  });
+
+  // A search answer of cards with a `title`, as one realm returns them.
+  function titledAnswer(cards: [string, string][]) {
+    return {
+      data: cards.map(([id]) => ({
+        type: 'entry',
+        id,
+        relationships: { item: { data: { type: 'card', id } } },
+      })),
+      included: cards.map(([id, title]) => ({
+        type: 'card',
+        id,
+        attributes: { title },
+        meta: {},
+      })),
+      meta: { page: { total: cards.length } },
+    };
+  }
+
+  test('a search over two realms goes to each realm’s own _search, the session only on the connected realm’s, and is merged in realm order', async function (assert) {
+    holdSession();
+    window.location.href = PAGE;
+    let { connect, network } = services(this.owner);
+    mountSite(network, {
+      searchAnswers: {
+        [SITE_REALM]: titledAnswer([
+          [`${SITE_REALM}b`, 'Bravo'],
+          [`${SITE_REALM}d`, 'Delta'],
+        ]),
+        [OTHER_REALM]: titledAnswer([
+          [`${OTHER_REALM}a`, 'Alpha'],
+          [`${OTHER_REALM}c`, 'Charlie'],
+        ]),
+      },
+    });
+    await connect.start();
+
+    let store = this.owner.lookup('service:store') as any;
+    let doc = await store.fetchSearchEntryDoc(
+      {
+        sort: [
+          {
+            by: 'item.title',
+            'item.on': { module: 'http://x.test/m', name: 'M' },
+          },
+        ],
+      },
+      [OTHER_REALM, SITE_REALM],
+    );
+    let searches = requests.filter((r) => r.method === 'QUERY');
+    assert.deepEqual(
+      searches
+        .map((r) => [r.url, r.authorization])
+        .sort((a, b) => String(a[0]).localeCompare(String(b[0]))),
+      [
+        [`${SITE_REALM}_search`, TOKEN],
+        [`${OTHER_REALM}_search`, null],
+      ],
+      'each part goes to its realm’s own _search; only the connected realm’s carries the session',
+    );
+    assert.ok(
+      searches.every((r) => !JSON.parse(r.body).realms),
+      'no part names realms',
+    );
+    assert.deepEqual(
+      doc.data.map((entry: { id: string }) => entry.id),
+      [
+        `${OTHER_REALM}a`,
+        `${OTHER_REALM}c`,
+        `${SITE_REALM}b`,
+        `${SITE_REALM}d`,
+      ],
+      'concatenated in the order the realms were asked, as a federated search is',
+    );
+    assert.strictEqual(doc.meta.page.total, 4);
+    assert.notOk(doc.meta.incomplete);
+  });
+
+  test('a split search reaches a realm spelled in prefix form at its own _search and keeps its part', async function (assert) {
+    holdSession();
+    window.location.href = PAGE;
+    let { connect, network } = services(this.owner);
+    network.virtualNetwork.addRealmMapping('@elsewhere/realm/', OTHER_REALM);
+    mountSite(network, {
+      searchAnswers: {
+        [SITE_REALM]: titledAnswer([[`${SITE_REALM}b`, 'Bravo']]),
+        [OTHER_REALM]: titledAnswer([[`${OTHER_REALM}a`, 'Alpha']]),
+      },
+    });
+    await connect.start();
+
+    let store = this.owner.lookup('service:store') as any;
+    let doc = await store.fetchSearchEntryDoc({}, [
+      '@elsewhere/realm/',
+      SITE_REALM,
+    ]);
+    assert.deepEqual(
+      requests
+        .filter((r) => r.method === 'QUERY')
+        .map((r) => r.url)
+        .sort(),
+      [`${OTHER_REALM}_search`, `${SITE_REALM}_search`].sort(),
+      'the prefix-form realm is searched at its own _search',
+    );
+    assert.deepEqual(
+      doc.data.map((entry: { id: string }) => entry.id),
+      [`${OTHER_REALM}a`, `${SITE_REALM}b`],
+      'both parts are present',
+    );
+    assert.notOk(doc.meta.incomplete);
+  });
+
+  test('another realm’s failure leaves its part out of a split search and marks it incomplete', async function (assert) {
+    holdSession();
+    window.location.href = PAGE;
+    let { connect, network } = services(this.owner);
+    mountSite(network, {
+      searchAnswers: {
+        [SITE_REALM]: titledAnswer([[`${SITE_REALM}b`, 'Bravo']]),
+      },
+      searchFailures: [OTHER_REALM],
+    });
+    await connect.start();
+
+    let store = this.owner.lookup('service:store') as any;
+    let doc = await store.fetchSearchEntryDoc({}, [OTHER_REALM, SITE_REALM]);
+    assert.deepEqual(
+      doc.data.map((entry: { id: string }) => entry.id),
+      [`${SITE_REALM}b`],
+      'the connected realm’s part survives',
+    );
+    assert.true(doc.meta.incomplete, 'the result says a realm is missing');
+  });
+
+  test('the connected realm’s failure fails a split search', async function (assert) {
+    holdSession();
+    window.location.href = PAGE;
+    let { connect, network } = services(this.owner);
+    mountSite(network, {
+      searchAnswers: {
+        [OTHER_REALM]: titledAnswer([[`${OTHER_REALM}a`, 'Alpha']]),
+      },
+      searchFailures: [SITE_REALM],
+    });
+    await connect.start();
+
+    let store = this.owner.lookup('service:store') as any;
+    await assert.rejects(
+      store.fetchSearchEntryDoc({}, [OTHER_REALM, SITE_REALM]),
+    );
+  });
+
+  test('only a search reaching the connected realm and others is split', async function (assert) {
+    holdSession();
+    window.location.href = PAGE;
+    let { connect, network } = services(this.owner);
+    mountSite(network);
+    await connect.start();
+    assert.false(connect.splitsSearch([OTHER_REALM, `${OTHER_REALM}two/`]));
+    assert.false(connect.splitsSearch([SITE_REALM]), 'one realm is not split');
+    assert.true(connect.splitsSearch([SITE_REALM, OTHER_REALM]));
+  });
+
+  test('a connected visitor’s page head is read from the realm with the session', async function (assert) {
+    holdSession();
+    window.location.href = PAGE;
+    let { connect, network } = services(this.owner);
+    mountSite(network, {
+      searchAnswers: {
+        '*': {
+          data: [
+            {
+              type: 'entry',
+              id: `${SITE_REALM}index`,
+              relationships: { html: { data: [{ type: 'html', id: 'h1' }] } },
+            },
+          ],
+          included: [
+            {
+              type: 'html',
+              id: 'h1',
+              attributes: { html: '<title>Private page</title>' },
+            },
+          ],
+          meta: { page: { total: 1 } },
+        },
+      },
+    });
+    await connect.start();
+
+    let hostMode = this.owner.lookup('service:host-mode-service') as any;
+    let head = await hostMode.fetchPrerenderedHead(`${SITE_REALM}index`);
+    assert.strictEqual(head, '<title>Private page</title>');
+    let search = requests.find((r) => r.method === 'QUERY');
+    assert.strictEqual(search?.url, `${SITE_REALM}_search`);
+    assert.strictEqual(search?.authorization, TOKEN);
+    assert.notOk(
+      JSON.parse(search!.body).realms,
+      'the realm is addressed by its own URL, not named to the realm server',
     );
   });
 

@@ -20,6 +20,7 @@ import { merge, mergeWith } from 'lodash-es';
 import { TrackedObject, TrackedMap, TrackedSet } from 'tracked-built-ins';
 
 import {
+  combineSearchEntryResults,
   baseFileRef,
   baseRef,
   CardError,
@@ -97,6 +98,7 @@ import {
   type PrerenderedHtmlFormat,
   type ResolvedCodeRef,
   humanReadable,
+  resolveRRIReference,
   now,
   nowDate,
   type RealmIdentifier,
@@ -2289,28 +2291,75 @@ export default class StoreService extends Service implements StoreInterface {
   ): Promise<SearchEntryResults> {
     // A site's visitor connected to its realm searches that realm's own
     // `_search` with their connect session, which no realm-server route
-    // takes. The authorization middleware attaches it.
-    let ownRealm = this.boxelConnect.searchesOwnRealm(realms)
-      ? ensureTrailingSlash(realms[0]!)
-      : undefined;
-    let searchURL: URL;
+    // takes. The authorization middleware attaches it. A search that reaches
+    // other realms too is split: each realm answers its own part, the
+    // connected realm's with the session and the others' as they would be
+    // signed out, and the parts are merged as the realm server merges a
+    // federated search: concatenated in realm order (`combineSearchEntryResults`).
+    // Another realm's failure leaves its part out and marks the result
+    // incomplete, as the realm server's fan-out does; the connected realm's
+    // failure, a refused session among them, fails the search.
+    if (this.boxelConnect.splitsSearch(realms)) {
+      let settled = await Promise.allSettled(
+        realms.map((realm) =>
+          this.fetchSearchEntryPart(query, [realm], opts, true),
+        ),
+      );
+      let docs: SearchEntryResults[] = [];
+      settled.forEach((result, index) => {
+        let realm = realms[index]!;
+        if (result.status === 'fulfilled') {
+          docs.push({
+            ...result.value,
+            meta: {
+              ...result.value.meta,
+              realmTotals: {
+                [ensureTrailingSlash(realm)]:
+                  result.value.meta?.page?.total ?? 0,
+              },
+            },
+          });
+        } else if (this.boxelConnect.searchesOwnRealm([realm])) {
+          throw result.reason;
+        } else {
+          console.error(`search of ${realm} failed`, result.reason);
+        }
+      });
+      return combineSearchEntryResults(docs, realms.length);
+    }
+    return await this.fetchSearchEntryPart(
+      query,
+      realms,
+      opts,
+      this.boxelConnect.searchesOwnRealm(realms),
+    );
+  }
+
+  private async fetchSearchEntryPart(
+    query: SearchEntryWireQuery,
+    realms: string[],
+    opts: { linksOnly?: boolean } | undefined,
+    // Whether the one realm answers at its own `_search`, not through the
+    // realm server's federated one.
+    ownRealmSearch: boolean,
+  ): Promise<SearchEntryResults> {
+    let ownRealm = ownRealmSearch ? ensureTrailingSlash(realms[0]!) : undefined;
+    let searchURL: string;
     if (ownRealm) {
-      searchURL = new URL('_search', ownRealm);
+      // The realm may be spelled in prefix form, which `new URL` rejects; the
+      // network resolves a registered prefix when it sends the request.
+      searchURL = resolveRRIReference('_search', rri(ownRealm));
     } else {
       let realmServerURLs = this.realmServer.getRealmServersForRealms(realms);
       // TODO remove this assertion after multi-realm server/federated identity is supported
       this.realmServer.assertOwnRealmServer(realmServerURLs);
       let [realmServerURL] = realmServerURLs;
-      searchURL = new URL('_federated-search', realmServerURL);
+      searchURL = new URL('_federated-search', realmServerURL).href;
     }
     let send = (init: RequestInit) =>
       ownRealm
-        ? this.network.authedFetch(searchURL.href, init)
-        : this.realmServer.maybeAuthedFetchForRealms(
-            searchURL.href,
-            realms,
-            init,
-          );
+        ? this.network.authedFetch(searchURL, init)
+        : this.realmServer.maybeAuthedFetchForRealms(searchURL, realms, init);
     let response: Response;
     let firstSentAt = Date.now();
     let shedRetries = 0;
