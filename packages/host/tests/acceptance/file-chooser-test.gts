@@ -14,6 +14,8 @@ import { getService } from '@universal-ember/test-support';
 import window from 'ember-window-mock';
 import { module, test } from 'qunit';
 
+import { baseRRI } from '@cardstack/runtime-common';
+
 import type FileUploadService from '@cardstack/host/services/file-upload';
 
 import {
@@ -1102,7 +1104,7 @@ module('Acceptance | file chooser keyboard tests', function (hooks) {
     await click('[data-test-choose-file-modal-cancel-button]');
   });
 
-  test('each kind of chooser remembers its own workspace', async function (assert) {
+  test('choosers for different file types share one workspace; a field-filtered chooser keeps its own', async function (assert) {
     await visitOperatorMode({
       stacks: [[{ id: `${testRealmURL}FileLinkCard/empty`, format: 'edit' }]],
     });
@@ -1133,6 +1135,40 @@ module('Acceptance | file chooser keyboard tests', function (hooks) {
     assert
       .dom('[data-test-choose-file-modal-realm-chooser]')
       .hasAttribute('data-test-realm-name', 'Base Workspace');
+    await click('[data-test-choose-file-modal-cancel-button]');
+
+    (globalThis as any)._CARDSTACK_FILE_CHOOSER.chooseFile({
+      fileType: { module: baseRRI('markdown-file-def'), name: 'MarkdownDef' },
+    });
+    await waitFor('[data-test-choose-file-modal-realm-chooser]');
+    await settled();
+    assert
+      .dom('[data-test-choose-file-modal-realm-chooser]')
+      .hasAttribute(
+        'data-test-realm-name',
+        'Base Workspace',
+        'a different file type reopens on the same workspace',
+      );
+    await click('[data-test-choose-file-modal-cancel-button]');
+  });
+
+  test('Escape and Enter on a workspace in the list leave the dialog open', async function (assert) {
+    await visitOperatorMode({
+      stacks: [[{ id: `${testRealmURL}FileLinkCard/empty`, format: 'edit' }]],
+    });
+    await click(
+      '[data-test-links-to-editor="attachment"] [data-test-add-new="attachment"]',
+    );
+    await click('[data-test-choose-file-modal-realm-chooser]');
+    let item =
+      '[data-test-realm-dropdown-menu] [data-test-boxel-menu-item-text]';
+    await triggerKeyEvent(item, 'keydown', 'Enter');
+    assert.dom('[data-test-choose-file-modal]').exists('Enter does not Add');
+    await triggerKeyEvent(item, 'keydown', 'Escape');
+    assert.dom('[data-test-realm-dropdown-menu]').doesNotExist();
+    assert
+      .dom('[data-test-choose-file-modal]')
+      .exists('Escape does not Cancel');
     await click('[data-test-choose-file-modal-cancel-button]');
   });
 

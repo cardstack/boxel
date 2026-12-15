@@ -48,13 +48,11 @@ interface Signature {
   Args: {};
 }
 
-// One stable string per kind of chooser, so each kind reopens where it was
-// last used.
+// One stable string per kind of chooser. Only a chooser with its own field
+// filter (the skill picker) keeps a workspace apart; every other chooser shares
+// one.
 function chooserKind(opts?: FileChooserOpts): string {
-  return JSON.stringify([
-    opts?.fileType ?? null,
-    opts?.fileFieldFilter ?? null,
-  ]);
+  return JSON.stringify(opts?.fileFieldFilter ?? null);
 }
 
 // The saved workspaces live in one JSON map, kind -> realm id, under a single
