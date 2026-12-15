@@ -52,7 +52,7 @@ import type {
 import { listDirectory } from '@cardstack/runtime-common/realm-procedures/procedures/list-directory';
 import {
   indexingErrors,
-  type IndexingErrorsResult,
+  type IndexingErrorsReport,
 } from '@cardstack/runtime-common/realm-procedures/procedures/indexing-errors';
 import { MCP_CHANNEL, type RealmServerMcpCaller } from './mcp-telemetry.ts';
 import { pseudonym } from './oauth-provider/events.ts';
@@ -147,7 +147,7 @@ export function inProcessRealmAccess(
         });
       }
       return runInRealm(host, input.realm, indexingErrors, caller, {
-        input: () => ({ skipIndexWait: false }),
+        input: ({ url }) => ({ url, skipIndexWait: false }),
         answer: reportOf,
         failure: {
           answer: 'The indexing errors could not be read. Try again.',
@@ -442,15 +442,11 @@ function failureRefusal(failure: ProcedureFailure): RealmRefusal {
 }
 
 // The indexing errors report as the connector's answer: the route's JSON:API
-// document. An `/mcp` call is never a run's, so it is never one that staged
-// files. The stored error documents keep their stacks: the realm withholds
+// document. The stored error documents keep their stacks: the realm withholds
 // them only from a caller it can't identify (`Disclosure.withholdStacks`),
 // and Clear records every OAuth caller it admits as an authenticated user.
-function reportOf(result: IndexingErrorsResult): JsonApiDocument {
-  if (result.kind !== 'report') {
-    throw new Error(`an /mcp indexing errors read was answered ${result.kind}`);
-  }
-  return result.report;
+function reportOf(report: IndexingErrorsReport): JsonApiDocument {
+  return report;
 }
 
 // A reachable realm as a workspace of the connection: its actions, already
@@ -528,6 +524,9 @@ function codeOf({ reason }: Refusal): RealmRefusalCode {
       return 'invalid-input';
     case 'too-early':
       return 'unavailable';
+    // A run's call; `/mcp` sends none. A call that can't be answered as asked.
+    case 'run-staged':
+      return 'invalid-input';
     case 'rate-limited':
       return 'rate-limited';
     // The realm could not serve the call for want of its index or of a

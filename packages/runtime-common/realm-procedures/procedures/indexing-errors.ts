@@ -13,10 +13,10 @@
 // `RealmProcedureHost.drainForIndexReport`), and says when indexing was still
 // in flight as it answered.
 //
-// A run that has staged a file or a removal in the realm gets no report (ADR
-// 027 §1.3): the index holds only what the realm made from its committed
-// files, so the report would describe files the run no longer sees. The route
-// answers it with a 406.
+// A run that has staged a file or a removal in the realm is refused the report
+// (`run-staged`, ADR 027 §1.3): the index holds only what the realm made from
+// its committed files, so the report would describe files the run no longer
+// sees.
 //
 // The stored error documents keep their stacks here. Whether a caller is shown
 // them is the HTTP adapter's disclosure rule (`Disclosure.withholdStacks`).
@@ -26,6 +26,7 @@ import { transientRenderRetriesExhausted } from '../../error.ts';
 import { withoutQueueClaim } from '../../jobs/queue-claim.ts';
 import type { Clearance } from '../clearance.ts';
 import { defineProcedure } from '../contract.ts';
+import type { Refusal } from '../refusal-value.ts';
 import type {
   RealmDescriptor,
   RealmProcedure,
@@ -33,6 +34,8 @@ import type {
 } from '../procedure.ts';
 
 export interface IndexingErrorsInput {
+  // The URL the call named, which a refusal names.
+  url: string;
   // Answer from the index as it stands, without waiting on indexing: a
   // request that asks not to wait, or one from inside a render.
   skipIndexWait: boolean;
@@ -82,11 +85,6 @@ export interface IndexingErrorsReport {
   };
 }
 
-export type IndexingErrorsResult =
-  | { kind: 'report'; report: IndexingErrorsReport }
-  // The caller is a run that has staged files in the realm.
-  | { kind: 'run-staged' };
-
 // The report reads the index alone, which no policy grant opens, so the
 // realm ACL alone decides who may read it (`RouteOptions.aclOnly`).
 export const INDEXING_ERRORS: RealmDescriptor = {
@@ -106,18 +104,33 @@ type Reads = Pick<
 
 export const indexingErrors: RealmProcedure<
   IndexingErrorsInput,
-  IndexingErrorsResult,
+  IndexingErrorsReport,
   Reads
 > = defineProcedure(INDEXING_ERRORS, report);
 
+// The words a report on the whole realm from the index refuses a run that has
+// staged files with.
+export function runStagedMessage(representation: string): string {
+  return `${representation} unavailable: this run has staged files, and the index holds only what the realm made from the committed ones`;
+}
+
 async function report(
-  { skipIndexWait }: IndexingErrorsInput,
+  { url, skipIndexWait }: IndexingErrorsInput,
   clearance: Clearance,
   host: Reads,
-): Promise<IndexingErrorsResult> {
+): Promise<IndexingErrorsReport | Refusal> {
   let { run } = clearance;
   if (run && (await host.runHasStaged(run))) {
-    return { kind: 'run-staged' };
+    return {
+      refusal: true,
+      kind: 'final',
+      reason: { code: 'run-staged', id: url },
+      requester: clearance.requester,
+      ...(clearance.effectiveUser
+        ? { effectiveUser: clearance.effectiveUser }
+        : {}),
+      message: runStagedMessage('indexing errors'),
+    };
   }
   // A caller that pushes a fix and polls the report straight away sees the
   // error the fix cleared go, or a fresh failure from the same write.
@@ -142,15 +155,12 @@ async function report(
   );
   let data = [...renderingFindings, ...rowFindings];
   return {
-    kind: 'report',
-    report: {
-      data,
-      meta: {
-        ...(indexPending ? { indexPending: true } : {}),
-        transientRenderRetriesExhausted: data.filter(
-          (finding) => finding.type === 'transient-render-retries-exhausted',
-        ).length,
-      },
+    data,
+    meta: {
+      ...(indexPending ? { indexPending: true } : {}),
+      transientRenderRetriesExhausted: data.filter(
+        (finding) => finding.type === 'transient-render-retries-exhausted',
+      ).length,
     },
   };
 }

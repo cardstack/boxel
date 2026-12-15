@@ -715,9 +715,10 @@ import {
 } from './realm-procedures/procedures/list-directory.ts';
 import {
   indexingErrors,
+  runStagedMessage,
   type IndexingErrorRow,
   type IndexingErrorsInput,
-  type IndexingErrorsResult,
+  type IndexingErrorsReport,
   type StaleRenderingRow,
 } from './realm-procedures/procedures/indexing-errors.ts';
 import { PERMISSIONS_PATH_READ } from './realm-procedures/permissions-path.ts';
@@ -3939,32 +3940,21 @@ const directoryListingCodec: RealmCodec<
       : notFound(request, requestContext),
 };
 
-// The words of the 406 a report on the whole realm from the index answers a run
-// that has staged files with (ADR 027 §1.3).
-function runStagedMessage(representation: string): string {
-  return `${representation} unavailable: this run has staged files, and the index holds only what the realm made from the committed ones`;
-}
-
 // The indexing errors route's codec around `indexingErrors`: a request that
 // asks not to wait on indexing, or one from inside a render, answers from the
-// index as it stands. A run that has staged files is answered 406, and the
-// stored error documents lose their stacks for a caller the realm withholds
-// them from (`Disclosure.withholdStacks`), as a 200 that reports them.
+// index as it stands. The stored error documents lose their stacks for a
+// caller the realm withholds them from (`Disclosure.withholdStacks`), as a
+// 200 that reports them.
 const indexingErrorsCodec: RealmCodec<
   IndexingErrorsInput,
-  IndexingErrorsResult
+  IndexingErrorsReport
 > = {
   target: (request) => ({ url: request.url }),
-  input: async (request) => ({ skipIndexWait: skipsIndexWait(request) }),
-  encode: (result, { request, requestContext }) => {
-    if (result.kind === 'run-staged') {
-      return notAcceptable(
-        request,
-        requestContext,
-        runStagedMessage('indexing errors'),
-      );
-    }
-    let { report } = result;
+  input: async (request) => ({
+    url: request.url,
+    skipIndexWait: skipsIndexWait(request),
+  }),
+  encode: (report, { requestContext }) => {
     if (withholdsStacksFrom(requestContext)) {
       removeStacks(report.data);
     }

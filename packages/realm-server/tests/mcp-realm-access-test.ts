@@ -399,6 +399,7 @@ module(basename(import.meta.filename), function (hooks) {
       conflict: 'version-conflict',
       unprocessable: 'invalid-input',
       'too-early': 'unavailable',
+      'run-staged': 'invalid-input',
       'index-unavailable': 'unavailable',
       'rate-limited': 'rate-limited',
       'count-unavailable': 'unavailable',
@@ -413,7 +414,9 @@ module(basename(import.meta.filename), function (hooks) {
             ? { code, retryAfterSeconds: 5 }
             : code === 'operation-refused'
               ? { code, error: operationError(404, 'unknown-operation') }
-              : { code }
+              : code === 'run-staged'
+                ? { code, id: 'http://127.0.0.1:4444/realm/_indexing-errors' }
+                : { code }
       ) as RefusalReason;
       assert.strictEqual(
         connectorRefusal(refusalWith(reason)).refused,

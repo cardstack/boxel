@@ -163,6 +163,11 @@ export function httpResponseFor(
         new CardError(message, { status: 425, title: 'Too Early' }),
         requestContext,
       );
+    case 'run-staged':
+      return responseWithError(
+        new CardError(message, { status: 406, id: reason.id }),
+        requestContext,
+      );
     case 'index-unavailable':
       return systemError({ requestContext, message });
     case 'rate-limited':
