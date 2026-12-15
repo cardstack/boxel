@@ -5645,13 +5645,25 @@ export class Realm {
     // sets `awaitPrerenderHtml` to hold readiness until the rendered HTML
     // exists, not just the index. Left off by default so createRealm / boot
     // readiness stay index-only and fast.
+    //
+    // This gate shares the request deadline like the ones above. The HTML lags
+    // the index by however long the realm's render waits on the queue, which
+    // after a system-wide reindex is hours. A gate with its own longer budget
+    // would hold each request past a poller's per-attempt timeout, and the
+    // poller would see a dropped connection, not the stage it waits on.
     if (
       new URL(request.url).searchParams.get('awaitPrerenderHtml') === 'true'
     ) {
-      let htmlReady = await awaitPublishedHtmlReady(this.#dbAdapter, this.url);
+      let htmlWaitStartedAt = Date.now();
+      let htmlReady = await awaitPublishedHtmlReady(this.#dbAdapter, this.url, {
+        timeoutMs: Math.max(0, requestDeadline - Date.now()),
+      });
       if (!htmlReady) {
-        // The current generation's HTML never became live within budget (a
+        // The current generation's HTML did not become live within budget (a
         // stuck/failed render, or a queue backlog longer than the wait).
+        this.#log.warn(
+          `readiness check for ${this.url} is still waiting on prerendered HTML after ${Date.now() - htmlWaitStartedAt}ms`,
+        );
         return notReady('prerender-html');
       }
     }
