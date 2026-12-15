@@ -47,46 +47,48 @@ module('Unit | theme-typography-roles', function () {
     assert.deepEqual(missing, []);
   });
 
-  test('under a stamped body, a data-theme element resolves the roles and outline from its own tokens', function (assert) {
-    // a card's page-wide rule
-    let pageWide = document.createElement('style');
-    pageWide.textContent =
-      ":root { --font-sans: 'Comic Sans MS', cursive; --primary: #e11d48; }";
-    document.head.append(pageWide);
-    let unstamp = stampBody();
-    let chrome = document.createElement('div');
-    chrome.setAttribute('data-theme', 'light');
-    // tokens unlike the stamp's, so inheriting from <body> can't pass
-    chrome.style.setProperty('--font-sans', "'Courier New', monospace");
-    chrome.style.setProperty('--primary', '#2563eb');
-    document.body.append(chrome);
-    try {
-      let style = getComputedStyle(chrome);
-      let value = (name: string) => style.getPropertyValue(name).trim();
-      let bodyStyle = getComputedStyle(document.body);
-      assert.notStrictEqual(
-        value('--font-sans'),
-        bodyStyle.getPropertyValue('--font-sans').trim(),
-      );
-      assert.notStrictEqual(
-        value('--primary'),
-        bodyStyle.getPropertyValue('--primary').trim(),
-      );
-      assert.strictEqual(
-        value('--boxel-body-font-family'),
-        value('--font-sans'),
-      );
-      assert.strictEqual(
-        value('--boxel-heading-font-family'),
-        value('--font-sans'),
-      );
-      assert.strictEqual(value('--boxel-outline-color'), value('--primary'));
-    } finally {
-      chrome.remove();
-      unstamp();
-      pageWide.remove();
-    }
-  });
+  for (let scheme of ['light', 'dark']) {
+    test(`under a stamped body, a ${scheme} data-theme element resolves the roles and outline from its own tokens`, function (assert) {
+      // a card's page-wide rule
+      let pageWide = document.createElement('style');
+      pageWide.textContent =
+        ":root { --font-sans: 'Comic Sans MS', cursive; --primary: #e11d48; }";
+      document.head.append(pageWide);
+      let unstamp = stampBody();
+      let chrome = document.createElement('div');
+      chrome.setAttribute('data-theme', scheme);
+      // tokens unlike the stamp's, so inheriting from <body> can't pass
+      chrome.style.setProperty('--font-sans', "'Courier New', monospace");
+      chrome.style.setProperty('--primary', '#2563eb');
+      document.body.append(chrome);
+      try {
+        let style = getComputedStyle(chrome);
+        let value = (name: string) => style.getPropertyValue(name).trim();
+        let bodyStyle = getComputedStyle(document.body);
+        assert.notStrictEqual(
+          value('--font-sans'),
+          bodyStyle.getPropertyValue('--font-sans').trim(),
+        );
+        assert.notStrictEqual(
+          value('--primary'),
+          bodyStyle.getPropertyValue('--primary').trim(),
+        );
+        assert.strictEqual(
+          value('--boxel-body-font-family'),
+          value('--font-sans'),
+        );
+        assert.strictEqual(
+          value('--boxel-heading-font-family'),
+          value('--font-sans'),
+        );
+        assert.strictEqual(value('--boxel-outline-color'), value('--primary'));
+      } finally {
+        chrome.remove();
+        unstamp();
+        pageWide.remove();
+      }
+    });
+  }
 
   test('without a stamped body, a data-theme element keeps the roles and outline computed on :root', function (assert) {
     // a page without the stamp that themes itself on :root
