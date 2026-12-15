@@ -120,9 +120,35 @@ function sha256Base64URL(text: string): string {
   return createHash('sha256').update(text).digest('base64url');
 }
 
+// Whether the visitor's consent for this site and its workspace stands: they
+// allowed it on the consent screen, and it hasn't been cleared since (by
+// Disconnect, by a reused session, or by the host URL's Connect ending).
+// It is the visitor's, not a device's: a browser the visitor hasn't used
+// before is covered too, but is still signed in on the secure origin first.
+export async function hasConnectConsent(
+  dbAdapter: DBAdapter,
+  { user, site }: { user: string; site: ConnectSite },
+): Promise<boolean> {
+  let rows = await query(dbAdapter, [
+    `SELECT 1 FROM realm_connect_consents WHERE user_id =`,
+    param(user),
+    `AND origin =`,
+    param(site.origin),
+    `AND realm_url =`,
+    param(site.realmURL),
+    `AND host_url_id =`,
+    param(site.hostURLId),
+    `AND cleared_at IS NULL`,
+  ]);
+  return rows.length > 0;
+}
+
 // Records the visitor's consent: the live connection for this user, realm,
 // host URL and device, created or kept, and a single-use code for it that the
-// site exchanges at the realm within a minute. Answers undefined when the
+// site exchanges at the realm within a minute. `allowed` is the visitor
+// allowing it on the consent screen just now, which records their consent for
+// the site and workspace; otherwise their standing consent is what lets the
+// code be issued, and nothing about it changes. Answers undefined when the
 // host URL lost Connect in the meantime.
 export async function issueConnectCode(
   dbAdapter: DBAdapter,
@@ -132,12 +158,14 @@ export async function issueConnectCode(
     deviceId,
     deviceLabel,
     nonceHash,
+    allowed,
   }: {
     user: string;
     site: ConnectSite;
     deviceId: string;
     deviceLabel?: string;
     nonceHash: string;
+    allowed: boolean;
   },
 ): Promise<string | undefined> {
   // Written under the lock that turning the switch off holds, which ends the
@@ -165,6 +193,22 @@ export async function issueConnectCode(
         `DO UPDATE SET device_label = COALESCE(EXCLUDED.device_label, realm_connections.device_label)`,
         `RETURNING id`,
       ])) as { id: string }[];
+      if (row && allowed) {
+        await q([
+          `INSERT INTO realm_connect_consents (user_id, origin, realm_url, host_url_id)`,
+          `VALUES (`,
+          param(user),
+          `,`,
+          param(site.origin),
+          `,`,
+          param(site.realmURL),
+          `,`,
+          param(site.hostURLId),
+          `)`,
+          `ON CONFLICT (user_id, origin, realm_url) DO UPDATE SET`,
+          `host_url_id = EXCLUDED.host_url_id, consented_at = now(), cleared_at = NULL`,
+        ]);
+      }
       return row?.id;
     },
   );

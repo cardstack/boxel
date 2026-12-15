@@ -142,7 +142,11 @@ module(basename(import.meta.filename), function (hooks) {
 
   async function issueCode(
     user: string,
-    { site = `${SITE}/attendance/today`, nonce = 'nonce' } = {},
+    {
+      site = `${SITE}/attendance/today`,
+      nonce = 'nonce',
+      allowed = true,
+    }: { site?: string; nonce?: string; allowed?: boolean } = {},
   ) {
     return await request
       .post('/_connect-code')
@@ -155,6 +159,7 @@ module(basename(import.meta.filename), function (hooks) {
           deviceId: 'device-1',
           deviceLabel: 'Test browser',
           nonceHash: sha256(nonce),
+          allowed,
         }),
       );
   }
@@ -318,6 +323,7 @@ module(basename(import.meta.filename), function (hooks) {
           site,
           deviceId: 'device',
           nonceHash: 'nonce',
+          allowed: true,
         }).finally(() => {
           settled = true;
         });
@@ -371,6 +377,148 @@ module(basename(import.meta.filename), function (hooks) {
         .set('Content-Type', 'application/json')
         .send(JSON.stringify({ site: SITE, deviceId: 'd', nonceHash: 'n' }));
       assert.strictEqual(nobody.status, 401, 'not with no credential');
+    });
+  });
+
+  module('remembered consent', function () {
+    async function consentRow(user: string, origin = SITE, realm = REALM) {
+      let [row] = (await query(db, [
+        `SELECT consented_at, cleared_at FROM realm_connect_consents WHERE user_id =`,
+        param(user),
+        `AND origin =`,
+        param(origin),
+        `AND realm_url =`,
+        param(realm),
+      ])) as { consented_at: unknown; cleared_at: unknown }[];
+      return row;
+    }
+
+    async function remembered(
+      assert: Assert,
+      user: string,
+      site = `${SITE}/attendance`,
+    ) {
+      let response = await preview(user, site);
+      assert.strictEqual(response.status, 200, response.text);
+      return response.body.remembered;
+    }
+    test('the first connect asks for consent, and allowing is remembered', async function (assert) {
+      assert.false(await remembered(assert, WRITER), 'nothing remembered yet');
+      assert.strictEqual(await consentRow(WRITER), undefined, 'no row yet');
+      let refused = await issueCode(WRITER, { allowed: false });
+      assert.strictEqual(refused.status, 403, refused.text);
+      assert.strictEqual(refused.body.errors[0].code, 'consent-required');
+      assert.strictEqual(await consentRow(WRITER), undefined, 'still no row');
+
+      await connect();
+      let row = await consentRow(WRITER);
+      assert.notStrictEqual(row, undefined, 'allowing wrote a row');
+      assert.strictEqual(row.cleared_at, null);
+      assert.true(await remembered(assert, WRITER), 'now remembered');
+    });
+
+    test('a remembered consent gets a code without allowing again, and a code works as any other', async function (assert) {
+      await connect();
+      let nonce = 'again';
+      let issued = await issueCode(WRITER, { nonce, allowed: false });
+      assert.strictEqual(issued.status, 200, issued.text);
+      let exchanged = await exchange(issued.body.code, nonce);
+      assert.strictEqual(exchanged.status, 201, exchanged.text);
+      assert.strictEqual((await read(exchanged.body.token)).status, 200);
+      assert.strictEqual(
+        (await exchange(issued.body.code, nonce)).status,
+        400,
+        'the code is still single-use',
+      );
+    });
+
+    test('consent is for one visitor, one site and one workspace', async function (assert) {
+      await connect(WRITER);
+      assert.false(await remembered(assert, OWNER), 'another visitor is asked');
+      let other = await issueCode(OWNER, { allowed: false });
+      assert.strictEqual(other.status, 403, other.text);
+      assert.strictEqual(other.body.errors[0].code, 'consent-required');
+
+      // The same visitor's consent names its site and its workspace: a row
+      // for another site or another workspace doesn't cover this one.
+      await query(db, [
+        `UPDATE realm_connect_consents SET origin = 'http://elsewhere.localhost' WHERE user_id =`,
+        param(WRITER),
+      ]);
+      assert.false(await remembered(assert, WRITER), 'another site is asked');
+      await query(db, [
+        `UPDATE realm_connect_consents SET origin =`,
+        param(SITE),
+        `, realm_url =`,
+        param(OTHER_REALM),
+        `WHERE user_id =`,
+        param(WRITER),
+      ]);
+      assert.false(
+        await remembered(assert, WRITER),
+        'another workspace is asked',
+      );
+      let refused = await issueCode(WRITER, { allowed: false });
+      assert.strictEqual(refused.status, 403, refused.text);
+    });
+
+    test('Disconnect clears the consent, and allowing again restores it', async function (assert) {
+      let { token } = await connect();
+      assert.strictEqual((await disconnect(token)).status, 204);
+      let row = await consentRow(WRITER);
+      assert.notStrictEqual(row.cleared_at, null, 'the row is cleared');
+      assert.false(await remembered(assert, WRITER), 'asked again');
+      let refused = await issueCode(WRITER, { allowed: false });
+      assert.strictEqual(refused.status, 403, refused.text);
+
+      await connect();
+      assert.strictEqual((await consentRow(WRITER)).cleared_at, null);
+      assert.true(await remembered(assert, WRITER), 'remembered again');
+    });
+
+    test('a reused session clears the consent', async function (assert) {
+      let first = await connect();
+      let second = await renew(first.token);
+      await query(db, [
+        `UPDATE realm_connections SET previous_jti_rotated_at = now() - interval '1 minute' WHERE id =`,
+        param(claimsOf(first.token).connection),
+      ]);
+      assertDead(assert, await renew(first.token), 'signed-out', 'a copy');
+      assert.strictEqual(second.status, 200);
+      assert.false(await remembered(assert, WRITER), 'asked again');
+    });
+
+    test('turning Connect off clears the consent, so turning it back on asks again', async function (assert) {
+      await connect();
+      let found = await connectSite(db, new URL(`${SITE}/`));
+      let site = (found as { ok: ConnectSite }).ok;
+      await db.withWriteLock(hostURLsLockKey(site.realmId), async (tx) => {
+        let q: Querier = tx ?? dbAdapterQuerier(db);
+        await endConnectionsForHostURL(q, site.hostURLId, 'switch-off');
+      });
+      assert.false(await remembered(assert, WRITER), 'asked again');
+    });
+
+    test('a connection that ran out of renewals is signed in again without consent', async function (assert) {
+      let { token } = await connect();
+      let connection = claimsOf(token).connection;
+      await query(db, [
+        `UPDATE realm_connections SET last_signed_in_at = now() - interval '31 days' WHERE id =`,
+        param(connection),
+      ]);
+      assertDead(assert, await renew(token), 'sign-in-again', 'day 31');
+      assert.strictEqual(
+        (await consentRow(WRITER)).cleared_at,
+        null,
+        'the consent stands',
+      );
+      assert.true(await remembered(assert, WRITER), 'remembered');
+      let nonce = 'back';
+      let issued = await issueCode(WRITER, { nonce, allowed: false });
+      assert.strictEqual(issued.status, 200, issued.text);
+      let exchanged = await exchange(issued.body.code, nonce);
+      assert.strictEqual(exchanged.status, 201, exchanged.text);
+      assert.strictEqual((await read(exchanged.body.token)).status, 200);
     });
   });
 

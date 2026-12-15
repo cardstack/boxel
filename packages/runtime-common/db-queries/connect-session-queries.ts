@@ -6,8 +6,9 @@ import {
 } from '../connect-session.ts';
 
 // The rows behind Boxel Connect (ADR 052): `realm_connections`, one per
-// visitor, realm, host URL and device, and `realm_connect_codes`, the
-// single-use codes a site exchanges for a connect session.
+// visitor, realm, host URL and device, `realm_connect_codes`, the single-use
+// codes a site exchanges for a connect session, and `realm_connect_consents`,
+// the visitor's remembered consent for a site and its workspace.
 
 function withSlash(realmURL: string): string {
   return realmURL.endsWith('/') ? realmURL : `${realmURL}/`;
@@ -116,8 +117,16 @@ export async function setCurrentSession(
   return rows.length > 0;
 }
 
+// The reasons a connection ends that also clear the visitor's consent for its
+// site: the visitor disconnected, or the session was reused, which means
+// someone else holds a copy and must not be able to connect again without the
+// visitor. A connection that ends for the 30 days running out is not among
+// them: the visitor signs in again and is not asked to consent again.
+const CONSENT_CLEARING_REASONS = ['disconnected', 'reused'];
+
 // Ends a live connection of this user's in `realmURL`. Answers whether a row
-// was ended.
+// was ended. For a reason in `CONSENT_CLEARING_REASONS`, the visitor's consent
+// for the connection's site and realm is cleared in the same statement.
 export async function endConnection(
   dbAdapter: DBAdapter,
   {
@@ -127,8 +136,9 @@ export async function endConnection(
     reason,
   }: { connection: string; user: string; realmURL: string; reason: string },
 ): Promise<boolean> {
+  let clears = CONSENT_CLEARING_REASONS.includes(reason);
   let rows = await query(dbAdapter, [
-    `UPDATE realm_connections SET ended_at = now(), ended_reason =`,
+    `WITH ended AS (UPDATE realm_connections SET ended_at = now(), ended_reason =`,
     param(reason),
     `WHERE ended_at IS NULL AND id =`,
     param(connection),
@@ -136,7 +146,16 @@ export async function endConnection(
     param(user),
     `AND realm_url =`,
     param(withSlash(realmURL)),
-    `RETURNING id`,
+    `RETURNING id, user_id, realm_url, host_url_id)`,
+    ...(clears
+      ? [
+          `, cleared AS (UPDATE realm_connect_consents k SET cleared_at = now()`,
+          `FROM ended e WHERE k.cleared_at IS NULL AND k.user_id = e.user_id`,
+          `AND k.realm_url = e.realm_url AND k.host_url_id = e.host_url_id`,
+          `RETURNING k.user_id)`,
+        ]
+      : []),
+    `SELECT id FROM ended`,
   ]);
   return rows.length > 0;
 }

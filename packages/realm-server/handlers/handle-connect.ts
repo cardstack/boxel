@@ -164,7 +164,8 @@ async function answerConnectError(ctxt: Koa.Context, e: ConnectError) {
 // `POST /_connect-preview` `{ site }`: the codec `serve` runs `connectPreview`
 // with, what the consent page shows before the visitor allows a site to
 // connect (ADR 052): the site's origin, and the one workspace it would reach,
-// with what the visitor may do there.
+// with what the visitor may do there, and whether their consent for it already
+// stands.
 export function connectPreviewCodec(
   args: CreateRoutesArgs,
 ): ServeCodec<ConnectPreviewInput, ConnectPreviewOutcome, UserRequester> {
@@ -186,10 +187,11 @@ export function connectPreviewCodec(
   };
 }
 
-// `POST /_connect-code` `{ site, deviceId, deviceLabel?, nonceHash }`: the
-// codec `serve` runs `connectCode` with. The visitor allowed the site:
-// answers the single-use code, in the URL the secure origin sends the visitor
-// back to.
+// `POST /_connect-code` `{ site, deviceId, deviceLabel?, nonceHash, allowed? }`:
+// the codec `serve` runs `connectCode` with. The visitor allowed the site just
+// now (`allowed`), or their consent for it stands: answers the single-use
+// code, in the URL the secure origin sends the visitor back to. Neither is a
+// 403 `consent-required`.
 export function connectCodeCodec(
   args: CreateRoutesArgs,
 ): ServeCodec<ConnectCodeInput, ConnectCodeOutcome, UserRequester> {
@@ -201,10 +203,22 @@ export function connectCodeCodec(
         deviceId: textOf(body, 'deviceId')!,
         deviceLabel: textOf(body, 'deviceLabel', { optional: true }),
         nonceHash: textOf(body, 'nonceHash')!,
+        allowed: body.allowed === true,
       })),
     async encode(ctxt, outcome) {
       if ('notConnectable' in outcome) {
         await answerConnectError(ctxt, notConnectable(outcome.notConnectable));
+        return;
+      }
+      if ('consentRequired' in outcome) {
+        await answerConnectError(
+          ctxt,
+          new ConnectError(
+            403,
+            'consent-required',
+            'the visitor has not allowed this site',
+          ),
+        );
         return;
       }
       if ('unavailable' in outcome) {
