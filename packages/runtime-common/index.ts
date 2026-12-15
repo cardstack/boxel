@@ -2218,6 +2218,7 @@ export * from './query.ts';
 export * from './query-signature.ts';
 export * from './instance-filter-matcher.ts';
 export * from './search-utils.ts';
+export type { CrossRealmReader } from './realm-index-query-engine.ts';
 export * from './search-shape.ts';
 export * from './search-resource-helpers.ts';
 import type { SearchEntryScope } from './search-entry.ts';

@@ -1,0 +1,374 @@
+import QUnit from 'qunit';
+const { module, test } = QUnit;
+import supertest from 'supertest';
+import type { Test, SuperTest } from 'supertest';
+import { basename, join } from 'path';
+import { dirSync } from 'tmp';
+import { SupportedMimeType } from '@cardstack/runtime-common';
+import type {
+  QueuePublisher,
+  QueueRunner,
+  Realm,
+  RealmPermissions,
+} from '@cardstack/runtime-common';
+import type { PgAdapter } from '@cardstack/postgres';
+import { resetCatalogRealms } from '../handlers/handle-fetch-catalog-realms.ts';
+import type { RealmHttpServer as Server } from '../server.ts';
+import {
+  closeServer,
+  createJWT,
+  createVirtualNetwork,
+  matrixURL,
+  realmConfigCardJSON,
+  realmSecretSeed,
+  runTestRealmServerWithRealms,
+  setupDB,
+} from './helpers/index.ts';
+import { setupCatalogTestSubset } from './helpers/catalog-test-subset.ts';
+import { createJWT as createRealmServerJWT } from '../utils/jwt.ts';
+
+// A card read assembles the cards it links to, and the cards its query fields
+// find, into `included`. Where one of those lives in another realm, the reader
+// receives it only when they may read that realm themselves.
+//
+// Two private realms with one owner. The writer and the reader may read the
+// Notes realm and not the Vault realm, which holds a card nobody but the owner
+// may read. A Notes card links to it, and a Notes card's query field finds it.
+
+const NOTES = 'http://127.0.0.1:4444/notes/';
+const VAULT = 'http://127.0.0.1:4444/vault/';
+const OWNER = '@owner:localhost';
+const WRITER = '@writer:localhost';
+const READER = '@reader:localhost';
+const SECRET = `${VAULT}secrets/one`;
+const MARKER = 'vault-only-marker-7f3a';
+
+const SECRET_MODULE = `
+  import { contains, field, CardDef } from "@cardstack/base/card-api";
+  import StringField from "@cardstack/base/string";
+  export class Secret extends CardDef {
+    @field note = contains(StringField);
+  }
+`;
+
+const HOLDER_MODULE = `
+  import { field, linksTo, CardDef } from "@cardstack/base/card-api";
+  import { Secret } from "${VAULT}secret";
+  export class Holder extends CardDef {
+    @field secret = linksTo(() => Secret);
+  }
+`;
+
+const FINDER_MODULE = `
+  import { field, linksToMany, CardDef } from "@cardstack/base/card-api";
+  import { Secret } from "${VAULT}secret";
+  export class Finder extends CardDef {
+    @field secrets = linksToMany(() => Secret, {
+      query: { realm: "${VAULT}" },
+    });
+  }
+`;
+
+function instance(module: string, name: string, relationships?: object) {
+  return JSON.stringify({
+    data: {
+      type: 'card',
+      attributes: {},
+      ...(relationships ? { relationships } : {}),
+      meta: { adoptsFrom: { module, name } },
+    },
+  });
+}
+
+type Caller = 'owner' | 'writer' | 'reader';
+
+const USERS: Record<Caller, string> = {
+  owner: OWNER,
+  writer: WRITER,
+  reader: READER,
+};
+
+const NOTES_PERMISSIONS: RealmPermissions = {
+  [OWNER]: ['read', 'write', 'realm-owner'],
+  [WRITER]: ['read', 'write'],
+  [READER]: ['read'],
+};
+
+module(basename(import.meta.filename), function (hooks) {
+  let notes: Realm;
+  let vault: Realm;
+  let request: SuperTest<Test>;
+  let server: Server;
+
+  setupCatalogTestSubset(hooks);
+
+  async function start({
+    dbAdapter,
+    publisher,
+    runner,
+  }: {
+    dbAdapter: PgAdapter;
+    publisher: QueuePublisher;
+    runner: QueueRunner;
+  }) {
+    let result = await runTestRealmServerWithRealms({
+      virtualNetwork: createVirtualNetwork(),
+      realmsRootPath: join(dirSync().name, 'realm_server_1'),
+      realms: [
+        {
+          realmURL: new URL(VAULT),
+          fileSystem: {
+            'realm.json': realmConfigCardJSON({ name: 'Vault' }),
+            'secret.gts': SECRET_MODULE,
+            'secrets/one.json': JSON.stringify({
+              data: {
+                type: 'card',
+                attributes: { note: MARKER },
+                meta: { adoptsFrom: { module: '../secret', name: 'Secret' } },
+              },
+            }),
+          },
+          permissions: { [OWNER]: ['read', 'write', 'realm-owner'] },
+        },
+        {
+          realmURL: new URL(NOTES),
+          fileSystem: {
+            'realm.json': realmConfigCardJSON({ name: 'Notes' }),
+            'holder.gts': HOLDER_MODULE,
+            'finder.gts': FINDER_MODULE,
+            'holders/one.json': instance('../holder', 'Holder', {
+              secret: { links: { self: SECRET } },
+            }),
+            'finders/one.json': instance('../finder', 'Finder'),
+          },
+          permissions: NOTES_PERMISSIONS,
+        },
+      ],
+      dbAdapter,
+      publisher,
+      runner,
+      matrixURL,
+    });
+    server = result.testRealmHttpServer;
+    request = supertest(server);
+    notes = result.realms.find((realm) => realm.url === NOTES)!;
+    vault = result.realms.find((realm) => realm.url === VAULT)!;
+  }
+
+  // One server for the whole module, since every test only reads. Booting it
+  // indexes both realms, which runs inside the first test's budget.
+  hooks.before(function (assert) {
+    assert.timeout(300_000);
+  });
+
+  setupDB(hooks, {
+    before: async (dbAdapter, publisher, runner) => {
+      await start({ dbAdapter, publisher, runner });
+    },
+    after: async () => {
+      for (let realm of [notes, vault]) {
+        realm?.unsubscribe();
+      }
+      if (server) {
+        await closeServer(server);
+      }
+      resetCatalogRealms();
+    },
+  });
+
+  function bearer(caller: Caller) {
+    let permissions = NOTES_PERMISSIONS[USERS[caller]];
+    return `Bearer ${createJWT(notes, USERS[caller], permissions)}`;
+  }
+
+  async function readCard(caller: Caller, path: string) {
+    return await request
+      .get(new URL(`${NOTES}${path}`).pathname)
+      .set('Accept', SupportedMimeType.CardJson)
+      .set('Authorization', bearer(caller));
+  }
+
+  async function federatedSearch(caller: Caller, type: string, name: string) {
+    return await request
+      .post('/_federated-search')
+      .set('Accept', SupportedMimeType.CardJson)
+      .set('Content-Type', 'application/json')
+      .set('X-HTTP-Method-Override', 'QUERY')
+      .set(
+        'Authorization',
+        `Bearer ${createRealmServerJWT(
+          { user: USERS[caller], sessionRoom: `session-room-${caller}` },
+          realmSecretSeed,
+        )}`,
+      )
+      .send({
+        filter: { 'item.on': { module: `${NOTES}${type}`, name } },
+        realms: [NOTES],
+        fields: { entry: ['item'] },
+      });
+  }
+
+  async function search(caller: Caller, type: string, name: string) {
+    return await request
+      .post(`${new URL(NOTES).pathname}_search`)
+      .set('Accept', SupportedMimeType.CardJson)
+      .set('Content-Type', 'application/json')
+      .set('X-HTTP-Method-Override', 'QUERY')
+      .set('Authorization', bearer(caller))
+      .send({
+        filter: { 'item.on': { module: `${NOTES}${type}`, name } },
+        realms: [NOTES],
+        fields: { entry: ['item'] },
+      });
+  }
+
+  function vaultResources(body: {
+    included?: { id?: string; attributes?: Record<string, unknown> }[];
+  }) {
+    return (body.included ?? []).filter((resource) =>
+      new URL(resource.id ?? '', NOTES).href.startsWith(VAULT),
+    );
+  }
+
+  test('the premise: only the owner may read the vault card directly', async function (assert) {
+    for (let caller of ['writer', 'reader'] as Caller[]) {
+      let response = await request
+        .get(new URL(SECRET).pathname)
+        .set('Accept', SupportedMimeType.CardJson)
+        .set('Authorization', `Bearer ${createJWT(vault, USERS[caller], [])}`);
+      assert.notStrictEqual(response.status, 200, `${caller}: refused`);
+    }
+    let response = await request
+      .get(new URL(SECRET).pathname)
+      .set('Accept', SupportedMimeType.CardJson)
+      .set(
+        'Authorization',
+        `Bearer ${createJWT(vault, OWNER, ['read', 'write', 'realm-owner'])}`,
+      );
+    assert.strictEqual(response.status, 200, 'owner: read');
+  });
+
+  test('a link into the vault still names its card to someone who may not read it', async function (assert) {
+    for (let caller of ['writer', 'reader'] as Caller[]) {
+      let response = await readCard(caller, 'holders/one');
+      assert.deepEqual(
+        response.body.data.relationships.secret.data,
+        { type: 'card', id: SECRET },
+        `${caller}: the link is there, not loaded`,
+      );
+    }
+  });
+
+  test('a query field over the vault finds nothing for someone who may not read it', async function (assert) {
+    for (let caller of ['writer', 'reader'] as Caller[]) {
+      let response = await readCard(caller, 'finders/one');
+      assert.deepEqual(
+        response.body.data.relationships.secrets.data,
+        [],
+        `${caller}: no match`,
+      );
+    }
+  });
+
+  for (let path of ['holders/one', 'finders/one']) {
+    test(`a card read of ${path} carries the vault card only to a reader of the vault`, async function (assert) {
+      for (let caller of ['writer', 'reader'] as Caller[]) {
+        let response = await readCard(caller, path);
+        assert.strictEqual(
+          response.status,
+          200,
+          `${caller}: the card itself is still served: ${response.text}`,
+        );
+        assert.deepEqual(
+          vaultResources(response.body),
+          [],
+          `${caller}: no vault card in included`,
+        );
+        assert.false(
+          response.text.includes(MARKER),
+          `${caller}: nothing of the vault card in the response`,
+        );
+      }
+      let response = await readCard('owner', path);
+      assert.strictEqual(response.status, 200, `owner: ${response.text}`);
+      let vaultCards = vaultResources(response.body);
+      assert.deepEqual(
+        vaultCards.map((resource) => resource.attributes?.note),
+        [MARKER],
+        'owner: the vault card is in included',
+      );
+    });
+  }
+
+  for (let [type, name] of [
+    ['holder', 'Holder'],
+    ['finder', 'Finder'],
+  ]) {
+    test(`a search for ${name} carries the vault card only to a reader of the vault`, async function (assert) {
+      for (let caller of ['writer', 'reader'] as Caller[]) {
+        let response = await search(caller, type, name);
+        assert.strictEqual(response.status, 200, `${caller}: ${response.text}`);
+        assert.strictEqual(
+          response.body.data.length,
+          1,
+          `${caller}: the notes card is found`,
+        );
+        assert.deepEqual(
+          vaultResources(response.body),
+          [],
+          `${caller}: no vault card in included`,
+        );
+        assert.false(
+          response.text.includes(MARKER),
+          `${caller}: nothing of the vault card in the response`,
+        );
+      }
+      let response = await search('owner', type, name);
+      assert.strictEqual(response.status, 200, `owner: ${response.text}`);
+      assert.deepEqual(
+        vaultResources(response.body).map(
+          (resource) => resource.attributes?.note,
+        ),
+        [MARKER],
+        'owner: the vault card is in included',
+      );
+    });
+  }
+
+  for (let [type, name] of [
+    ['holder', 'Holder'],
+    ['finder', 'Finder'],
+  ]) {
+    test(`a federated search for ${name} carries the vault card only to a reader of the vault`, async function (assert) {
+      // The owner first, so a body computed for them is there to be handed
+      // to the others if the cache shared it.
+      let response = await federatedSearch('owner', type, name);
+      assert.strictEqual(response.status, 200, `owner: ${response.text}`);
+      assert.deepEqual(
+        vaultResources(response.body).map(
+          (resource) => resource.attributes?.note,
+        ),
+        [MARKER],
+        'owner: the vault card is in included',
+      );
+      for (let caller of ['writer', 'reader'] as Caller[]) {
+        let response = await federatedSearch(caller, type, name);
+        assert.strictEqual(response.status, 200, `${caller}: ${response.text}`);
+        assert.strictEqual(
+          response.body.data.length,
+          1,
+          `${caller}: the notes card is found`,
+        );
+        assert.false(
+          response.text.includes(MARKER),
+          `${caller}: nothing of the vault card in the response`,
+        );
+      }
+      let again = await federatedSearch('owner', type, name);
+      assert.true(
+        again.text.includes(MARKER),
+        'owner: still served the vault card after the others',
+      );
+    });
+  }
+});

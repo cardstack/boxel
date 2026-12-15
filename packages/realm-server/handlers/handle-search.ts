@@ -65,6 +65,7 @@ import {
 } from '../search-type-watermarks.ts';
 import type {
   CodeRef,
+  CrossRealmReader,
   AnonymousCaller,
   DBAdapter,
   Realm,
@@ -827,10 +828,30 @@ export default function handleSearch(opts: {
     // `loggingCorrelationId` / `timings` deliberately stay OUT of the
     // cache-key opts (per-request values would make every key unique) and
     // ride the run-time opts instead.
+    // Who the results are served to: a card a result reaches in another realm
+    // is read from it as them (see `CrossRealmReader`). A realm-authority
+    // principal is a realm rendering its own cards, which reads as the realm's
+    // owner.
+    let { principal } = getMultiRealmAuthorization(ctxt);
+    let crossRealmReader: CrossRealmReader | undefined =
+      principal?.kind === 'user'
+        ? { user: principal.user }
+        : principal?.kind === 'realm-authority'
+          ? undefined
+          : { anonymous: true };
+    let readOtherRealm = false;
     let runSearchOpts = {
       ...searchOpts,
       ...(loggingCorrelationId !== null ? { loggingCorrelationId } : {}),
       ...(timings ? { timings } : {}),
+      ...(crossRealmReader
+        ? {
+            crossRealmReader,
+            onCrossRealmRead: () => {
+              readOtherRealm = true;
+            },
+          }
+        : {}),
     };
 
     let consumingRealm = sanitizeConsumingRealmHeader(
@@ -979,6 +1000,12 @@ export default function handleSearch(opts: {
         },
         liveSearch: {
           cache: liveSearchCache,
+          reader: crossRealmReader
+            ? {
+                key: JSON.stringify(crossRealmReader),
+                readOtherRealm: () => readOtherRealm,
+              }
+            : undefined,
           dbAdapter,
           virtualNetwork,
           typeAnchors: refusal ? refusal.typeAnchors : parsed.typeAnchors,
@@ -1148,6 +1175,8 @@ async function respondWithJobScopedSearchCache(
     recordCacheOutcome?: (outcome: SearchShapeCacheOutcome) => void;
     liveSearch?: {
       cache: LiveSearchCache;
+      // Who the body is for (see `LiveSearchCache.getOrPopulate`).
+      reader: { key: string; readOtherRealm: () => boolean } | undefined;
       dbAdapter: DBAdapter;
       virtualNetwork: VirtualNetwork;
       typeAnchors: CodeRef[] | undefined;
@@ -1255,6 +1284,7 @@ async function respondWithJobScopedSearchCache(
       query,
       opts: { ...(args.opts as Record<string, unknown>), generations },
       populate: runSearch,
+      ...(args.liveSearch.reader ? { reader: args.liveSearch.reader } : {}),
       // A joiner or a hit holds no result document of its own, so it stops
       // counting toward the search admission ceiling here rather than when
       // its response ends; the ceiling is then a bound on concurrent
