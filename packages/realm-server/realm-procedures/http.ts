@@ -35,7 +35,6 @@ import {
   sendResponseForForbiddenRequest,
   sendResponseForNotFound,
   sendResponseForUnauthorizedRequest,
-  setContextResponse,
 } from '../middleware/index.ts';
 import { pseudonym } from '../lib/oauth-provider/events.ts';
 import { tagGuard } from '../lib/route-guards.ts';
@@ -53,6 +52,14 @@ export async function answerRefusal(
   challenge?: ChallengeWording,
 ): Promise<void> {
   let { reason, message } = refusal;
+  // Only a realm masks a refusal (Disclose) or refuses for want of its index
+  // or of an anonymous caller's budget; the realm server's Clear and its
+  // procedures make none of these, so one here is a wiring fault.
+  if (refusal.shown) {
+    throw new Error(
+      `the realm server has no answer for a refusal shown as ${refusal.shown.as}`,
+    );
+  }
   switch (reason.code) {
     case 'authentication-required':
       await sendResponseForUnauthorizedRequest(ctxt, message);
@@ -103,9 +110,12 @@ export async function answerRefusal(
     case 'not-found':
       await sendResponseForNotFound(ctxt, message);
       return;
-    case 'http':
-      await setContextResponse(ctxt, reason.response);
-      return;
+    case 'index-unavailable':
+    case 'rate-limited':
+    case 'count-unavailable':
+      throw new Error(
+        `the realm server has no answer for a refusal of reason ${reason.code}`,
+      );
     default: {
       let unknown: never = reason;
       throw new Error(`unknown refusal reason ${JSON.stringify(unknown)}`);
