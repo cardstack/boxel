@@ -319,14 +319,22 @@ export function isMarkdownFile(id: string): boolean {
   return MARKDOWN_FILE_EXTENSION.test(pathname);
 }
 
+// Whether a path is in the realm's endpoint namespace: its first segment
+// starts with `_`, as `_search`, `_info` and `_capture/` do. The namespace is
+// reserved against writes and removals on every surface (ADR 058), so a name
+// a future endpoint takes can never hold a caller's file.
+export function isEndpointNamespacePath(localPath: LocalPath): boolean {
+  return localPath.startsWith('_');
+}
+
 // The subtree capture serving claims. A realm's GET dispatch answers every
 // path under it from the capture ledger, so a realm file stored there could
 // never be read back: it would index and list, and every GET of it would come
 // back an uncaptured miss. Every surface that writes into a realm refuses it
 // for that reason — direct writes, `/_atomic` operations, and batch entries —
 // and each one reads the reservation from here so a change to it reaches all
-// of them. Removals stay admitted everywhere, being the recovery path for
-// anything already stored under it.
+// of them. It sits in the endpoint namespace, so nothing under it is removed
+// either.
 export const CAPTURE_SERVING_PREFIX = '_capture/';
 
 // The legacy spelling of `CAPTURE_SERVING_PREFIX`. Still answered, because a

@@ -322,15 +322,10 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function () {
 
     test('a readiness probe that no route answers reads nothing the realm stores at its path', async function (assert) {
       // A file stored at the probe's path, which the card+source read serves
-      // while the realm is active.
+      // while the realm is active. No write route stores one there (ADR 058),
+      // so it stands for a file stored before the reservation.
       let stored = 'stored at the probe path';
-      let write = await request
-        .post('/_readiness-check')
-        .set('Accept', 'application/vnd.card+source')
-        .set('Content-Type', 'text/plain')
-        .set('Authorization', ownerJWT())
-        .send(stored);
-      assert.strictEqual(write.status, 204, 'the owner stores the file');
+      await testRealm.write('_readiness-check', stored);
       assert.strictEqual(
         readFileSync(join(testRealmPath, '_readiness-check'), 'utf8'),
         stored,
