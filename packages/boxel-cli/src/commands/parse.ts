@@ -14,6 +14,8 @@ import {
 import { tmpdir } from 'node:os';
 import { dirname, join, relative, resolve, sep } from 'node:path';
 
+import { isSkippableDir } from '../lib/realm-local-paths.ts';
+
 import { ensureTrailingSlash } from '@cardstack/runtime-common/paths';
 import { prefixRealmNetworkFor } from '@cardstack/runtime-common/prefix-realm-network';
 import {
@@ -282,6 +284,8 @@ export interface ParseRealmOptions {
    * and any local `.json` files passed by `path`.
    */
   workspace?: string;
+  /** ember-tsc timeout in ms (default 120000). */
+  timeoutMs?: number;
   profileManager?: ProfileManager;
 }
 
@@ -460,6 +464,7 @@ export async function parseRealm(
           // instead of degrading to the shim.
           fetchFn: (input, init) => pm.authedRealmFetch(input, init),
           cacheScope: pm.getActiveProfile()?.id,
+          timeoutMs: options?.timeoutMs,
         });
         warnings.push(...glintResult.warnings);
         for (let e of glintResult.errors) {
@@ -467,7 +472,11 @@ export async function parseRealm(
           filesWithErrors.add(e.file);
         }
       } catch (err) {
-        let firstFile = gtsContents[0].path;
+        // A timeout isn't about any one file, so don't blame the first.
+        let firstFile =
+          err instanceof GlintTimeoutError
+            ? '(all files)'
+            : gtsContents[0].path;
         errors.push({
           file: firstFile,
           line: 0,
@@ -716,7 +725,13 @@ interface RunGlintCheckOptions {
   fetchFn?: typeof globalThis.fetch;
   /** Identity behind `fetchFn`, partitioning the realm-source memo. */
   cacheScope?: string;
+  /** Kill ember-tsc after this long; a busy host may need more than the default. */
+  timeoutMs?: number;
 }
+
+export const DEFAULT_GLINT_TIMEOUT_MS = 120_000;
+
+class GlintTimeoutError extends Error {}
 
 // Exported for tests: the realm-prefixed staging behavior can only be pinned
 // with an injected fetch, and the CLI surface (a subprocess) has nowhere to
@@ -725,6 +740,7 @@ export async function runGlintCheck(
   files: { path: string; content: string }[],
   glintOptions: RunGlintCheckOptions = {},
 ): Promise<{ errors: ParseError[]; warnings: string[] }> {
+  let timeoutMs = glintOptions.timeoutMs ?? DEFAULT_GLINT_TIMEOUT_MS;
   let tempDir = mkdtempSync(join(tmpdir(), 'boxel-parse-'));
 
   try {
@@ -885,16 +901,20 @@ export async function runGlintCheck(
         ],
         {
           cwd: tempDir,
-          timeout: 120_000,
+          timeout: timeoutMs,
           maxBuffer: 10 * 1024 * 1024,
         },
         (error, stdout, stderr) => {
-          if (error && !stdout && !stderr) {
-            reject(new Error(`ember-tsc execution failed: ${error.message}`));
+          if (child.killed || error?.killed) {
+            reject(
+              new GlintTimeoutError(
+                `type-check timed out after ${timeoutMs / 1000}s (raise it with --timeout <seconds>)`,
+              ),
+            );
             return;
           }
-          if (child.killed || error?.killed) {
-            reject(new Error('ember-tsc was killed (timeout or signal)'));
+          if (error && !stdout && !stderr) {
+            reject(new Error(`ember-tsc execution failed: ${error.message}`));
             return;
           }
           resolvePromise({
@@ -1067,7 +1087,7 @@ function validateCardDocumentStructure(
 // Workspace-mode helpers (read from local disk instead of the realm)
 // ---------------------------------------------------------------------------
 
-function discoverWorkspaceGtsFiles(workspaceDir: string): string[] {
+export function discoverWorkspaceGtsFiles(workspaceDir: string): string[] {
   let results: string[] = [];
   walkWorkspaceFiles(workspaceDir, (rel) => {
     if (PARSEABLE_GTS_EXTENSIONS.some((ext) => rel.endsWith(ext))) {
@@ -1128,7 +1148,8 @@ function walkWorkspaceFiles(root: string, visit: (rel: string) => void): void {
     for (let entry of entries) {
       let full = join(dir, entry.name);
       if (entry.isDirectory()) {
-        if (entry.name === 'node_modules' || entry.name === '.git') continue;
+        // Local-only dirs (.boxel-history, .git, node_modules, …) aren't realm source.
+        if (isSkippableDir(entry.name)) continue;
         walk(full);
       } else if (entry.isFile()) {
         // Normalize to POSIX `/` separators. Realm-relative paths
@@ -1192,6 +1213,7 @@ function emptyErrorResult(message: string): ParseRealmResult {
 interface ParseCliOptions {
   realm?: string;
   workspace?: string;
+  timeout?: string;
   json?: boolean;
 }
 
@@ -1233,13 +1255,29 @@ export function registerParseCommand(program: Command): void {
       '--workspace <dir>',
       'Read source from this directory (default: cwd). Ignored when --realm is set.',
     )
+    .option(
+      '--timeout <seconds>',
+      'Kill the type-check after this many seconds (default: 120).',
+    )
     .option('--json', 'Output structured JSON result')
     .action(async (path: string | undefined, opts: ParseCliOptions) => {
       let result: ParseRealmResult;
+      let timeoutSeconds =
+        opts.timeout === undefined ? undefined : Number(opts.timeout);
+      if (
+        timeoutSeconds !== undefined &&
+        !(Number.isFinite(timeoutSeconds) && timeoutSeconds > 0)
+      ) {
+        console.error(
+          `${FG_RED}Error:${RESET} --timeout must be a positive number of seconds`,
+        );
+        process.exit(1);
+      }
       try {
         result = await parseRealm(opts.realm, {
           ...(path ? { path } : {}),
           ...(opts.workspace ? { workspace: opts.workspace } : {}),
+          ...(timeoutSeconds ? { timeoutMs: timeoutSeconds * 1000 } : {}),
         });
       } catch (err) {
         console.error(
