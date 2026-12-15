@@ -12,6 +12,10 @@ import {
 import { disclose } from '@cardstack/runtime-common/realm-procedures/disclose';
 import type { UserRequester } from '@cardstack/runtime-common/realm-procedures/requester';
 import type { PgAdapter } from '@cardstack/postgres';
+import type {
+  OperationError,
+  OperationErrorCode,
+} from '@cardstack/runtime-common/card-operations';
 import type { OAuthCaller } from '@cardstack/runtime-common/oauth-route-admission';
 import {
   isRealmRefusal,
@@ -118,6 +122,13 @@ function refusalWith(reason: RefusalReason): Refusal {
     requester: callerOf('@mcp-mapping:localhost', ['boxel:read']).requester,
     message: reason.code === 'archived' ? 'the realm is archived' : reason.code,
   };
+}
+
+function operationError(
+  status: number,
+  code: OperationErrorCode,
+): OperationError {
+  return { status, code, title: code, detail: `refused: ${code}` };
 }
 
 function refusalIn(outcome: unknown): RealmRefusal {
@@ -358,6 +369,8 @@ module(basename(import.meta.filename), function (hooks) {
       'index-unavailable': 'unavailable',
       'rate-limited': 'rate-limited',
       'count-unavailable': 'unavailable',
+      'operation-refused': 'not-found',
+      'invalid-query': 'invalid-input',
     };
     for (let code of REFUSAL_REASON_CODES) {
       let reason = (
@@ -365,12 +378,32 @@ module(basename(import.meta.filename), function (hooks) {
           ? { code, scope: ['boxel:write'] }
           : code === 'rate-limited'
             ? { code, retryAfterSeconds: 5 }
-            : { code }
+            : code === 'operation-refused'
+              ? { code, error: operationError(404, 'unknown-operation') }
+              : { code }
       ) as RefusalReason;
       assert.strictEqual(
         connectorRefusal(refusalWith(reason)).refused,
         expected[code],
         code,
+      );
+    }
+    // A named query's own refusal is named by the status it is answered
+    // with, as HTTP answers it.
+    for (let [status, code, refused] of [
+      [400, 'invalid-params', 'invalid-input'],
+      [401, 'actor-required', 'authentication-required'],
+      [404, 'unknown-operation', 'not-found'],
+    ] as const) {
+      assert.strictEqual(
+        connectorRefusal(
+          refusalWith({
+            code: 'operation-refused',
+            error: operationError(status, code),
+          }),
+        ).refused,
+        refused,
+        `operation-refused at ${status}`,
       );
     }
     assert.strictEqual(

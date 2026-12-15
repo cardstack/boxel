@@ -465,5 +465,37 @@ function codeOf({ reason }: Refusal): RealmRefusalCode {
     case 'index-unavailable':
     case 'count-unavailable':
       return 'unavailable';
+    case 'invalid-query':
+      return 'invalid-input';
+    case 'operation-refused':
+      return codeOfStatus(reason.error.status);
+  }
+}
+
+// A refusal the realm words by its status alone (a named query's own
+// refusal, a search past its bounds), named by that status: the statuses the
+// realm's routes answer a caller's request with, and `unavailable` for any
+// other, since a status this map doesn't name is one the realm didn't choose
+// for the caller.
+function codeOfStatus(status: number): RealmRefusalCode {
+  switch (status) {
+    case 400:
+    case 413:
+    case 415:
+    case 422:
+      return 'invalid-input';
+    case 401:
+      return 'authentication-required';
+    case 403:
+      return 'forbidden';
+    case 404:
+      return 'not-found';
+    case 409:
+    case 412:
+      return 'version-conflict';
+    case 429:
+      return 'rate-limited';
+    default:
+      return 'unavailable';
   }
 }

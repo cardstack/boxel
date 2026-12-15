@@ -8,12 +8,20 @@
 // permission refusal its `403` one, each with the refusal's message, which
 // Clear words as the route's posture asks. An OAuth refusal is answered as the
 // Boxel API's own admission answers it (`lib/oauth-provider/boxel-api.ts`),
-// with the resource's challenge. Nothing here logs: a refusal is logged where
-// it is decided.
+// with the resource's challenge. A search's own refusals (a named query's
+// refusal, a malformed query) are answered with the search's error bodies.
+// Nothing here logs: a refusal is logged where it is decided.
 
 import type Koa from 'koa';
 import * as Sentry from '@sentry/node';
-import { logger, param, query } from '@cardstack/runtime-common';
+import {
+  buildSearchErrorResponse,
+  logger,
+  param,
+  query,
+  SupportedMimeType,
+} from '@cardstack/runtime-common';
+import { errorsDocument } from '@cardstack/runtime-common/card-operations';
 import {
   ClearFailed,
   type Executed,
@@ -35,6 +43,7 @@ import {
   sendResponseForForbiddenRequest,
   sendResponseForNotFound,
   sendResponseForUnauthorizedRequest,
+  setContextResponse,
 } from '../middleware/index.ts';
 import { pseudonym } from '../lib/oauth-provider/events.ts';
 import { tagGuard } from '../lib/route-guards.ts';
@@ -109,6 +118,18 @@ export async function answerRefusal(
       return;
     case 'not-found':
       await sendResponseForNotFound(ctxt, message);
+      return;
+    case 'operation-refused':
+      await setContextResponse(
+        ctxt,
+        new Response(JSON.stringify(errorsDocument(reason.error)), {
+          status: reason.error.status,
+          headers: { 'content-type': SupportedMimeType.CardJson },
+        }),
+      );
+      return;
+    case 'invalid-query':
+      await setContextResponse(ctxt, buildSearchErrorResponse(message));
       return;
     case 'index-unavailable':
     case 'rate-limited':

@@ -25,15 +25,15 @@
 // answers from a cache, or a `304`, before computing, which is HTTP's and
 // stays in the adapter (ADR 055 §1.1). A caller in process computes it.
 //
-// A refusal that is only ever worded as a response (a named query's own
-// refusal, a malformed entry query) is returned as that response (the
-// `http` reason). That, and reading `Realm`, are this procedure's gaps
-// against ADR 055 §1.3, which its remediation lists.
+// A named query's own refusal and a malformed entry query are refusals of
+// their own (`operation-refused`, `invalid-query`), which each server words
+// with the search's error bodies. Reading `Realm` to mount and search each
+// realm is this procedure's gap against ADR 055 §1.3, which its remediation
+// lists.
 
 import {
   applyFederatedRowBudget,
   applyServerSearchPageBound,
-  buildSearchErrorResponse,
   describeSearchShape,
   emptySearchEntryDocument,
   isCodeRef,
@@ -52,7 +52,6 @@ import {
   searchEntryWireQueryFromQuery,
   SearchRequestError,
   searchShapeLinkMode,
-  SupportedMimeType,
   type AnonymousCaller,
   type CodeRef,
   type Filter,
@@ -66,7 +65,6 @@ import {
 import {
   admitsNothing,
   effectiveLinkStrategy,
-  errorsDocument,
   isNamedQueryPayload,
   isOperationFailure,
   namedQueryRendering,
@@ -620,8 +618,8 @@ async function realmToResolveThrough(
 }
 
 // The ad-hoc query a named one resolves to, with the link strategy its
-// results are served under, or the refusal resolving it met, as the response
-// it is answered with. The declaration is read through `resolvingRealm`.
+// results are served under, or the refusal resolving it met, as the
+// operation worded it. The declaration is read through `resolvingRealm`.
 //
 // The realms the query may search are `scope`, the realms the request names,
 // so resolving it never reaches a realm the request did not name. What each
@@ -653,13 +651,7 @@ async function resolveNamedSearch(
     }
     return refusalOf(
       clearance,
-      {
-        code: 'http',
-        response: new Response(JSON.stringify(errorsDocument(e.error)), {
-          status: e.error.status,
-          headers: { 'content-type': SupportedMimeType.CardJson },
-        }),
-      },
+      { code: 'operation-refused', error: e.error },
       e.error.title ?? `refused ${e.error.status}`,
     );
   }
@@ -1212,14 +1204,14 @@ function queryForRealmInstance(
 }
 
 // The refusal of a search whose request is malformed. `invalid-query` and
-// `invalid-render` are client request-shape errors, answered with the JSON:API
-// search-error body; anything else (bad method / JSON) is a plain bad request,
-// the same split as the other search handlers.
+// `invalid-render` are client request-shape errors, refused `invalid-query`
+// and answered with the JSON:API search-error body; anything else (bad method
+// / JSON) is a plain bad request, the same split as the other search handlers.
 function invalidSearch(clearance: Clearance, e: SearchRequestError): Refusal {
   return refusalOf(
     clearance,
     e.code === 'invalid-query' || e.code === 'invalid-render'
-      ? { code: 'http', response: buildSearchErrorResponse(e.message) }
+      ? { code: 'invalid-query' }
       : { code: 'invalid-input' },
     e.message,
   );

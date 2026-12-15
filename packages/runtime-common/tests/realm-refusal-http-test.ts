@@ -89,6 +89,16 @@ const SAMPLES: { [code in RefusalReasonCode]: RefusalReason } = {
   'index-unavailable': { code: 'index-unavailable' },
   'rate-limited': { code: 'rate-limited', retryAfterSeconds: 7 },
   'count-unavailable': { code: 'count-unavailable' },
+  'operation-refused': {
+    code: 'operation-refused',
+    error: {
+      status: 404,
+      code: 'unknown-operation',
+      title: 'Unknown operation',
+      detail: 'the type declares no operation "missing"',
+    },
+  },
+  'invalid-query': { code: 'invalid-query' },
 };
 
 // No refusal carries a response: no reason, mask or field of a refusal holds
@@ -114,6 +124,8 @@ const NOT_READ_BACK = new Set<RefusalReasonCode>([
   'invalid-input',
   'not-found',
   'index-unavailable',
+  'operation-refused',
+  'invalid-query',
 ]);
 
 // The reasons whose response carries the refusal's message: as its text
@@ -270,6 +282,8 @@ const tests = Object.freeze({
         | 'index-unavailable'
         | 'rate-limited'
         | 'count-unavailable'
+        | 'operation-refused'
+        | 'invalid-query'
       >]: { status: number; error: string; challenge: string | null };
     } = {
       'token-not-in-header': {
@@ -428,6 +442,46 @@ const tests = Object.freeze({
       errors: { code: string }[];
     };
     assert.strictEqual(uncountedBody.errors[0].code, 'rate-limit-unavailable');
+  },
+
+  'a search’s own refusals are its error bodies, at their status': async (
+    assert,
+  ) => {
+    let refused = httpResponseFor(refusal(SAMPLES['operation-refused']), {
+      requestContext: context(),
+    });
+    assert.strictEqual(refused.status, 404);
+    assert.strictEqual(
+      refused.headers.get('content-type'),
+      SupportedMimeType.CardJson,
+    );
+    assert.strictEqual(refused.headers.get('x-boxel-realm-url'), REALM);
+    assert.deepEqual(
+      await refused.json(),
+      {
+        errors: [(SAMPLES['operation-refused'] as { error: unknown }).error],
+      },
+      'the operation’s error, whole, so a client reads its code',
+    );
+
+    let malformed = httpResponseFor(
+      refusal({ code: 'invalid-query' }, 'filter must be an object'),
+      { requestContext: context() },
+    );
+    assert.strictEqual(malformed.status, 400);
+    assert.strictEqual(
+      malformed.headers.get('content-type'),
+      SupportedMimeType.CardJson,
+    );
+    assert.deepEqual(await malformed.json(), {
+      errors: [
+        {
+          status: '400',
+          title: 'Invalid Query',
+          message: 'filter must be an object',
+        },
+      ],
+    });
   },
 
   'a refusal Disclose masks is worded by its mask, whatever its reason': async (
