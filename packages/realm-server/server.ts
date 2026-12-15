@@ -772,6 +772,7 @@ export class RealmServer {
   private clientAddress: ReturnType<typeof clientAddressSettingsFromEnv>;
   private secureOrigin: SecureOrigin | undefined;
   private googleSignIn: GoogleSignInConfig | undefined;
+  private connectEnabled: boolean;
   private oauthProvider: OAuthProviderService | undefined;
   private cachedApp: ReturnType<RealmServer['buildApp']> | undefined;
   // Built with the app, by `buildApp`.
@@ -813,6 +814,7 @@ export class RealmServer {
     secureOriginURL,
     secureOriginAppOrigins = [],
     googleSignIn,
+    connectEnabled = false,
     oauthProvider,
     oauthNewClientLimit,
     oauthUnconnectedClientCap,
@@ -897,6 +899,8 @@ export class RealmServer {
     // The Google client the secure window signs in with (see
     // `lib/google-sign-in.ts`). Unset, it offers only a password.
     googleSignIn?: GoogleSignInConfig;
+    // Turns Boxel Connect on (see `lib/boxel-connect.ts`). Off unless set.
+    connectEnabled?: boolean;
     // Turns on Boxel's OAuth provider (see `lib/oauth-provider/`), whose
     // pages are on the secure origin, so it needs `secureOriginURL` too.
     // Unset, the provider is off and none of its routes are served.
@@ -1009,6 +1013,7 @@ export class RealmServer {
     this.clientAddress =
       clientAddressSettings ?? clientAddressSettingsFromEnv(process.env);
     this.googleSignIn = googleSignIn;
+    this.connectEnabled = connectEnabled;
     this.secureOrigin = secureOriginURL
       ? createSecureOrigin(
           secureOriginURL,
@@ -1248,6 +1253,7 @@ export class RealmServer {
           linkShapePolicy: this.linkShapePolicy,
           secureOriginURL: this.secureOrigin?.url,
           googleSignIn: this.googleSignIn,
+          connectEnabled: this.connectEnabled,
           oauthProvider: this.oauthProvider,
         })).routes(),
       )

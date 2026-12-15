@@ -22,7 +22,10 @@ import type {
   RunBatchSubmit,
   SubmitRunBatch,
 } from '@cardstack/host/lib/realm-runner/run-batching';
-import { JOURNAL_TEXT_METHOD } from '@cardstack/host/lib/realm-runner/run-journal';
+import {
+  JOURNAL_TEXT_METHOD,
+  RunJournal,
+} from '@cardstack/host/lib/realm-runner/run-journal';
 import runRealmCode, {
   RealmCallFailure,
   RealmScriptError,
@@ -2462,6 +2465,66 @@ return 'done';`);
     assert.deepEqual(
       [line?.calls, line?.failed],
       [MAX_TRANSFORMS_IN_FLIGHT + 5, refused.length],
+    );
+  });
+
+  test('calls alike that are answered out of order are journaled, and replayed, in the order the script made them', async function (assert) {
+    let code = `
+      return await Promise.all([
+        realm.operations.invoke('Pet/mango.json', 'consult'),
+        realm.operations.invoke('Pet/mango.json', 'consult'),
+      ]);
+    `;
+    let request = {
+      code,
+      realmURL: testRealmURL,
+      timeoutMs: 5_000,
+      surface: 'automation' as const,
+      automation: CONTEXT,
+    };
+    // The first call is answered only after the second.
+    let answerSecond!: () => void;
+    let secondAnswered = new Promise<void>(
+      (resolve) => (answerSecond = resolve),
+    );
+    let sent = 0;
+    let journal = new RunJournal();
+    let first = await runRealmCode(
+      request,
+      async (method) => {
+        if (method !== 'operations.invoke') {
+          return null;
+        }
+        sent += 1;
+        if (sent === 1) {
+          await secondAnswered;
+          return 'first';
+        }
+        answerSecond();
+        return 'second';
+      },
+      undefined,
+      undefined,
+      { journal },
+    );
+    assert.deepEqual(JSON.parse(first.scriptResult), ['first', 'second']);
+
+    let replayed = await runRealmCode(
+      request,
+      async (method) => {
+        if (method === 'operations.invoke') {
+          throw new Error('a journaled call is not sent again');
+        }
+        return null;
+      },
+      undefined,
+      undefined,
+      { journal: new RunJournal(journal.entries) },
+    );
+    assert.deepEqual(
+      JSON.parse(replayed.scriptResult),
+      ['first', 'second'],
+      'each call gets its own answer back on replay',
     );
   });
 

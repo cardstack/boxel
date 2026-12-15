@@ -524,6 +524,7 @@ module(basename(import.meta.filename), function (hooks) {
       'count-unavailable': 'unavailable',
       'operation-refused': 'not-found',
       'invalid-query': 'invalid-input',
+      'connect-session-dead': 'authentication-required',
     };
     for (let code of REFUSAL_REASON_CODES) {
       let reason = (

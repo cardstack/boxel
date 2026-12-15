@@ -9,6 +9,7 @@ import type {
   RunRequester,
   UserRequester,
 } from '@cardstack/runtime-common/realm-procedures/requester';
+import type { SecureSessionClient } from '../lib/secure-session.ts';
 import type { ServerClearance, Target, TargetKind } from './clearance.ts';
 import type { RealmServerDeps } from './server.ts';
 
@@ -80,6 +81,9 @@ export interface ServerPosture<C extends ServerCallers = ServerCallers> {
   // The session must have been signed in on the secure origin and still be
   // live (ADR 005 §1.2).
   requiresSecureSession?: true;
+  // With `requiresSecureSession`, the secure session must have been signed
+  // in for this client: the secure window, say, and not the CLI.
+  secureSessionClient?: SecureSessionClient;
   // The call takes something on in a person's name in its target realm: the
   // caller must be a direct writer there, a person with a `write` row of
   // their own, never a bot.

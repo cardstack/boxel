@@ -108,7 +108,13 @@ export type RefusalReason =
   | { code: 'operation-refused'; error: OperationError }
   // A search whose query or rendering is malformed, answered with the search
   // error body and the refusal's message.
-  | { code: 'invalid-query' };
+  | { code: 'invalid-query' }
+  // A connect session (ADR 052) the realm no longer accepts. `connectStatus`
+  // tells the site whether the visitor signs in again or is signed out.
+  | {
+      code: 'connect-session-dead';
+      connectStatus: 'sign-in-again' | 'signed-out';
+    };
 
 export type RefusalReasonCode = RefusalReason['code'];
 
@@ -135,6 +141,7 @@ export const REFUSAL_REASON_CODES = [
   'count-unavailable',
   'operation-refused',
   'invalid-query',
+  'connect-session-dead',
 ] as const satisfies readonly RefusalReasonCode[];
 
 // Every code of the union is listed above: a code added to `RefusalReason`

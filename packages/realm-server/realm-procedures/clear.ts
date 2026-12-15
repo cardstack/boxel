@@ -203,7 +203,11 @@ export async function clear<C extends ServerCallers>(
     let client = id
       ? await liveSecureSessionClient(host.dbAdapter, user, id)
       : undefined;
-    if (!id || !client) {
+    if (
+      !id ||
+      !client ||
+      (posture.secureSessionClient && client !== posture.secureSessionClient)
+    ) {
       return refusal(
         requester,
         'final',

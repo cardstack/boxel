@@ -21,6 +21,7 @@ import { TrackedObject, TrackedMap, TrackedSet } from 'tracked-built-ins';
 import { v4 as uuidv4 } from 'uuid';
 
 import {
+  combineSearchEntryResults,
   baseFileRef,
   baseRef,
   CardError,
@@ -65,6 +66,7 @@ import {
   setAnnotation,
   SupportedMimeType,
   RealmPaths,
+  ensureTrailingSlash,
   type CardAPIForMatching,
   type DerivedAnnotation,
   clearReplacedArrayFieldMeta,
@@ -103,6 +105,7 @@ import {
   type PrerenderedHtmlFormat,
   type ResolvedCodeRef,
   humanReadable,
+  resolveRRIReference,
   now,
   nowDate,
   type RealmIdentifier,
@@ -151,6 +154,7 @@ import {
 } from '../utils/render-timer-stub';
 
 import type { SearchResource } from '../resources/search';
+import type BoxelConnectService from './boxel-connect';
 import type { CardSaveSubscriber } from './card-service';
 import type CardService from './card-service';
 import type ClientTelemetryService from './client-telemetry';
@@ -532,6 +536,7 @@ export default class StoreService extends Service implements StoreInterface {
   @service declare private session: SessionService;
   @service declare private operatorModeStateService: OperatorModeStateService;
   @service declare private realmServer: RealmServerService;
+  @service('boxel-connect') declare private boxelConnect: BoxelConnectService;
   private subscriptions: Map<string, { unsubscribe: () => void }> = new Map();
   private cardInvalidationSubscribers: Map<string, Set<() => void>> = new Map();
   private cardReloadSubscribers: Set<(instance: CardDef) => void> = new Set();
@@ -2983,11 +2988,87 @@ export default class StoreService extends Service implements StoreInterface {
     realms: string[],
     opts?: { linksOnly?: boolean },
   ): Promise<SearchEntryResults> {
-    let realmServerURLs = this.realmServer.getRealmServersForRealms(realms);
-    // TODO remove this assertion after multi-realm server/federated identity is supported
-    this.realmServer.assertOwnRealmServer(realmServerURLs);
-    let [realmServerURL] = realmServerURLs;
-    let searchURL = new URL('_federated-search', realmServerURL);
+    // A site's visitor connected to its realm searches that realm's own
+    // `_search` with their connect session, which no realm-server route
+    // takes. The authorization middleware attaches it. A search that reaches
+    // other realms too is split: each realm answers its own part, the
+    // connected realm's with the session and the others' as they would be
+    // signed out, and the parts are merged as the realm server merges a
+    // federated search: concatenated in realm order (`combineSearchEntryResults`).
+    // Another realm's failure leaves its part out and marks the result
+    // incomplete, as the realm server's fan-out does; the connected realm's
+    // failure, a refused session among them, fails the search.
+    if (this.boxelConnect.splitsSearch(realms)) {
+      let settled = await Promise.allSettled(
+        realms.map((realm) =>
+          this.fetchSearchEntryPart(query, [realm], opts, true),
+        ),
+      );
+      let docs: SearchEntryResults[] = [];
+      settled.forEach((result, index) => {
+        let realm = realms[index]!;
+        if (result.status === 'fulfilled') {
+          docs.push({
+            ...result.value,
+            meta: {
+              ...result.value.meta,
+              realmTotals: {
+                [ensureTrailingSlash(realm)]:
+                  result.value.meta?.page?.total ?? 0,
+              },
+            },
+          });
+        } else if (this.boxelConnect.searchesOwnRealm([realm])) {
+          throw result.reason;
+        } else {
+          console.error(`search of ${realm} failed`, result.reason);
+        }
+      });
+      let combined = combineSearchEntryResults(docs, realms.length);
+      // The merged answer is as old as its oldest part.
+      let sentAts = settled.flatMap((result) =>
+        result.status === 'fulfilled'
+          ? (this.#searchSentAt.get(result.value) ?? [])
+          : [],
+      );
+      if (sentAts.length > 0) {
+        this.#searchSentAt.set(combined, Math.min(...sentAts));
+      }
+      return combined;
+    }
+    return await this.fetchSearchEntryPart(
+      query,
+      realms,
+      opts,
+      this.boxelConnect.searchesOwnRealm(realms),
+    );
+  }
+
+  private async fetchSearchEntryPart(
+    query: SearchEntryWireQuery,
+    realms: string[],
+    opts: { linksOnly?: boolean } | undefined,
+    // Whether the one realm answers at its own `_search`, not through the
+    // realm server's federated one.
+    ownRealmSearch: boolean,
+  ): Promise<SearchEntryResults> {
+    let ownRealm = ownRealmSearch ? ensureTrailingSlash(realms[0]!) : undefined;
+    let searchURL: string;
+    if (ownRealm) {
+      // The realm may be spelled in prefix form, which `new URL` rejects; the
+      // network resolves a registered prefix when it sends the request.
+      searchURL = resolveRRIReference('_search', rri(ownRealm));
+    } else {
+      let realmServerURLs = this.realmServer.getRealmServersForRealms(realms);
+      // TODO remove this assertion after multi-realm server/federated identity is supported
+      this.realmServer.assertOwnRealmServer(realmServerURLs);
+      let [realmServerURL] = realmServerURLs;
+      searchURL = new URL('_federated-search', realmServerURL).href;
+    }
+    let send = (init: RequestInit) =>
+      ownRealm
+        ? this.network.authedFetch(searchURL, init)
+        : this.realmServer.maybeAuthedFetchForRealms(searchURL, realms, init);
     let response: Response;
     let sentAt: number;
     let firstSentAt = Date.now();
@@ -2998,26 +3079,22 @@ export default class StoreService extends Service implements StoreInterface {
         .__boxelRenderContext === true;
     for (;;) {
       sentAt = performance.now();
-      response = await this.realmServer.maybeAuthedFetchForRealms(
-        searchURL.href,
-        realms,
-        {
-          method: 'QUERY',
-          headers: {
-            Accept: SupportedMimeType.CardJson,
-            'Content-Type': 'application/json',
-            ...duringPrerenderHeaders(),
-            ...consumingRealmHeader(),
-            ...jobIdHeader(),
-            ...jobPriorityHeader(),
-            ...loggingCorrelationIdHeader(),
-            ...(opts?.linksOnly
-              ? { [X_BOXEL_LINK_SHAPE_HEADER]: 'links-only' }
-              : {}),
-          },
-          body: JSON.stringify({ ...query, realms }),
+      response = await send({
+        method: 'QUERY',
+        headers: {
+          Accept: SupportedMimeType.CardJson,
+          'Content-Type': 'application/json',
+          ...duringPrerenderHeaders(),
+          ...consumingRealmHeader(),
+          ...jobIdHeader(),
+          ...jobPriorityHeader(),
+          ...loggingCorrelationIdHeader(),
+          ...(opts?.linksOnly
+            ? { [X_BOXEL_LINK_SHAPE_HEADER]: 'links-only' }
+            : {}),
         },
-      );
+        body: JSON.stringify(ownRealm ? query : { ...query, realms }),
+      });
       // A 429 is the realm-server shedding load: it is running its maximum
       // number of concurrent searches and turned this one away before doing
       // any work on it. The condition is transient by construction (slots free
