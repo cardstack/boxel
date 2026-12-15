@@ -1577,29 +1577,29 @@ const READINESS_CHECK_PATH = '/_readiness-check';
 //
 // The realm's `_info` consumes it too, and resolves no operation: it answers
 // any signed-in caller the realm hands to its policy (see
-// `#admitsDespiteCoarseRefusal`), whether or not a grant reaches them, since
-// it asks the gate nothing, and a caller who isn't signed in wherever the
-// policy opens `read` or `query` to one (see `ANONYMOUS_REALM_INFO`). Such a caller is shown only how the realm
-// presents itself, its name, icon and background, which a view of a card a
-// grant admits them to shows (see `realmInfo`). The policy's own pointer is
-// kept out of it. Since it runs nothing a grant admits, an archived realm
-// answers such a caller as it does while active, so the answer does not say
-// the realm is archived (see `APPLIES_ARCHIVED_SEAL`). The host tells that
-// a policy judges such a caller from the `policy` claim on their session (see
-// `TokenClaims`), not from whether `_info` answered them.
+// `#admitsDespiteCoarseRefusal`), whether or not a grant reaches them, since it
+// asks the gate nothing, and a caller who isn't signed in wherever the policy
+// opens `read` or `query` to one (see `ANONYMOUS_REALM_INFO`). Such a caller is
+// shown only how the realm presents itself, its name, icon and background,
+// which a view of a card a grant admits them to shows (see `realmInfo`). The
+// policy's own pointer is kept out of it. Since it runs nothing a grant admits,
+// an archived realm answers such a caller as it does while active, so the
+// answer does not say the realm is archived (see `APPLIES_ARCHIVED_SEAL`). The
+// host tells that a policy judges such a caller from the `policy` claim on
+// their session (see `TokenClaims`), not from whether `_info` answered them.
 //
 // The automation routes a card's view, its editor and the realm config read
-// consume it too, and resolve no operation either:
-// `_automation-status`, `_automation-runs`, `_automations` and
-// `_automation-webhooks`. Each shows what it serves only to a direct writer
-// of the realm whom its ACL admits, and tells anyone else that they aren't
-// one (see `#statusViewer`). So a caller the realm hands to its policy is told
-// that too, and is shown nothing about the automations, their runs or the
-// realm's webhooks, rather than refused: a 401 or 403 the host reads while it
-// renders a card a grant admits them to fails whatever else it is loading.
-// They also tell a caller who isn't signed in the same, where the policy opens
-// `read` or `query` to such callers (see `ANONYMOUS_AUTOMATION_VIEW`), as
-// `_info` answers one (see `ANONYMOUS_REALM_INFO`). The answer runs nothing a grant admits, so an
+// consume it too, and resolve no operation either: `_automation-status`,
+// `_automation-runs`, `_automations` and `_automation-webhooks`. Each shows
+// what it serves only to a direct writer of the realm whom its ACL admits, and
+// tells anyone else that they aren't one (see `#statusViewer`). So a caller the
+// realm hands to its policy is told that too, and is shown nothing about the
+// automations, their runs or the realm's webhooks, rather than refused: a 401
+// or 403 the host reads while it renders a card a grant admits them to fails
+// whatever else it is loading. They also tell a caller who isn't signed in the
+// same, where the policy opens `read` or `query` to such callers (see
+// `ANONYMOUS_AUTOMATION_VIEW`), as `_info` answers one (see
+// `ANONYMOUS_REALM_INFO`). The answer runs nothing a grant admits, so an
 // archived realm gives it as it does while active, as `_info` does.
 //
 // `_host-routes` consumes it on the same terms as `_info` (see
@@ -25119,7 +25119,9 @@ export class Realm {
       ...(opts?.unshareableFormats?.length
         ? { unshareableFormats: opts.unshareableFormats }
         : {}),
-      ...(opts?.anonymousHtml ? { anonymousHtml: true } : {}),
+      ...(opts?.publiclyReadablePrerender
+        ? { publiclyReadablePrerender: true }
+        : {}),
       // `!== undefined` so an explicit priority 0 (system-initiated) survives.
       ...(opts?.priority !== undefined ? { priority: opts.priority } : {}),
       ...(opts?.timings ? { timings: opts.timings } : {}),
@@ -25443,8 +25445,10 @@ export class Realm {
             : { unshareableFormats }),
           // A caller who isn't signed in is served the markup rendered as
           // one, where this realm has a host URL (see
-          // `anonymous-prerender.ts`).
-          ...(requestContext.authenticatedUser ? {} : { anonymousHtml: true }),
+          // `publicly-readable-prerender.ts`).
+          ...(requestContext.authenticatedUser
+            ? {}
+            : { publiclyReadablePrerender: true }),
           ...(signal ? { signal } : {}),
           // What a caller in this process asked of the search (see
           // `InProcessRequestOptions`).

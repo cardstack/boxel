@@ -63,9 +63,9 @@ import {
 import { resolveFileDefCodeRef } from '../file-def-code-ref.ts';
 import { canonicalURL } from './dependency-url.ts';
 import {
-  bumpAnonymousAccess,
-  type AnonymousRendering,
-} from '../anonymous-prerender.ts';
+  bumpPubliclyReadablePrerenderEpoch,
+  type PubliclyReadablePrerender,
+} from '../publicly-readable-prerender.ts';
 import { SupportedMimeType } from '../supported-mime-type.ts';
 import {
   CLIENT_CLASS_HEADER,
@@ -385,15 +385,16 @@ export async function runPrerenderHtmlPass({
     ...operations.keys(),
   ]);
   jobTag = `${jobTag} [generation: ${renderGeneration}]`;
-  // Read before any anonymous render starts, so a change to what a visitor who
-  // isn't signed in may read that lands while this pass renders leaves its
-  // copies stale, and the reconcile sweep renders them again.
-  let anonymousAccessEpoch = batch.prerenderAnonymous
-    ? await batch.readAnonymousAccessEpoch()
+  // Read before any publicly readable prerender starts, so a change to what a
+  // visitor who isn't signed in may read that lands while this pass renders
+  // leaves its copies stale, and the reconcile sweep renders them again.
+  let publiclyReadablePrerenderEpoch = batch.makesPubliclyReadablePrerender
+    ? await batch.readPubliclyReadablePrerenderEpoch()
     : undefined;
   // Cards such a visitor could read under this epoch and now can't. A card
-  // another card shows through a search is not that card's dependency, so
-  // the realm's anonymous copies are all rendered again once this pass commits.
+  // another card shows through a search is not that card's dependency, so the
+  // realm's publicly readable prerenders are all rendered again once this pass
+  // commits.
   let becameUnreadable: string[] = [];
   let renderScope = await renderScopeForJob({
     dbAdapter,
@@ -463,7 +464,7 @@ export async function runPrerenderHtmlPass({
             dbAdapter,
             mediaCacheAdapter,
             writtenFileRereads,
-            anonymousAccessEpoch,
+            publiclyReadablePrerenderEpoch,
             onBecameUnreadable: (url) => becameUnreadable.push(url),
           });
         } catch (err) {
@@ -502,9 +503,9 @@ export async function runPrerenderHtmlPass({
     perfLog.debug(`${jobTag} completed prerendered-html swap in ${swapMs} ms`);
     if (becameUnreadable.length > 0 && dbAdapter) {
       log.info(
-        `${jobTag} ${becameUnreadable.length} card(s) a visitor who isn't signed in could read no longer are, so the realm's anonymous copies are rendered again`,
+        `${jobTag} ${becameUnreadable.length} card(s) a visitor who isn't signed in could read no longer are, so the realm's publicly readable prerenders are rendered again`,
       );
-      await bumpAnonymousAccess(dbAdapter, realmURL.href);
+      await bumpPubliclyReadablePrerenderEpoch(dbAdapter, realmURL.href);
     }
   } finally {
     onProgress?.({
@@ -1074,14 +1075,14 @@ async function visitForPrerenderedHtml({
   dbAdapter,
   mediaCacheAdapter,
   writtenFileRereads,
-  anonymousAccessEpoch,
+  publiclyReadablePrerenderEpoch,
   onBecameUnreadable,
 }: {
   url: URL;
   realmURL: URL;
-  // Set when the batch makes anonymous copies: the realm's anonymous-access
-  // epoch the copies are stamped with.
-  anonymousAccessEpoch?: number;
+  // Set when the batch makes publicly readable prerenders: the realm's
+  // anonymous-access epoch the copies are stamped with.
+  publiclyReadablePrerenderEpoch?: number;
   onBecameUnreadable?: (url: string) => void;
   // See `renderScopeForJob`. Absent when neither this job nor a spawning pass
   // has a real queue job to key on.
@@ -1343,9 +1344,12 @@ async function visitForPrerenderedHtml({
               ...(captureTimingsMs ? { captureTimingsMs } : {}),
             }
           : diagnostics;
-      let anonymous: AnonymousRendering | undefined;
-      if (batch.prerenderAnonymous && anonymousAccessEpoch !== undefined) {
-        anonymous = await renderAsAnonymous({
+      let publiclyReadablePrerender: PubliclyReadablePrerender | undefined;
+      if (
+        batch.makesPubliclyReadablePrerender &&
+        publiclyReadablePrerenderEpoch !== undefined
+      ) {
+        publiclyReadablePrerender = await renderPubliclyReadablePrerender({
           url,
           realmURL,
           renderScope,
@@ -1366,11 +1370,11 @@ async function visitForPrerenderedHtml({
           },
           log,
         });
-        if (anonymous.status === 'unreadable') {
-          let prior = await batch.priorAnonymousRender(url);
+        if (publiclyReadablePrerender.status === 'unreadable') {
+          let prior = await batch.priorPubliclyReadablePrerender(url);
           if (
             prior?.status === 'rendered' &&
-            prior.epoch === anonymousAccessEpoch
+            prior.epoch === publiclyReadablePrerenderEpoch
           ) {
             onBecameUnreadable?.(url.href);
           }
@@ -1378,7 +1382,7 @@ async function visitForPrerenderedHtml({
       }
       await batch.updatePrerenderedHtmlEntry(url, {
         type: 'instance',
-        ...(anonymous ? { anonymous } : {}),
+        ...(publiclyReadablePrerender ? { publiclyReadablePrerender } : {}),
         isolatedHtml: card.isolatedHTML,
         headHtml: card.headHTML,
         atomHtml: card.atomHTML,
@@ -1577,21 +1581,22 @@ async function handleVisitFailure({
 }
 
 // Renders a card a second time as a visitor who isn't signed in, for a realm
-// with a host URL (see `anonymous-prerender.ts`). The render holds no session
-// at all, so every read it makes, its realm's `_info`, the cards it links to,
-// its searches and its modules, is answered as such a visitor's read is, and
-// the tab it runs in serves only renders that hold none (`toAffinityKey`).
+// with a host URL (see `publicly-readable-prerender.ts`). The render holds no
+// session at all, so every read it makes, its realm's `_info`, the cards it
+// links to, its searches and its modules, is answered as such a visitor's read
+// is, and the tab it runs in serves only renders that hold none
+// (`toAffinityKey`).
 //
 // The card's own source is handed to the render, as the realm's own render is
-// handed it, since such a visitor may be granted the card's `read` without
-// its stored bytes. So whether they may read the card is asked first, with
-// the read their browser sends.
+// handed it, since such a visitor may be granted the card's `read` without its
+// stored bytes. So whether they may read the card is asked first, with the read
+// their browser sends.
 //
 // The copy is what the host app draws once it takes over the page as that
-// visitor: a link to a card they may not read, or whose code they may not
-// load, is an empty spot in both. A card whose own code they may not load
-// gets no copy.
-async function renderAsAnonymous({
+// visitor: a link to a card they may not read, or whose code they may not load,
+// is an empty spot in both. A card whose own code they may not load gets no
+// copy.
+async function renderPubliclyReadablePrerender({
   url,
   realmURL,
   renderScope,
@@ -1615,7 +1620,7 @@ async function renderAsAnonymous({
   cardSource: ReturnType<typeof cardSourceForVisit>;
   renderOptions: RenderRouteOptions;
   log: ReturnType<typeof logger>;
-}): Promise<AnonymousRendering> {
+}): Promise<PubliclyReadablePrerender> {
   let cardURL = url.href.replace(/\.json$/, '');
   let readStatus: number;
   let served: unknown;
@@ -1686,7 +1691,7 @@ async function renderAsAnonymous({
     });
   } catch (e) {
     log.warn(
-      `${jobIdentity(jobInfo)} the anonymous render of ${url.href} failed: ${coerceErrorMessage(e, 'no message')}`,
+      `${jobIdentity(jobInfo)} the publicly readable prerender of ${url.href} failed: ${coerceErrorMessage(e, 'no message')}`,
     );
     return {
       status: 'error',

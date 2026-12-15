@@ -357,21 +357,21 @@ export async function findStalePrerenderedHtmlRows(
   }));
 }
 
-// How many stale anonymous copies one sweep takes on. A change to what a
-// visitor who isn't signed in may read leaves every copy of the realm stale at
-// once, and the realm's queued repair covers the rows it names, so the next
-// sweep takes the rest.
-export const ANONYMOUS_REPAIR_ROWS_MAX = 20_000;
+// How many stale publicly readable prerenders one sweep takes on. A change to
+// what a visitor who isn't signed in may read leaves every copy of the realm
+// stale at once, and the realm's queued repair covers the rows it names, so the
+// next sweep takes the rest.
+export const PUBLICLY_READABLE_PRERENDER_REPAIR_ROWS_MAX = 20_000;
 
-// Cards of a realm with a host URL whose anonymous copy (see
-// `anonymous-prerender.ts`) is missing or was rendered under an earlier
-// anonymous-access epoch than the realm's: a change to what such a visitor may
-// read has stopped it being served, the realm got its first host URL, or the
-// card's rendering predates the copies. Restricted, like the stale rows, to
-// live instance rows that are not errored: a failed render records its row as
-// current with no copy (`#keptAnonymousColumns`), so a card that keeps failing
-// is not rendered again every sweep. Postgres only.
-export async function findStaleAnonymousPrerenderedHtmlRows(
+// Cards of a realm with a host URL whose publicly readable prerender (see
+// `publicly-readable-prerender.ts`) is missing or was rendered under an earlier
+// publicly readable prerender epoch than the realm's: a change to what such a
+// visitor may read has stopped it being served, the realm got its first host
+// URL, or the card's rendering predates the copies. Restricted, like the stale
+// rows, to live instance rows that are not errored: a failed render records its
+// row as current with no copy (`#keptPubliclyReadablePrerenderColumns`), so a
+// card that keeps failing is not rendered again every sweep. Postgres only.
+export async function findStalePubliclyReadablePrerenderRows(
   dbAdapter: DBAdapter,
 ): Promise<StalePrerenderedHtmlRow[]> {
   if (dbAdapter.kind !== 'pg') {
@@ -387,15 +387,15 @@ export async function findStaleAnonymousPrerenderedHtmlRows(
      JOIN prerendered_html ph ON ph.realm_url = hosted.realm_url
      JOIN boxel_index i
        ON i.url = ph.url AND i.realm_url = ph.realm_url AND i.type = ph.type
-     LEFT JOIN realm_anonymous_access a ON a.realm_url = hosted.realm_url
+     LEFT JOIN realm_publicly_readable_prerender_epoch a ON a.realm_url = hosted.realm_url
      WHERE ph.type = 'instance'
        AND ph.is_deleted IS NOT TRUE
        AND ph.error_doc IS NULL
        AND i.is_deleted IS NOT TRUE
        AND i.has_error IS NOT TRUE
-       AND (ph.anonymous_access_epoch IS NULL
-         OR ph.anonymous_access_epoch <> COALESCE(a.epoch, 0))
-     LIMIT ${ANONYMOUS_REPAIR_ROWS_MAX}`,
+       AND (ph.publicly_readable_prerender_epoch IS NULL
+         OR ph.publicly_readable_prerender_epoch <> COALESCE(a.epoch, 0))
+     LIMIT ${PUBLICLY_READABLE_PRERENDER_REPAIR_ROWS_MAX}`,
   ])) as { realm_url: string; url: string; generation: number | string }[];
   return rows.map((row) => ({
     realmURL: row.realm_url,

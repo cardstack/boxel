@@ -12,7 +12,7 @@ import {
   realmPolicyCardNamed,
   type RealmPermissions,
 } from '../index.ts';
-import { noteAnonymousPolicyFingerprint } from '../anonymous-prerender.ts';
+import { notePubliclyReadablePrerenderPolicyFingerprint } from '../publicly-readable-prerender.ts';
 import { param, query } from '../expression.ts';
 import type { DBAdapter } from '../db.ts';
 import type { VirtualNetwork } from '../virtual-network.ts';
@@ -894,7 +894,7 @@ const fromScratchIndex: Task<FromScratchArgs, FromScratchResult> = ({
       baseGeneration,
       phaseTimings,
     } = await IndexRunner.fromScratch(currentRun);
-    await noteAnonymousAccessChanges({
+    await notePubliclyReadablePrerenderAccessChanges({
       dbAdapter,
       virtualNetwork,
       invalidations,
@@ -1186,7 +1186,7 @@ const incrementalIndex: Task<
       baseGeneration,
       phaseTimings,
     } = pass;
-    await noteAnonymousAccessChanges({
+    await notePubliclyReadablePrerenderAccessChanges({
       dbAdapter,
       virtualNetwork,
       invalidations,
@@ -1461,19 +1461,19 @@ export function ensureRealmOwnerPermissions(
   return next;
 }
 
-// After an index pass commits: what a visitor who isn't signed in may read in
-// a realm with a host URL changes with the realm's `realm.json` and with the
+// After an index pass commits: what a visitor who isn't signed in may read in a
+// realm with a host URL changes with the realm's `realm.json` and with the
 // policy card it names, which can be stored in another realm. So when a pass
-// indexed either for some such realm, the content the index now holds for
-// both is recorded, and where it differs from what was recorded before, the
-// realm's anonymous-access epoch is bumped: its anonymous copies stop being
-// served, and the reconcile sweep renders them again (see
-// `anonymous-prerender.ts`). A pass that indexed them with the content they
-// already had, as a from-scratch pass does, bumps nothing. The realm's public
-// permission row is followed by a database trigger instead.
+// indexed either for some such realm, the content the index now holds for both
+// is recorded, and where it differs from what was recorded before, the realm's
+// publicly readable prerender epoch is bumped: its publicly readable prerenders
+// stop being served, and the reconcile sweep renders them again (see
+// `publicly-readable-prerender.ts`). A pass that indexed them with the content
+// they already had, as a from-scratch pass does, bumps nothing. The realm's
+// public permission row is followed by a database trigger instead.
 //
 // Best-effort: a failure is logged and the pass's result stands.
-async function noteAnonymousAccessChanges({
+async function notePubliclyReadablePrerenderAccessChanges({
   dbAdapter,
   virtualNetwork,
   invalidations,
@@ -1535,10 +1535,14 @@ async function noteAnonymousAccessChanges({
         policyHash,
       ]);
       if (
-        await noteAnonymousPolicyFingerprint(dbAdapter, realm_url, fingerprint)
+        await notePubliclyReadablePrerenderPolicyFingerprint(
+          dbAdapter,
+          realm_url,
+          fingerprint,
+        )
       ) {
         log.info(
-          `what a visitor who isn't signed in may read in ${realm_url} may have changed, so its anonymous copies are rendered again`,
+          `what a visitor who isn't signed in may read in ${realm_url} may have changed, so its publicly readable prerenders are rendered again`,
         );
       }
     }

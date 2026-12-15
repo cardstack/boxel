@@ -36,7 +36,7 @@ import { DefinitionReadScope } from './definition-lookup.ts';
 import type { VirtualNetwork } from './virtual-network.ts';
 import { FILE_META_RESERVED_KEYS } from './realm.ts';
 import { RealmPaths } from './paths.ts';
-import { anonymousHtmlScope } from './anonymous-prerender.ts';
+import { publiclyReadablePrerenderScope } from './publicly-readable-prerender.ts';
 import type { RequestTimings } from './request-timings.ts';
 import type { PrerenderedHtmlFormat } from './prerendered-html-format.ts';
 import type {
@@ -235,10 +235,10 @@ type Options = {
   unshareableFormats?: readonly PrerenderedHtmlFormat[];
   // The caller isn't signed in. Where the realm has a host URL, every entry's
   // markup is the copy rendered as such a visitor (see
-  // `anonymous-prerender.ts`), and a card with no current copy is served no
-  // markup; elsewhere the markup is the realm's own. Read by `searchEntries`
-  // alone.
-  anonymousHtml?: boolean;
+  // `publicly-readable-prerender.ts`), and a card with no current copy is
+  // served no markup; elsewhere the markup is the realm's own. Read by
+  // `searchEntries` alone.
+  publiclyReadablePrerender?: boolean;
   // Per-request wall-clock collector, threaded from `searchRealms` when a
   // request carries a correlation id. The post-SQL stages here — the SQL
   // query and the `loadLinks` relationship assembly — stamp their elapsed
@@ -460,15 +460,17 @@ export class RealmIndexQueryEngine {
       definitionReadScope:
         opts?.definitionReadScope ?? new DefinitionReadScope(),
     };
-    let anonymousScope =
-      opts?.anonymousHtml && fieldset.html
-        ? await anonymousHtmlScope(this.#dbAdapter, this.#realm.url)
+    let prerenderScope =
+      opts?.publiclyReadablePrerender && fieldset.html
+        ? await publiclyReadablePrerenderScope(this.#dbAdapter, this.#realm.url)
         : undefined;
     let engineOpts: Options = {
       ...opts,
       ...(cardUrls && cardUrls.length > 0 ? { cardUrls } : {}),
-      ...(anonymousScope?.hosted
-        ? { anonymousHtmlEpoch: anonymousScope.epoch }
+      ...(prerenderScope?.hosted
+        ? {
+            publiclyReadablePrerenderEpoch: prerenderScope.epoch,
+          }
         : {}),
     };
 

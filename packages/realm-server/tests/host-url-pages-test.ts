@@ -715,7 +715,7 @@ module(basename(import.meta.filename), function (hooks) {
       },
     );
     await db.execute(
-      `UPDATE prerendered_html SET anonymous_deps = $1::jsonb
+      `UPDATE prerendered_html SET publicly_readable_prerender_deps = $1::jsonb
        WHERE url = $2 AND type = 'instance'`,
       {
         bind: [
@@ -981,13 +981,13 @@ module(basename(import.meta.filename), function (hooks) {
     // A host URL serves the copy rendered as a visitor, and the realm's own
     // URL the realm's.
     await db.execute(
-      `UPDATE prerendered_html SET isolated_html = $1::text, anonymous_isolated_html = $1::text
+      `UPDATE prerendered_html SET isolated_html = $1::text, publicly_readable_prerender_isolated_html = $1::text
        WHERE url = $2 AND type = 'instance'`,
       { bind: [DEFAULT_INDEX_PLACEHOLDER, `${OPEN}index.json`] },
     );
     // A card whose markup only mentions the placeholder's attribute.
     await db.execute(
-      `UPDATE prerendered_html SET anonymous_isolated_html = $1
+      `UPDATE prerendered_html SET publicly_readable_prerender_isolated_html = $1
        WHERE url = $2 AND type = 'instance'`,
       {
         bind: [
@@ -1021,7 +1021,7 @@ module(basename(import.meta.filename), function (hooks) {
 
   test("a page's own og:url is kept, whether its head names it by property or by name", async function (assert) {
     await db.execute(
-      `UPDATE prerendered_html SET anonymous_head_html = $1
+      `UPDATE prerendered_html SET publicly_readable_prerender_head_html = $1
        WHERE url = $2 AND type = 'instance'`,
       {
         bind: [
@@ -1098,7 +1098,7 @@ module(basename(import.meta.filename), function (hooks) {
     );
 
     await db.execute(
-      `UPDATE prerendered_html SET anonymous_isolated_html = $1
+      `UPDATE prerendered_html SET publicly_readable_prerender_isolated_html = $1
        WHERE url = $2 AND type = 'instance'`,
       {
         bind: [

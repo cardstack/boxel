@@ -952,7 +952,7 @@ async function prepare(
     omitIncluded?: true;
     links?: LinkStrategy;
     unshareableFormats?: PrerenderedHtmlFormat[];
-    anonymousHtml?: true;
+    publiclyReadablePrerender?: true;
     priority?: number;
   } = {};
   if (cacheOnlyDefinitions) searchOpts.cacheOnlyDefinitions = true;
@@ -971,10 +971,10 @@ async function prepare(
     searchOpts.unshareableFormats = unshareableFormats;
   }
   if (jobPriority !== null) searchOpts.priority = jobPriority;
-  // A caller who presented no credential is served the markup rendered as
-  // one, by each realm that has a host URL (see `anonymous-prerender.ts`).
+  // A caller who presented no credential is served the markup rendered as one,
+  // by each realm that has a host URL (see `publicly-readable-prerender.ts`).
   if (anonymousCaller) {
-    searchOpts.anonymousHtml = true;
+    searchOpts.publiclyReadablePrerender = true;
   }
 
   // The inner cache key: the membership query is the key's `query` member

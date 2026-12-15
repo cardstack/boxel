@@ -5,22 +5,23 @@ import { param, query } from './expression.ts';
 // rendered as a visitor who isn't signed in and stored on the card's
 // `prerendered_html` row beside the set rendered with the realm's own access.
 // Nobody signs in on a host URL (ADR 033), so a page there, and a search by a
-// caller who isn't signed in, is served this set and never the other one
-// (ADR 063).
+// caller who isn't signed in, is served this set and never the other one (ADR
+// 063).
 //
 // What such a visitor may read depends on the realm's permissions and policy as
-// well as on the card, so each copy records the realm's anonymous-access epoch
-// it was rendered under (`realm_anonymous_access.epoch`), and is served only
-// while the realm's epoch still equals it. Anything that can change what such
-// a visitor may read bumps the epoch: the realm's public permission row
-// changing (a database trigger), its policy card or `realm.json` being indexed
-// again, and a card such a visitor could read becoming one they can't. So a
-// copy rendered before such a change stops being served at once, and the
-// reconcile sweep renders the realm's copies again
-// (`findStaleAnonymousPrerenderedHtmlRows`).
+// well as on the card, so each copy records the realm's publicly readable
+// prerender epoch it was rendered under
+// (`realm_publicly_readable_prerender_epoch.epoch`), and is served only while
+// the realm's epoch still equals it. Anything that can change what such a
+// visitor may read bumps the epoch: the realm's public permission row changing
+// (a database trigger), its policy card or `realm.json` being indexed again,
+// and a card such a visitor could read becoming one they can't. So a copy
+// rendered before such a change stops being served at once, and the reconcile
+// sweep renders the realm's copies again
+// (`findStalePubliclyReadablePrerenderRows`).
 
-// How a card's anonymous render ended.
-export type AnonymousRenderStatus =
+// How a card's publicly readable prerender ended.
+export type PubliclyReadablePrerenderStatus =
   // The copy holds the card as such a visitor sees it.
   | 'rendered'
   // Such a visitor may not read the card, so it has no copy.
@@ -31,8 +32,8 @@ export type AnonymousRenderStatus =
   // The render failed for another reason, so it has no copy.
   | 'error';
 
-export interface AnonymousRendering {
-  status: AnonymousRenderStatus;
+export interface PubliclyReadablePrerender {
+  status: PubliclyReadablePrerenderStatus;
   // Present only for `rendered`.
   isolatedHtml?: string | null;
   headHtml?: string | null;
@@ -44,9 +45,9 @@ export interface AnonymousRendering {
   diagnostics?: Record<string, unknown>;
 }
 
-// Whether a realm has a host URL, and its anonymous-access epoch, as one read.
-// Always unhosted on SQLite, which has no host URLs.
-export async function anonymousHtmlScope(
+// Whether a realm has a host URL, and its publicly readable prerender epoch, as
+// one read. Always unhosted on SQLite, which has no host URLs.
+export async function publiclyReadablePrerenderScope(
   dbAdapter: DBAdapter,
   realmURL: string,
 ): Promise<{ hosted: boolean; epoch: number }> {
@@ -60,16 +61,16 @@ export async function anonymousHtmlScope(
         WHERE r.url =`,
     param(realmURL),
     `) AS hosted,
-     COALESCE((SELECT epoch FROM realm_anonymous_access WHERE realm_url =`,
+     COALESCE((SELECT epoch FROM realm_publicly_readable_prerender_epoch WHERE realm_url =`,
     param(realmURL),
     `), 0) AS epoch`,
   ])) as { hosted: boolean; epoch: number | string }[];
   return { hosted: Boolean(row?.hosted), epoch: Number(row?.epoch ?? 0) };
 }
 
-// Stops every anonymous copy of the realm rendered before now from being
-// served. The reconcile sweep renders them again.
-export async function bumpAnonymousAccess(
+// Stops every publicly readable prerender of the realm rendered before now from
+// being served. The reconcile sweep renders them again.
+export async function bumpPubliclyReadablePrerenderEpoch(
   dbAdapter: DBAdapter,
   realmURL: string,
 ): Promise<void> {
@@ -77,7 +78,7 @@ export async function bumpAnonymousAccess(
     return;
   }
   await query(dbAdapter, [
-    `SELECT bump_realm_anonymous_access(`,
+    `SELECT bump_publicly_readable_prerender_epoch(`,
     param(realmURL),
     `)`,
   ]);
@@ -85,10 +86,10 @@ export async function bumpAnonymousAccess(
 
 // A `prerendered_html` HTML column as a caller who isn't signed in is served
 // it, for a row aliased `alias` of a realm whose epoch is `epoch` (a number
-// this process read, or a SQL expression): an instance row's anonymous copy
-// while it is current, and nothing otherwise. A file row has one rendering,
-// which is served as it is.
-export function anonymousHtmlColumn(
+// this process read, or a SQL expression): an instance row's publicly readable
+// prerender while it is current, and nothing otherwise. A file row has one
+// rendering, which is served as it is.
+export function publiclyReadablePrerenderColumn(
   alias: string,
   column:
     | 'isolated_html'
@@ -102,31 +103,34 @@ export function anonymousHtmlColumn(
   // A number is one this process read from the database, so it is written
   // into the statement rather than bound.
   let epochSQL = typeof epoch === 'number' ? String(Math.trunc(epoch)) : epoch;
-  return `CASE WHEN ${alias}.type = 'file' THEN ${alias}.${column} WHEN ${anonymousCopyIsCurrent(alias, epochSQL)} THEN ${alias}.anonymous_${column} END`;
+  return `CASE WHEN ${alias}.type = 'file' THEN ${alias}.${column} WHEN ${publiclyReadablePrerenderIsServable(alias, epochSQL)} THEN ${alias}.publicly_readable_prerender_${column} END`;
 }
 
-// Whether the anonymous render of a row aliased `alias` was made under the
-// realm's current epoch, whatever it ended in.
-export function anonymousRenderIsCurrent(alias: string, epochSQL: string) {
-  return `${alias}.anonymous_access_epoch = ${epochSQL}`;
+// Whether the publicly readable prerender of a row aliased `alias` was made
+// under the realm's current epoch, whatever it ended in.
+export function publiclyReadablePrerenderIsCurrent(
+  alias: string,
+  epochSQL: string,
+) {
+  return `${alias}.publicly_readable_prerender_epoch = ${epochSQL}`;
 }
 
-function anonymousCopyIsCurrent(alias: string, epochSQL: string) {
-  return `${alias}.anonymous_status = 'rendered' AND ${anonymousRenderIsCurrent(alias, epochSQL)}`;
+function publiclyReadablePrerenderIsServable(alias: string, epochSQL: string) {
+  return `${alias}.publicly_readable_prerender_status = 'rendered' AND ${publiclyReadablePrerenderIsCurrent(alias, epochSQL)}`;
 }
 
-// The realm's epoch, for a statement that joins `realm_anonymous_access` as
-// `alias` on the row's realm.
-export function joinedAnonymousAccessEpoch(alias: string): string {
+// The realm's epoch, for a statement that joins
+// `realm_publicly_readable_prerender_epoch` as `alias` on the row's realm.
+export function joinedPubliclyReadablePrerenderEpoch(alias: string): string {
   return `COALESCE(${alias}.epoch, 0)`;
 }
 
 // Records the content of a realm's `realm.json` and of the policy card it
 // names, as `fingerprint`, and bumps the realm's epoch when it differs from
-// what was last recorded. The first record bumps only where the realm
-// already holds anonymous copies, since those were rendered under a policy
+// what was last recorded. The first record bumps only where the realm already
+// holds publicly readable prerenders, since those were rendered under a policy
 // nothing recorded. Returns whether it bumped.
-export async function noteAnonymousPolicyFingerprint(
+export async function notePubliclyReadablePrerenderPolicyFingerprint(
   dbAdapter: DBAdapter,
   realmURL: string,
   fingerprint: string,
@@ -135,7 +139,7 @@ export async function noteAnonymousPolicyFingerprint(
     return false;
   }
   let rows = (await query(dbAdapter, [
-    `INSERT INTO realm_anonymous_access
+    `INSERT INTO realm_publicly_readable_prerender_epoch
        (realm_url, epoch, changed_at, policy_fingerprint)
      VALUES (`,
     param(realmURL),
@@ -143,10 +147,10 @@ export async function noteAnonymousPolicyFingerprint(
     param(fingerprint),
     `)
      ON CONFLICT (realm_url) DO UPDATE
-       SET epoch = realm_anonymous_access.epoch + 1,
+       SET epoch = realm_publicly_readable_prerender_epoch.epoch + 1,
            changed_at = EXCLUDED.changed_at,
            policy_fingerprint = EXCLUDED.policy_fingerprint
-       WHERE realm_anonymous_access.policy_fingerprint
+       WHERE realm_publicly_readable_prerender_epoch.policy_fingerprint
              IS DISTINCT FROM EXCLUDED.policy_fingerprint
      RETURNING epoch`,
   ])) as { epoch: number | string }[];
@@ -159,11 +163,11 @@ export async function noteAnonymousPolicyFingerprint(
   let copies = await query(dbAdapter, [
     `SELECT 1 FROM prerendered_html WHERE realm_url =`,
     param(realmURL),
-    `AND anonymous_status IS NOT NULL LIMIT 1`,
+    `AND publicly_readable_prerender_status IS NOT NULL LIMIT 1`,
   ]);
   if (copies.length === 0) {
     return false;
   }
-  await bumpAnonymousAccess(dbAdapter, realmURL);
+  await bumpPubliclyReadablePrerenderEpoch(dbAdapter, realmURL);
   return true;
 }

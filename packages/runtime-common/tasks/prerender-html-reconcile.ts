@@ -29,7 +29,7 @@ import {
   fetchRealmGenerations,
   findActivePrerenderHtmlJobCoverage,
   findPrerenderHtmlRejectionStreaks,
-  findStaleAnonymousPrerenderedHtmlRows,
+  findStalePubliclyReadablePrerenderRows,
   findStalePrerenderedHtmlRows,
   findTransientIndexRetryRows,
   findTransientRetryPrerenderedHtmlRows,
@@ -142,18 +142,19 @@ const prerenderHtmlReconcile: Task<
     });
 
     let transientRows = await findTransientRetryPrerenderedHtmlRows(dbAdapter);
-    // Stale anonymous copies are rendered again on the every-minute sweep too:
-    // a change to what a visitor who isn't signed in may read stops a hosted
-    // realm's copies being served at once, and its pages show no prerendered
-    // markup until they are rendered again.
-    let anonymousRows = await findStaleAnonymousPrerenderedHtmlRows(dbAdapter);
+    // Stale publicly readable prerenders are rendered again on the every-minute
+    // sweep too: a change to what a visitor who isn't signed in may read stops
+    // a hosted realm's copies being served at once, and its pages show no
+    // prerendered markup until they are rendered again.
+    let publiclyReadablePrerenderRows =
+      await findStalePubliclyReadablePrerenderRows(dbAdapter);
     let staleRows = withoutDuplicateRows(
       transientOnly
-        ? [...transientRows, ...anonymousRows]
+        ? [...transientRows, ...publiclyReadablePrerenderRows]
         : [
             ...(await findStalePrerenderedHtmlRows(dbAdapter)),
             ...transientRows,
-            ...anonymousRows,
+            ...publiclyReadablePrerenderRows,
           ],
     );
     if (staleRows.length === 0) {
@@ -184,15 +185,19 @@ const prerenderHtmlReconcile: Task<
       };
     }
 
-    // A transient retry's repair that dies counts as one of the row's
-    // attempts (`findTransientRetryPrerenderedHtmlRows`), which bounds it per
-    // row; the realm-wide rejection streak, a scan of two days of finished
-    // jobs, is the hourly sweep's.
-    // A realm with stale anonymous copies is asked about on the every-minute
-    // sweep as well, since its repair covers whole realms rather than a row.
-    let anonymousRealms = new Set(anonymousRows.map((row) => row.realmURL));
+    // A transient retry's repair that dies counts as one of the row's attempts
+    // (`findTransientRetryPrerenderedHtmlRows`), which bounds it per row; the
+    // realm-wide rejection streak, a scan of two days of finished jobs, is the
+    // hourly sweep's. A realm with stale publicly readable prerenders is asked
+    // about on the every-minute sweep as well, since its repair covers whole
+    // realms rather than a row.
+    let publiclyReadablePrerenderRealms = new Set(
+      publiclyReadablePrerenderRows.map((row) => row.realmURL),
+    );
     let streakRealms = transientOnly
-      ? [...plan.keys()].filter((realmURL) => anonymousRealms.has(realmURL))
+      ? [...plan.keys()].filter((realmURL) =>
+          publiclyReadablePrerenderRealms.has(realmURL),
+        )
       : [...plan.keys()];
     let rejectionStreaks =
       streakRealms.length === 0

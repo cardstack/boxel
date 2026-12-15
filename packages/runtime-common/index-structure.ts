@@ -153,20 +153,20 @@ export interface PrerenderedHtmlTable {
   // render after a failed one keeps that render's URL too. Null means the
   // realm's URL, as for every row written before the column existed.
   rendered_against_url: string | null;
-  // The card rendered as a visitor who isn't signed in, for a realm with a
-  // host URL (see `anonymous-prerender.ts`): its formats, what that render
-  // read, how it ended, and the realm's anonymous-access epoch it was
-  // rendered under. A copy is served only while that epoch is current. Null
+  // The card rendered as a visitor who isn't signed in, for a realm with a host
+  // URL (see `publicly-readable-prerender.ts`): its formats, what that render
+  // read, how it ended, and the realm's publicly readable prerender epoch it
+  // was rendered under. A copy is served only while that epoch is current. Null
   // on a file row, and on a row of a realm with no host URL.
-  anonymous_isolated_html?: string | null;
-  anonymous_head_html?: string | null;
-  anonymous_atom_html?: string | null;
-  anonymous_embedded_html?: Record<string, string> | null;
-  anonymous_fitted_html?: Record<string, string> | null;
-  anonymous_deps?: string[] | null;
-  anonymous_status?: string | null;
-  anonymous_access_epoch?: number | string | null;
-  anonymous_diagnostics?: Record<string, unknown> | null;
+  publicly_readable_prerender_isolated_html?: string | null;
+  publicly_readable_prerender_head_html?: string | null;
+  publicly_readable_prerender_atom_html?: string | null;
+  publicly_readable_prerender_embedded_html?: Record<string, string> | null;
+  publicly_readable_prerender_fitted_html?: Record<string, string> | null;
+  publicly_readable_prerender_deps?: string[] | null;
+  publicly_readable_prerender_status?: string | null;
+  publicly_readable_prerender_epoch?: number | string | null;
+  publicly_readable_prerender_diagnostics?: Record<string, unknown> | null;
   // Originating worker job id. Only present on the staging table
   // `prerendered_html_pending` — the production `prerendered_html` does not
   // carry this column, hence the field is optional.
@@ -376,8 +376,8 @@ export const coerceTypes = Object.freeze({
   value: 'JSON',
   diagnostics: 'JSON',
   captures: 'JSON',
-  anonymous_embedded_html: 'JSON',
-  anonymous_fitted_html: 'JSON',
-  anonymous_deps: 'JSON',
-  anonymous_diagnostics: 'JSON',
+  publicly_readable_prerender_embedded_html: 'JSON',
+  publicly_readable_prerender_fitted_html: 'JSON',
+  publicly_readable_prerender_deps: 'JSON',
+  publicly_readable_prerender_diagnostics: 'JSON',
 });

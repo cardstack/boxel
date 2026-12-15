@@ -1096,20 +1096,25 @@ export function createServeIndex(deps: ServeIndexDeps): ServeIndexHandlers {
       scopedCSSLog.debug(`Fetching scoped CSS for ${url.href}`);
       // A page on a host URL is served the set its card was rendered in as a
       // visitor who isn't signed in, since nobody signs in there (see
-      // `anonymous-prerender.ts`).
-      let anonymous = Boolean(hostURL);
+      // `publicly-readable-prerender.ts`).
+      let usePubliclyReadablePrerender = Boolean(hostURL);
       return Promise.all([
-        retrieveHeadHTML({ cardURL: url, dbAdapter, anonymous, log: headLog }),
+        retrieveHeadHTML({
+          cardURL: url,
+          dbAdapter,
+          usePubliclyReadablePrerender,
+          log: headLog,
+        }),
         retrieveIsolatedHTML({
           cardURL: url,
           dbAdapter,
-          anonymous,
+          usePubliclyReadablePrerender,
           log: isolatedLog,
         }),
         retrieveScopedCSS({
           cardURL: url,
           dbAdapter,
-          anonymous,
+          usePubliclyReadablePrerender,
           log: scopedCSSLog,
         }),
       ]);
@@ -1154,7 +1159,7 @@ export function createServeIndex(deps: ServeIndexDeps): ServeIndexHandlers {
       hostURL &&
       !notFound &&
       !failed &&
-      markup[1].anonymousStatus === 'unloadable-code'
+      markup[1].publiclyReadablePrerenderStatus === 'unloadable-code'
     ) {
       hostRoutesLog.debug(
         `${requestURL.href} answers 404: a visitor who isn't signed in may not load its card's code`,

@@ -46,7 +46,7 @@ import {
 import { unwrittenTransientAttempts } from './prerender-html-reconcile.ts';
 import type { DBAdapter } from './db.ts';
 import type { CaptureManifest } from './capture-spec.ts';
-import type { AnonymousRendering } from './anonymous-prerender.ts';
+import type { PubliclyReadablePrerender } from './publicly-readable-prerender.ts';
 import type { RealmMetaTable } from './index-structure.ts';
 import {
   hostRouteTypeRefs,
@@ -282,8 +282,9 @@ export interface PrerenderedHtmlEntry {
   // manifest always reflects what THIS pass captured, never a stale one.
   captures?: CaptureManifest | null;
   // The card rendered as a visitor who isn't signed in, on a batch that makes
-  // anonymous copies (`prerenderAnonymous`). Absent on a file row.
-  anonymous?: AnonymousRendering;
+  // publicly readable prerenders (`makesPubliclyReadablePrerender`). Absent on
+  // a file row.
+  publiclyReadablePrerender?: PubliclyReadablePrerender;
 }
 
 export interface PrerenderedHtmlErrorEntry {
@@ -865,8 +866,8 @@ export class Batch {
   // a host URL is served from that stored HTML (ADR 033 §1.7). Always false
   // on SQLite, which has no host URLs.
   #realmHasHostURL = false;
-  // See `readAnonymousAccessEpoch`.
-  #anonymousAccessEpoch: number | undefined;
+  // See `readPubliclyReadablePrerenderEpoch`.
+  #publiclyReadablePrerenderEpoch: number | undefined;
   // A `prerenderHtmlOnly` batch's per-row stamps: each URL's live
   // `boxel_index` generation by row type, read once the job's spawning passes
   // have committed. Undefined until `adoptIndexGenerations` runs.
@@ -984,30 +985,32 @@ export class Batch {
     return this.#realmHasHostURL;
   }
 
-  // True when this batch renders each card a second time as a visitor who
-  // isn't signed in and stores that copy beside the realm's own (see
-  // `anonymous-prerender.ts`): an HTML batch of a realm with a host URL.
-  get prerenderAnonymous(): boolean {
+  // True when this batch renders each card a second time as a visitor who isn't
+  // signed in and stores that copy beside the realm's own (see
+  // `publicly-readable-prerender.ts`): an HTML batch of a realm with a host
+  // URL.
+  get makesPubliclyReadablePrerender(): boolean {
     return this.#prerenderHtmlOnly && this.#realmHasHostURL;
   }
 
-  // The realm's anonymous-access epoch this batch's anonymous copies are
-  // stamped with. Read once the job's spawning passes have committed and
-  // before any anonymous render starts, so a change to what such a visitor
-  // may read that lands after it leaves the copies stale rather than current.
-  async readAnonymousAccessEpoch(): Promise<number> {
+  // The realm's publicly readable prerender epoch this batch's publicly
+  // readable prerenders are stamped with. Read once the job's spawning passes
+  // have committed and before any publicly readable prerender starts, so a
+  // change to what such a visitor may read that lands after it leaves the
+  // copies stale rather than current.
+  async readPubliclyReadablePrerenderEpoch(): Promise<number> {
     let [row] = (await this.#query([
-      'SELECT epoch FROM realm_anonymous_access WHERE realm_url =',
+      'SELECT epoch FROM realm_publicly_readable_prerender_epoch WHERE realm_url =',
       param(this.realmURL.href),
     ])) as { epoch: number | string }[];
-    this.#anonymousAccessEpoch = row ? Number(row.epoch) : 0;
-    return this.#anonymousAccessEpoch;
+    this.#publiclyReadablePrerenderEpoch = row ? Number(row.epoch) : 0;
+    return this.#publiclyReadablePrerenderEpoch;
   }
 
-  // How the anonymous render production holds for `url` ended, and under
-  // which epoch, for the visit to tell a card that such a visitor could read
-  // and no longer can.
-  async priorAnonymousRender(
+  // How the publicly readable prerender production holds for `url` ended, and
+  // under which epoch, for the visit to tell a card that such a visitor could
+  // read and no longer can.
+  async priorPubliclyReadablePrerender(
     url: URL,
   ): Promise<{ status: string | null; epoch: number | null } | undefined> {
     let row = await this.getPrerenderedHtmlProductionVersion(url, 'instance');
@@ -1015,11 +1018,11 @@ export class Batch {
       return undefined;
     }
     return {
-      status: row.anonymous_status ?? null,
+      status: row.publicly_readable_prerender_status ?? null,
       epoch:
-        row.anonymous_access_epoch == null
+        row.publicly_readable_prerender_epoch == null
           ? null
-          : Number(row.anonymous_access_epoch),
+          : Number(row.publicly_readable_prerender_epoch),
     };
   }
 
@@ -2352,77 +2355,94 @@ export class Batch {
     );
   }
 
-  // The anonymous columns of an instance row this batch rendered, stamped with
-  // the epoch the batch read before rendering. A visit that made no anonymous
-  // render records that as an error, so the row is not served as current.
-  #anonymousColumns(
+  // The publicly readable prerender columns of an instance row this batch
+  // rendered, stamped with the epoch the batch read before rendering. A visit
+  // that made no publicly readable prerender render records that as an error,
+  // so the row is not served as current.
+  #publiclyReadablePrerenderColumns(
     url: URL,
-    anonymous: AnonymousRendering | undefined,
+    publiclyReadablePrerender: PubliclyReadablePrerender | undefined,
   ): Record<string, unknown> {
-    let rendered = anonymous?.status === 'rendered' ? anonymous : undefined;
+    let rendered =
+      publiclyReadablePrerender?.status === 'rendered'
+        ? publiclyReadablePrerender
+        : undefined;
     return {
-      anonymous_isolated_html: rendered?.isolatedHtml ?? null,
-      anonymous_head_html: rendered?.headHtml ?? null,
-      anonymous_atom_html: rendered?.atomHtml ?? null,
-      anonymous_embedded_html: rendered?.embeddedHtml ?? null,
-      anonymous_fitted_html: rendered?.fittedHtml ?? null,
-      anonymous_deps: rendered?.deps
+      publicly_readable_prerender_isolated_html: rendered?.isolatedHtml ?? null,
+      publicly_readable_prerender_head_html: rendered?.headHtml ?? null,
+      publicly_readable_prerender_atom_html: rendered?.atomHtml ?? null,
+      publicly_readable_prerender_embedded_html: rendered?.embeddedHtml ?? null,
+      publicly_readable_prerender_fitted_html: rendered?.fittedHtml ?? null,
+      publicly_readable_prerender_deps: rendered?.deps
         ? this.virtualNetwork.unresolveURLs([...new Set(rendered.deps)])
         : null,
-      anonymous_status: anonymous?.status ?? 'error',
-      anonymous_access_epoch: this.#currentAnonymousAccessEpoch(url),
-      anonymous_diagnostics: anonymous
-        ? (anonymous.diagnostics ?? null)
-        : { message: 'the visit made no anonymous render' },
+      publicly_readable_prerender_status:
+        publiclyReadablePrerender?.status ?? 'error',
+      publicly_readable_prerender_epoch:
+        this.#currentPubliclyReadablePrerenderEpoch(url),
+      publicly_readable_prerender_diagnostics: publiclyReadablePrerender
+        ? (publiclyReadablePrerender.diagnostics ?? null)
+        : { message: 'the visit made no publicly readable prerender' },
     };
   }
 
-  // The anonymous columns of an instance row whose render failed. The copy
-  // production holds is kept while it is current, as the realm's own HTML is
-  // kept. One rendered under an earlier epoch is dropped and the row recorded
-  // as current with no copy, so the reconcile sweep, which renders stale
-  // copies again, does not render a failing card again every time it runs.
-  #keptAnonymousColumns(
+  // The publicly readable prerender columns of an instance row whose render
+  // failed. The copy production holds is kept while it is current, as the
+  // realm's own HTML is kept. One rendered under an earlier epoch is dropped
+  // and the row recorded as current with no copy, so the reconcile sweep, which
+  // renders stale copies again, does not render a failing card again every time
+  // it runs.
+  #keptPubliclyReadablePrerenderColumns(
     production: PrerenderedHtmlTable | undefined,
   ): Record<string, unknown> {
-    let epoch = this.#currentAnonymousAccessEpoch();
+    let epoch = this.#currentPubliclyReadablePrerenderEpoch();
     if (
-      production?.anonymous_status &&
-      production.anonymous_access_epoch != null &&
-      Number(production.anonymous_access_epoch) === epoch
+      production?.publicly_readable_prerender_status &&
+      production.publicly_readable_prerender_epoch != null &&
+      Number(production.publicly_readable_prerender_epoch) === epoch
     ) {
       return {
-        anonymous_isolated_html: production.anonymous_isolated_html ?? null,
-        anonymous_head_html: production.anonymous_head_html ?? null,
-        anonymous_atom_html: production.anonymous_atom_html ?? null,
-        anonymous_embedded_html: production.anonymous_embedded_html ?? null,
-        anonymous_fitted_html: production.anonymous_fitted_html ?? null,
-        anonymous_deps: production.anonymous_deps ?? null,
-        anonymous_status: production.anonymous_status,
-        anonymous_access_epoch: epoch,
-        anonymous_diagnostics: production.anonymous_diagnostics ?? null,
+        publicly_readable_prerender_isolated_html:
+          production.publicly_readable_prerender_isolated_html ?? null,
+        publicly_readable_prerender_head_html:
+          production.publicly_readable_prerender_head_html ?? null,
+        publicly_readable_prerender_atom_html:
+          production.publicly_readable_prerender_atom_html ?? null,
+        publicly_readable_prerender_embedded_html:
+          production.publicly_readable_prerender_embedded_html ?? null,
+        publicly_readable_prerender_fitted_html:
+          production.publicly_readable_prerender_fitted_html ?? null,
+        publicly_readable_prerender_deps:
+          production.publicly_readable_prerender_deps ?? null,
+        publicly_readable_prerender_status:
+          production.publicly_readable_prerender_status,
+        publicly_readable_prerender_epoch: epoch,
+        publicly_readable_prerender_diagnostics:
+          production.publicly_readable_prerender_diagnostics ?? null,
       };
     }
     return {
-      anonymous_isolated_html: null,
-      anonymous_head_html: null,
-      anonymous_atom_html: null,
-      anonymous_embedded_html: null,
-      anonymous_fitted_html: null,
-      anonymous_deps: null,
-      anonymous_status: 'error',
-      anonymous_access_epoch: epoch,
-      anonymous_diagnostics: { message: 'the card failed to render' },
+      publicly_readable_prerender_isolated_html: null,
+      publicly_readable_prerender_head_html: null,
+      publicly_readable_prerender_atom_html: null,
+      publicly_readable_prerender_embedded_html: null,
+      publicly_readable_prerender_fitted_html: null,
+      publicly_readable_prerender_deps: null,
+      publicly_readable_prerender_status: 'error',
+      publicly_readable_prerender_epoch: epoch,
+      publicly_readable_prerender_diagnostics: {
+        message: 'the card failed to render',
+      },
     };
   }
 
-  #currentAnonymousAccessEpoch(url?: URL): number {
-    if (this.#anonymousAccessEpoch === undefined) {
+  #currentPubliclyReadablePrerenderEpoch(url?: URL): number {
+    if (this.#publiclyReadablePrerenderEpoch === undefined) {
       throw new Error(
-        `the prerender-html batch for ${this.realmURL.href} wrote an anonymous copy${url ? ` of ${url.href}` : ''} before reading the realm's anonymous-access epoch`,
+        `the prerender-html batch for ${this.realmURL.href} wrote an publicly readable prerender${url ? ` of ${url.href}` : ''} before reading the realm's publicly readable prerender epoch`,
       );
     }
-    return this.#anonymousAccessEpoch;
+    return this.#publiclyReadablePrerenderEpoch;
   }
 
   // The prerendered_html row write shared by the two producers of renderings:
@@ -2497,8 +2517,11 @@ export class Batch {
           diagnostics,
           captures: entry.captures ?? null,
           rendered_against_url: this.renderedAgainstURL,
-          ...(entry.type === 'instance' && this.prerenderAnonymous
-            ? this.#anonymousColumns(url, entry.anonymous)
+          ...(entry.type === 'instance' && this.makesPubliclyReadablePrerender
+            ? this.#publiclyReadablePrerenderColumns(
+                url,
+                entry.publiclyReadablePrerender,
+              )
             : {}),
         };
         break;
@@ -2664,8 +2687,8 @@ export class Batch {
           // The kept HTML names the URL its own render was made against, so
           // the row keeps that URL with it.
           rendered_against_url: production?.rendered_against_url ?? null,
-          ...(type === 'instance' && this.prerenderAnonymous
-            ? this.#keptAnonymousColumns(production)
+          ...(type === 'instance' && this.makesPubliclyReadablePrerender
+            ? this.#keptPubliclyReadablePrerenderColumns(production)
             : {}),
         };
         break;
@@ -2678,7 +2701,7 @@ export class Batch {
     for (let key of [
       'deps',
       'last_known_good_deps',
-      'anonymous_deps',
+      'publicly_readable_prerender_deps',
     ] as const) {
       if (Array.isArray(payload[key])) {
         payload[key] = await this.internScopedCSSDeps(payload[key] as string[]);

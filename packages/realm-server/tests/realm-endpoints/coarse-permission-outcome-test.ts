@@ -1433,11 +1433,11 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function () {
       // policy's query lane, which answers with rows (below). The capability
       // check answers a decision per pair, a 200 with denials in it (its own
       // module). The realm info resolves no operation, and answers them with
-      // the info (below). The host routes resolve none either, and answer
-      // them as a realm with no routes (the host routes module). The automation routes resolve none either, and tell
-      // them they aren't a direct writer (below). The hashed stylesheet serve
-      // hands them nothing to judge and serves the stylesheet (the
-      // capture-authority module).
+      // the info (below). The host routes resolve none either, and answer them
+      // as a realm with no routes (the host routes module). The automation
+      // routes resolve none either, and tell them they aren't a direct writer
+      // (below). The hashed stylesheet serve hands them nothing to judge and
+      // serves the stylesheet (the capture-authority module).
       let consumers = testRealm
         .routeDescriptions()
         .filter((route) => route.consumesCoarseOutcome)

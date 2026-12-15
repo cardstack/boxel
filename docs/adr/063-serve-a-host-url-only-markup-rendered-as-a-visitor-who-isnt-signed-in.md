@@ -2,7 +2,7 @@
 status: proposed
 date: 2026-12-15
 scope:
-  - packages/runtime-common/anonymous-prerender.ts
+  - packages/runtime-common/publicly-readable-prerender.ts
   - packages/runtime-common/index-runner/prerender-html-visit.ts
   - packages/runtime-common/index-writer.ts
   - packages/runtime-common/index-query-engine.ts
@@ -14,7 +14,7 @@ scope:
   - packages/realm-server/handlers/serve-index.ts
   - packages/realm-server/lib/index-html-injection.ts
   - packages/realm-server/lib/retrieve-scoped-css.ts
-  - packages/postgres/migrations/*anonymous*
+  - packages/postgres/migrations/*publicly-readable-prerender*
 ---
 
 # 063. Serve a host URL only markup rendered as a visitor who isn't signed in
@@ -22,7 +22,8 @@ scope:
 A realm's cards are prerendered with the realm's own access, and before this
 ADR that markup was served to everyone. A realm with a host URL now keeps a
 second set beside it, each card rendered as a visitor who isn't signed in,
-and serves only that set to such visitors. This ADR records what the set
+and serves only that set to such visitors. The code calls this set the
+publicly readable prerender. This ADR records what the set
 holds, when it is served, and how a change to what visitors may read takes it
 out of service.
 
@@ -47,8 +48,8 @@ code a visitor may not load MUST answer as not found.
 
 ### 1.3. A change to what visitors may read retires the set at once
 
-Each rendering in the second set MUST record the realm's anonymous-access
-epoch (`realm_anonymous_access.epoch`) it was rendered under, and MUST be
+Each rendering in the second set MUST record the realm's publicly readable
+prerender epoch (`realm_publicly_readable_prerender_epoch.epoch`) it was rendered under, and MUST be
 served only while the realm's epoch equals it. The epoch MUST move when the
 realm's public permission row changes, when the realm's `realm.json` or the
 policy card it names is indexed with different content, wherever that card is
@@ -102,7 +103,7 @@ sweep renders them again.
    the existing markup; host URLs serve it; a policy change renders it again
    and stops the old renderings being served at once; only realms with a host
    URL, only readable cards, every stored format.
-2. `packages/runtime-common/anonymous-prerender.ts`.
+2. `packages/runtime-common/publicly-readable-prerender.ts`.
 
 ## 5. Remediation
 

@@ -1,8 +1,8 @@
 import type { DBAdapter } from '@cardstack/runtime-common';
 import {
-  anonymousHtmlColumn,
+  publiclyReadablePrerenderColumn,
   expressionToSql,
-  joinedAnonymousAccessEpoch,
+  joinedPubliclyReadablePrerenderEpoch,
   query,
 } from '@cardstack/runtime-common';
 import { parseDeps } from '@cardstack/runtime-common/realm';
@@ -24,15 +24,15 @@ export interface RetrievedScopedCSS {
 export async function retrieveScopedCSS({
   cardURL,
   dbAdapter,
-  anonymous = false,
+  usePubliclyReadablePrerender = false,
   log,
 }: {
   cardURL: URL;
   dbAdapter: DBAdapter;
-  // Read the stylesheets of the anonymous copy (see `retrieveIsolatedHTML`),
-  // which has no last-known-good fallback: a copy is served only while it is
-  // current.
-  anonymous?: boolean;
+  // Read the stylesheets of the publicly readable prerender (see
+  // `retrieveIsolatedHTML`), which has no last-known-good fallback: a copy is
+  // served only while it is current.
+  usePubliclyReadablePrerender?: boolean;
   log?: {
     debug: (...args: unknown[]) => void;
     trace: (...args: unknown[]) => void;
@@ -49,15 +49,15 @@ export async function retrieveScopedCSS({
   // the render that produced the HTML being served. The boxel_index join
   // scopes the lookup to a live row serving the page (see
   // `pageRowExpressions`) and supplies the generation.
-  let anonymousDeps = anonymousHtmlColumn(
+  let publiclyReadablePrerenderDeps = publiclyReadablePrerenderColumn(
     'ph',
     'deps',
-    joinedAnonymousAccessEpoch('aa'),
+    joinedPubliclyReadablePrerenderEpoch('aa'),
   );
   let scopedCSSQuery: Expression = [
-    anonymous
+    usePubliclyReadablePrerender
       ? `
-      SELECT ${anonymousDeps} AS deps,
+      SELECT ${publiclyReadablePrerenderDeps} AS deps,
              NULL AS last_known_good_deps,
              i.url AS url,
              i.type AS type,
@@ -65,9 +65,9 @@ export async function retrieveScopedCSS({
       FROM boxel_index AS i
       JOIN prerendered_html AS ph
         ON ph.url = i.url AND ph.realm_url = i.realm_url AND ph.type = i.type
-      LEFT JOIN realm_anonymous_access AS aa ON aa.realm_url = ph.realm_url
+      LEFT JOIN realm_publicly_readable_prerender_epoch AS aa ON aa.realm_url = ph.realm_url
       WHERE i.is_deleted IS NOT TRUE
-        AND ${anonymousDeps} IS NOT NULL
+        AND ${publiclyReadablePrerenderDeps} IS NOT NULL
         AND
     `
       : `
