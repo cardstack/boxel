@@ -878,6 +878,19 @@
   {
     "method": "POST",
     "mimeType": "application/json",
+    "path": "/_connect-session/renew",
+    "consumesCoarseOutcome": false,
+    "coarseReadOnly": false,
+    "appliesArchivedSeal": false,
+    "admitsVerifiedNonReaders": false,
+    "grantableBytes": false,
+    "operationalEndpoint": true,
+    "aclOnly": false,
+    "takesRunWrites": false
+  },
+  {
+    "method": "POST",
+    "mimeType": "application/json",
     "path": "/_full-reindex",
     "consumesCoarseOutcome": false,
     "coarseReadOnly": false,
