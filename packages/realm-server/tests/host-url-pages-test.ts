@@ -4,18 +4,30 @@ import supertest from 'supertest';
 import type { SuperTest, Test } from 'supertest';
 import { basename, join } from 'path';
 import { dirSync } from 'tmp';
-import { param, query, rri } from '@cardstack/runtime-common';
+import {
+  logger,
+  param,
+  prerenderHtmlReconcile,
+  query,
+  rri,
+  SupportedMimeType,
+} from '@cardstack/runtime-common';
 import type {
+  DefinitionLookup,
+  IndexWriter,
+  Prerenderer,
   QueuePublisher,
   QueueRunner,
   Realm,
   RealmPermissions,
+  VirtualNetwork,
 } from '@cardstack/runtime-common';
 import type { PgAdapter } from '@cardstack/postgres';
 import { resetCatalogRealms } from '../handlers/handle-fetch-catalog-realms.ts';
 import type { RealmHttpServer as Server } from '../server.ts';
 import {
   closeServer,
+  createJWT,
   createVirtualNetwork,
   matrixURL,
   realmConfigCardJSON,
@@ -81,6 +93,36 @@ const SECRET_MODULE = `
   }
 `;
 
+// A Home that links to two cards and shows both.
+const FRONT_MODULE = `
+  import { field, linksTo, CardDef, Component } from "@cardstack/base/card-api";
+  import { Home } from "./home";
+  export class Front extends Home {
+    @field pick = linksTo(() => CardDef);
+    @field vaulted = linksTo(() => CardDef);
+    static isolated = class Isolated extends Component<typeof this> {
+      <template>
+        <h1 data-headline><@fields.headline /></h1>
+        <div data-pick><@fields.pick @format="isolated" /></div>
+        <div data-vaulted><@fields.vaulted @format="isolated" /></div>
+      </template>
+    };
+  }
+`;
+
+// A Home whose module visitors who aren't signed in may not load.
+const VAULT_MODULE = `
+  import { Component } from "@cardstack/base/card-api";
+  import { Home } from "./home";
+  export class Vault extends Home {
+    static isolated = class Isolated extends Component<typeof this> {
+      <template>
+        <p data-vault><@fields.headline /></p>
+      </template>
+    };
+  }
+`;
+
 // A card whose data is read without a failure, and whose template throws
 // when it renders.
 const THROWER_MODULE = `
@@ -137,7 +179,14 @@ function card(module: string, name: string, attributes: object) {
   });
 }
 
-// Opens the governed site's Home cards to visitors who aren't signed in.
+// The type a module's source is matched on. `GtsFileDef` descends from it.
+const TS_FILE_DEF = {
+  module: rri('@cardstack/base/ts-file-def'),
+  name: 'TsFileDef',
+};
+
+// Opens the governed site's Home cards to visitors who aren't signed in, and
+// the modules their browser loads to draw them, all but the Vault's.
 const GOVERNED_POLICY_CARD = JSON.stringify({
   data: {
     type: 'card',
@@ -146,6 +195,16 @@ const GOVERNED_POLICY_CARD = JSON.stringify({
         {
           targetType: { module: `${GOVERNED}home`, name: 'Home' },
           grants: [{ operation: 'read', where: 'actor() == "anonymous"' }],
+        },
+        {
+          targetType: TS_FILE_DEF,
+          grants: [
+            {
+              operation: 'readSource',
+              where: 'actor() == "anonymous"',
+              paths: ['home.gts', 'front.gts', 'secret.gts'],
+            },
+          ],
         },
       ],
     },
@@ -195,6 +254,7 @@ module(basename(import.meta.filename), function (hooks) {
   let server: Server;
   let request: SuperTest<Test>;
   let db: PgAdapter;
+  let queuePublisher: QueuePublisher;
 
   setupCatalogTestSubset(hooks);
 
@@ -233,6 +293,22 @@ module(basename(import.meta.filename), function (hooks) {
               headline: 'Release notes',
             }),
             'team/ada.json': card('../home', 'Home', { headline: 'Ada' }),
+            'front.gts': FRONT_MODULE,
+            'vault.gts': VAULT_MODULE,
+            'front.json': JSON.stringify({
+              data: {
+                type: 'card',
+                attributes: { headline: 'Front page' },
+                relationships: {
+                  pick: { links: { self: './secret' } },
+                  vaulted: { links: { self: './vault-item' } },
+                },
+                meta: { adoptsFrom: { module: './front', name: 'Front' } },
+              },
+            }),
+            'vault-item.json': card('./vault', 'Vault', {
+              headline: 'Vault content',
+            }),
           },
           permissions: { ...ownerOnly },
         },
@@ -334,14 +410,28 @@ module(basename(import.meta.filename), function (hooks) {
       param(isCanonical),
       `, `,
       param(OWNER),
-      `)`,
+      `) ON CONFLICT DO NOTHING`,
     ]);
   }
 
+  async function addHostURLs() {
+    await addHostURL(GOVERNED, GOVERNED_HOST, '/', true);
+    await addHostURL(OPEN, OPEN_HOST, '/', true);
+    await addHostURL(PLAIN, PLAIN_HOST, '/', true);
+    await addHostURL(OPEN, SPACE_HOST, SPACE_PREFIX, false);
+  }
+
+  // The sites' host URLs are added once their realms have indexed, and the
+  // reconcile sweep then renders each of their cards as a visitor who isn't
+  // signed in, as it does for a realm that gets its first host URL. A host URL
+  // serves only that set.
   let templateDatabase = setupTestDatabaseTemplate(hooks, {
     key: import.meta.filename,
     build: async (args) => {
+      db = args.dbAdapter;
       await start(args);
+      await addHostURLs();
+      await reconcilePrerenderedHtml(args.dbAdapter, args.publisher);
       return stop;
     },
   });
@@ -350,17 +440,59 @@ module(basename(import.meta.filename), function (hooks) {
     templateDatabase,
     beforeEach: async (dbAdapter, publisher, runner) => {
       db = dbAdapter;
+      queuePublisher = publisher;
       await start({ dbAdapter, publisher, runner });
-      await addHostURL(GOVERNED, GOVERNED_HOST, '/', true);
-      await addHostURL(OPEN, OPEN_HOST, '/', true);
-      await addHostURL(PLAIN, PLAIN_HOST, '/', true);
-      await addHostURL(OPEN, SPACE_HOST, SPACE_PREFIX, false);
+      await addHostURLs();
     },
     afterEach: stop,
   });
 
+  async function reconcilePrerenderedHtml(
+    dbAdapter: PgAdapter,
+    queuePublisher: QueuePublisher,
+  ) {
+    await prerenderHtmlReconcile({
+      reportStatus: () => {},
+      log: logger('host-url-pages-test'),
+      dbAdapter,
+      queuePublisher,
+      indexWriter: null as unknown as IndexWriter,
+      prerenderer: null as unknown as Prerenderer,
+      definitionLookup: null as unknown as DefinitionLookup,
+      virtualNetwork: null as unknown as VirtualNetwork,
+      matrixURL: matrixURL.href,
+      matrixServerName: 'localhost',
+      getReader: () => {
+        throw new Error('the reconcile sweep reads no realm');
+      },
+      getAuthedFetch: async () => globalThis.fetch,
+      createPrerenderAuth: () => '',
+    })({} as Parameters<ReturnType<typeof prerenderHtmlReconcile>>[0]);
+  }
+
+  function governedRealm() {
+    return realms.find((realm) => realm.url === GOVERNED)!;
+  }
+
   function page(path: string, host: string, accept = 'text/html') {
     return request.get(path).set('Host', host).set('Accept', accept);
+  }
+
+  // Asks for a page until `served` holds for it, as the render jobs it waits
+  // on run in the background.
+  async function pageOnceRendered(
+    path: string,
+    host: string,
+    served: (text: string) => boolean,
+  ) {
+    let deadline = Date.now() + 60_000;
+    for (;;) {
+      let response = await page(path, host);
+      if (served(response.text) || Date.now() > deadline) {
+        return response;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 500));
+    }
   }
 
   test("a page whose card the realm's policy opens to visitors is server-rendered", async function (assert) {
@@ -374,6 +506,147 @@ module(basename(import.meta.filename), function (hooks) {
     assert.false(
       response.text.includes(GOVERNED),
       'the page names no realm URL',
+    );
+  });
+
+  test('a page is served the markup rendered as a visitor, which leaves out the linked cards they may not read or load, while the realm keeps its own', async function (assert) {
+    let response = await page('/front', GOVERNED_HOST);
+
+    assert.strictEqual(response.status, 200, response.text.slice(0, 300));
+    assert.true(
+      /<h1 data-headline[^>]*>[\s\S]*Front page/.test(response.text),
+      "the card's markup is served",
+    );
+    assert.false(
+      response.text.includes('Top secret'),
+      'a linked card visitors may not read is not in it',
+    );
+    assert.false(
+      response.text.includes('Vault content'),
+      'nor is a linked card whose code they may not load',
+    );
+    let [row] = (await query(db, [
+      `SELECT isolated_html FROM prerendered_html WHERE url =`,
+      param(`${GOVERNED}front.json`),
+      `AND type = 'instance'`,
+    ])) as { isolated_html: string }[];
+    assert.true(
+      row.isolated_html.includes('Top secret'),
+      "the markup rendered with the realm's own access still shows both",
+    );
+    assert.true(row.isolated_html.includes('Vault content'));
+  });
+
+  test("a visitor's card+json read leaves out the linked cards they may not read or load, and a signed-in reader's keeps them", async function (assert) {
+    let path = `${new URL(GOVERNED).pathname}front`;
+    let visitor = await request
+      .get(path)
+      .set('Accept', SupportedMimeType.CardJson);
+    assert.strictEqual(visitor.status, 200, visitor.text);
+    assert.deepEqual(
+      (visitor.body.included ?? []).map((r: { id: string }) => r.id),
+      [],
+      'no linked card is side-loaded',
+    );
+    assert.deepEqual(
+      Object.keys(visitor.body.data.relationships ?? {}).sort(),
+      [],
+      'and no relationship names one, so each link reads as empty',
+    );
+
+    let owner = await request
+      .get(path)
+      .set('Accept', SupportedMimeType.CardJson)
+      .set(
+        'Authorization',
+        `Bearer ${createJWT(governedRealm(), OWNER, ['read', 'write', 'realm-owner'])}`,
+      );
+    assert.strictEqual(owner.status, 200, owner.text);
+    assert.deepEqual(
+      (owner.body.included as { id: string }[])
+        .map((r) => r.id.replace(/^.*\//, ''))
+        .sort(),
+      ['secret', 'vault-item'],
+      'the owner is sent both',
+    );
+  });
+
+  test("the realm's info answers a visitor where its policy opens a card to them, and only with how it presents itself", async function (assert) {
+    let info = await request
+      .get(`${new URL(GOVERNED).pathname}_info`)
+      .set('Accept', SupportedMimeType.RealmInfo);
+    assert.strictEqual(info.status, 200, info.text);
+    assert.strictEqual(info.body.data.attributes.name, 'Governed');
+    assert.strictEqual(info.body.data.attributes.visibility, 'private');
+    assert.strictEqual(info.body.data.attributes.lastPublishedAt, null);
+
+    let org = await request
+      .get(`${new URL(ORG).pathname}_info`)
+      .set('Accept', SupportedMimeType.RealmInfo);
+    assert.strictEqual(
+      org.status,
+      401,
+      'a realm that opens nothing to visitors still asks them to sign in',
+    );
+  });
+
+  test("a page whose card's own code visitors may not load answers as not found", async function (assert) {
+    let response = await page('/vault-item', GOVERNED_HOST);
+
+    assert.strictEqual(response.status, 404, response.text.slice(0, 300));
+    assert.false(
+      response.text.includes('Vault content'),
+      "the card's markup is not served",
+    );
+  });
+
+  test("a change to the realm's policy, stored in another realm, stops the markup rendered for visitors being served at once", async function (assert) {
+    let before = await page('/front', GOVERNED_HOST);
+    assert.true(before.text.includes('Front page'), 'served before');
+
+    // The same grants, written in a different order.
+    let policy = JSON.parse(GOVERNED_POLICY_CARD);
+    policy.data.attributes.rules.reverse();
+    let org = realms.find((realm) => realm.url === ORG)!;
+    await org.write('policies/governed-site.json', JSON.stringify(policy));
+    await org.indexing();
+
+    let after = await page('/front', GOVERNED_HOST);
+    assert.strictEqual(after.status, 200);
+    assert.false(
+      after.text.includes('Front page'),
+      'the page renders in the browser until its markup is rendered again',
+    );
+
+    await reconcilePrerenderedHtml(db, queuePublisher);
+    let again = await pageOnceRendered('/front', GOVERNED_HOST, (text) =>
+      text.includes('Front page'),
+    );
+    assert.true(
+      again.text.includes('Front page'),
+      'the reconcile sweep renders it again',
+    );
+    assert.false(again.text.includes('Top secret'));
+  });
+
+  test("a card visitors could read becoming one they can't stops every page's markup rendered for visitors being served", async function (assert) {
+    let before = await page('/front', GOVERNED_HOST);
+    assert.true(before.text.includes('Front page'), 'served before');
+
+    // Another card could show this one through a search, which records no
+    // dependency on it, so the realm's whole set stops being served.
+    await governedRealm().write(
+      'team/ada.json',
+      card('../secret', 'Secret', { note: 'Ada' }),
+    );
+    let after = await pageOnceRendered(
+      '/front',
+      GOVERNED_HOST,
+      (text) => !text.includes('Front page'),
+    );
+    assert.false(
+      after.text.includes('Front page'),
+      'the page renders in the browser until its markup is rendered again',
     );
   });
 
@@ -399,7 +672,8 @@ module(basename(import.meta.filename), function (hooks) {
     let cssDep = (card: string, css: string) =>
       `${GOVERNED}${card}.gts.${Buffer.from(css, 'utf8').toString('base64')}.glimmer-scoped.css`;
     // The Secret card's row holds scoped CSS and no isolated markup, as a row
-    // can after a failed render. The Home card's row holds both.
+    // can after a failed render. The Home card's row holds both, in the copy
+    // rendered as a visitor, which is the one a host URL serves.
     await db.execute(
       `UPDATE prerendered_html SET isolated_html = NULL, deps = $1::jsonb
        WHERE url = $2 AND type = 'instance'`,
@@ -411,7 +685,7 @@ module(basename(import.meta.filename), function (hooks) {
       },
     );
     await db.execute(
-      `UPDATE prerendered_html SET deps = $1::jsonb
+      `UPDATE prerendered_html SET anonymous_deps = $1::jsonb
        WHERE url = $2 AND type = 'instance'`,
       {
         bind: [
@@ -674,14 +948,16 @@ module(basename(import.meta.filename), function (hooks) {
   });
 
   test('a host URL does not serve the default index placeholder', async function (assert) {
+    // A host URL serves the copy rendered as a visitor, and the realm's own
+    // URL the realm's.
     await db.execute(
-      `UPDATE prerendered_html SET isolated_html = $1
+      `UPDATE prerendered_html SET isolated_html = $1::text, anonymous_isolated_html = $1::text
        WHERE url = $2 AND type = 'instance'`,
       { bind: [DEFAULT_INDEX_PLACEHOLDER, `${OPEN}index.json`] },
     );
     // A card whose markup only mentions the placeholder's attribute.
     await db.execute(
-      `UPDATE prerendered_html SET isolated_html = $1
+      `UPDATE prerendered_html SET anonymous_isolated_html = $1
        WHERE url = $2 AND type = 'instance'`,
       {
         bind: [
@@ -715,7 +991,7 @@ module(basename(import.meta.filename), function (hooks) {
 
   test("a page's own og:url is kept, whether its head names it by property or by name", async function (assert) {
     await db.execute(
-      `UPDATE prerendered_html SET head_html = $1
+      `UPDATE prerendered_html SET anonymous_head_html = $1
        WHERE url = $2 AND type = 'instance'`,
       {
         bind: [
@@ -792,7 +1068,7 @@ module(basename(import.meta.filename), function (hooks) {
     );
 
     await db.execute(
-      `UPDATE prerendered_html SET isolated_html = $1
+      `UPDATE prerendered_html SET anonymous_isolated_html = $1
        WHERE url = $2 AND type = 'instance'`,
       {
         bind: [

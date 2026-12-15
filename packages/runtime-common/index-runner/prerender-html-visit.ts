@@ -62,6 +62,15 @@ import {
 } from '../error.ts';
 import { resolveFileDefCodeRef } from '../file-def-code-ref.ts';
 import { canonicalURL } from './dependency-url.ts';
+import {
+  bumpAnonymousAccess,
+  type AnonymousRendering,
+} from '../anonymous-prerender.ts';
+import { SupportedMimeType } from '../supported-mime-type.ts';
+import {
+  CLIENT_CLASS_HEADER,
+  INFRA_CLIENT_CLASS,
+} from '../anonymous-access.ts';
 import type { SpawningIndexPass } from '../jobs/prerender-html.ts';
 
 // Ceiling on holding a prerender-html job's visits for its spawning passes'
@@ -376,6 +385,16 @@ export async function runPrerenderHtmlPass({
     ...operations.keys(),
   ]);
   jobTag = `${jobTag} [generation: ${renderGeneration}]`;
+  // Read before any anonymous render starts, so a change to what a visitor who
+  // isn't signed in may read that lands while this pass renders leaves its
+  // copies stale, and the reconcile sweep renders them again.
+  let anonymousAccessEpoch = batch.prerenderAnonymous
+    ? await batch.readAnonymousAccessEpoch()
+    : undefined;
+  // Cards such a visitor could read under this epoch and now can't. A card
+  // another card shows through a search is not that card's dependency, so
+  // the realm's anonymous copies are all rendered again once this pass commits.
+  let becameUnreadable: string[] = [];
   let renderScope = await renderScopeForJob({
     dbAdapter,
     realmURL,
@@ -444,6 +463,8 @@ export async function runPrerenderHtmlPass({
             dbAdapter,
             mediaCacheAdapter,
             writtenFileRereads,
+            anonymousAccessEpoch,
+            onBecameUnreadable: (url) => becameUnreadable.push(url),
           });
         } catch (err) {
           await handleVisitFailure({
@@ -479,6 +500,12 @@ export async function runPrerenderHtmlPass({
     swapCommit = commit;
     stats.totalIndexEntries = totalIndexEntries;
     perfLog.debug(`${jobTag} completed prerendered-html swap in ${swapMs} ms`);
+    if (becameUnreadable.length > 0 && dbAdapter) {
+      log.info(
+        `${jobTag} ${becameUnreadable.length} card(s) a visitor who isn't signed in could read no longer are, so the realm's anonymous copies are rendered again`,
+      );
+      await bumpAnonymousAccess(dbAdapter, realmURL.href);
+    }
   } finally {
     onProgress?.({
       type: 'indexing-finished',
@@ -1047,9 +1074,15 @@ async function visitForPrerenderedHtml({
   dbAdapter,
   mediaCacheAdapter,
   writtenFileRereads,
+  anonymousAccessEpoch,
+  onBecameUnreadable,
 }: {
   url: URL;
   realmURL: URL;
+  // Set when the batch makes anonymous copies: the realm's anonymous-access
+  // epoch the copies are stamped with.
+  anonymousAccessEpoch?: number;
+  onBecameUnreadable?: (url: string) => void;
   // See `renderScopeForJob`. Absent when neither this job nor a spawning pass
   // has a real queue job to key on.
   renderScope: string | undefined;
@@ -1310,8 +1343,42 @@ async function visitForPrerenderedHtml({
               ...(captureTimingsMs ? { captureTimingsMs } : {}),
             }
           : diagnostics;
+      let anonymous: AnonymousRendering | undefined;
+      if (batch.prerenderAnonymous && anonymousAccessEpoch !== undefined) {
+        anonymous = await renderAsAnonymous({
+          url,
+          realmURL,
+          renderScope,
+          prerenderer,
+          virtualNetwork,
+          batchId,
+          jobInfo,
+          jobPriority,
+          cardSource,
+          renderOptions: {
+            cardRender: true,
+            loaderEpoch,
+            ...(batch.prerenderDefaultIndex
+              ? { prerenderDefaultIndex: true as const }
+              : {}),
+            fileLastModified,
+            fileCreatedAt,
+          },
+          log,
+        });
+        if (anonymous.status === 'unreadable') {
+          let prior = await batch.priorAnonymousRender(url);
+          if (
+            prior?.status === 'rendered' &&
+            prior.epoch === anonymousAccessEpoch
+          ) {
+            onBecameUnreadable?.(url.href);
+          }
+        }
+      }
       await batch.updatePrerenderedHtmlEntry(url, {
         type: 'instance',
+        ...(anonymous ? { anonymous } : {}),
         isolatedHtml: card.isolatedHTML,
         headHtml: card.headHTML,
         atomHtml: card.atomHTML,
@@ -1507,4 +1574,176 @@ async function handleVisitFailure({
     });
     stats.instanceErrors++;
   }
+}
+
+// Renders a card a second time as a visitor who isn't signed in, for a realm
+// with a host URL (see `anonymous-prerender.ts`). The render holds no session
+// at all, so every read it makes, its realm's `_info`, the cards it links to,
+// its searches and its modules, is answered as such a visitor's read is, and
+// the tab it runs in serves only renders that hold none (`toAffinityKey`).
+//
+// The card's own source is handed to the render, as the realm's own render is
+// handed it, since such a visitor may be granted the card's `read` without
+// its stored bytes. So whether they may read the card is asked first, with
+// the read their browser sends.
+//
+// The copy is what the host app draws once it takes over the page as that
+// visitor: a link to a card they may not read, or whose code they may not
+// load, is an empty spot in both. A card whose own code they may not load
+// gets no copy.
+async function renderAsAnonymous({
+  url,
+  realmURL,
+  renderScope,
+  prerenderer,
+  virtualNetwork,
+  batchId,
+  jobInfo,
+  jobPriority,
+  cardSource,
+  renderOptions,
+  log,
+}: {
+  url: URL;
+  realmURL: URL;
+  renderScope: string | undefined;
+  prerenderer: Prerenderer;
+  virtualNetwork: VirtualNetwork;
+  batchId: string;
+  jobInfo: JobInfo;
+  jobPriority?: number;
+  cardSource: ReturnType<typeof cardSourceForVisit>;
+  renderOptions: RenderRouteOptions;
+  log: ReturnType<typeof logger>;
+}): Promise<AnonymousRendering> {
+  let cardURL = url.href.replace(/\.json$/, '');
+  let readStatus: number;
+  let served: unknown;
+  try {
+    // Marked as the platform's own, as the render's requests are: a request
+    // the realm gets from inside the server carries no visitor's address, and
+    // one from our infrastructure is never counted against a visitor's limit
+    // or refused by a blocklist.
+    let response = await virtualNetwork.fetch(cardURL, {
+      headers: {
+        Accept: SupportedMimeType.CardJson,
+        [CLIENT_CLASS_HEADER]: INFRA_CLIENT_CLASS,
+      },
+    });
+    readStatus = response.status;
+    if (readStatus === 200) {
+      served = await response.json();
+    } else {
+      await response.body?.cancel();
+    }
+  } catch (e) {
+    return {
+      status: 'error',
+      diagnostics: {
+        message: `could not ask whether a visitor who isn't signed in may read the card: ${coerceErrorMessage(e, 'the read failed')}`,
+      },
+    };
+  }
+  if ([401, 403, 404].includes(readStatus)) {
+    return { status: 'unreadable', diagnostics: { readStatus } };
+  }
+  if (readStatus !== 200) {
+    return {
+      status: 'error',
+      diagnostics: {
+        readStatus,
+        message: `the read a visitor who isn't signed in sends answered ${readStatus}`,
+      },
+    };
+  }
+  let response: RenderVisitResponse;
+  try {
+    response = await prerenderer.prerenderVisit({
+      affinityType: 'realm',
+      affinityValue: realmURL.href,
+      realm: realmURL.href,
+      url: url.href,
+      // No sessions: the render reads only what such a visitor may.
+      auth: '{}',
+      batchId,
+      ...(renderScope !== undefined ? { renderScope } : {}),
+      visitType: 'prerender-html',
+      renderOptions,
+      ...(cardSource
+        ? { cardSource: withLinksAsServed(cardSource, served) }
+        : {}),
+      ...(jobPriority !== undefined ? { priority: jobPriority } : {}),
+      jobId: `${jobInfo.jobId}.${jobInfo.reservationId}`,
+    });
+  } catch (e) {
+    log.warn(
+      `${jobIdentity(jobInfo)} the anonymous render of ${url.href} failed: ${coerceErrorMessage(e, 'no message')}`,
+    );
+    return {
+      status: 'error',
+      diagnostics: { message: coerceErrorMessage(e, 'the render failed') },
+    };
+  }
+  let card = response.card;
+  let cardError = card?.error ?? response.pageUnusableError;
+  if (cardError || !card) {
+    let status = cardError?.error?.status;
+    // The card's own read was admitted above and its source handed to the
+    // render, and a link that is refused is an empty spot rather than an
+    // error, so a refusal here is of the code the card itself runs.
+    let unloadable = status === 401 || status === 403;
+    return {
+      status: unloadable ? 'unloadable-code' : 'error',
+      diagnostics: {
+        message: cardError?.error?.message ?? 'the render returned no card',
+        ...(status !== undefined ? { renderStatus: status } : {}),
+        ...(cardError?.error?.deps?.length
+          ? { deps: cardError.error.deps }
+          : {}),
+      },
+    };
+  }
+  return {
+    status: 'rendered',
+    isolatedHtml: card.isolatedHTML,
+    headHtml: card.headHTML,
+    atomHtml: card.atomHTML,
+    embeddedHtml: card.embeddedHTML,
+    fittedHtml: card.fittedHTML,
+    deps: card.deps ?? [],
+  };
+}
+
+// The card's stored source with each relationship left out that the card+json
+// read such a visitor sends left out, so the render links only the cards the
+// host app links once it loads the card as them (ADR 062 §1.8). Without it the
+// render would ask for a card the visitor may not read, and the refusal would
+// fail the whole render rather than leave its field empty.
+function withLinksAsServed(
+  cardSource: NonNullable<ReturnType<typeof cardSourceForVisit>>,
+  served: unknown,
+): NonNullable<ReturnType<typeof cardSourceForVisit>> {
+  let servedRelationships = (
+    served as { data?: { relationships?: Record<string, unknown> } } | undefined
+  )?.data?.relationships;
+  let doc: { data?: { relationships?: Record<string, unknown> } };
+  try {
+    doc = JSON.parse(cardSource.source);
+  } catch {
+    return cardSource;
+  }
+  let relationships = doc?.data?.relationships;
+  if (!relationships || typeof relationships !== 'object') {
+    return cardSource;
+  }
+  let dropped = Object.keys(relationships).filter(
+    (field) => !servedRelationships || !(field in servedRelationships),
+  );
+  if (dropped.length === 0) {
+    return cardSource;
+  }
+  for (let field of dropped) {
+    delete relationships[field];
+  }
+  return { ...cardSource, source: JSON.stringify(doc, null, 2) };
 }

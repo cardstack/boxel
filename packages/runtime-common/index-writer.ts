@@ -46,6 +46,7 @@ import {
 import { unwrittenTransientAttempts } from './prerender-html-reconcile.ts';
 import type { DBAdapter } from './db.ts';
 import type { CaptureManifest } from './capture-spec.ts';
+import type { AnonymousRendering } from './anonymous-prerender.ts';
 import type { RealmMetaTable } from './index-structure.ts';
 import {
   hostRouteTypeRefs,
@@ -280,6 +281,9 @@ export interface PrerenderedHtmlEntry {
   // captured or carried forward. Absent/null clears the column: the
   // manifest always reflects what THIS pass captured, never a stale one.
   captures?: CaptureManifest | null;
+  // The card rendered as a visitor who isn't signed in, on a batch that makes
+  // anonymous copies (`prerenderAnonymous`). Absent on a file row.
+  anonymous?: AnonymousRendering;
 }
 
 export interface PrerenderedHtmlErrorEntry {
@@ -861,6 +865,8 @@ export class Batch {
   // a host URL is served from that stored HTML (ADR 033 §1.7). Always false
   // on SQLite, which has no host URLs.
   #realmHasHostURL = false;
+  // See `readAnonymousAccessEpoch`.
+  #anonymousAccessEpoch: number | undefined;
   // A `prerenderHtmlOnly` batch's per-row stamps: each URL's live
   // `boxel_index` generation by row type, read once the job's spawning passes
   // have committed. Undefined until `adoptIndexGenerations` runs.
@@ -976,6 +982,45 @@ export class Batch {
   // `RenderRouteOptions.prerenderDefaultIndex`.
   get prerenderDefaultIndex(): boolean {
     return this.#realmHasHostURL;
+  }
+
+  // True when this batch renders each card a second time as a visitor who
+  // isn't signed in and stores that copy beside the realm's own (see
+  // `anonymous-prerender.ts`): an HTML batch of a realm with a host URL.
+  get prerenderAnonymous(): boolean {
+    return this.#prerenderHtmlOnly && this.#realmHasHostURL;
+  }
+
+  // The realm's anonymous-access epoch this batch's anonymous copies are
+  // stamped with. Read once the job's spawning passes have committed and
+  // before any anonymous render starts, so a change to what such a visitor
+  // may read that lands after it leaves the copies stale rather than current.
+  async readAnonymousAccessEpoch(): Promise<number> {
+    let [row] = (await this.#query([
+      'SELECT epoch FROM realm_anonymous_access WHERE realm_url =',
+      param(this.realmURL.href),
+    ])) as { epoch: number | string }[];
+    this.#anonymousAccessEpoch = row ? Number(row.epoch) : 0;
+    return this.#anonymousAccessEpoch;
+  }
+
+  // How the anonymous render production holds for `url` ended, and under
+  // which epoch, for the visit to tell a card that such a visitor could read
+  // and no longer can.
+  async priorAnonymousRender(
+    url: URL,
+  ): Promise<{ status: string | null; epoch: number | null } | undefined> {
+    let row = await this.getPrerenderedHtmlProductionVersion(url, 'instance');
+    if (!row) {
+      return undefined;
+    }
+    return {
+      status: row.anonymous_status ?? null,
+      epoch:
+        row.anonymous_access_epoch == null
+          ? null
+          : Number(row.anonymous_access_epoch),
+    };
   }
 
   // The URL this batch's renders are made against, which each rendering it
@@ -2307,6 +2352,79 @@ export class Batch {
     );
   }
 
+  // The anonymous columns of an instance row this batch rendered, stamped with
+  // the epoch the batch read before rendering. A visit that made no anonymous
+  // render records that as an error, so the row is not served as current.
+  #anonymousColumns(
+    url: URL,
+    anonymous: AnonymousRendering | undefined,
+  ): Record<string, unknown> {
+    let rendered = anonymous?.status === 'rendered' ? anonymous : undefined;
+    return {
+      anonymous_isolated_html: rendered?.isolatedHtml ?? null,
+      anonymous_head_html: rendered?.headHtml ?? null,
+      anonymous_atom_html: rendered?.atomHtml ?? null,
+      anonymous_embedded_html: rendered?.embeddedHtml ?? null,
+      anonymous_fitted_html: rendered?.fittedHtml ?? null,
+      anonymous_deps: rendered?.deps
+        ? this.virtualNetwork.unresolveURLs([...new Set(rendered.deps)])
+        : null,
+      anonymous_status: anonymous?.status ?? 'error',
+      anonymous_access_epoch: this.#currentAnonymousAccessEpoch(url),
+      anonymous_diagnostics: anonymous
+        ? (anonymous.diagnostics ?? null)
+        : { message: 'the visit made no anonymous render' },
+    };
+  }
+
+  // The anonymous columns of an instance row whose render failed. The copy
+  // production holds is kept while it is current, as the realm's own HTML is
+  // kept. One rendered under an earlier epoch is dropped and the row recorded
+  // as current with no copy, so the reconcile sweep, which renders stale
+  // copies again, does not render a failing card again every time it runs.
+  #keptAnonymousColumns(
+    production: PrerenderedHtmlTable | undefined,
+  ): Record<string, unknown> {
+    let epoch = this.#currentAnonymousAccessEpoch();
+    if (
+      production?.anonymous_status &&
+      production.anonymous_access_epoch != null &&
+      Number(production.anonymous_access_epoch) === epoch
+    ) {
+      return {
+        anonymous_isolated_html: production.anonymous_isolated_html ?? null,
+        anonymous_head_html: production.anonymous_head_html ?? null,
+        anonymous_atom_html: production.anonymous_atom_html ?? null,
+        anonymous_embedded_html: production.anonymous_embedded_html ?? null,
+        anonymous_fitted_html: production.anonymous_fitted_html ?? null,
+        anonymous_deps: production.anonymous_deps ?? null,
+        anonymous_status: production.anonymous_status,
+        anonymous_access_epoch: epoch,
+        anonymous_diagnostics: production.anonymous_diagnostics ?? null,
+      };
+    }
+    return {
+      anonymous_isolated_html: null,
+      anonymous_head_html: null,
+      anonymous_atom_html: null,
+      anonymous_embedded_html: null,
+      anonymous_fitted_html: null,
+      anonymous_deps: null,
+      anonymous_status: 'error',
+      anonymous_access_epoch: epoch,
+      anonymous_diagnostics: { message: 'the card failed to render' },
+    };
+  }
+
+  #currentAnonymousAccessEpoch(url?: URL): number {
+    if (this.#anonymousAccessEpoch === undefined) {
+      throw new Error(
+        `the prerender-html batch for ${this.realmURL.href} wrote an anonymous copy${url ? ` of ${url.href}` : ''} before reading the realm's anonymous-access epoch`,
+      );
+    }
+    return this.#anonymousAccessEpoch;
+  }
+
   // The prerendered_html row write shared by the two producers of renderings:
   // a `prerenderHtmlOnly` batch (via `updatePrerenderedHtmlEntry`) and a fused
   // batch (via `updateEntry`, which lands each visit's HTML half here inline).
@@ -2379,6 +2497,9 @@ export class Batch {
           diagnostics,
           captures: entry.captures ?? null,
           rendered_against_url: this.renderedAgainstURL,
+          ...(entry.type === 'instance' && this.prerenderAnonymous
+            ? this.#anonymousColumns(url, entry.anonymous)
+            : {}),
         };
         break;
       }
@@ -2543,6 +2664,9 @@ export class Batch {
           // The kept HTML names the URL its own render was made against, so
           // the row keeps that URL with it.
           rendered_against_url: production?.rendered_against_url ?? null,
+          ...(type === 'instance' && this.prerenderAnonymous
+            ? this.#keptAnonymousColumns(production)
+            : {}),
         };
         break;
       }
@@ -2551,7 +2675,11 @@ export class Batch {
           `Unsupported prerendered-html entry type: ${(entry as { type: string }).type}`,
         );
     }
-    for (let key of ['deps', 'last_known_good_deps'] as const) {
+    for (let key of [
+      'deps',
+      'last_known_good_deps',
+      'anonymous_deps',
+    ] as const) {
       if (Array.isArray(payload[key])) {
         payload[key] = await this.internScopedCSSDeps(payload[key] as string[]);
       }

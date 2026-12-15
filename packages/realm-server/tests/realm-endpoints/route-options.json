@@ -174,14 +174,18 @@
     "method": "GET",
     "mimeType": "application/json",
     "path": "/_host-routes",
-    "consumesCoarseOutcome": false,
+    "consumesCoarseOutcome": true,
     "coarseReadOnly": false,
-    "appliesArchivedSeal": false,
+    "appliesArchivedSeal": true,
     "admitsVerifiedNonReaders": false,
     "grantableBytes": false,
     "operationalEndpoint": false,
-    "aclOnly": true,
-    "takesRunWrites": false
+    "aclOnly": false,
+    "takesRunWrites": false,
+    "anonymous": {
+      "operations": ["read", "query"],
+      "counted": "never"
+    }
   },
   {
     "method": "GET",
@@ -246,7 +250,11 @@
     "grantableBytes": false,
     "operationalEndpoint": false,
     "aclOnly": false,
-    "takesRunWrites": false
+    "takesRunWrites": false,
+    "anonymous": {
+      "operations": ["read", "query"],
+      "counted": "never"
+    }
   },
   {
     "method": "GET",
@@ -1093,7 +1101,11 @@
     "grantableBytes": false,
     "operationalEndpoint": false,
     "aclOnly": false,
-    "takesRunWrites": false
+    "takesRunWrites": false,
+    "anonymous": {
+      "operations": ["read", "query"],
+      "counted": "never"
+    }
   },
   {
     "method": "QUERY",

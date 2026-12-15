@@ -6,6 +6,7 @@ import {
 } from './anonymous-access.ts';
 import {
   ANONYMOUS_AUTOMATION_VIEW,
+  ANONYMOUS_REALM_INFO,
   ANONYMOUS_BYTES_READ,
   ANONYMOUS_CAPABILITY_CHECK,
   ANONYMOUS_CARD_READ,
@@ -1577,7 +1578,8 @@ const READINESS_CHECK_PATH = '/_readiness-check';
 // The realm's `_info` consumes it too, and resolves no operation: it answers
 // any signed-in caller the realm hands to its policy (see
 // `#admitsDespiteCoarseRefusal`), whether or not a grant reaches them, since
-// it asks the gate nothing. Such a caller is shown only how the realm
+// it asks the gate nothing, and a caller who isn't signed in wherever the
+// policy opens `read` or `query` to one (see `ANONYMOUS_REALM_INFO`). Such a caller is shown only how the realm
 // presents itself, its name, icon and background, which a view of a card a
 // grant admits them to shows (see `realmInfo`). The policy's own pointer is
 // kept out of it. Since it runs nothing a grant admits, an archived realm
@@ -1595,10 +1597,14 @@ const READINESS_CHECK_PATH = '/_readiness-check';
 // that too, and is shown nothing about the automations, their runs or the
 // realm's webhooks, rather than refused: a 401 or 403 the host reads while it
 // renders a card a grant admits them to fails whatever else it is loading.
-// Unlike `_info`, they also tell a caller who isn't signed in the same, where
-// the policy opens `read` or `query` to such callers (see
-// `ANONYMOUS_AUTOMATION_VIEW`). The answer runs nothing a grant admits, so an
+// They also tell a caller who isn't signed in the same, where the policy opens
+// `read` or `query` to such callers (see `ANONYMOUS_AUTOMATION_VIEW`), as
+// `_info` answers one (see `ANONYMOUS_REALM_INFO`). The answer runs nothing a grant admits, so an
 // archived realm gives it as it does while active, as `_info` does.
+//
+// `_host-routes` consumes it on the same terms as `_info` (see
+// `HOST_ROUTES_READ`), and answers a signed-in caller the ACL declined as a
+// realm with no routes.
 //
 // No other route does, but for the byte routes and the hashed scoped-CSS
 // serve described below. Each of the rest is marked `ACL_ONLY` where it is
@@ -1616,8 +1622,6 @@ const READINESS_CHECK_PATH = '/_readiness-check';
 //   the whole realm at once: every type it holds, every file's modification
 //   time, and every card's indexing state. A grant reaches a card, not the
 //   realm.
-// - `_host-routes` answers the realm's whole validated route tree, which is
-//   as visible as the realm and names no one card.
 // - `_dependencies`, `_card-dependencies` and `_lint` analyze the realm's
 //   modules for code mode, which a caller works in only with the realm's own
 //   read.
@@ -1684,7 +1688,17 @@ const SEARCH_ROUTE = {
 const INFO_READ: RouteDescriptor = {
   name: 'info.read',
   level: 'read',
-  posture: APPLIES_ARCHIVED_SEAL,
+  posture: { ...APPLIES_ARCHIVED_SEAL, anonymous: ANONYMOUS_REALM_INFO },
+};
+// The realm's validated host routes. A host page carries them for anyone as
+// the site's addresses, so a caller who isn't signed in is answered them
+// where the policy opens `read` or `query` to one, as `_info` answers them:
+// a render made as such a visitor reads them to work out its links'
+// addresses (ADR 063).
+const HOST_ROUTES_READ: RouteDescriptor = {
+  name: 'host-routes.read',
+  level: 'read',
+  posture: { ...APPLIES_ARCHIVED_SEAL, anonymous: ANONYMOUS_REALM_INFO },
 };
 // The search, under `GET` and `QUERY`.
 const SEARCH_READ: RouteDescriptor = {
@@ -4933,12 +4947,12 @@ export class Realm {
         { name: 'indexing-errors.read', level: 'read', posture: ACL_ONLY },
       )
       // The realm's validated host routes, which answer for the whole realm
-      // at once, so they are answered on the realm ACL alone too.
+      // at once (see `HOST_ROUTES_READ`).
       .get(
         '/_host-routes',
         SupportedMimeType.JSON,
         this.#unlessRunStaged('host routes', this.hostRoutes.bind(this)),
-        { name: 'host-routes.read', level: 'read', posture: ACL_ONLY },
+        HOST_ROUTES_READ,
       )
       .get(
         '/_card-dependencies',
@@ -23815,6 +23829,18 @@ export class Realm {
               2,
             )
           : undefined;
+      // A caller who isn't signed in, admitted by the realm's policy, is sent
+      // only the linked cards they may read themselves (ADR 062 §1.8). The
+      // document is theirs alone, as a run's is.
+      let anonymousBody = requestContext.anonymousCaller
+        ? await this.#withoutLinksAnonymousCannotRead(
+            assembly.body,
+            requestContext,
+          )
+        : undefined;
+      if (anonymousBody !== undefined) {
+        runBody = anonymousBody;
+      }
       return createResponse({
         body: runBody ?? assembly.body,
         varyOn: LINK_SHAPE_VARY,
@@ -23847,6 +23873,176 @@ export class Realm {
     } finally {
       this.#logRequestPerformance(request, start);
     }
+  }
+
+  // A card+json document as a caller who isn't signed in is sent it: each card
+  // in this realm it side-loads that they may not read, or whose code they may
+  // not load, is left out, and so is every relationship naming one, so a field
+  // that links to it reads as empty (ADR 062 §1.8). Undefined where the
+  // document side-loads nothing of the kind, so it is sent as assembled. A
+  // linked card in another realm is read from that realm as the reader, so it
+  // is not judged here.
+  async #withoutLinksAnonymousCannotRead(
+    body: string,
+    requestContext: RequestContext,
+  ): Promise<string | undefined> {
+    let doc = JSON.parse(body) as {
+      data?: { relationships?: Record<string, unknown> };
+      included?: { type?: unknown; id?: unknown; relationships?: unknown }[];
+    };
+    if (!Array.isArray(doc.included) || doc.included.length === 0) {
+      return undefined;
+    }
+    let linked = [
+      ...new Set(
+        doc.included
+          .filter((resource) => resource?.type === 'card')
+          .map((resource) => this.#servedHref(resource.id))
+          .filter(
+            (href): href is string =>
+              href !== undefined && this.paths.inRealm(new URL(href)),
+          ),
+      ),
+    ];
+    if (linked.length === 0) {
+      return undefined;
+    }
+    let { admitted } = await checkCapabilities(
+      this.operationCore,
+      linked.map((target) => ({ target, operation: 'read' })),
+      this.#anonymousCapabilityCaller(requestContext),
+    );
+    let unreadable = new Set(linked.filter((_href, index) => !admitted[index]));
+    for (let href of await this.#cardsWithCodeAnonymousCannotLoad(
+      linked.filter((href) => !unreadable.has(href)),
+      requestContext,
+    )) {
+      unreadable.add(href);
+    }
+    if (unreadable.size === 0) {
+      return undefined;
+    }
+    let isUnreadable = (target: unknown) => {
+      let href = this.#servedHref((target as { id?: unknown } | null)?.id);
+      return href !== undefined && unreadable.has(href);
+    };
+    // A relationship naming one card goes; one naming several, as a query
+    // field's does, keeps the ones they may read.
+    let withoutUnreadable = (relationships: unknown) => {
+      if (!relationships || typeof relationships !== 'object') {
+        return;
+      }
+      let record = relationships as Record<string, { data?: unknown } | null>;
+      for (let [field, relationship] of Object.entries(record)) {
+        let data = relationship?.data;
+        if (Array.isArray(data)) {
+          relationship!.data = data.filter((target) => !isUnreadable(target));
+        } else if (isUnreadable(data)) {
+          delete record[field];
+        }
+      }
+    };
+    doc.included = doc.included.filter((resource) => {
+      let href = this.#servedHref(resource?.id);
+      return !(
+        resource?.type === 'card' &&
+        href !== undefined &&
+        unreadable.has(href)
+      );
+    });
+    withoutUnreadable(doc.data?.relationships);
+    for (let resource of doc.included) {
+      withoutUnreadable(resource?.relationships);
+    }
+    return JSON.stringify(doc, null, 2);
+  }
+
+  // Of `cardHrefs`, cards in this realm, the ones whose code a caller who
+  // isn't signed in, admitted by this request, may not load: the module of the
+  // card's class, or of a class it descends from, is one in this realm whose
+  // stored bytes the realm's policy doesn't open to them (ADR 062 §1.8). Code
+  // in another realm is that realm's to decide.
+  async #cardsWithCodeAnonymousCannotLoad(
+    cardHrefs: string[],
+    requestContext: RequestContext,
+  ): Promise<Set<string>> {
+    let modulesOf = new Map<string, string[]>();
+    let moduleFiles = new Map<string, string | undefined>();
+    for (let href of cardHrefs) {
+      let entry = await this.#realmIndexQueryEngine.instance(new URL(href), {
+        includeErrors: true,
+      });
+      let files: string[] = [];
+      for (let typeKey of entry?.types ?? []) {
+        let module = typeKey.slice(0, typeKey.lastIndexOf('/'));
+        if (!moduleFiles.has(module)) {
+          moduleFiles.set(module, await this.#moduleFileOf(module));
+        }
+        let file = moduleFiles.get(module);
+        if (file) {
+          files.push(file);
+        }
+      }
+      modulesOf.set(href, files);
+    }
+    let files = [...new Set([...modulesOf.values()].flat())];
+    if (files.length === 0) {
+      return new Set();
+    }
+    let { admitted } = await checkCapabilities(
+      this.operationCore,
+      files.map((target) => ({ target, operation: 'readSource' })),
+      this.#anonymousCapabilityCaller(requestContext),
+    );
+    let refused = new Set(files.filter((_file, index) => !admitted[index]));
+    return new Set(
+      cardHrefs.filter((href) =>
+        modulesOf.get(href)?.some((file) => refused.has(file)),
+      ),
+    );
+  }
+
+  // The file in this realm a module identifier names, as a browser importing
+  // it is served: the path itself where it names a module file, or the module
+  // file its extensionless name resolves to. Undefined for a module in
+  // another realm, or one this realm holds no file for.
+  async #moduleFileOf(module: string): Promise<string | undefined> {
+    let url: URL;
+    try {
+      url = this.#virtualNetwork.toURL(module);
+    } catch {
+      return undefined;
+    }
+    if (!this.paths.inRealm(url)) {
+      return undefined;
+    }
+    let local = this.paths.local(url);
+    if (hasExecutableExtension(local)) {
+      return url.href;
+    }
+    for (let extension of executableExtensions) {
+      for (let candidate of [
+        `${local}${extension}`,
+        `${local}/index${extension}`,
+      ]) {
+        if (await this.#adapter.exists(candidate as LocalPath)) {
+          return this.paths.fileURL(candidate).href;
+        }
+      }
+    }
+    return undefined;
+  }
+
+  // Who a capability check run for a caller who isn't signed in, admitted by
+  // this request, is asked for.
+  #anonymousCapabilityCaller(requestContext: RequestContext): CapabilityCaller {
+    return {
+      caller: { kind: 'anonymous' },
+      anonymousRequest: this.#anonymous.anonymousRequestFor(requestContext),
+      searchPrincipal: this.#searchPrincipal(requestContext),
+      coarseDeclined: 'all',
+      writesRefused: 'actor-required',
+    };
   }
 
   // One assembly of a card+json GET body, and the unit the response cache
@@ -24923,6 +25119,7 @@ export class Realm {
       ...(opts?.unshareableFormats?.length
         ? { unshareableFormats: opts.unshareableFormats }
         : {}),
+      ...(opts?.anonymousHtml ? { anonymousHtml: true } : {}),
       // `!== undefined` so an explicit priority 0 (system-initiated) survives.
       ...(opts?.priority !== undefined ? { priority: opts.priority } : {}),
       ...(opts?.timings ? { timings: opts.timings } : {}),
@@ -25244,6 +25441,10 @@ export class Realm {
           ...(duringPrerender && !requestContext.oauthCaller
             ? {}
             : { unshareableFormats }),
+          // A caller who isn't signed in is served the markup rendered as
+          // one, where this realm has a host URL (see
+          // `anonymous-prerender.ts`).
+          ...(requestContext.authenticatedUser ? {} : { anonymousHtml: true }),
           ...(signal ? { signal } : {}),
           // What a caller in this process asked of the search (see
           // `InProcessRequestOptions`).
@@ -25952,10 +26153,30 @@ export class Realm {
   // When the index can't be read, this answers 503 with `Retry-After`, as a
   // page does, never an empty tree: a reader would take that for a realm
   // with no routes.
+  //
+  // A caller who isn't signed in, where the realm's policy opens `read` or
+  // `query` to one, is answered the tree too, without its warnings: a render
+  // made as such a visitor works out the same addresses a host page carries
+  // for anyone (see `HOST_ROUTES_READ`). A signed-in caller the realm ACL
+  // declined is answered as a realm with no routes.
   private async hostRoutes(
     request: Request,
     requestContext: RequestContext,
   ): Promise<Response> {
+    let declined = requestContext.coarseAllowed === false;
+    if (declined && !requestContext.anonymousCaller) {
+      return createResponse({
+        body: 'Not Found',
+        init: {
+          status: 404,
+          headers: {
+            'content-type': 'text/plain',
+            'cache-control': 'no-store',
+          },
+        },
+        requestContext,
+      });
+    }
     let routes: HostRoutesValidation['routes'];
     let warnings: HostRoutesValidation['warnings'];
     try {
@@ -25990,7 +26211,7 @@ export class Realm {
       });
     }
     return createResponse({
-      body: JSON.stringify({ routes, warnings }),
+      body: JSON.stringify({ routes, warnings: declined ? [] : warnings }),
       init: {
         headers: {
           'content-type': SupportedMimeType.JSON,

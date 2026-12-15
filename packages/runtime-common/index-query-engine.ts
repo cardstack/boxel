@@ -14,6 +14,7 @@ import {
 } from './index.ts';
 import { isValidPrerenderedHtmlFormat } from './prerendered-html-format.ts';
 import { verdictCoversRow } from './index-writer.ts';
+import { anonymousHtmlColumn } from './anonymous-prerender.ts';
 import {
   type Expression,
   type CardExpression,
@@ -375,6 +376,12 @@ export type QueryOptions = WIPOptions & {
   // `DefinitionReadScope`). A search without one makes its own, so a caller
   // sets this only to share the reads of several searches.
   definitionReadScope?: DefinitionReadScope;
+  // Serve each instance row's markup, and the deps its scoped CSS is read
+  // from, out of the copy rendered as a visitor who isn't signed in, where
+  // that copy was made under this epoch of the realm's anonymous access, and
+  // no markup where it wasn't (see `anonymous-prerender.ts`). A file row
+  // serves its one rendering. Read by the `renderSet` projection alone.
+  anonymousHtmlEpoch?: number;
 };
 
 // The part of a definition lookup the engine calls.
@@ -1509,7 +1516,20 @@ export class IndexQueryEngine {
       // generation all come from the prerendered_html channel (`ph`); a row
       // with no prerendered row reads them as NULL and falls back to its
       // `item` serialization.
-      let renderSet = `SELECT i.url AS url, ANY_VALUE(i.type) as type, ANY_VALUE(${effectiveHasError()}) as has_error, ANY_VALUE(i.file_alias) as file_alias, ANY_VALUE(ph.fitted_html) as fitted_html, ANY_VALUE(ph.embedded_html) as embedded_html, ANY_VALUE(ph.atom_html) as atom_html, ANY_VALUE(ph.head_html) as head_html, ANY_VALUE(ph.isolated_html) as isolated_html, ANY_VALUE(i.types) as types, ANY_VALUE(ph.deps) as deps, ANY_VALUE(i.display_names) as display_names, ANY_VALUE(i.icon_html) as icon_html, ANY_VALUE(${effectiveErrorDoc()}) as error_doc, ANY_VALUE(i.pristine_doc) as pristine_doc, ANY_VALUE(i.generation) as generation, ANY_VALUE(ph.generation) as html_generation`;
+      let epoch = opts.anonymousHtmlEpoch;
+      let ph = (
+        column:
+          | 'fitted_html'
+          | 'embedded_html'
+          | 'atom_html'
+          | 'head_html'
+          | 'isolated_html'
+          | 'deps',
+      ) =>
+        epoch === undefined
+          ? `ph.${column}`
+          : anonymousHtmlColumn('ph', column, epoch);
+      let renderSet = `SELECT i.url AS url, ANY_VALUE(i.type) as type, ANY_VALUE(${effectiveHasError()}) as has_error, ANY_VALUE(i.file_alias) as file_alias, ANY_VALUE(${ph('fitted_html')}) as fitted_html, ANY_VALUE(${ph('embedded_html')}) as embedded_html, ANY_VALUE(${ph('atom_html')}) as atom_html, ANY_VALUE(${ph('head_html')}) as head_html, ANY_VALUE(${ph('isolated_html')}) as isolated_html, ANY_VALUE(i.types) as types, ANY_VALUE(${ph('deps')}) as deps, ANY_VALUE(i.display_names) as display_names, ANY_VALUE(i.icon_html) as icon_html, ANY_VALUE(${effectiveErrorDoc()}) as error_doc, ANY_VALUE(i.pristine_doc) as pristine_doc, ANY_VALUE(i.generation) as generation, ANY_VALUE(ph.generation) as html_generation`;
       selectClauseExpression =
         entryType !== 'instance' ? [`${renderSet}${fileColumns}`] : [renderSet];
     }

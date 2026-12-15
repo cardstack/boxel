@@ -1094,10 +1094,24 @@ export function createServeIndex(deps: ServeIndexDeps): ServeIndexHandlers {
       headLog.debug(`Fetching head HTML for ${url.href}`);
       isolatedLog.debug(`Fetching isolated HTML for ${url.href}`);
       scopedCSSLog.debug(`Fetching scoped CSS for ${url.href}`);
+      // A page on a host URL is served the set its card was rendered in as a
+      // visitor who isn't signed in, since nobody signs in there (see
+      // `anonymous-prerender.ts`).
+      let anonymous = Boolean(hostURL);
       return Promise.all([
-        retrieveHeadHTML({ cardURL: url, dbAdapter, log: headLog }),
-        retrieveIsolatedHTML({ cardURL: url, dbAdapter, log: isolatedLog }),
-        retrieveScopedCSS({ cardURL: url, dbAdapter, log: scopedCSSLog }),
+        retrieveHeadHTML({ cardURL: url, dbAdapter, anonymous, log: headLog }),
+        retrieveIsolatedHTML({
+          cardURL: url,
+          dbAdapter,
+          anonymous,
+          log: isolatedLog,
+        }),
+        retrieveScopedCSS({
+          cardURL: url,
+          dbAdapter,
+          anonymous,
+          log: scopedCSSLog,
+        }),
       ]);
     };
 
@@ -1132,6 +1146,24 @@ export function createServeIndex(deps: ServeIndexDeps): ServeIndexHandlers {
       failed = true;
       cardURL = new URL(errorCardURL);
       markup = await readMarkup(cardURL);
+    }
+    // A card whose own code a visitor who isn't signed in may not load has no
+    // copy rendered as one, and on a host URL its page answers as not found,
+    // as the card does to such a visitor once the app takes over.
+    if (
+      hostURL &&
+      !notFound &&
+      !failed &&
+      markup[1].anonymousStatus === 'unloadable-code'
+    ) {
+      hostRoutesLog.debug(
+        `${requestURL.href} answers 404: a visitor who isn't signed in may not load its card's code`,
+      );
+      notFound = true;
+      if (notFoundCardURL) {
+        cardURL = new URL(notFoundCardURL);
+        markup = await readMarkup(cardURL);
+      }
     }
     // A page that shows a status page's card in place of its own.
     let statusPage = notFound || failed;

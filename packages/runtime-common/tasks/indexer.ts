@@ -9,8 +9,13 @@ import {
   incrementalCompletionThatFits,
   userIdFromUsername,
   fetchUserPermissions,
+  realmPolicyCardNamed,
   type RealmPermissions,
 } from '../index.ts';
+import { noteAnonymousPolicyFingerprint } from '../anonymous-prerender.ts';
+import { param, query } from '../expression.ts';
+import type { DBAdapter } from '../db.ts';
+import type { VirtualNetwork } from '../virtual-network.ts';
 import {
   handedOffResult,
   systemInitiatedPriority,
@@ -889,6 +894,12 @@ const fromScratchIndex: Task<FromScratchArgs, FromScratchResult> = ({
       baseGeneration,
       phaseTimings,
     } = await IndexRunner.fromScratch(currentRun);
+    await noteAnonymousAccessChanges({
+      dbAdapter,
+      virtualNetwork,
+      invalidations,
+      log,
+    });
 
     log.debug(
       `${jobIdentity(jobInfo)} completed from-scratch indexing for realm ${
@@ -1175,6 +1186,12 @@ const incrementalIndex: Task<
       baseGeneration,
       phaseTimings,
     } = pass;
+    await noteAnonymousAccessChanges({
+      dbAdapter,
+      virtualNetwork,
+      invalidations,
+      log,
+    });
 
     log.debug(
       `${jobIdentity(jobInfo)} completed incremental indexing for ${changes
@@ -1442,4 +1459,92 @@ export function ensureRealmOwnerPermissions(
   existing.add('realm-owner');
   next[realmURL] = [...existing];
   return next;
+}
+
+// After an index pass commits: what a visitor who isn't signed in may read in
+// a realm with a host URL changes with the realm's `realm.json` and with the
+// policy card it names, which can be stored in another realm. So when a pass
+// indexed either for some such realm, the content the index now holds for
+// both is recorded, and where it differs from what was recorded before, the
+// realm's anonymous-access epoch is bumped: its anonymous copies stop being
+// served, and the reconcile sweep renders them again (see
+// `anonymous-prerender.ts`). A pass that indexed them with the content they
+// already had, as a from-scratch pass does, bumps nothing. The realm's public
+// permission row is followed by a database trigger instead.
+//
+// Best-effort: a failure is logged and the pass's result stands.
+async function noteAnonymousAccessChanges({
+  dbAdapter,
+  virtualNetwork,
+  invalidations,
+  log,
+}: {
+  dbAdapter: DBAdapter;
+  virtualNetwork: VirtualNetwork;
+  invalidations: string[];
+  log: { warn: (message: string) => void; info: (message: string) => void };
+}): Promise<void> {
+  if (dbAdapter.kind !== 'pg' || invalidations.length === 0) {
+    return;
+  }
+  try {
+    let indexed = new Set(
+      invalidations.flatMap((url) => [url, url.replace(/\.json$/, '')]),
+    );
+    let hosted = (await query(dbAdapter, [
+      `SELECT hosted.realm_url, i.pristine_doc, i.source_content_hash
+         FROM (
+           SELECT DISTINCT r.url AS realm_url
+             FROM realm_host_urls h
+             JOIN realm_registry r ON r.id = h.realm_id
+         ) hosted
+         LEFT JOIN boxel_index i
+           ON i.realm_url = hosted.realm_url
+          AND i.url = hosted.realm_url || 'realm.json'
+          AND i.type = 'instance'
+          AND i.is_deleted IS NOT TRUE`,
+    ])) as {
+      realm_url: string;
+      pristine_doc: { attributes?: { policy?: unknown } } | null;
+      source_content_hash: string | null;
+    }[];
+    for (let { realm_url, pristine_doc, source_content_hash } of hosted) {
+      let configURL = new URL('realm.json', realm_url).href;
+      let policyCard = realmPolicyCardNamed(
+        pristine_doc?.attributes?.policy,
+        virtualNetwork,
+      );
+      if (
+        !indexed.has(configURL) &&
+        (policyCard === undefined || !indexed.has(policyCard))
+      ) {
+        continue;
+      }
+      let policyHash: string | null = null;
+      if (policyCard !== undefined) {
+        let [row] = (await query(dbAdapter, [
+          `SELECT source_content_hash FROM boxel_index WHERE url =`,
+          param(`${policyCard}.json`),
+          `AND type = 'instance' AND is_deleted IS NOT TRUE`,
+        ])) as { source_content_hash: string | null }[];
+        policyHash = row?.source_content_hash ?? null;
+      }
+      let fingerprint = JSON.stringify([
+        source_content_hash,
+        policyCard ?? null,
+        policyHash,
+      ]);
+      if (
+        await noteAnonymousPolicyFingerprint(dbAdapter, realm_url, fingerprint)
+      ) {
+        log.info(
+          `what a visitor who isn't signed in may read in ${realm_url} may have changed, so its anonymous copies are rendered again`,
+        );
+      }
+    }
+  } catch (e) {
+    log.warn(
+      `could not tell whether this pass changed what a visitor who isn't signed in may read in a realm with a host URL: ${(e as Error)?.message}`,
+    );
+  }
 }

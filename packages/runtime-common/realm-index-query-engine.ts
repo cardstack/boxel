@@ -36,6 +36,7 @@ import { DefinitionReadScope } from './definition-lookup.ts';
 import type { VirtualNetwork } from './virtual-network.ts';
 import { FILE_META_RESERVED_KEYS } from './realm.ts';
 import { RealmPaths } from './paths.ts';
+import { anonymousHtmlScope } from './anonymous-prerender.ts';
 import type { RequestTimings } from './request-timings.ts';
 import type { PrerenderedHtmlFormat } from './prerendered-html-format.ts';
 import type {
@@ -232,6 +233,12 @@ type Options = {
   // or the membership: the same rows come back, each with its data. Read by
   // `searchEntries` alone.
   unshareableFormats?: readonly PrerenderedHtmlFormat[];
+  // The caller isn't signed in. Where the realm has a host URL, every entry's
+  // markup is the copy rendered as such a visitor (see
+  // `anonymous-prerender.ts`), and a card with no current copy is served no
+  // markup; elsewhere the markup is the realm's own. Read by `searchEntries`
+  // alone.
+  anonymousHtml?: boolean;
   // Per-request wall-clock collector, threaded from `searchRealms` when a
   // request carries a correlation id. The post-SQL stages here — the SQL
   // query and the `loadLinks` relationship assembly — stamp their elapsed
@@ -372,6 +379,7 @@ export class RealmIndexQueryEngine {
   #fetch: typeof globalThis.fetch;
   #indexQueryEngine: IndexQueryEngine;
   #definitionLookup: DefinitionLookup;
+  #dbAdapter: DBAdapter;
   #log = logger('realm:index-query-engine');
 
   constructor({
@@ -396,6 +404,7 @@ export class RealmIndexQueryEngine {
       realm.virtualNetwork,
     );
     this.#definitionLookup = definitionLookup;
+    this.#dbAdapter = dbAdapter;
     this.#realm = realm;
     this.#fetch = fetch;
   }
@@ -451,9 +460,16 @@ export class RealmIndexQueryEngine {
       definitionReadScope:
         opts?.definitionReadScope ?? new DefinitionReadScope(),
     };
+    let anonymousScope =
+      opts?.anonymousHtml && fieldset.html
+        ? await anonymousHtmlScope(this.#dbAdapter, this.#realm.url)
+        : undefined;
     let engineOpts: Options = {
       ...opts,
       ...(cardUrls && cardUrls.length > 0 ? { cardUrls } : {}),
+      ...(anonymousScope?.hosted
+        ? { anonymousHtmlEpoch: anonymousScope.epoch }
+        : {}),
     };
 
     // `scope` pins `boxel_index.type` directly. 'all' searches both kinds in one

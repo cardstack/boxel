@@ -29,6 +29,7 @@ import {
   fetchRealmGenerations,
   findActivePrerenderHtmlJobCoverage,
   findPrerenderHtmlRejectionStreaks,
+  findStaleAnonymousPrerenderedHtmlRows,
   findStalePrerenderedHtmlRows,
   findTransientIndexRetryRows,
   findTransientRetryPrerenderedHtmlRows,
@@ -141,12 +142,20 @@ const prerenderHtmlReconcile: Task<
     });
 
     let transientRows = await findTransientRetryPrerenderedHtmlRows(dbAdapter);
-    let staleRows = transientOnly
-      ? transientRows
-      : withoutDuplicateRows([
-          ...(await findStalePrerenderedHtmlRows(dbAdapter)),
-          ...transientRows,
-        ]);
+    // Stale anonymous copies are rendered again on the every-minute sweep too:
+    // a change to what a visitor who isn't signed in may read stops a hosted
+    // realm's copies being served at once, and its pages show no prerendered
+    // markup until they are rendered again.
+    let anonymousRows = await findStaleAnonymousPrerenderedHtmlRows(dbAdapter);
+    let staleRows = withoutDuplicateRows(
+      transientOnly
+        ? [...transientRows, ...anonymousRows]
+        : [
+            ...(await findStalePrerenderedHtmlRows(dbAdapter)),
+            ...transientRows,
+            ...anonymousRows,
+          ],
+    );
     if (staleRows.length === 0) {
       log.debug(
         `${jobIdentity(jobInfo)} prerender-html reconcile: no stale rows`,
@@ -179,9 +188,16 @@ const prerenderHtmlReconcile: Task<
     // attempts (`findTransientRetryPrerenderedHtmlRows`), which bounds it per
     // row; the realm-wide rejection streak, a scan of two days of finished
     // jobs, is the hourly sweep's.
-    let rejectionStreaks = transientOnly
-      ? new Map<string, PrerenderHtmlRejectionStreak>()
-      : await findPrerenderHtmlRejectionStreaks(dbAdapter, [...plan.keys()]);
+    // A realm with stale anonymous copies is asked about on the every-minute
+    // sweep as well, since its repair covers whole realms rather than a row.
+    let anonymousRealms = new Set(anonymousRows.map((row) => row.realmURL));
+    let streakRealms = transientOnly
+      ? [...plan.keys()].filter((realmURL) => anonymousRealms.has(realmURL))
+      : [...plan.keys()];
+    let rejectionStreaks =
+      streakRealms.length === 0
+        ? new Map<string, PrerenderHtmlRejectionStreak>()
+        : await findPrerenderHtmlRejectionStreaks(dbAdapter, streakRealms);
     let generations = await fetchRealmGenerations(dbAdapter);
     let realmOwners = await fetchAllRealmsWithOwners(
       dbAdapter,
