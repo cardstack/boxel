@@ -24,7 +24,6 @@ import {
   runTestRealmServerWithRealms,
   setupDB,
 } from './helpers/index.ts';
-import { setupCatalogTestSubset } from './helpers/catalog-test-subset.ts';
 import { createJWT as createRealmServerJWT } from '../utils/jwt.ts';
 
 // A card read assembles the cards it links to, and the cards its query fields
@@ -99,8 +98,6 @@ module(basename(import.meta.filename), function (hooks) {
   let vault: Realm;
   let request: SuperTest<Test>;
   let server: Server;
-
-  setupCatalogTestSubset(hooks);
 
   async function start({
     dbAdapter,
