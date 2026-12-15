@@ -16,7 +16,7 @@
 // A run that has staged a file or a removal in the realm gets no report (ADR
 // 027 §1.3): the index holds only what the realm made from its committed
 // files, so the report would describe files the run no longer sees. The route
-// answers that as it always has, with a 406.
+// answers it with a 406.
 //
 // The stored error documents keep their stacks here. Whether a caller is shown
 // them is the HTTP adapter's disclosure rule (`Disclosure.withholdStacks`).

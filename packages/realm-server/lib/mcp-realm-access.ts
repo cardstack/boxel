@@ -135,7 +135,7 @@ export function inProcessRealmAccess(
       }),
     // Through the realm's own `execute`, as the indexing errors route is
     // served, waiting on indexing as a request that doesn't ask to skip the
-    // wait does. The filter to one write's pass isn't served yet.
+    // wait does. The filter to one write's pass is not served.
     indexingErrors: (input, caller) => {
       let filter = (['touchedBy', 'waitMs'] as const).filter(
         (key) => input[key] !== undefined,
@@ -143,7 +143,7 @@ export function inProcessRealmAccess(
       if (filter.length > 0) {
         return Promise.resolve({
           refused: 'not-implemented',
-          message: `indexingErrors does not take ${filter.join(' or ')} yet`,
+          message: `indexingErrors does not take ${filter.join(' or ')}`,
         });
       }
       return runInRealm(host, input.realm, indexingErrors, caller, {
@@ -443,7 +443,9 @@ function failureRefusal(failure: ProcedureFailure): RealmRefusal {
 
 // The indexing errors report as the connector's answer: the route's JSON:API
 // document. An `/mcp` call is never a run's, so it is never one that staged
-// files.
+// files. The stored error documents keep their stacks: the realm withholds
+// them only from a caller it can't identify (`Disclosure.withholdStacks`),
+// and Clear records every OAuth caller it admits as an authenticated user.
 function reportOf(result: IndexingErrorsResult): JsonApiDocument {
   if (result.kind !== 'report') {
     throw new Error(`an /mcp indexing errors read was answered ${result.kind}`);

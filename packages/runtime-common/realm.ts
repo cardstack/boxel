@@ -700,6 +700,7 @@ import {
 } from './realm-procedures/requester.ts';
 import type {
   RealmCall,
+  IndexReportWait,
   RealmCodec,
   RealmDescriptor,
   RealmProcedure,
@@ -3938,6 +3939,12 @@ const directoryListingCodec: RealmCodec<
       : notFound(request, requestContext),
 };
 
+// The words of the 406 a report on the whole realm from the index answers a run
+// that has staged files with (ADR 027 §1.3).
+function runStagedMessage(representation: string): string {
+  return `${representation} unavailable: this run has staged files, and the index holds only what the realm made from the committed ones`;
+}
+
 // The indexing errors route's codec around `indexingErrors`: a request that
 // asks not to wait on indexing, or one from inside a render, answers from the
 // index as it stands. A run that has staged files is answered 406, and the
@@ -3954,7 +3961,7 @@ const indexingErrorsCodec: RealmCodec<
       return notAcceptable(
         request,
         requestContext,
-        'indexing errors unavailable: this run has staged files, and the index holds only what the realm made from the committed ones',
+        runStagedMessage('indexing errors'),
       );
     }
     let { report } = result;
@@ -17117,7 +17124,7 @@ export class Realm {
         return notAcceptable(
           request,
           requestContext,
-          `${representation} unavailable: this run has staged files, and the index holds only what the realm made from the committed ones`,
+          runStagedMessage(representation),
         );
       }
       return await handler(request, requestContext);
@@ -23153,23 +23160,20 @@ export class Realm {
     request: Request,
     requestContext: RequestContext,
   ): Promise<{ indexPending: boolean }> {
-    return await this.#drainForIndexReportOf({
+    return await this.#drainForIndexReportWait({
       user: requestContext.authenticatedUser,
       anonymous: Boolean(requestContext.anonymous),
       skipWait: skipsIndexWait(request),
     });
   }
 
-  // `#drainForIndexReport` for what a call says about its caller: the user it
-  // acts as, whether it presented no credential at all, and whether it asks
-  // not to wait. A procedure reads it through its host.
-  async #drainForIndexReportOf(read: {
-    user: string | undefined;
-    anonymous: boolean;
-    skipWait: boolean;
-  }): Promise<{ indexPending: boolean }> {
-    if (!read.skipWait) {
-      let requester = read.anonymous ? null : read.user;
+  // `#drainForIndexReport` for what a call says about its caller
+  // (`IndexReportWait`), which a procedure hands its host.
+  async #drainForIndexReportWait(
+    wait: IndexReportWait,
+  ): Promise<{ indexPending: boolean }> {
+    if (!wait.skipWait) {
+      let requester = wait.anonymous ? null : wait.user;
       let pending =
         requester === undefined
           ? [this.incrementalIndexing()]
@@ -24909,7 +24913,7 @@ export class Realm {
         let key = overlay(run);
         return key ? await this.#runHasStaged(key) : false;
       },
-      drainForIndexReport: (read) => this.#drainForIndexReportOf(read),
+      drainForIndexReport: (wait) => this.#drainForIndexReportWait(wait),
       indexingErrorRows: () => this.#indexingErrorRows(),
       staleRenderingRows: () => this.#staleRenderingRows(),
     };

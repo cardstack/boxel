@@ -2212,8 +2212,8 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function (hooks) {
     // The route and the connector's call run the one procedure under the
     // realm's Clear, so for each OAuth caller and realm kind they give one
     // answer: the same report, or the same refusal. The private realm holds
-    // an errored row for the length of the test, so a report has a finding
-    // to compare and not only an empty list.
+    // an errored row, so a report has a finding to compare and not only an
+    // empty list.
     test('answers as the indexing errors route does', async function (assert) {
       let origin = new URL(realmURLOf('private')).origin;
       let registry = buildRegistry(origin);
@@ -2239,16 +2239,11 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function (hooks) {
         callers.push([`${label}, boxel:read`, token]);
       }
       let errored = (await started.dbAdapter.execute(
-        `SELECT url, type, has_error, error_doc FROM boxel_index
+        `SELECT url, type FROM boxel_index
          WHERE realm_url = $1 AND (is_deleted IS NULL OR is_deleted = FALSE)
          ORDER BY type, url LIMIT 1`,
         { bind: [realmURLOf('private')] },
-      )) as {
-        url: string;
-        type: string;
-        has_error: boolean | null;
-        error_doc: unknown;
-      }[];
+      )) as { url: string; type: string }[];
       if (errored.length === 0) {
         throw new Error('the private realm has no index row to mark errored');
       }
@@ -2270,100 +2265,89 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function (hooks) {
           ],
         },
       );
-      try {
-        let reports = 0;
-        for (let kind of REALM_KINDS) {
-          let target = started.realms[kind];
-          let access = inProcessRealmAccess(
-            inProcessHostFor(started.dbAdapter, origin, async () => target),
+      let reports = 0;
+      let refusals = 0;
+      for (let kind of REALM_KINDS) {
+        let target = started.realms[kind];
+        let access = inProcessRealmAccess(
+          inProcessHostFor(started.dbAdapter, origin, async () => target),
+        );
+        for (let [label, token] of callers) {
+          let lookup = await resolveOAuthAccessToken(
+            started.dbAdapter,
+            token,
+            boxelApi,
           );
-          for (let [label, token] of callers) {
-            let lookup = await resolveOAuthAccessToken(
-              started.dbAdapter,
-              token,
-              boxelApi,
-            );
-            if (!lookup.ok) {
-              throw new Error(`${label}: the token did not resolve`);
-            }
-            let caller = {
-              scopes: lookup.caller.scopes,
-              oauthCaller: lookup.caller,
-              requester: requesterFromOAuthCaller(lookup.caller, mcp),
-            };
-            let response = await target.handle(
-              new Request(`${target.url}_indexing-errors`, {
-                headers: {
-                  Accept: SupportedMimeType.JSONAPI,
-                  Authorization: `Bearer ${token}`,
-                  [CLIENT_IP_HEADER]: '127.0.0.1',
-                },
-              }),
-            );
-            if (!response) {
-              throw new Error(`${target.url}_indexing-errors is not served`);
-            }
-            let route: unknown;
-            if (response.status === 200) {
-              route = JSON.parse(await response.text());
-              reports++;
-            } else if (response.status === 404) {
-              route = { refused: 'not-found' };
-            } else {
-              let worded = await refusalFromHttpResponse(response);
-              if (!worded) {
-                throw new Error(
-                  `${kind} | ${label}: no refusal reads from the route's ${response.status}`,
-                );
-              }
-              route = {
-                refused: connectorRefusal({
-                  refusal: true,
-                  kind: 'final',
-                  reason: worded.reason,
-                  ...(worded.shown ? { shown: worded.shown } : {}),
-                  requester: caller.requester,
-                  message: '',
-                }).refused,
-              };
-            }
-            let connector = await access.indexingErrors(
-              { realm: target.url },
-              caller,
-            );
-            assert.deepEqual(
-              isRealmRefusal(connector)
-                ? { refused: connector.refused }
-                : connector,
-              route,
-              `${kind} | ${label}: ${response.status}`,
-            );
-            if (kind === 'private' && response.status === 200) {
-              assert.deepEqual(
-                (connector as { data: { id: string }[] }).data.map(
-                  ({ id }) => id,
-                ),
-                [`${row.type}::${row.url}`],
-                `${label}: the errored row is reported`,
+          if (!lookup.ok) {
+            throw new Error(`${label}: the token did not resolve`);
+          }
+          let caller = {
+            scopes: lookup.caller.scopes,
+            oauthCaller: lookup.caller,
+            requester: requesterFromOAuthCaller(lookup.caller, mcp),
+          };
+          let response = await target.handle(
+            new Request(`${target.url}_indexing-errors`, {
+              headers: {
+                Accept: SupportedMimeType.JSONAPI,
+                Authorization: `Bearer ${token}`,
+                [CLIENT_IP_HEADER]: '127.0.0.1',
+              },
+            }),
+          );
+          if (!response) {
+            throw new Error(`${target.url}_indexing-errors is not served`);
+          }
+          let route: unknown;
+          if (response.status === 200) {
+            route = JSON.parse(await response.text());
+            reports++;
+          } else if (response.status === 404) {
+            route = { refused: 'not-found' };
+            refusals++;
+          } else {
+            refusals++;
+            let worded = await refusalFromHttpResponse(response);
+            if (!worded) {
+              throw new Error(
+                `${kind} | ${label}: no refusal reads from the route's ${response.status}`,
               );
             }
+            route = {
+              refused: connectorRefusal({
+                refusal: true,
+                kind: 'final',
+                reason: worded.reason,
+                ...(worded.shown ? { shown: worded.shown } : {}),
+                requester: caller.requester,
+                message: '',
+              }).refused,
+            };
+          }
+          let connector = await access.indexingErrors(
+            { realm: target.url },
+            caller,
+          );
+          assert.deepEqual(
+            isRealmRefusal(connector)
+              ? { refused: connector.refused }
+              : connector,
+            route,
+            `${kind} | ${label}: ${response.status}`,
+          );
+          if (kind === 'private' && response.status === 200) {
+            assert.deepEqual(
+              (connector as { data: { id: string }[] }).data.map(
+                ({ id }) => id,
+              ),
+              [`${row.type}::${row.url}`],
+              `${label}: the errored row is reported`,
+            );
           }
         }
-        assert.ok(reports > 0, 'some caller is answered with a report');
-      } finally {
-        await started.dbAdapter.execute(
-          `UPDATE boxel_index SET has_error = $1, error_doc = $2::jsonb
-           WHERE url = $3 AND type = $4`,
-          {
-            bind: [
-              row.has_error,
-              row.error_doc == null ? null : JSON.stringify(row.error_doc),
-              row.url,
-              row.type,
-            ],
-          },
-        );
       }
+      assert.ok(reports > 0, 'some caller is answered with a report');
+      assert.ok(refusals > 0, 'some caller is refused');
     });
   });
 

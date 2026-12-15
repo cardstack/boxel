@@ -231,7 +231,7 @@ module(basename(import.meta.filename), function (hooks) {
 
   // A workspace's indexing errors name its URL, looked up the same way; the
   // answers a realm gives are `clear-test.ts`'s ('reading indexing errors
-  // through /mcp'). The filter to one write isn't served yet, whatever the
+  // through /mcp'). The filter to one write is not served, whatever the
   // workspace.
   test('indexing errors of a workspace no realm on this server holds are not found, a URL that is none is invalid, and a filter is not implemented', async function (assert) {
     let access = inProcessRealmAccess(mcpHost(db));
