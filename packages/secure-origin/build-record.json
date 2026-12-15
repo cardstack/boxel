@@ -1686,7 +1686,7 @@
       ]
     },
     "shell.css": {
-      "bytes": 146204,
+      "bytes": 147450,
       "sources": [
         {
           "package": "@cardstack/boxel-ui@0.0.0",
@@ -2111,11 +2111,15 @@
         {
           "package": "@cardstack/secure-origin",
           "module": "src/shell/sign-in/b9f947184c.css"
+        },
+        {
+          "package": "@cardstack/secure-origin",
+          "module": "src/shell/sign-in/d73f200832.css"
         }
       ]
     },
     "shell.js": {
-      "bytes": 658764,
+      "bytes": 666862,
       "modules": [
         {
           "package": "@cardstack/boxel-icons@0.0.0",
@@ -2557,6 +2561,11 @@
         },
         {
           "package": "@cardstack/secure-origin",
+          "module": "src/security/connect.js",
+          "size": 3713
+        },
+        {
+          "package": "@cardstack/secure-origin",
           "module": "src/security/keys.ts",
           "size": 9784
         },
@@ -2583,7 +2592,7 @@
         {
           "package": "@cardstack/secure-origin",
           "module": "src/security/oauth-provider-device.ts",
-          "size": 2360
+          "size": 2364
         },
         {
           "package": "@cardstack/secure-origin",
@@ -2982,6 +2991,11 @@
         },
         {
           "package": "@cardstack/secure-origin",
+          "module": "src/shell/sign-in/connect-consent.gts",
+          "size": 6876
+        },
+        {
+          "package": "@cardstack/secure-origin",
           "module": "src/shell/sign-in/google-callback.gts",
           "size": 3460
         },
@@ -3003,7 +3017,7 @@
         {
           "package": "@cardstack/secure-origin",
           "module": "src/shell/sign-in/sign-in-page.gts",
-          "size": 3374
+          "size": 3395
         },
         {
           "package": "@cardstack/secure-origin",
@@ -3013,7 +3027,7 @@
         {
           "package": "@cardstack/secure-origin",
           "module": "src/shell/sign-in/signed-in.gts",
-          "size": 7200
+          "size": 7437
         },
         {
           "package": "@cardstack/secure-origin",
@@ -3038,7 +3052,7 @@
         {
           "package": "@cardstack/secure-origin",
           "module": "src/telemetry/labels.ts",
-          "size": 3025
+          "size": 3064
         },
         {
           "package": "@cardstack/secure-origin",

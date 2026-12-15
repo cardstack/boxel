@@ -81,6 +81,7 @@ import {
 
 import { realmClaimsFromRawToken } from './realm-server';
 
+import type BoxelConnectService from './boxel-connect';
 import type MatrixService from './matrix-service';
 import type MessageService from './message-service';
 import type NetworkService from './network';
@@ -879,6 +880,7 @@ export default class RealmService extends Service {
   @service declare private matrixService: MatrixService;
   @service declare private network: NetworkService;
   @service declare private session: SessionService;
+  @service('boxel-connect') declare private boxelConnect: BoxelConnectService;
 
   // This is not a TrackedMap, it's a regular Map. Conceptually, we want it to
   // be tracked, but we're using it as a read-through cache and glimmer/tracking
@@ -1620,6 +1622,11 @@ export default class RealmService extends Service {
   }
 
   token = (url: string): string | undefined => {
+    // A site's connect session, for requests to the site's realm alone.
+    let connect = this.boxelConnect.tokenFor(url);
+    if (connect) {
+      return connect;
+    }
     let resource = this.knownRealm(url, { tracked: false });
     if (!resource && (globalThis as any).__boxelRenderContext && !isTesting()) {
       // prerender contexts should always reflect the sessions the prerender
@@ -1961,6 +1968,11 @@ export default class RealmService extends Service {
     realmURL: string,
     refused?: RefusedRequest,
   ): Promise<string | undefined> {
+    // A site's connect session is never minted again, and a request it was
+    // refused for is never retried another way: the refusal stands.
+    if (refused && this.boxelConnect.isConnectToken(refused.token)) {
+      return undefined;
+    }
     // With no Matrix session, signed in or persisted to sign in from, there
     // is no realm session to mint: the caller gets its 401 at once.
     if (!this.matrixService.isLoggedIn && !this.matrixService.persistedUserId) {

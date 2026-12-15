@@ -28,6 +28,7 @@ import { scheduleNativeTimeout } from '../utils/render-timer-stub';
 
 import { createServerRequestTimingMiddleware } from './client-telemetry';
 
+import type BoxelConnectService from './boxel-connect';
 import type LoaderService from './loader-service';
 import type RealmService from './realm';
 import type SessionService from './session';
@@ -54,6 +55,7 @@ export default class NetworkService extends Service {
   @service declare loaderService: LoaderService;
   @service declare realm: RealmService;
   @service declare session: SessionService;
+  @service('boxel-connect') declare private boxelConnect: BoxelConnectService;
 
   virtualNetwork = this.makeVirtualNetwork();
 
@@ -144,6 +146,21 @@ export default class NetworkService extends Service {
     }
   }
 
+  // A realm's 401 to a request that carried a site's connect session ends
+  // that session (`services/boxel-connect.ts`). Inside the authorization
+  // middleware, so it sees the session the request carried; that middleware
+  // never retries such a refusal.
+  private connectSessionMiddleware(): FetcherMiddlewareHandler {
+    return async (req, next) => {
+      let response = await next(req);
+      let sent = req.headers.get('Authorization') ?? undefined;
+      if (response.status === 401 && this.boxelConnect.isConnectToken(sent)) {
+        await this.boxelConnect.refused(sent!, response);
+      }
+      return response;
+    };
+  }
+
   // Tells the realm how each write was made, for its history: by the AI
   // assistant when the write's client request id was marked as one, and in
   // the app otherwise. Only requests to a realm carry it, so neither Matrix
@@ -204,6 +221,7 @@ export default class NetworkService extends Service {
       [
         this.writeContextMiddleware(),
         authorizationMiddleware(this.realm),
+        this.connectSessionMiddleware(),
         authErrorEventMiddleware(),
         createServerRequestTimingMiddleware(getOwner(this)!),
       ],

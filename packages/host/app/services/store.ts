@@ -59,6 +59,7 @@ import {
   SKIP_INDEX_WAIT_HEADER,
   SupportedMimeType,
   RealmPaths,
+  ensureTrailingSlash,
   type CardAPIForMatching,
   clearReplacedArrayFieldMeta,
   type ElementForScope,
@@ -142,6 +143,7 @@ import {
 } from '../utils/render-timer-stub';
 
 import type { SearchResource } from '../resources/search';
+import type BoxelConnectService from './boxel-connect';
 import type { CardSaveSubscriber } from './card-service';
 import type CardService from './card-service';
 import type ClientTelemetryService from './client-telemetry';
@@ -396,6 +398,7 @@ export default class StoreService extends Service implements StoreInterface {
   @service declare private session: SessionService;
   @service declare private operatorModeStateService: OperatorModeStateService;
   @service declare private realmServer: RealmServerService;
+  @service('boxel-connect') declare private boxelConnect: BoxelConnectService;
   private subscriptions: Map<string, { unsubscribe: () => void }> = new Map();
   private cardInvalidationSubscribers: Map<string, Set<() => void>> = new Map();
   private cardReloadSubscribers: Set<(instance: CardDef) => void> = new Set();
@@ -2284,11 +2287,30 @@ export default class StoreService extends Service implements StoreInterface {
     realms: string[],
     opts?: { linksOnly?: boolean },
   ): Promise<SearchEntryResults> {
-    let realmServerURLs = this.realmServer.getRealmServersForRealms(realms);
-    // TODO remove this assertion after multi-realm server/federated identity is supported
-    this.realmServer.assertOwnRealmServer(realmServerURLs);
-    let [realmServerURL] = realmServerURLs;
-    let searchURL = new URL('_federated-search', realmServerURL);
+    // A site's visitor connected to its realm searches that realm's own
+    // `_search` with their connect session, which no realm-server route
+    // takes. The authorization middleware attaches it.
+    let ownRealm = this.boxelConnect.searchesOwnRealm(realms)
+      ? ensureTrailingSlash(realms[0]!)
+      : undefined;
+    let searchURL: URL;
+    if (ownRealm) {
+      searchURL = new URL('_search', ownRealm);
+    } else {
+      let realmServerURLs = this.realmServer.getRealmServersForRealms(realms);
+      // TODO remove this assertion after multi-realm server/federated identity is supported
+      this.realmServer.assertOwnRealmServer(realmServerURLs);
+      let [realmServerURL] = realmServerURLs;
+      searchURL = new URL('_federated-search', realmServerURL);
+    }
+    let send = (init: RequestInit) =>
+      ownRealm
+        ? this.network.authedFetch(searchURL.href, init)
+        : this.realmServer.maybeAuthedFetchForRealms(
+            searchURL.href,
+            realms,
+            init,
+          );
     let response: Response;
     let firstSentAt = Date.now();
     let shedRetries = 0;
@@ -2297,26 +2319,22 @@ export default class StoreService extends Service implements StoreInterface {
       (globalThis as { __boxelRenderContext?: boolean })
         .__boxelRenderContext === true;
     for (;;) {
-      response = await this.realmServer.maybeAuthedFetchForRealms(
-        searchURL.href,
-        realms,
-        {
-          method: 'QUERY',
-          headers: {
-            Accept: SupportedMimeType.CardJson,
-            'Content-Type': 'application/json',
-            ...duringPrerenderHeaders(),
-            ...consumingRealmHeader(),
-            ...jobIdHeader(),
-            ...jobPriorityHeader(),
-            ...loggingCorrelationIdHeader(),
-            ...(opts?.linksOnly
-              ? { [X_BOXEL_LINK_SHAPE_HEADER]: 'links-only' }
-              : {}),
-          },
-          body: JSON.stringify({ ...query, realms }),
+      response = await send({
+        method: 'QUERY',
+        headers: {
+          Accept: SupportedMimeType.CardJson,
+          'Content-Type': 'application/json',
+          ...duringPrerenderHeaders(),
+          ...consumingRealmHeader(),
+          ...jobIdHeader(),
+          ...jobPriorityHeader(),
+          ...loggingCorrelationIdHeader(),
+          ...(opts?.linksOnly
+            ? { [X_BOXEL_LINK_SHAPE_HEADER]: 'links-only' }
+            : {}),
         },
-      );
+        body: JSON.stringify(ownRealm ? query : { ...query, realms }),
+      });
       // A 429 is the realm-server shedding load: it is running its maximum
       // number of concurrent searches and turned this one away before doing
       // any work on it. The condition is transient by construction (slots free

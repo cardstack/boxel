@@ -30,6 +30,10 @@ export const CONNECT_CODE_LIFETIME_SEC = 60;
 // on with the connect session itself (DELETE).
 export const CONNECT_SESSION_REALM_PATH = '_connect-session';
 
+// The path on a site's origin, without its leading slash, where its host page
+// takes a connect code from the address.
+export const CONNECT_RETURN_PATH = '_boxel-connect/return';
+
 // The error code of a 401 for a connect session the realm no longer accepts.
 export const CONNECT_SESSION_DEAD = 'connect-session-dead';
 
