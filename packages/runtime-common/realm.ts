@@ -1795,9 +1795,9 @@ const ROUTER_METHODS: Method[] = [
 // already tells it to come back, and a hold longer than a caller's per-attempt
 // deadline yields a connection timeout instead of a status the loop can read.
 // Sized to the same per-attempt deadline the index-lane budget is sized to.
-// `awaitPrerenderHtml` readiness gates on rendered HTML after this budget and
-// carries its own, longer one — a published realm's HTML can take minutes and
-// its callers are pollers with deadlines to match.
+// The `awaitPrerenderHtml` gate on rendered HTML spends this budget too. A
+// realm's HTML can lag its index by hours when its render waits on a long
+// queue, and a poller covers that with more requests, not a longer hold.
 const READINESS_REQUEST_BUDGET_MS = 10_000;
 // How long the readiness lane gate will spend naming the jobs that held it.
 // Separate from the budget above and much smaller, because it is spent after
