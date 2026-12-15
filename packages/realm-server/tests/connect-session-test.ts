@@ -479,12 +479,22 @@ module(basename(import.meta.filename), function (hooks) {
     test('a reused session clears the consent', async function (assert) {
       let first = await connect();
       let second = await renew(first.token);
+      assert.strictEqual(second.status, 200);
+      assert.strictEqual(
+        (await consentRow(WRITER)).cleared_at,
+        null,
+        'a renewal leaves the consent standing',
+      );
       await query(db, [
         `UPDATE realm_connections SET previous_jti_rotated_at = now() - interval '1 minute' WHERE id =`,
         param(claimsOf(first.token).connection),
       ]);
       assertDead(assert, await renew(first.token), 'signed-out', 'a copy');
-      assert.strictEqual(second.status, 200);
+      assert.notStrictEqual(
+        (await consentRow(WRITER)).cleared_at,
+        null,
+        'the copy clears the consent',
+      );
       assert.false(await remembered(assert, WRITER), 'asked again');
     });
 
