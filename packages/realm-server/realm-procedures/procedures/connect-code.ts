@@ -15,8 +15,8 @@ import {
   isRateLimitUnavailable,
   type RateLimitStore,
 } from '@cardstack/runtime-common';
+import { CONNECT_RETURN_PATH } from '@cardstack/runtime-common/connect-session';
 import {
-  CONNECT_RETURN_PATH,
   connectSite,
   hasConnectConsent,
   issueConnectCode,
@@ -120,6 +120,6 @@ async function connectCodeRun(
   }
   return {
     code,
-    returnURL: `${site.origin}${CONNECT_RETURN_PATH}#code=${encodeURIComponent(code)}`,
+    returnURL: `${site.origin}/${CONNECT_RETURN_PATH}#code=${encodeURIComponent(code)}`,
   };
 }

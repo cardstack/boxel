@@ -90,6 +90,10 @@ test('a refusal is a 4xx naming why the site can’t connect', () => {
   ]) {
     assert.ok(isConnectRefusal(new SecureSessionError(422, code, 'no')), code);
   }
+  assert.ok(
+    isConnectRefusal(new SecureSessionError(404, undefined, 'Not Found')),
+    'Connect is off for the server',
+  );
   assert.equal(
     isConnectRefusal(new SecureSessionError(500, 'connect-off', 'no')),
     false,

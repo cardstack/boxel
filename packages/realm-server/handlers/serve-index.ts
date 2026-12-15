@@ -34,6 +34,7 @@ import {
   sanitizeHeadHTMLToString,
   SupportedMimeType,
 } from '@cardstack/runtime-common';
+import { CONNECT_RETURN_PATH } from '@cardstack/runtime-common/connect-session';
 import type { MatrixClient } from '@cardstack/runtime-common/matrix-client';
 import {
   ensureSingleTitle,
@@ -210,9 +211,6 @@ export type ServeIndexHandlers = {
   // production cache behaviour is preserved.
   retrieveIndexHTML: () => Promise<string>;
 };
-
-// The path, relative to a host URL, its host app answers a connect code on.
-const CONNECT_RETURN_PATH = '_boxel-connect/return';
 
 const log = logger('realm-server');
 const headLog = logger('realm-server:head');

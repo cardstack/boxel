@@ -3,8 +3,18 @@ import { tracked } from '@glimmer/tracking';
 
 import window from 'ember-window-mock';
 
-import { ensureTrailingSlash } from '@cardstack/runtime-common';
-import { CONNECT_RENEWAL_GRACE_SEC } from '@cardstack/runtime-common/connect-session';
+import {
+  ensureTrailingSlash,
+  RealmPaths,
+  ri,
+  rri,
+} from '@cardstack/runtime-common';
+import {
+  CONNECT_RENEWAL_GRACE_SEC,
+  CONNECT_SESSION_DEAD,
+  CONNECT_SESSION_REALM_PATH,
+  CONNECT_SESSION_RENEW_REALM_PATH,
+} from '@cardstack/runtime-common/connect-session';
 
 import ENV from '@cardstack/host/config/environment';
 import {
@@ -18,8 +28,10 @@ import {
   millisUntilExpiry,
   newNonce,
   nonceHash,
+  noteHandOffFailed,
   storedSession,
   storeSession,
+  takeHandOffFailed,
   takePendingConnect,
   takeReturnCode,
   type ConnectSession,
@@ -39,8 +51,6 @@ export type ConnectStatus =
   | 'signed-out'
   | 'sign-in-again'
   | 'connected';
-
-const DEAD_SESSION_CODE = 'connect-session-dead';
 
 // A session is renewed once it has less than this left.
 const RENEW_BEFORE_MS = 10 * 60 * 1000;
@@ -76,7 +86,8 @@ export default class BoxelConnectService extends Service {
 
   @tracked status: ConnectStatus = 'unavailable';
   @tracked session: ConnectSession | undefined;
-  // Why the visitor was signed out, when the realm or the hand-off said so.
+  // Why the visitor holds no session: the realm ended it, or the hand-off this
+  // tab came back from failed.
   @tracked error: string | undefined;
 
   // The realm the site serves, as this page addresses it (its host URL).
@@ -125,7 +136,11 @@ export default class BoxelConnectService extends Service {
     // new one up from here.
     globalThis.addEventListener('storage', this.onStorage);
     await this.restore();
+    let handOffFailed = takeHandOffFailed();
     await this.checkStatus();
+    if (handOffFailed && !this.session) {
+      this.error = 'We couldn’t sign you in to this site. Try again.';
+    }
   }
 
   willDestroy(): void {
@@ -157,7 +172,7 @@ export default class BoxelConnectService extends Service {
     }
     try {
       let response = await this.network.fetch(
-        `${session.realm}_connect-session`,
+        `${session.realm}${CONNECT_SESSION_REALM_PATH}`,
         {
           method: 'DELETE',
           headers: {
@@ -188,8 +203,8 @@ export default class BoxelConnectService extends Service {
     let path = new URL(url).pathname;
     if (
       /(^|\/)_federated-/.test(path) ||
-      path.endsWith('/_connect-session') ||
-      path.endsWith('/_connect-session/renew')
+      path.endsWith(`/${CONNECT_SESSION_REALM_PATH}`) ||
+      path.endsWith(`/${CONNECT_SESSION_RENEW_REALM_PATH}`)
     ) {
       return undefined;
     }
@@ -300,7 +315,7 @@ export default class BoxelConnectService extends Service {
       let json = await response.clone().json();
       let error = json?.errors?.[0];
       if (
-        error?.code === DEAD_SESSION_CODE &&
+        error?.code === CONNECT_SESSION_DEAD &&
         error?.meta?.connectStatus === 'signed-out'
       ) {
         return 'signed-out';
@@ -322,7 +337,7 @@ export default class BoxelConnectService extends Service {
 
   private covers(url: string): boolean {
     return [this.siteRealm, this.session?.realm, this.realm].some(
-      (realm) => realm && url.startsWith(realm),
+      (realm) => realm && new RealmPaths(ri(realm)).inRealm(rri(url)),
     );
   }
 
@@ -440,7 +455,7 @@ export default class BoxelConnectService extends Service {
     }
     try {
       let response = await this.network.fetch(
-        `${session.realm}_connect-session/renew`,
+        `${session.realm}${CONNECT_SESSION_RENEW_REALM_PATH}`,
         {
           method: 'POST',
           headers: {
@@ -535,7 +550,7 @@ export default class BoxelConnectService extends Service {
         throw new Error('This page didn’t start a sign-in, or it was used.');
       }
       let response = await this.network.fetch(
-        `${pending.realm}_connect-session`,
+        `${pending.realm}${CONNECT_SESSION_REALM_PATH}`,
         {
           method: 'POST',
           headers: {
@@ -569,6 +584,7 @@ export default class BoxelConnectService extends Service {
       this.status = 'connected';
     } catch (e) {
       console.error('Boxel Connect: could not finish signing in', e);
+      noteHandOffFailed();
     }
     // The return path is no page of the site: go back to where the visitor
     // started, which picks up the session from storage.

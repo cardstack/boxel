@@ -1808,6 +1808,66 @@ module('Integration | sign-in', function (hooks) {
       assert.dom('[data-test-secure-connect-allow]').doesNotExist();
     });
 
+    test('a server with Connect off ends here, offering no way to the address it was sent', async function (assert) {
+      storeSession(SESSION);
+      serve(NO_GOOGLE, {
+        'GET _secure-session': () => json(200, { data: {} }),
+        'POST _connect-preview': () => json(404, { errors: ['Not Found'] }),
+      });
+      visitShell(
+        `sign-in${connectFragment('https://anything.example.test/page')}`,
+      );
+      await render(SignInPage);
+      await waitFor('[data-test-secure-connect-refused]');
+      assert.dom('[data-test-secure-connect-cancel]').doesNotExist();
+      assert.dom('[data-test-secure-connect-retry]').doesNotExist();
+      assert.deepEqual(navigations, []);
+    });
+
+    for (let [what, answer] of [
+      [
+        'the preview fails',
+        () => refusal(400, 'bad-request', 'site is required text'),
+      ],
+      [
+        'the preview names another origin',
+        () =>
+          json(200, {
+            origin: 'https://elsewhere.example.test',
+            workspaces: [],
+          }),
+      ],
+    ] as const) {
+      test(`when ${what}, the visitor can try again but not go to the unchecked address`, async function (assert) {
+        storeSession(SESSION);
+        serve(NO_GOOGLE, {
+          'GET _secure-session': () => json(200, { data: {} }),
+          'POST _connect-preview': answer,
+        });
+        visitShell(`sign-in${connectFragment()}`);
+        await render(SignInPage);
+        await waitFor('[data-test-secure-connect-retry]');
+        assert.dom('[data-test-secure-connect-cancel]').doesNotExist();
+        assert.deepEqual(navigations, []);
+      });
+    }
+
+    test('when the code can’t be had after the site was confirmed, Cancel still goes back to it', async function (assert) {
+      storeSession(SESSION);
+      serve(NO_GOOGLE, PREVIEW, {
+        'GET _secure-session': () => json(200, { data: {} }),
+        'POST _connect-code': () =>
+          refusal(503, 'unavailable', 'try again shortly'),
+      });
+      visitShell(`sign-in${connectFragment()}`);
+      await render(SignInPage);
+      await waitFor('[data-test-secure-connect-allow]');
+      await click('[data-test-secure-connect-allow]');
+      await waitFor('[data-test-secure-connect-retry]');
+      await click('[data-test-secure-connect-cancel]');
+      assert.deepEqual(navigations, [{ how: 'replace', url: SITE }]);
+    });
+
     test('a code for any address but the site’s return path goes nowhere', async function (assert) {
       storeSession(SESSION);
       serve(NO_GOOGLE, PREVIEW, {

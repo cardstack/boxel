@@ -14,9 +14,6 @@ import { hostKey, hostURLsLockKey } from './realm-host-urls.ts';
 // may connect on, the connection row consent records, and the single-use code
 // the site exchanges at the realm for a connect session.
 
-// The path a site's host page answers a connect code on.
-export const CONNECT_RETURN_PATH = '/_boxel-connect/return';
-
 // Why a site can't be connected on.
 export type ConnectRefusal =
   | 'connect-off'

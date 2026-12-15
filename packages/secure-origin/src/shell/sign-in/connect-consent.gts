@@ -7,7 +7,10 @@
 // `remembered`) never sees the screen: the code is asked for at once, still
 // under the secure session this window just checked.
 // Cancel goes back to the page the visitor started on with nothing. A site the
-// realm server won't connect ends here, never going back.
+// realm server won't connect ends here, never going back. Nor does this page
+// offer a way back until the realm server has named the site's origin: the
+// address comes from whoever opened this page, so following it unchecked would
+// let anyone send a visitor anywhere from this origin.
 import { on } from '@ember/modifier';
 import type Owner from '@ember/owner';
 import Component from '@glimmer/component';
@@ -120,12 +123,14 @@ export default class ConnectConsent extends Component<Signature> {
             data-test-secure-connect-retry
             {{on 'click' this.failure.retry}}
           >Try again</AuthButton>
-          <AuthButton
-            type='button'
-            @variant='secondary'
-            data-test-secure-connect-cancel
-            {{on 'click' this.cancel}}
-          >Cancel</AuthButton>
+          {{#if this.siteConfirmed}}
+            <AuthButton
+              type='button'
+              @variant='secondary'
+              data-test-secure-connect-cancel
+              {{on 'click' this.cancel}}
+            >Cancel</AuthButton>
+          {{/if}}
         </div>
       </MessagePage>
     {{else}}
@@ -194,8 +199,11 @@ export default class ConnectConsent extends Component<Signature> {
   </template>
 
   private config = readConfig();
-  private page = trackedObject<{ state: State }>({
+  // `siteConfirmed`: the realm server named the site's origin as one that can
+  // connect, so its address may be gone back to.
+  private page = trackedObject<{ state: State; siteConfirmed: boolean }>({
     state: { name: 'loading' },
+    siteConfirmed: false,
   });
 
   constructor(owner: Owner, args: Signature['Args']) {
@@ -205,6 +213,10 @@ export default class ConnectConsent extends Component<Signature> {
 
   private get consent() {
     return this.page.state.name === 'consent' ? this.page.state : undefined;
+  }
+
+  private get siteConfirmed() {
+    return this.page.siteConfirmed;
   }
 
   private get connecting() {
@@ -243,6 +255,10 @@ export default class ConnectConsent extends Component<Signature> {
     let preview;
     try {
       preview = await connectPreview(this.config, this.args.connect.site);
+      if (preview.origin !== new URL(this.args.connect.site).origin) {
+        throw new Error('Boxel answered for a different site.');
+      }
+      this.page.siteConfirmed = true;
     } catch (e) {
       this.failed(e, this.load);
       return;
@@ -298,6 +314,9 @@ export default class ConnectConsent extends Component<Signature> {
   }
 
   private cancel = () => {
+    if (!this.siteConfirmed) {
+      return;
+    }
     let site = this.args.connect.site;
     forgetConnect();
     navigation.replace(site);

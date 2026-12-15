@@ -124,7 +124,8 @@ export function forgetConnect() {
 // What connecting `site` would give it, under the window's own session:
 // `{ origin, remembered, workspaces: [{ url, name, iconURL, permission }] }`,
 // where `remembered` says the visitor's consent for it stands. A site that
-// can't connect is refused with a 4xx naming why (`isConnectRefusal`).
+// can't connect is refused with a 4xx naming why, and every site with a bare
+// 404 while Connect is off for the server (`isConnectRefusal`).
 /** @returns {Promise<{ origin: string, remembered?: boolean, workspaces: { url: string, name: string, iconURL?: string | null, permission: string }[] }>} */
 export async function connectPreview(config, site) {
   return await authorizedRequest(config, '_connect-preview', {
@@ -193,13 +194,14 @@ export function isConsentRequired(e) {
   return e?.status === 403 && e?.code === 'consent-required';
 }
 
-// Whether `e` is the realm server saying the site can't connect.
+// Whether `e` is the realm server saying the site can't connect. A 404 is
+// Connect being off for the whole server, which names no reason.
 export function isConnectRefusal(e) {
   return (
     typeof e?.status === 'number' &&
     e.status >= 400 &&
     e.status < 500 &&
-    REFUSALS.has(e?.code)
+    (e.status === 404 || REFUSALS.has(e?.code))
   );
 }
 
