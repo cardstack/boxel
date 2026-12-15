@@ -39,7 +39,6 @@ import {
   ProcedureFailure,
   type ProcedureHost,
 } from '@cardstack/runtime-common/realm-procedures/contract';
-import type { Requester } from '@cardstack/runtime-common/realm-procedures/requester';
 import {
   isRefusal,
   type Refusal,
@@ -304,7 +303,12 @@ async function runSearch<I>(
   caller: RealmServerMcpCaller,
   named: readonly string[] | undefined,
   call: (realms: string[]) => {
-    procedure: ServerProcedure<I, PreparedSearch, Requester, SearchReads>;
+    procedure: ServerProcedure<
+      I,
+      PreparedSearch,
+      'user-or-anonymous',
+      SearchReads
+    >;
     input: I;
   },
 ): Promise<JsonApiDocument | RealmRefusal> {

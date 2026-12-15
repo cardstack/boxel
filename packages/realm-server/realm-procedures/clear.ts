@@ -80,7 +80,6 @@ import {
   type RefusalKind,
   type RefusalReason,
 } from '@cardstack/runtime-common/realm-procedures/refusal';
-import { isRefusal } from '@cardstack/runtime-common/realm-procedures/refusal';
 import type {
   Requester,
   RunRequester,
