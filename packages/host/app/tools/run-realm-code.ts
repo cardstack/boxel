@@ -440,6 +440,9 @@ const OPERATION_METHODS = new Set<RealmRunnerCallMethod>([
   'operations.invoke',
   'operations.invokeBatchOperation',
 ]);
+// How many `callApi` operations a run has out at once. Each can hold one of
+// the tab's request slots for as long as its vendor takes to answer.
+const MAX_CALL_APIS_IN_FLIGHT = 8;
 
 // The run's research requests. Each goes through the realm server's proxy,
 // which holds the credentials.
@@ -585,11 +588,12 @@ interface OperationAnswer {
 // the realm carries out whole or not at all, and answers each in the order it
 // was given.
 //
-// `writesNothing` is called before the request is sent when every entry is a
-// `callApi`, which asks a service outside the realm and writes no realm file.
+// `writesNothing` is called, and awaited, before the request is sent when
+// every entry is a `callApi`, which asks a service outside the realm and
+// writes no realm file.
 type RunOperations = (
   entries: OperationEntry[],
-  writesNothing?: () => void,
+  writesNothing?: () => Promise<void>,
 ) => Promise<OperationAnswer[]>;
 
 // Asks the run's realm whether it would allow each operation now, and answers
@@ -1041,6 +1045,8 @@ class RealmFsSession {
   private heldByFile = new Map<string, number>();
   private researchSlots: number;
   private researchWaiters: (() => void)[] = [];
+  private callApiSlots = MAX_CALL_APIS_IN_FLIGHT;
+  private callApiWaiters: (() => void)[] = [];
   // Research calls and transforms run outside the queue: they touch no file,
   // so they cannot race one. `idle` still waits for them.
   private unqueuedInFlight = new Set<Promise<unknown>>();
@@ -1148,9 +1154,12 @@ class RealmFsSession {
   // script made before it, but one whose entries are all `callApi` gives the
   // turn back once its declaration says so, before its request is sent: it
   // writes no realm file, and a vendor can take a minute to answer, so the
-  // calls after it, other `callApi`s among them, go out while it waits. A
-  // method the session's surface doesn't list is refused before anything
-  // else, whatever the worker let through.
+  // calls after it, other `callApi`s among them, go out while it waits. The
+  // realm builds the `callApi` request from the card's fields when it arrives,
+  // so a file call the script makes without awaiting the `callApi` may land
+  // first: a script that needs the request built from the card as it stood
+  // awaits the call. A method the session's surface doesn't list is refused
+  // before anything else, whatever the worker let through.
   call(method: RealmRunnerCallMethod, args: unknown[]): Promise<unknown> {
     if (!this.surface.methods.has(method)) {
       return Promise.reject(
@@ -1254,6 +1263,9 @@ class RealmFsSession {
     this.inFlight.abort();
     // Calls waiting for a research slot wake and are refused.
     for (let wake of this.researchWaiters.splice(0)) {
+      wake();
+    }
+    for (let wake of this.callApiWaiters.splice(0)) {
       wake();
     }
   }
@@ -2666,9 +2678,13 @@ class RealmFsSession {
   // when card 40 of 100 is refused, cards 1 to 39 stay changed. A batch is one
   // request, one commit under one write lock and one indexing pass, and the
   // realm carries out every entry or none.
+  //
+  // `release` gives the call's turn in the queue back. A call whose entries
+  // are all `callApi` does so before it waits for one of the run's `callApi`
+  // slots, and holds the slot until its answer arrives.
   private async runOperationEntries(
     entries: OperationEntry[],
-    writesNothing: () => void,
+    release: () => void,
   ) {
     if (this.closed) {
       this.refused += 1;
@@ -2685,11 +2701,28 @@ class RealmFsSession {
     }
     this.operationCount += entries.length;
     let answers: OperationAnswer[];
+    let holdsSlot = false;
     try {
-      answers = await this.runOperations(entries, writesNothing);
+      answers = await this.runOperations(entries, async () => {
+        release();
+        while (this.callApiSlots === 0 && !this.closed) {
+          await new Promise<void>((wake) => this.callApiWaiters.push(wake));
+        }
+        if (this.closed) {
+          this.refused += 1;
+          throw new Error('The run has ended; the operations were not run');
+        }
+        this.callApiSlots -= 1;
+        holdsSlot = true;
+      });
     } catch (error) {
       this.operationCount -= entries.length;
       throw error;
+    } finally {
+      if (holdsSlot) {
+        this.callApiSlots += 1;
+        this.callApiWaiters.shift()?.();
+      }
     }
     return entries.map((entry, index) => {
       let answer = answers[index]!;
@@ -5915,12 +5948,12 @@ export default class RunRealmCodeTool extends HostBaseTool<
   // from the module it names, read from the realm root, and the operation runs
   // in the run's realm.
   //
-  // `writesNothing` is called once the bases are known and every one is a
-  // `callApi`, before the request is sent.
+  // `writesNothing` is called, and awaited, once the bases are known and every
+  // one is a `callApi`, before the request is sent.
   private async runOperations(
     entries: OperationEntry[],
     realmURL: string,
-    writesNothing?: () => void,
+    writesNothing?: () => Promise<void>,
   ): Promise<OperationAnswer[]> {
     let operationsModule = await this.loaderService.loader.import<
       typeof OperationsModule
@@ -6010,7 +6043,7 @@ export default class RunRealmCodeTool extends HostBaseTool<
       return base;
     });
     if (bases.every((base) => base === 'callApi')) {
-      writesNothing?.();
+      await writesNothing?.();
     }
     let operations = operationsModule.operations as (
       target: unknown,
@@ -6058,7 +6091,7 @@ export default class RunRealmCodeTool extends HostBaseTool<
     operation: string,
     payload: Record<string, unknown> | undefined,
     realmURL: string,
-    writesNothing?: () => void,
+    writesNothing?: () => Promise<void>,
   ): Promise<OperationAnswer> {
     let Type = await loadOperationType(
       operation,
@@ -6073,9 +6106,9 @@ export default class RunRealmCodeTool extends HostBaseTool<
       payload,
       {
         realm: realmURL,
-        beforeSend: (base) => {
+        beforeSend: async (base) => {
           if (base === 'callApi') {
-            writesNothing?.();
+            await writesNothing?.();
           }
         },
         clientRequestId: this.aiWriteClientRequestId(

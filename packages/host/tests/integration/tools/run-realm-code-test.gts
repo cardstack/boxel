@@ -6466,6 +6466,34 @@ await Promise.all([
         1,
         'the second write is sent only once the first is answered',
       );
+      assert.strictEqual(
+        await mostAtOnce(
+          'consult',
+          `
+await Promise.allSettled([
+  realm.operations.invokeBatchOperation([
+    { path: 'Patient/ana', operation: 'consult' },
+    { path: 'Patient/ben', operation: 'transferTo', payload: { ward: 'ICU' } },
+  ]),
+  realm.operations.invoke('Patient/cleo', 'consult'),
+]);`,
+        ),
+        1,
+        'a batch that writes holds the queue, though it also asks a callApi',
+      );
+      assert.strictEqual(
+        await mostAtOnce(
+          'consult',
+          `
+const type = { module: './patient', name: 'Patient' };
+await Promise.allSettled([
+  realm.operations.invoke(type, 'consult'),
+  realm.operations.invoke(type, 'consult'),
+]);`,
+        ),
+        2,
+        'a callApi on a type is sent while another waits for its answer',
+      );
     });
 
     test('a read-based operation answers the document', async function (assert) {
