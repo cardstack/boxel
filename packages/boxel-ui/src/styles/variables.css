@@ -292,19 +292,20 @@
   ); /* xxl is deprecated, use 2xl */
 }
 
-/* The outline color follows --primary. Re-declared on each `data-theme`
-   element outside a card, so it resolves against that element's --primary
-   instead of inheriting the value computed on :root, where a card's
-   page-wide style can reach (ADR 059 §1.4). */
+/* The outline color follows --primary. Re-declared on a stamped `<body>` and
+   each `data-theme` element under it, outside a card, so it resolves against
+   that element's --primary instead of inheriting the value computed on :root,
+   where a card's page-wide style can reach. A page whose `<body>` has no
+   stamp keeps it computed on :root (ADR 059 §1.4). */
 :root,
-[data-theme]:not(
-  :where(
-    [data-boxel-card-container],
-    [data-boxel-card-container] *,
-    [data-boxel-theme-scope],
-    [data-boxel-theme-scope] *
-  )
-) {
+[data-theme]:where(body[data-theme], body[data-theme] *):not(
+    :where(
+      [data-boxel-card-container],
+      [data-boxel-card-container] *,
+      [data-boxel-theme-scope],
+      [data-boxel-theme-scope] *
+    )
+  ) {
   --boxel-outline-color: var(--primary, var(--boxel-highlight));
   --boxel-outline: var(--boxel-outline-width) var(--boxel-outline-style)
     var(--boxel-outline-color);

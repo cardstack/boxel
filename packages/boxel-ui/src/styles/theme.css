@@ -11,10 +11,10 @@
    underlying source of truth for brand colors. A consumer overrides any
    token by redeclaring it on :root (or a scoped element) after this file.
    A `data-theme="light"` element declares the whole contract itself, and a
-   dark one its colors. Outside a card, either one also re-declares the
-   typography roles and the outline color. A :root override of any of those
-   doesn't reach below them. The host's operator mode stamps `<body>`
-   (ADR 059).
+   dark one its colors. Outside a card, either kind also re-declares the
+   typography roles and the outline color when it is a stamped `<body>` or
+   sits under one. A :root override of any of those doesn't reach below
+   them. The host's operator mode stamps `<body>` (ADR 059).
 
    The semantic tokens declared here are the contract every theme must
    satisfy. The typography roles (--boxel-<role>-*) are only their defaults
@@ -40,19 +40,20 @@
 
 /* Typography roles, for readers outside a card. Inside one, CardContainer
    publishes the theme's values over these, and resolves to the same
-   defaults when the theme sets no typography. Re-declared on each
-   `data-theme` element outside a card, so they resolve against that
-   element's tokens instead of inheriting values computed on :root, where a
-   card's page-wide style can reach (ADR 059 §1.4). */
+   defaults when the theme sets no typography. Re-declared on a stamped
+   `<body>` and each `data-theme` element under it, outside a card, so they
+   resolve against that element's tokens instead of inheriting values
+   computed on :root, where a card's page-wide style can reach. A page whose
+   `<body>` has no stamp keeps them computed on :root (ADR 059 §1.4). */
 :root,
-[data-theme]:not(
-  :where(
-    [data-boxel-card-container],
-    [data-boxel-card-container] *,
-    [data-boxel-theme-scope],
-    [data-boxel-theme-scope] *
-  )
-) {
+[data-theme]:where(body[data-theme], body[data-theme] *):not(
+    :where(
+      [data-boxel-card-container],
+      [data-boxel-card-container] *,
+      [data-boxel-theme-scope],
+      [data-boxel-theme-scope] *
+    )
+  ) {
   /* heading (h1) */
   --boxel-heading-font-family: var(--font-sans);
   --boxel-heading-font-size: var(--boxel-font-size-lg); /* 22px */

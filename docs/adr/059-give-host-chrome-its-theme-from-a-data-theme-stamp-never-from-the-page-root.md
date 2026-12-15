@@ -52,13 +52,16 @@ have an ancestor that does. This includes content the host portals out of its
 component tree: dropdown menus, tooltips, and modals rendered with
 `in-element`.
 
-### 1.4. Resolve derived variables at the stamp
+### 1.4. Resolve the typography roles and outline color at the stamp
 
-A custom property that `theme.css` or `variables.css` computes from a contract
-token MUST resolve against the nearest `data-theme` element outside any card.
-It MUST NOT inherit a value computed at `:root`. A `data-theme` element inside
-a card MUST NOT re-declare it, so a scheme switch in a card's own content
-leaves the values its card container passes down.
+Under a stamped `<body>`, outside a card, the typography roles and the
+outline color MUST resolve against the nearest `data-theme` element. They
+MUST NOT inherit a value computed at `:root`. A `data-theme` element inside
+a card MUST NOT re-declare them, so a scheme switch in a card's own content
+leaves the values its card container passes down. On a page whose `<body>`
+has no stamp, a `data-theme` element MUST NOT re-declare them. A `data-theme`
+element inside a card MAY still recompute the colors its scheme block derives
+from contract tokens, such as `--primary-ink`.
 
 ## 2. Rationale
 
@@ -102,6 +105,12 @@ light.
 - **Declare the contract on `body` in `theme.css`.** It would also apply to
   published sites and to apps that theme themselves on `:root`, as
   `theme.css` documents, and break them.
+- **Re-declare the typography roles and outline color on every `data-theme`
+  element outside a card.** It would also change pages the host never
+  stamps: apps that theme themselves on `:root`, as `theme.css` documents,
+  and published cards that portal a `data-theme` element out of their card
+  container. Inside each `data-theme` element on such a page, the roles and
+  outline color would stop following the page's `:root` values.
 - **Raise the contract's specificity, or mark it `!important`.** A card can
   match any specificity, and `!important` would also override themed cards'
   scoped stylesheets.
@@ -139,14 +148,15 @@ changes the spacing and fonts of the stack card frames in operator mode. A
 card's element rules (`body { … }`, `button { … }`) reach the chrome too, and
 only shadow DOM would stop them.
 
-A dark stamp declares the scheme's colors and, outside a card, re-declares the
-typography roles and the outline color (§1.4). The contract's own fonts and
-tracking, radius, spacing, control height, shadows, and chart colors come from
-the light block alone, and so do `--success`, `--warning`, `--info`,
-`--attention`, and their `-foreground` pairs. The dark regions under the light
-`<body>` stamp inherit them from it. A `<body>` stamp switched to dark would
-leave those reachable from a card's `:root` rule until `theme.css` declares
-them on dark stamps too.
+A dark stamp declares the scheme's colors. When it is a stamped `<body>` or
+sits under one, outside a card, it also re-declares the typography roles and
+the outline color (§1.4).
+The contract's own fonts and tracking, radius, spacing, control height,
+shadows, and chart colors come from the light block alone, and so do
+`--success`, `--warning`, `--info`, `--attention`, and their `-foreground`
+pairs. The dark regions under the light `<body>` stamp inherit them from it. A
+`<body>` stamp switched to dark would leave those reachable from a card's
+`:root` rule until `theme.css` declares them on dark stamps too.
 
 ## 5. Remediation
 
