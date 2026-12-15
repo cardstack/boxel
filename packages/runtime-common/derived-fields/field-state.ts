@@ -245,6 +245,40 @@ export function withFieldStates<Resource extends { meta?: any }>(
 // Runs a card read and puts the card's field states into the document it
 // answers with. Anything but the card document (a redirect, an error, a 304)
 // keeps its body.
+// The tag a card's field states add to its validator, with the annotations of
+// the card itself that one response carries.
+function stateTagOf(
+  states: DerivedFieldStates,
+  card?: Record<string, unknown>,
+): string {
+  return card
+    ? `${stateTag(states)}-${stateTag(card as unknown as DerivedFieldStates)}`
+    : stateTag(states);
+}
+
+// The request the read underneath `readWithFieldStates` is asked: its
+// `If-None-Match` names the validator the index gave, without the states'
+// tag, and is dropped where it was given for other states. A read that
+// compares the validator before it runs is handed this request.
+export function withoutStateTag(
+  states: DerivedFieldStates,
+  request: Request,
+  card?: Record<string, unknown>,
+): Request {
+  let ifNoneMatch = request.headers.get('if-none-match');
+  if (ifNoneMatch === null) {
+    return request;
+  }
+  let headers = new Headers(request.headers);
+  let own = untagged(ifNoneMatch, stateTagOf(states, card));
+  if (own) {
+    headers.set('if-none-match', own);
+  } else {
+    headers.delete('if-none-match');
+  }
+  return new Request(request, { headers });
+}
+
 export async function readWithFieldStates(
   states: DerivedFieldStates,
   request: Request,
@@ -253,22 +287,8 @@ export async function readWithFieldStates(
   // what a fresh read did.
   card?: Record<string, unknown>,
 ): Promise<Response> {
-  let tag = card
-    ? `${stateTag(states)}-${stateTag(card as unknown as DerivedFieldStates)}`
-    : stateTag(states);
-  let inner = request;
-  let ifNoneMatch = request.headers.get('if-none-match');
-  if (ifNoneMatch !== null) {
-    let headers = new Headers(request.headers);
-    let own = untagged(ifNoneMatch, tag);
-    if (own) {
-      headers.set('if-none-match', own);
-    } else {
-      headers.delete('if-none-match');
-    }
-    inner = new Request(request, { headers });
-  }
-  let response = await read(inner);
+  let tag = stateTagOf(states, card);
+  let response = await read(withoutStateTag(states, request, card));
   let etag = response.headers.get('etag');
   if (response.status === 304) {
     if (etag) {
