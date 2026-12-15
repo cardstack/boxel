@@ -1968,10 +1968,11 @@ export default class RealmService extends Service {
     realmURL: string,
     refused?: RefusedRequest,
   ): Promise<string | undefined> {
-    // A site's connect session is never minted again, and a request it was
-    // refused for is never retried another way: the refusal stands.
+    // A site's connect session is never minted here, and a request it was
+    // refused for is never retried another way: it is sent again only with
+    // the session a renewal replaced it with.
     if (refused && this.boxelConnect.isConnectToken(refused.token)) {
-      return undefined;
+      return await this.boxelConnect.renewedToken(refused.token!);
     }
     // With no Matrix session, signed in or persisted to sign in from, there
     // is no realm session to mint: the caller gets its 401 at once.

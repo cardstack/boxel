@@ -780,6 +780,22 @@ module('Unit | Service | boxel-connect', function (hooks) {
       assert.strictEqual(connect.session?.token, TOKEN);
     });
 
+    test('a request that goes out while a returning visitor’s expired session is renewed is sent again with the new one', async function (assert) {
+      holdSession(TOKEN, new Date(Date.now() - 10 * HOUR).toISOString());
+      window.location.href = PAGE;
+      let { connect, network } = services(this.owner);
+      mountSite(network, {
+        dead: { token: TOKEN, connectStatus: 'sign-in-again' },
+      });
+      // The app doesn't wait for Connect to start before it asks for the page.
+      let started = connect.start();
+      let response = await network.authedFetch(`${SITE_REALM}index.json`);
+      await started;
+      assert.strictEqual(response.status, 200);
+      assert.strictEqual(renewals().length, 1, 'one renewal');
+      assert.strictEqual(connect.status, 'connected');
+    });
+
     test('a request the realm refuses as expired renews the session', async function (assert) {
       holdSession();
       window.location.href = PAGE;
@@ -789,7 +805,17 @@ module('Unit | Service | boxel-connect', function (hooks) {
       });
       await connect.start();
       let response = await network.authedFetch(`${SITE_REALM}card.json`);
-      assert.strictEqual(response.status, 401, 'the refusal is surfaced');
+      assert.strictEqual(
+        response.status,
+        200,
+        'the request is sent once more with the renewed session',
+      );
+      assert.deepEqual(
+        requests
+          .filter((r) => r.url === `${SITE_REALM}card.json`)
+          .map((r) => r.authorization),
+        [TOKEN, RENEWED_TOKEN],
+      );
       assert.strictEqual(connect.session?.token, RENEWED_TOKEN);
       assert.strictEqual(connect.status, 'connected');
     });

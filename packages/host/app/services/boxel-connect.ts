@@ -217,6 +217,17 @@ export default class BoxelConnectService extends Service {
     return this.session?.token === bare || this.deadTokens.has(bare);
   }
 
+  // The session that replaced `token`, once a renewal in flight settles. A
+  // request refused for a session that was being renewed is sent once more
+  // with its successor, and with nothing else.
+  async renewedToken(token: string): Promise<string | undefined> {
+    await this.renewal;
+    let current = this.session?.token;
+    return current && current !== token.replace(/^Bearer /, '')
+      ? current
+      : undefined;
+  }
+
   // Called with a realm's 401 to a request that carried the connect
   // session. A dead session is dropped, never retried signed out.
   async refused(token: string, response: Response): Promise<void> {
