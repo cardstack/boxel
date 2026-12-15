@@ -30,11 +30,15 @@ function makeContext(): AgentContext {
  */
 function makeFakeClient(sessionId: string) {
   let openEventStreams = 0;
+  let sessionListCalls = 0;
   let client = {
     session: {
       create: async () => ({ data: { id: sessionId } }),
       prompt: () => Promise.resolve({}),
-      list: async () => ({ data: [] }),
+      list: async () => {
+        sessionListCalls++;
+        return { data: [] };
+      },
     },
     event: {
       subscribe: async (options?: { signal?: AbortSignal }) => {
@@ -66,11 +70,15 @@ function makeFakeClient(sessionId: string) {
       },
     },
   };
-  return { client, openEventStreams: () => openEventStreams };
+  return {
+    client,
+    openEventStreams: () => openEventStreams,
+    sessionListCalls: () => sessionListCalls,
+  };
 }
 
 module('factory-agent-opencode > event stream', function () {
-  test('a turn closes its /event connection when it ends', async function (assert) {
+  test('a turn closes its /event connection and stops polling when it ends', async function (assert) {
     let agent = new OpencodeFactoryAgent(
       {
         model: 'test/model',
@@ -99,6 +107,14 @@ module('factory-agent-opencode > event stream', function () {
       fake.openEventStreams(),
       0,
       'no /event connection is left open for opencode to buffer events into',
+    );
+    let callsAtEnd = fake.sessionListCalls();
+    // Longer than the idle poller's interval.
+    await new Promise((resolve) => setTimeout(resolve, 2000));
+    assert.strictEqual(
+      fake.sessionListCalls(),
+      callsAtEnd,
+      'the turn stops polling session.list once it is over',
     );
   });
 });

@@ -449,10 +449,12 @@ export class OpencodeFactoryAgent implements LoopAgent {
       // propagation: a `session.error` (e.g. 401 from the model API)
       // resolves `sessionErrored`, which short-circuits the run below
       // and returns `blocked` instead of letting the loop spin.
-      let eventLogAbort = new AbortController();
+      // Aborted once the turn is over; it closes this turn's `/event`
+      // connection and stops its `waitForSessionIdle` poller.
+      let turnEnded = new AbortController();
       let stopEventLog = subscribeForLogging(
         client,
-        eventLogAbort.signal,
+        turnEnded.signal,
         sessionId,
         (message) => {
           sessionErrorMessage = message;
@@ -520,7 +522,7 @@ export class OpencodeFactoryAgent implements LoopAgent {
         await Promise.race([
           signalCaptured,
           sessionErrored,
-          waitForSessionIdle(client, sessionId, workspaceDir),
+          waitForSessionIdle(client, turnEnded.signal, sessionId, workspaceDir),
         ]);
       } finally {
         // Best-effort drain so sockets close cleanly when they can,
@@ -536,8 +538,10 @@ export class OpencodeFactoryAgent implements LoopAgent {
         // SDK's SSE stream doesn't close it, and opencode queues every bus
         // event in memory for each subscriber that has stopped reading, so
         // each turn's abandoned connection grows the opencode process
-        // until the machine runs out of memory.
-        eventLogAbort.abort();
+        // until the machine runs out of memory. This also stops the
+        // turn's `waitForSessionIdle` poller when another signal won the
+        // race above.
+        turnEnded.abort();
       }
     } finally {
       this.currentHooks = undefined;
@@ -898,10 +902,12 @@ function serializeSignalResult(result: unknown): unknown {
  * transition, so a few seconds of no change reliably means the model +
  * tool loop has gone idle. The `directory` query must match the
  * canonical realpath opencode normalized at create time (`/var →
- * /private/var` on macOS), already resolved by the caller.
+ * /private/var` on macOS), already resolved by the caller. Returns when
+ * `signal` aborts, so a turn that ended another way stops polling.
  */
 async function waitForSessionIdle(
   client: { session: { list: (opts?: any) => Promise<unknown> } },
+  signal: AbortSignal,
   sessionId: string,
   workspaceDir: string,
 ): Promise<void> {
@@ -930,7 +936,7 @@ async function waitForSessionIdle(
   let lastHeartbeat = Date.now();
   let lastHeartbeatUpdated: number | undefined;
 
-  while (true) {
+  while (!signal.aborted) {
     if (Date.now() - started > MAX_WAIT_MS) {
       throw new Error(
         `Timed out after ${MAX_WAIT_MS}ms waiting for opencode session ${sessionId} to settle.`,
