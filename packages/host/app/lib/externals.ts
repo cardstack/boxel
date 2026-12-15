@@ -54,7 +54,7 @@ import * as glimmerMotionReorderItem from 'glimmer-motion/reorder/item';
 import * as lodash from 'lodash-es';
 import * as matrixJsSDK from 'matrix-js-sdk';
 import * as rsvp from 'rsvp';
-import * as superFastMD5 from 'super-fast-md5';
+
 import * as tracked from 'tracked-built-ins';
 
 import * as boxelUiComponents from '@cardstack/boxel-ui/components';
@@ -65,6 +65,7 @@ import * as boxelUiModifiers from '@cardstack/boxel-ui/modifiers';
 import * as runtime from '@cardstack/runtime-common';
 import type { VirtualNetwork } from '@cardstack/runtime-common';
 import * as automationCronRule from '@cardstack/runtime-common/automation-cron-rule';
+import * as superFastMD5 from '@cardstack/runtime-common/md5';
 import {
   PACKAGES_FAKE_ORIGIN,
   fallbackShim,

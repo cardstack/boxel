@@ -24,7 +24,7 @@ import {
   loadContentTag,
 } from './content-tag-loader.ts';
 
-import { md5 } from 'super-fast-md5';
+import { md5 } from './md5.ts';
 
 const scopedCSSTransform = generateScopedCSSPlugin({
   noGlobal: true,

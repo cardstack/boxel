@@ -1,4 +1,4 @@
-import { md5 } from 'super-fast-md5';
+import { md5 } from './md5.ts';
 import type { ErrorEntry } from './error.ts';
 import type { RealmInfo } from './realm.ts';
 import { type CodeRef, type ResolvedCodeRef, moduleFrom } from './code-ref.ts';

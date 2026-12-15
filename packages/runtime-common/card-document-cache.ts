@@ -1,4 +1,4 @@
-import { md5 } from 'super-fast-md5';
+import { md5 } from './md5.ts';
 import {
   TtlResponseCache,
   type ResponseCacheOutcome,

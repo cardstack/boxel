@@ -9,6 +9,8 @@ import { template } from '@ember/template-compiler/runtime';
 
 import { modifier } from 'ember-modifier';
 
+import { evaluateExpression } from '@cardstack/runtime-common/script-evaluation';
+
 import type { ComponentLike } from '@glint/template';
 
 class _DynamicHTMLComponent {
@@ -85,7 +87,13 @@ export function htmlComponent(
     if (cache.has(source)) {
       component = cache.get(source)!;
     } else {
-      component = template(source) as TopElement;
+      // `eval` makes Ember compile through the inline-script path where the
+      // page refuses `new Function` (an MCP Apps widget). An empty `scope`
+      // keeps Ember's lexical-scope check from calling `new Function` too.
+      component = template(source, {
+        eval: evaluateExpression,
+        scope: () => ({}),
+      } as any) as TopElement;
       cache.set(source, component);
     }
 

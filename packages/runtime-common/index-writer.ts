@@ -73,7 +73,7 @@ import {
   type RealmMetaValue,
 } from './index-structure.ts';
 import { v4 as uuidv4 } from '@lukeed/uuid';
-import { md5 } from 'super-fast-md5';
+import { md5 } from './md5.ts';
 import {
   isScopedCSSRequest,
   isHashedScopedCSSRequest,

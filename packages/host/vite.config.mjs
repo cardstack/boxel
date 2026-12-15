@@ -280,6 +280,24 @@ function excludeTestFixturesFromProduction(mode) {
   };
 }
 
+
+// MCP Apps spike: glimmer-scoped-css bundles a require('super-fast-md5'), whose module
+// init compiles WebAssembly in requestIdleCallback. Send every importer except the
+// wrapper itself to runtime-common/md5.ts, so a strict CSP sees no wasm compile.
+function md5ThroughRuntimeCommon() {
+  let wrapper = path.join(__dirname, '..', 'runtime-common', 'md5.ts');
+  return {
+    name: 'md5-through-runtime-common',
+    enforce: 'pre',
+    resolveId(source, importer) {
+      if (source === 'super-fast-md5' && importer && path.resolve(importer.split('?')[0]) !== wrapper) {
+        return wrapper;
+      }
+      return undefined;
+    },
+  };
+}
+
 export default defineConfig(({ mode }) => ({
   // Preserve function/class names. Boxel's card runtime introspects
   // `Class.name` in user-visible places — validation errors ("references
@@ -363,6 +381,7 @@ export default defineConfig(({ mode }) => ({
     ],
   },
   plugins: [
+    md5ThroughRuntimeCommon(),
     glimmerMotionSource(),
     bundledBaseScopedCSS(),
     scopedCSS(),

@@ -15,6 +15,11 @@ import {
   type RuntimeDependencyTrackingContext,
 } from './dependency-tracker.ts';
 import type { VirtualNetwork } from './virtual-network.ts';
+import {
+  canEvaluateStrings,
+  evaluateModuleWithInlineScript,
+  sourceURLComment,
+} from './script-evaluation.ts';
 
 type FetchingModule = {
   state: 'fetching';
@@ -114,6 +119,16 @@ type Fetch = typeof fetch;
 interface ModuleRegistration {
   dependencyList: string[];
   implementation: Function;
+}
+
+// Chooses how module text becomes code: `eval` where the page allows it (the
+// app, prerender tabs, Node), an inline <script> where it does not (an MCP
+// Apps widget). Each evaluator appends the `sourceURL` comment itself.
+function evaluateModule(amdSource: string, id: string): ModuleRegistration {
+  if (canEvaluateStrings()) {
+    return evaluateModuleInCurrentRealm(amdSource + sourceURLComment(id), id);
+  }
+  return evaluateModuleWithInlineScript(amdSource, id);
 }
 
 // Evaluates the AMD registration wrapper `transpileAmd` produces and hands back
@@ -1491,10 +1506,7 @@ export class Loader {
       // Strip any CR/LF from the identifier so a maliciously-crafted
       // module URL can't terminate the comment and inject extra source
       // text into the eval-ed program.
-      registration = evaluateModuleInCurrentRealm(
-        src + '\n//# sourceURL=' + moduleIdentifier.replace(/[\r\n]/g, ''),
-        moduleIdentifier,
-      );
+      registration = evaluateModule(src, moduleIdentifier);
       dependencyList = registration.dependencyList.map(
         (depId): UnregisteredDep => {
           if (depId === 'exports') {
