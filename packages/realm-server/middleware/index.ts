@@ -363,8 +363,8 @@ export function httpLogging(ctxt: Koa.Context, next: Koa.Next) {
 const SEARCH_ADMISSION_RELEASE = 'searchAdmissionRelease';
 
 // Where `searchAdmission` leaves the way to take a slot again (see
-// `readmitSearch`).
-const SEARCH_READMIT = 'searchReadmit';
+// `reacquireSearchSlot`).
+const SEARCH_REACQUIRE_SLOT = 'searchReacquireSlot';
 
 // Take a slot again for a search that handed its slot back to join another
 // request's computation and then has to compute after all: the live-search
@@ -372,9 +372,9 @@ const SEARCH_READMIT = 'searchReadmit';
 // a slot as an arriving search does. Answers false when none freed in time,
 // having answered the request as shed, and true for a request that already
 // holds a slot or that the gate never saw.
-export async function readmitSearch(ctxt: Koa.Context): Promise<boolean> {
-  let readmit = ctxt.state[SEARCH_READMIT];
-  return typeof readmit === 'function' ? await readmit() : true;
+export async function reacquireSearchSlot(ctxt: Koa.Context): Promise<boolean> {
+  let reacquire = ctxt.state[SEARCH_REACQUIRE_SLOT];
+  return typeof reacquire === 'function' ? await reacquire() : true;
 }
 
 // Hand back the admission slot a search request holds, if it holds one. A
@@ -521,7 +521,7 @@ export async function searchAdmission(ctxt: Koa.Context, next: Koa.Next) {
     searchRequest = undefined;
   };
   ctxt.state[SEARCH_ADMISSION_RELEASE] = releaseSlot;
-  ctxt.state[SEARCH_READMIT] = async () => {
+  ctxt.state[SEARCH_REACQUIRE_SLOT] = async () => {
     if (release) {
       return true;
     }

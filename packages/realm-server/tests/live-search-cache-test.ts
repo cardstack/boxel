@@ -170,23 +170,23 @@ module(basename(import.meta.filename), function () {
       readOtherRealm = true,
     ) => {
       let decided: string[] = [];
-      let readmitted = 0;
+      let slotsReacquired = 0;
       let result = cache.getOrPopulate({
         realms,
         query: personQuery(),
         opts: undefined,
         populate,
         reader: { key: reader, readOtherRealm: () => readOtherRealm },
-        readmit: async () => {
-          readmitted++;
+        reacquireSlot: async () => {
+          slotsReacquired++;
         },
         onOutcome: (outcome) => decided.push(outcome),
       });
       return {
         result,
         decided,
-        get readmitted() {
-          return readmitted;
+        get slotsReacquired() {
+          return slotsReacquired;
         },
       };
     };
@@ -212,11 +212,11 @@ module(basename(import.meta.filename), function () {
     );
     assert.strictEqual(readerResult.outcome, 'miss');
     assert.strictEqual(
-      reader.readmitted,
+      reader.slotsReacquired,
       1,
       'it takes an admission slot again before computing',
     );
-    assert.strictEqual(owner.readmitted, 0);
+    assert.strictEqual(owner.slotsReacquired, 0);
 
     // Now the query is known to read another realm, so each reader looks up
     // their own body from the start.

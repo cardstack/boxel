@@ -153,7 +153,7 @@ export class LiveSearchCache {
     // Takes back the admission slot a joiner handed back, before a joiner
     // that was handed a body made for another reader computes its own.
     // Rejects to abandon the request.
-    readmit?: () => Promise<void>;
+    reacquireSlot?: () => Promise<void>;
     onOutcome?: (outcome: LiveSearchOutcome) => void;
   }): Promise<{ body: string; outcome: LiveSearchOutcome }> {
     let { reader } = args;
@@ -181,7 +181,7 @@ export class LiveSearchCache {
     // Joined a computation made for another reader before this query was
     // known to read another realm. Its admission slot went back as a
     // joiner's, so it takes one again, and its outcome is this lookup's.
-    await args.readmit?.();
+    await args.reacquireSlot?.();
     let own = await this.#cache.getOrPopulate({
       key: readerKey,
       populate: () => compute(readerKey),

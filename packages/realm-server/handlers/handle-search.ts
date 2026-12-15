@@ -24,7 +24,7 @@ import type { Requester } from '@cardstack/runtime-common/realm-procedures/reque
 import {
   attributeSearchRequest,
   fetchRequestFromContext,
-  readmitSearch,
+  reacquireSearchSlot,
   releaseSearchAdmission,
   requesterOfRequest,
   setContextResponse,
@@ -197,7 +197,7 @@ export default function searchCodec(opts: {
       });
     } catch (e) {
       // Shed while taking a slot again, which answered the request.
-      if (e instanceof SearchShedOnReadmit) {
+      if (e instanceof SearchShedWhileReacquiringSlot) {
         emitTelemetry();
         return;
       }
@@ -225,8 +225,8 @@ export default function searchCodec(opts: {
 }
 
 // A search the admission gate shed when it took a slot again to compute its
-// own body (see `readmitSearch`). The gate has already answered it.
-class SearchShedOnReadmit extends Error {}
+// own body (see `reacquireSearchSlot`). The gate has already answered it.
+class SearchShedWhileReacquiringSlot extends Error {}
 
 // The job-scoped cache + ETag/304 protocol for the federated search
 // handler. Caching is gated on:
@@ -382,9 +382,9 @@ async function respondWithJobScopedSearchCache(
       opts: { ...(args.opts as Record<string, unknown>), generations },
       populate: runSearch,
       ...(args.liveSearch.reader ? { reader: args.liveSearch.reader } : {}),
-      readmit: async () => {
-        if (!(await readmitSearch(ctxt))) {
-          throw new SearchShedOnReadmit();
+      reacquireSlot: async () => {
+        if (!(await reacquireSearchSlot(ctxt))) {
+          throw new SearchShedWhileReacquiringSlot();
         }
       },
       // A joiner or a hit holds no result document of its own, so it stops
