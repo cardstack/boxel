@@ -556,6 +556,7 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function () {
             aclOnly,
             takesRunWrites,
             anonymous,
+            headAsksRead,
           }) => ({
             method,
             mimeType,
@@ -569,6 +570,7 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function () {
             aclOnly,
             takesRunWrites,
             ...(anonymous ? { anonymous } : {}),
+            ...(headAsksRead ? { headAsksRead } : {}),
           }),
         )
         .sort((a, b) =>

@@ -282,6 +282,8 @@ export interface ParseRealmOptions {
    * and any local `.json` files passed by `path`.
    */
   workspace?: string;
+  /** For tests only, so a test can trip the timeout without waiting 120 s; not a CLI flag or a supported option. */
+  timeoutMs?: number;
   profileManager?: ProfileManager;
 }
 
@@ -460,6 +462,7 @@ export async function parseRealm(
           // instead of degrading to the shim.
           fetchFn: (input, init) => pm.authedRealmFetch(input, init),
           cacheScope: pm.getActiveProfile()?.id,
+          timeoutMs: options?.timeoutMs,
         });
         warnings.push(...glintResult.warnings);
         for (let e of glintResult.errors) {
@@ -467,7 +470,11 @@ export async function parseRealm(
           filesWithErrors.add(e.file);
         }
       } catch (err) {
-        let firstFile = gtsContents[0].path;
+        // A timeout isn't about any one file, so don't blame the first.
+        let firstFile =
+          err instanceof GlintTimeoutError
+            ? '(all files)'
+            : gtsContents[0].path;
         errors.push({
           file: firstFile,
           line: 0,
@@ -716,7 +723,13 @@ interface RunGlintCheckOptions {
   fetchFn?: typeof globalThis.fetch;
   /** Identity behind `fetchFn`, partitioning the realm-source memo. */
   cacheScope?: string;
+  /** For tests only, so a test can trip the timeout without waiting 120 s; not a CLI flag or a supported option. */
+  timeoutMs?: number;
 }
+
+export const DEFAULT_GLINT_TIMEOUT_MS = 120_000;
+
+class GlintTimeoutError extends Error {}
 
 // Exported for tests: the realm-prefixed staging behavior can only be pinned
 // with an injected fetch, and the CLI surface (a subprocess) has nowhere to
@@ -725,6 +738,7 @@ export async function runGlintCheck(
   files: { path: string; content: string }[],
   glintOptions: RunGlintCheckOptions = {},
 ): Promise<{ errors: ParseError[]; warnings: string[] }> {
+  let timeoutMs = glintOptions.timeoutMs ?? DEFAULT_GLINT_TIMEOUT_MS;
   let tempDir = mkdtempSync(join(tmpdir(), 'boxel-parse-'));
 
   try {
@@ -885,16 +899,25 @@ export async function runGlintCheck(
         ],
         {
           cwd: tempDir,
-          timeout: 120_000,
+          timeout: timeoutMs,
           maxBuffer: 10 * 1024 * 1024,
         },
         (error, stdout, stderr) => {
-          if (error && !stdout && !stderr) {
-            reject(new Error(`ember-tsc execution failed: ${error.message}`));
+          // Node kills the child on a maxBuffer overflow too; don't call that a timeout.
+          if (error?.code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER') {
+            reject(new Error('ember-tsc output exceeded 10 MB'));
             return;
           }
           if (child.killed || error?.killed) {
-            reject(new Error('ember-tsc was killed (timeout or signal)'));
+            reject(
+              new GlintTimeoutError(
+                `type-check timed out after ${timeoutMs / 1000}s`,
+              ),
+            );
+            return;
+          }
+          if (error && !stdout && !stderr) {
+            reject(new Error(`ember-tsc execution failed: ${error.message}`));
             return;
           }
           resolvePromise({
@@ -1067,7 +1090,7 @@ function validateCardDocumentStructure(
 // Workspace-mode helpers (read from local disk instead of the realm)
 // ---------------------------------------------------------------------------
 
-function discoverWorkspaceGtsFiles(workspaceDir: string): string[] {
+export function discoverWorkspaceGtsFiles(workspaceDir: string): string[] {
   let results: string[] = [];
   walkWorkspaceFiles(workspaceDir, (rel) => {
     if (PARSEABLE_GTS_EXTENSIONS.some((ext) => rel.endsWith(ext))) {
@@ -1128,7 +1151,9 @@ function walkWorkspaceFiles(root: string, visit: (rel: string) => void): void {
     for (let entry of entries) {
       let full = join(dir, entry.name);
       if (entry.isDirectory()) {
-        if (entry.name === 'node_modules' || entry.name === '.git') continue;
+        // Skips dot-directories (.boxel-history, .git) and node_modules, as realm sync does.
+        if (entry.name.startsWith('.') || entry.name === 'node_modules')
+          continue;
         walk(full);
       } else if (entry.isFile()) {
         // Normalize to POSIX `/` separators. Realm-relative paths

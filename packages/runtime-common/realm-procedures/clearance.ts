@@ -187,6 +187,30 @@ export function refusalOfThrown(
   return decline ? refusalOf(context, level, decline) : undefined;
 }
 
+// The refusal a procedure returns for one the policy gate threw while it
+// worked (ADR 055 §1.3), named for the caller the clearance names: the thrown
+// class's kind and reason at the clearance's level. Undefined for an error
+// that is no refusal, which the procedure rethrows.
+export function refusalOfWork(
+  clearance: Clearance,
+  error: unknown,
+): Refusal | undefined {
+  let decline = declinedOfThrown(error);
+  if (!decline) {
+    return undefined;
+  }
+  return {
+    refusal: true,
+    kind: kindOfDeclined(decline, clearance.level),
+    reason: reasonOfDeclined(decline),
+    requester: clearance.requester,
+    ...(clearance.effectiveUser
+      ? { effectiveUser: clearance.effectiveUser }
+      : {}),
+    message: decline.message,
+  };
+}
+
 // The requester a run-token call is, from what the realm knows of the run:
 // the token's fields, and the automation card once the run's row is read.
 export function runRequester(run: {

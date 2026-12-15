@@ -40,9 +40,12 @@ import {
   MAX_TRANSFORMS_PER_RUN,
 } from '@cardstack/host/lib/realm-runner/transform-limits';
 import type { AutomationRunContext } from '@cardstack/host/lib/realm-runner/types';
-import { watchedScriptOutcome } from '@cardstack/host/tools/run-automation';
+import RunAutomationTool, {
+  watchedScriptOutcome,
+} from '@cardstack/host/tools/run-automation';
 import RunRealmCodeTool, {
   BatchNotReadableYet,
+  JournalNotReachable,
   clickRequiredCallsIn,
   runAutomationScript,
   type AutomationRealmIO,
@@ -1874,6 +1877,127 @@ return 'done';`);
 
     assert.strictEqual(tries, 2);
     assert.deepEqual(JSON.parse(result.scriptResult), ['bug', 'bug']);
+  });
+
+  test('the automation tool answers waiting for a journal read that never gets an answer, and a script error once a retried read succeeds', async function (assert) {
+    let realm = getService('realm');
+    let network = getService('network');
+    let claims = btoa(
+      JSON.stringify({
+        run: { id: 'run-1' },
+        realmServerURL: 'http://journal.test/',
+      }),
+    );
+    let runToken = `header.${claims}.signature`;
+    let originalToken = realm.token;
+    realm.token = () => runToken;
+    let failures = 0;
+    let reads = 0;
+    let handler = async (request: Request) => {
+      if (request.url === 'http://journal.test/_run-journal') {
+        reads++;
+        if (reads <= failures) {
+          throw new TypeError('Failed to fetch');
+        }
+        return new Response(JSON.stringify({ entries: [] }), { status: 200 });
+      }
+      return request.url.startsWith(`${testRealmURL}_run-`)
+        ? new Response('{}', { status: 200 })
+        : null;
+    };
+    network.virtualNetwork.mount(handler, { prepend: true });
+    let outcomeOf = async () => {
+      reads = 0;
+      let tool = new RunAutomationTool(getService('tool-service').toolContext);
+      let result = await tool.execute({
+        json: {
+          code: `throw new Error('the script failed');`,
+          realmURL: testRealmURL,
+          automation: CONTEXT,
+          secondsCap: 60,
+          endsAt: new Date(Date.now() + 60_000).toISOString(),
+          batchDeadlineMinutes: 90,
+          batching: true,
+          replayFrom: '2026-11-13T11:30:00.000Z',
+        },
+      });
+      return result.json as Record<string, unknown>;
+    };
+    try {
+      failures = 1;
+      let recovered = await outcomeOf();
+      assert.strictEqual(reads, 2, 'the dropped read is asked again');
+      assert.deepEqual(
+        [recovered.state, recovered.journalUnreachable],
+        ['error', undefined],
+        'a script that fails after the retried read ends the run',
+      );
+
+      failures = Infinity;
+      let unreachable = await outcomeOf();
+      assert.strictEqual(reads, 2, 'it asks once more, then gives up');
+      assert.deepEqual(
+        [unreachable.state, unreachable.journalUnreachable],
+        ['waiting', true],
+        'a read that never gets an answer leaves the run waiting',
+      );
+    } finally {
+      network.virtualNetwork.unmount(handler);
+      realm.token = originalToken;
+    }
+  });
+
+  test("a journal read the run stopped fails as it was stopped, and one whose answer's body breaks off is a read that got no answer", async function (assert) {
+    let network = getService('network');
+    let claims = btoa(
+      JSON.stringify({
+        run: { id: 'run-1' },
+        realmServerURL: 'http://journal.test/',
+      }),
+    );
+    let controller = new AbortController();
+    let answer: 'stopped' | 'broken body' = 'stopped';
+    let handler = async (request: Request) => {
+      if (request.url !== 'http://journal.test/_run-journal') {
+        return null;
+      }
+      if (answer === 'stopped') {
+        controller.abort();
+        throw new TypeError('Failed to fetch');
+      }
+      return new Response(
+        new ReadableStream({
+          pull(stream) {
+            stream.error(new TypeError('network error'));
+          },
+        }),
+        { status: 200 },
+      );
+    };
+    network.virtualNetwork.mount(handler, { prepend: true });
+    try {
+      let tool = new RunAutomationTool(getService('tool-service').toolContext);
+      let read = tool['runTokenJournalRead'](`header.${claims}.signature`);
+
+      let stopped = await read(controller.signal).then(
+        () => undefined,
+        (error: unknown) => error,
+      );
+      assert.true(stopped instanceof TypeError, 'the stop rethrows as it was');
+      assert.false(
+        stopped instanceof JournalNotReachable,
+        'a stopped read is no read to ask again',
+      );
+
+      answer = 'broken body';
+      await assert.rejects(
+        read(new AbortController().signal),
+        (error: unknown) => error instanceof JournalNotReachable,
+        'a body that breaks off is asked again like a dropped connection',
+      );
+    } finally {
+      network.virtualNetwork.unmount(handler);
+    }
   });
 
   test('a later pass that can’t read its completed batch within its share of the time limit fails with that, for the worker to put the run back to waiting', async function (assert) {

@@ -29,9 +29,9 @@ import {
 import {
   isRealmRefusal,
   realmAccessWith,
+  type JsonApiDocument,
   type RealmAccess,
   type RealmRefusal,
-  type JsonApiDocument,
   type RealmRefusalCode,
   type Workspace,
 } from '@cardstack/mcp-server/src/realm-access';
@@ -50,6 +50,10 @@ import type {
   RealmTarget,
 } from '@cardstack/runtime-common/realm-procedures/procedure';
 import { listDirectory } from '@cardstack/runtime-common/realm-procedures/procedures/list-directory';
+import {
+  readCard,
+  type CardRead,
+} from '@cardstack/runtime-common/realm-procedures/procedures/read-card';
 import {
   indexingErrors,
   type IndexingErrorsReport,
@@ -131,6 +135,29 @@ export function inProcessRealmAccess(
         failure: {
           answer: 'The directory could not be listed. Try again.',
           log: 'list a directory',
+        },
+      }),
+    // Through the realm's own `execute`, as the card+json route is served. A
+    // `.json` URL names the card the file holds, the card a client following
+    // the route's redirect reads. No run, no validator and no response cache
+    // reach an `/mcp` read, and no prerender, so its links take their plain
+    // shape.
+    readCard: (input, caller) =>
+      runInRealm(host, input.url, readCard, caller, {
+        input: ({ url }) => ({
+          url,
+          linkShape: () => ({
+            skipQueryBackedExpansion: false,
+            resolveLinksOnly: false,
+            skipLinkAssemblyBudget: false,
+          }),
+          duringPrerender: false,
+          clientRequestId: '',
+        }),
+        answer: cardDocumentOf,
+        failure: {
+          answer: 'The card could not be read. Try again.',
+          log: 'read a card',
         },
       }),
     // Through the realm's own `execute`, as the indexing errors route is
@@ -301,6 +328,56 @@ async function runOnServer<I, O, H extends Partial<RealmServerDeps>>(
       e,
     );
     return { refused: 'unavailable', message: failure.answer };
+  }
+}
+
+// A card read's answer as the connector's: the card's document, or the
+// refusal the card+json route words as a status. An `/mcp` read is never a
+// run's and offers no validator, so it is never answered from what a run
+// staged or with a 304, and a read the route would redirect elsewhere is a
+// card this URL doesn't name.
+function cardDocumentOf(
+  read: CardRead,
+  url: string,
+): JsonApiDocument | RealmRefusal {
+  let notThere = {
+    refused: 'not-found',
+    message: `there is no card at ${url}`,
+  } as const;
+  if (read.kind !== 'assembled') {
+    throw new Error(`an /mcp card read was answered ${read.kind}`);
+  }
+  let { assembly } = read;
+  switch (assembly.kind) {
+    case 'document':
+      return JSON.parse(read.runBody ?? assembly.body);
+    case 'file-meta':
+      return JSON.parse(assembly.body);
+    case 'not-found':
+    case 'redirect':
+      return notThere;
+    case 'not-indexed':
+      return {
+        refused: 'not-found',
+        message: `${url} has not finished indexing`,
+      };
+    case 'definition-not-ready':
+      return {
+        refused: 'unavailable',
+        message: `${assembly.title}: ${assembly.detail}`,
+      };
+    case 'error': {
+      // As the route mirrors the error's status, but for a 404, which it
+      // keeps for a card that isn't there.
+      let { error } = assembly;
+      return {
+        refused:
+          error.status >= 400 && error.status <= 599 && error.status !== 404
+            ? codeOfStatus(error.status)
+            : 'unavailable',
+        message: `cannot return card ${url}: ${error.title} - ${error.message}`,
+      };
+    }
   }
 }
 

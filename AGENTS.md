@@ -70,6 +70,7 @@
 
 ### packages/host
 
+- Unless a test module tests indexing from an empty realm, it indexes its test realm once per module with `withCachedRealmSetup` and `setupRealmCacheTeardown`, and restores that index for each later test, not from scratch before every test. A fixture that only one nested module uses goes in that nested module's `beforeEach`, which caches under its own key, not in the shared top-level `beforeEach`, where every test pays to index it. Load the `host-test-setup` skill before writing or copying a module that calls `setupAcceptanceTestRealm` or `setupIntegrationTestRealm`: it says what to cache, what stays per test, and when to stay uncached.
 - `pnpm start` to start a process that will watch files and automatically rebuild
 - Tests require the realm-server to be running (must be run after `pnpm start`):
   `cd ../realm-server && pnpm start:all`

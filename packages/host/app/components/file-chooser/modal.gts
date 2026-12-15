@@ -11,6 +11,7 @@ import { tracked } from '@glimmer/tracking';
 import { eq } from '@cardstack/pretui/helpers';
 import { task } from 'ember-concurrency';
 import onKeyMod from 'ember-keyboard/modifiers/on-key';
+import window from 'ember-window-mock';
 import pluralize from 'pluralize';
 
 import {
@@ -22,18 +23,22 @@ import {
 import {
   Deferred,
   RealmPaths,
+  ri,
   isCardErrorJSONAPI,
   loadCardDef,
   type CodeRef,
   type FileChooserOpts,
   type LocalPath,
+  type RealmIdentifier,
 } from '@cardstack/runtime-common';
 
 import ModalContainer from '@cardstack/host/components/modal-container';
 
 import type LoaderService from '@cardstack/host/services/loader-service';
 import type OperatorModeStateService from '@cardstack/host/services/operator-mode-state-service';
+import type RealmService from '@cardstack/host/services/realm';
 import type StoreService from '@cardstack/host/services/store';
+import { FileChooserLastRealm } from '@cardstack/host/utils/local-storage-keys';
 
 import FileChooser, { type FileChooserRealm } from './panel';
 
@@ -41,6 +46,44 @@ import type { FileDef } from '@cardstack/base/file-api';
 
 interface Signature {
   Args: {};
+}
+
+// One stable string per kind of chooser. Only a chooser with its own field
+// filter (the skill picker) keeps a workspace apart; every other chooser shares
+// one.
+function chooserKind(opts?: FileChooserOpts): string {
+  return JSON.stringify(opts?.fileFieldFilter ?? null);
+}
+
+// The saved workspaces live in one JSON map, kind -> realm id, under a single
+// key so that clearing that key forgets all of them.
+function readSavedRealms(): Record<string, string> {
+  try {
+    let parsed = JSON.parse(
+      window.localStorage.getItem(FileChooserLastRealm) ?? '{}',
+    );
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+      ? parsed
+      : {};
+  } catch {
+    return {};
+  }
+}
+
+function readLastPickedRealm(kind: string): RealmIdentifier | undefined {
+  let saved = readSavedRealms()[kind];
+  return typeof saved === 'string' ? ri(saved) : undefined;
+}
+
+function saveLastPickedRealm(kind: string, realm: RealmIdentifier) {
+  try {
+    window.localStorage.setItem(
+      FileChooserLastRealm,
+      JSON.stringify({ ...readSavedRealms(), [kind]: realm }),
+    );
+  } catch {
+    // Storage can be blocked; the dialog then opens on the current workspace.
+  }
 }
 
 function fileName(path: LocalPath): string {
@@ -63,7 +106,8 @@ export default class FileChooserModal extends Component<Signature> {
   @tracked fileTypeName?: string;
   @tracked acceptTypes?: string;
   @tracked initialRealmURL?: string;
-
+  private kind = chooserKind();
+  @service declare private realm: RealmService;
   @service declare private operatorModeStateService: OperatorModeStateService;
   @service declare private store: StoreService;
   @service('loader-service') declare private loaderService: LoaderService;
@@ -103,7 +147,14 @@ export default class FileChooserModal extends Component<Signature> {
     this.fileTypeName = opts?.fileTypeName;
     this.acceptTypes = undefined;
     this.selectedFiles = [];
-    this.initialRealmURL = this.operatorModeStateService.realmURL?.toString();
+    // Reopen on the workspace last picked for this kind of chooser, as long as
+    // it is still known; otherwise the workspace being worked in.
+    this.kind = chooserKind(opts);
+    let lastPicked = readLastPickedRealm(this.kind);
+    this.initialRealmURL =
+      lastPicked && Object.hasOwn(this.realm.allRealmsInfo, lastPicked)
+        ? lastPicked
+        : this.operatorModeStateService.realmURL?.toString();
 
     if (opts?.fileType) {
       try {
@@ -246,7 +297,9 @@ export default class FileChooserModal extends Component<Signature> {
   }
 
   @action
-  private handleRealmChange() {
+  private handleRealmChange(realm: FileChooserRealm) {
+    // Kept only in storage, so signing out (which clears storage) forgets it.
+    saveLastPickedRealm(this.kind, realm.id);
     // Stage cleared on workspace switch — the previous pick lived in a
     // different realm.
     this.selectedFiles = [];
@@ -290,6 +343,15 @@ export default class FileChooserModal extends Component<Signature> {
     let kbEvent = event as KeyboardEvent;
     if (kbEvent.key === 'Escape') {
       this.cancel();
+      return;
+    }
+    // A focused button activates itself on Enter; the key must not also reach
+    // the Add button's document-level Enter shortcut.
+    if (
+      kbEvent.key === 'Enter' &&
+      (kbEvent.target as Element | null)?.closest('button, a[href]')
+    ) {
+      kbEvent.stopPropagation();
       return;
     }
     if (kbEvent.key === 'Tab') {
