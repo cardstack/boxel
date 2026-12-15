@@ -39,6 +39,8 @@ boxel realm indexing-errors --realm https://app.boxel.ai/owner/realm/ --json \
 
 Each finding reflects that URL's **most recent** indexing attempt. The `boxel_index` primary key is `(url, realm_url, type)` — a successful re-index of the same `(url, type)` overwrites the row in place. A single URL can produce multiple findings if both its `instance` and `file` rows are affected; the JSON-API resource `id` is `${entryType}::${url}` so each finding is unique.
 
+**An empty result is not proof that nothing is broken.** A card whose import from _another_ realm moved or was deleted after the card was last indexed won't show up: dependents are only re-indexed within the same realm, so the card keeps its last clean result. When a cross-realm import may have changed, don't trust an empty result. Run `boxel file touch` on the importing file, wait for indexing (`boxel realm wait-for-ready`), and run `boxel realm indexing-errors` again.
+
 <!-- generated:commands:start -->
 
 ## Commands
