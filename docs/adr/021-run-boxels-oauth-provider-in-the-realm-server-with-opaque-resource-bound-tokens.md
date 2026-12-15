@@ -7,6 +7,7 @@ scope:
   - packages/realm-server/handlers/handle-oauth-provider-*.ts
   - packages/realm-server/handlers/handle-mcp.ts
   - packages/realm-server/handlers/handle-request-forward.ts
+  - packages/realm-server/realm-procedures/procedures/request-forward.ts
   - packages/realm-server/handlers/handle-openrouter-passthrough.ts
   - packages/realm-server/middleware/index.ts
   - packages/realm-server/middleware/multi-realm-authorization.ts
@@ -22,6 +23,7 @@ scope:
   - packages/realm-server/handlers/handle-run-command.ts
   - packages/realm-server/handlers/handle-capture.ts
   - packages/realm-server/handlers/handle-search.ts
+  - packages/realm-server/realm-procedures/procedures/search-entries.ts
   - packages/runtime-common/jobs/capture.ts
   - packages/runtime-common/tasks/capture.ts
   - packages/host/app/utils/realm-sessions.ts

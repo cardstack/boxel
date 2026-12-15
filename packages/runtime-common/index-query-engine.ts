@@ -55,9 +55,11 @@ import {
   RANGE_OPERATORS,
   InvalidQueryError,
   collectPositiveMatchTerms,
+  filterNestsDeeperThan,
   filterOperators,
   isCardTypeFilter,
   isReferenceFilterField,
+  MAX_FILTER_DEPTH,
 } from './query.ts';
 import {
   renderErrorSummary,
@@ -1278,6 +1280,21 @@ export class IndexQueryEngine {
       let skipRenderErrorsInMatches =
         instanceErrorState === 'index' && !opts.includeErrors;
       if (filter) {
+        // Compiling recurses once per filter level, so the depth is bounded
+        // here as well as in `assertQuery`, which a query-backed field's query
+        // never passes through. A policy-scoped search runs deeper filters
+        // than a request may send: a grant's filter, held to
+        // `MAX_FILTER_DEPTH` when its policy compiles, gains up to six levels
+        // where `withoutMisreadings` guards a comparison and one where its
+        // paths narrow it, and `composePolicyScopedFilter` nests it, and the
+        // caller's, under another `every` and `any`. That is at most 19
+        // levels, so the engine allows twice the request bound.
+        let maxDepth = 2 * MAX_FILTER_DEPTH;
+        if (filterNestsDeeperThan(filter, maxDepth)) {
+          throw new InvalidQueryError(
+            `a filter may nest at most ${maxDepth} levels deep`,
+          );
+        }
         conditions.push(
           this.filterCondition(
             filter,
@@ -3021,7 +3038,8 @@ export function fileEntryFromResult(
 // `getInstance`/`getFile` expose `deps` for the dependency graph
 // (`getCardDependencies`), which is boxel_index's; the scoped-CSS URLs needed
 // to serve HTML come from `ph.deps` where HTML is served — the search
-// selects, searchFiles, and retrieve-scoped-css.
+// selects, searchFiles, retrieve-scoped-css, and the card-error document's
+// stylesheets (`getInstanceRenderDeps`).
 const PRERENDERED_HTML_SELECTS = [
   'isolated_html',
   'head_html',

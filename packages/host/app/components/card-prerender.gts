@@ -440,16 +440,14 @@ export default class CardPrerender extends Component {
               0,
               initialRenderOptions,
             );
-            if (visitType === 'prerender-html') {
-              // The card's runtime deps normally ride on render.meta, which
-              // a prerender-html visit never runs. Snapshot the tracking
-              // session directly after the isolated render settles so the
-              // HTML rendering still reports what it pulled in — the
-              // indexing job unions this with the index visit's meta deps.
-              capturedDeps = this.network.virtualNetwork.unresolveURLs(
-                snapshotRuntimeDependencies({ excludeQueryOnly: true }).deps,
-              );
-            }
+            // Snapshot the tracking session directly after the isolated render
+            // settles so the visit reports what the HTML rendering pulled in,
+            // scoped CSS included, which render.meta leaves out of its deps.
+            // A prerender-html visit runs no render.meta, and the indexing job
+            // unions these deps with the index visit's.
+            capturedDeps = this.network.virtualNetwork.unresolveURLs(
+              snapshotRuntimeDependencies({ excludeQueryOnly: true }).deps,
+            );
           }
           if (runIndexSteps) {
             let metaResult = (await this.renderMeta.perform(
@@ -520,24 +518,21 @@ export default class CardPrerender extends Component {
                 subsequentRenderOptions,
               );
             }
-            if (visitType === 'prerender-html') {
-              // The snapshot taken after the isolated render predates the
-              // renders above. Take it again, so that what only another
-              // format reads (a linked card that only the fitted template
-              // shows) is in the row's deps too. The two are joined: the
-              // tracking session starts again when the render options
-              // change, as they do after a render that clears the cache, so
-              // this snapshot can lack what the isolated render read.
-              capturedDeps = [
-                ...new Set([
-                  ...(capturedDeps ?? []),
-                  ...this.network.virtualNetwork.unresolveURLs(
-                    snapshotRuntimeDependencies({ excludeQueryOnly: true })
-                      .deps,
-                  ),
-                ]),
-              ].sort();
-            }
+            // The snapshot taken after the isolated render predates the
+            // renders above. Take it again, so that what only another format
+            // reads (a linked card that only the fitted template shows) is in
+            // the row's deps too. The two are joined: the tracking session
+            // starts again when the render options change, as they do after a
+            // render that clears the cache, so this snapshot can lack what the
+            // isolated render read.
+            capturedDeps = [
+              ...new Set([
+                ...(capturedDeps ?? []),
+                ...this.network.virtualNetwork.unresolveURLs(
+                  snapshotRuntimeDependencies({ excludeQueryOnly: true }).deps,
+                ),
+              ]),
+            ].sort();
           }
         } catch (e: any) {
           try {
@@ -578,7 +573,11 @@ export default class CardPrerender extends Component {
         }
         response.card = {
           ...meta,
-          ...(capturedDeps ? { deps: capturedDeps } : {}),
+          // A fused visit reports both halves' deps: the meta step's and the
+          // HTML renders'.
+          ...(capturedDeps
+            ? { deps: [...new Set([...(meta.deps ?? []), ...capturedDeps])] }
+            : {}),
           isolatedHTML,
           headHTML,
           atomHTML,

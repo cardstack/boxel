@@ -198,5 +198,100 @@ export function realmAccessContract<C extends McpCaller>(
         }
       },
   };
+
+  // The searches, where the implementation serves them. Each is asked as
+  // the connector asks it; the cards a search finds are the route's to
+  // test, so these hold only what holds whatever a workspace stores.
+  if (served.has('searchCards') && served.has('searchEntries')) {
+    let searches = {
+      searchCards: (caller: C, realms?: string[]) =>
+        harness
+          .access()
+          .searchCards({ query: {}, ...(realms ? { realms } : {}) }, caller),
+      searchEntries: (caller: C, realms?: string[]) =>
+        harness
+          .access()
+          .searchEntries({ query: {}, ...(realms ? { realms } : {}) }, caller),
+    };
+    for (let [call, search] of Object.entries(searches)) {
+      tests[
+        `${call}: a workspace the caller can't read answers no rows, and the search is not refused`
+      ] = async (assert) => {
+        let at = unique();
+        let closed = workspaceURL(at, 'closed');
+        let caller = await harness.userWith([
+          { url: closed, permission: 'none' },
+        ]);
+        let outcome = await search(caller, [closed]);
+        assert.ok(!isRealmRefusal(outcome), JSON.stringify(outcome));
+        assert.deepEqual((outcome as { data: unknown }).data, [], 'no rows');
+      };
+      tests[
+        `${call}: with no realms named, a caller with no workspace it can read gets no rows`
+      ] = async (assert) => {
+        let at = unique();
+        let caller = await harness.userWith([
+          { url: workspaceURL(at, 'revoked'), permission: 'none' },
+        ]);
+        let outcome = await search(caller);
+        assert.ok(!isRealmRefusal(outcome), JSON.stringify(outcome));
+        assert.deepEqual((outcome as { data: unknown }).data, []);
+      };
+      tests[
+        `${call}: with no realms named, a caller who reads a workspace is searched there, not refused`
+      ] = async (assert) => {
+        let at = unique();
+        let caller = await harness.userWith([
+          { url: workspaceURL(at, 'own'), permission: 'read' },
+          { url: workspaceURL(at, 'revoked'), permission: 'none' },
+        ]);
+        let outcome = await search(caller);
+        assert.ok(!isRealmRefusal(outcome), JSON.stringify(outcome));
+        assert.ok(
+          Array.isArray((outcome as { data: unknown }).data),
+          'a document of rows',
+        );
+      };
+      tests[`${call}: a realm this server doesn't hold is not found`] = async (
+        assert,
+      ) => {
+        let caller = await harness.userWith([]);
+        let outcome = await search(caller, [`${unique()}nowhere/`]);
+        assert.ok(isRealmRefusal(outcome), JSON.stringify(outcome));
+        assert.strictEqual(
+          (outcome as { refused: string }).refused,
+          'not-found',
+        );
+      };
+      tests[
+        `${call}: a query with a filter member no query has is invalid input`
+      ] = async (assert) => {
+        let at = unique();
+        let own = workspaceURL(at, 'own');
+        let caller = await harness.userWith([{ url: own, permission: 'read' }]);
+        let outcome = await harness
+          .access()
+          [
+            call as 'searchCards' | 'searchEntries'
+          ]({ query: { filter: { bogus: {} } }, realms: [own] }, caller);
+        assert.ok(isRealmRefusal(outcome), JSON.stringify(outcome));
+        assert.strictEqual(
+          (outcome as { refused: string }).refused,
+          'invalid-input',
+        );
+      };
+      tests[`${call}: an empty list of realms is invalid input`] = async (
+        assert,
+      ) => {
+        let caller = await harness.userWith([]);
+        let outcome = await search(caller, []);
+        assert.ok(isRealmRefusal(outcome), JSON.stringify(outcome));
+        assert.strictEqual(
+          (outcome as { refused: string }).refused,
+          'invalid-input',
+        );
+      };
+    }
+  }
   return tests;
 }

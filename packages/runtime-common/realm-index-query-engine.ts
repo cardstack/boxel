@@ -1018,7 +1018,9 @@ export class RealmIndexQueryEngine {
       return undefined;
     }
     if (instance.type === 'instance-error') {
-      let scopedCssUrls = (instance.deps ?? [])
+      // The stylesheets come from the same `prerendered_html` row as
+      // `lastKnownGoodHtml`, so they are the ones that HTML was rendered with.
+      let scopedCssUrls = (await this.instanceRenderDeps(url, opts))
         .filter(isScopedCSSRequest)
         .map((dep) => scopedCSSServingHref(dep, this.realmURL.href));
       return {

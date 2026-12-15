@@ -18,6 +18,8 @@ export const SpecSelection = 'spec-selection';
 export const RecentCards = 'recent-cards';
 export const RecentFiles = 'recent-files';
 export const ScrollPositions = 'scroll-positions';
+// The workspace last picked in the file chooser dialog.
+export const FileChooserLastRealm = 'file-chooser-realm';
 
 export function clearLocalStorage(storage: Storage | undefined) {
   storage?.removeItem(CurrentRoomIdPersistenceKey);
@@ -34,4 +36,5 @@ export function clearLocalStorage(storage: Storage | undefined) {
   storage?.removeItem(AiAssistantMessageDrafts);
   storage?.removeItem(AiAssistantPendingSends);
   storage?.removeItem(AiAssistantOpen);
+  storage?.removeItem(FileChooserLastRealm);
 }

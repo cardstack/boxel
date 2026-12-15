@@ -9,8 +9,13 @@ import {
   type Refusal,
   type RefusalReason,
 } from '@cardstack/runtime-common/realm-procedures/refusal';
+import { disclose } from '@cardstack/runtime-common/realm-procedures/disclose';
 import type { UserRequester } from '@cardstack/runtime-common/realm-procedures/requester';
 import type { PgAdapter } from '@cardstack/postgres';
+import type {
+  OperationError,
+  OperationErrorCode,
+} from '@cardstack/runtime-common/card-operations';
 import type { OAuthCaller } from '@cardstack/runtime-common/oauth-route-admission';
 import {
   isRealmRefusal,
@@ -42,13 +47,19 @@ import {
 import { resourcePath } from '../lib/oauth-provider/resource.ts';
 import { requesterFromOAuthCaller } from '../realm-procedures/requester.ts';
 import {
+  admitSearch,
+  getSearchInFlight,
+  getSearchRequestsInFlight,
+  resetSearchAdmissionForTests,
+  setSearchAdmissionForTests,
+} from '../search-inflight.ts';
+import {
   ensureMatrixAdminUser,
   realmSecretSeed,
   setupDB,
 } from './helpers/index.ts';
 import {
-  clearedDepsFor,
-  listWorkspacesHost,
+  inProcessHostFor,
   realmsOf,
   registerListUser,
   setWorkspaceListOf,
@@ -71,15 +82,10 @@ const MCP = buildRegistry(SERVER).find(
   (resource) => resourcePath(resource) === MCP_RESOURCE_PATH,
 ) as OAuthResource;
 
+// No realm is mounted here, so no URL names one: a call that names a realm
+// is not found.
 function mcpHost(db: PgAdapter): InProcessRealmAccessHost {
-  let { dbAdapter, matrixServerName, serverURL } = clearedDepsFor(db, SERVER);
-  return {
-    ...listWorkspacesHost(db),
-    dbAdapter,
-    matrixServerName,
-    serverURL,
-    oauthResource: { scopes: MCP.scopes },
-  };
+  return inProcessHostFor(db, SERVER, async () => undefined);
 }
 
 function oauthCaller(user: string, scopes: readonly string[]): OAuthCaller {
@@ -118,6 +124,13 @@ function refusalWith(reason: RefusalReason): Refusal {
   };
 }
 
+function operationError(
+  status: number,
+  code: OperationErrorCode,
+): OperationError {
+  return { status, code, title: code, detail: `refused: ${code}` };
+}
+
 function refusalIn(outcome: unknown): RealmRefusal {
   if (!isRealmRefusal(outcome)) {
     throw new Error(`not refused: ${JSON.stringify(outcome)}`);
@@ -140,6 +153,7 @@ module(basename(import.meta.filename), function (hooks) {
 
   let harness: RealmAccessHarness<RealmServerMcpCaller> = {
     access: () => inProcessRealmAccess(mcpHost(db)),
+    served: ['listDirectory', 'searchCards', 'searchEntries'],
     async userWith(seeds: readonly WorkspaceSeed[], { readOnly = false } = {}) {
       let user = await registerListUser('mcp-access');
       // The `users` row admits only a user with a Boxel account here.
@@ -148,6 +162,14 @@ module(basename(import.meta.filename), function (hooks) {
         let name = new URL(url).pathname.split('/').filter(Boolean).pop()!;
         let base = url.slice(0, url.length - `${name}/`.length - 1);
         let { grant, archive } = realmsOf(db, base);
+        // A search names only a realm this server is registered as.
+        await query(db, [
+          `INSERT INTO realm_registry (url, kind, disk_id, owner_username) VALUES (`,
+          param(url),
+          `, 'source', `,
+          param(`test/${uuidv4()}`),
+          `, 'test-owner') ON CONFLICT (url) DO NOTHING`,
+        ]);
         await grant(
           name,
           permission === 'write'
@@ -186,6 +208,26 @@ module(basename(import.meta.filename), function (hooks) {
       await run(assert);
     });
   }
+
+  // A directory names a URL, which the access first looks up among the realms
+  // this server serves. Nothing is mounted here, so every URL is one no
+  // realm holds; the answers a realm gives are `clear-test.ts`'s ('listing a
+  // directory through /mcp').
+  test('a directory no realm on this server holds is not found, and a URL that is none is invalid', async function (assert) {
+    let access = inProcessRealmAccess(mcpHost(db));
+    let caller = callerOf('@mcp-directory:localhost', ['boxel:read']);
+    let offServer = refusalIn(
+      await access.listDirectory(
+        { url: 'http://127.0.0.1:4444/no-such-realm/' },
+        caller,
+      ),
+    );
+    assert.strictEqual(offServer.refused, 'not-found');
+    let notAURL = refusalIn(
+      await access.listDirectory({ url: 'not a url' }, caller),
+    );
+    assert.strictEqual(notAURL.refused, 'invalid-input');
+  });
 
   // The procedure refuses a caller whose credential can't list, and the
   // access passes that on as the connector's code. None of these can reach
@@ -307,8 +349,8 @@ module(basename(import.meta.filename), function (hooks) {
   });
 
   // The one mapping every call the access serves names its refusals by:
-  // each reason the procedures can give, and each status the realm's routes
-  // answer a caller with, to the connector's code.
+  // each reason the procedures can give, and each mask Disclose puts on one,
+  // to the connector's code.
   test('names every procedure refusal by the connector’s code', function (assert) {
     let expected: Record<RefusalReason['code'], RealmRefusalCode> = {
       'authentication-required': 'authentication-required',
@@ -322,15 +364,26 @@ module(basename(import.meta.filename), function (hooks) {
       'assume-user': 'forbidden',
       archived: 'archived',
       'ceiling-exceeded': 'ceiling-exceeded',
-      http: 'unavailable',
+      'invalid-input': 'invalid-input',
+      'not-found': 'not-found',
+      conflict: 'version-conflict',
+      unprocessable: 'invalid-input',
+      'too-early': 'unavailable',
+      'index-unavailable': 'unavailable',
+      'rate-limited': 'rate-limited',
+      'count-unavailable': 'unavailable',
+      'operation-refused': 'not-found',
+      'invalid-query': 'invalid-input',
     };
     for (let code of REFUSAL_REASON_CODES) {
       let reason = (
-        code === 'http'
-          ? { code, response: new Response(null, { status: 500 }) }
-          : code === 'insufficient-scope' || code === 'ceiling-exceeded'
-            ? { code, scope: ['boxel:write'] }
-            : { code }
+        code === 'insufficient-scope' || code === 'ceiling-exceeded'
+          ? { code, scope: ['boxel:write'] }
+          : code === 'rate-limited'
+            ? { code, retryAfterSeconds: 5 }
+            : code === 'operation-refused'
+              ? { code, error: operationError(404, 'unknown-operation') }
+              : { code }
       ) as RefusalReason;
       assert.strictEqual(
         connectorRefusal(refusalWith(reason)).refused,
@@ -338,26 +391,22 @@ module(basename(import.meta.filename), function (hooks) {
         code,
       );
     }
-    let byStatus: Record<number, RealmRefusalCode> = {
-      400: 'invalid-input',
-      401: 'authentication-required',
-      403: 'forbidden',
-      404: 'not-found',
-      409: 'version-conflict',
-      412: 'version-conflict',
-      413: 'invalid-input',
-      415: 'invalid-input',
-      422: 'invalid-input',
-      429: 'rate-limited',
-      500: 'unavailable',
-      502: 'unavailable',
-    };
-    for (let [status, code] of Object.entries(byStatus)) {
-      let response = new Response(null, { status: Number(status) });
+    // A named query's own refusal is named by the status it is answered
+    // with, as HTTP answers it.
+    for (let [status, code, refused] of [
+      [400, 'invalid-params', 'invalid-input'],
+      [401, 'actor-required', 'authentication-required'],
+      [404, 'unknown-operation', 'not-found'],
+    ] as const) {
       assert.strictEqual(
-        connectorRefusal(refusalWith({ code: 'http', response })).refused,
-        code,
-        `HTTP ${status}`,
+        connectorRefusal(
+          refusalWith({
+            code: 'operation-refused',
+            error: operationError(status, code),
+          }),
+        ).refused,
+        refused,
+        `operation-refused at ${status}`,
       );
     }
     assert.strictEqual(
@@ -365,6 +414,78 @@ module(basename(import.meta.filename), function (hooks) {
       'the realm is archived',
       'the message is the procedure’s',
     );
+  });
+
+  // A masked refusal tells the connector what it tells a route's caller,
+  // and no more: not the reason or the message of the decision it masks.
+  test('names a refusal Disclose masked by its mask, in its words', function (assert) {
+    let hidden = 'http://realm.test/private/hidden.json';
+    for (let reason of [
+      { code: 'forbidden' },
+      { code: 'authentication-required' },
+    ] as RefusalReason[]) {
+      assert.deepEqual(
+        connectorRefusal(
+          disclose(refusalWith(reason), { as: 'not-found', id: hidden }),
+        ),
+        { refused: 'not-found', message: `Could not find ${hidden}` },
+        `${reason.code} shown as not-found`,
+      );
+      assert.deepEqual(
+        connectorRefusal(disclose(refusalWith(reason), { as: 'sign-in' })),
+        {
+          refused: 'authentication-required',
+          message: 'Missing Authorization header',
+        },
+        `${reason.code} shown as sign-in`,
+      );
+    }
+  });
+
+  // A search through /mcp holds a slot of the search admission gate while
+  // it runs, as the route's search does, so with none free it is shed.
+  test('a search takes a slot under the search ceiling, and a shed is unavailable', async function (assert) {
+    let url = `${SERVER}shed-${uuidv4()}/workspace/`;
+    let caller = await harness.userWith([{ url, permission: 'read' }]);
+    let access = inProcessRealmAccess(mcpHost(db));
+    let searches = {
+      searchCards: () =>
+        access.searchCards({ query: {}, realms: [url] }, caller),
+      searchEntries: () =>
+        access.searchEntries({ query: {}, realms: [url] }, caller),
+    };
+    setSearchAdmissionForTests({ limit: 1, waitMs: 10 });
+    let held = await admitSearch();
+    try {
+      assert.ok(held, 'the test holds the only slot');
+      for (let [call, search] of Object.entries(searches)) {
+        let shed = refusalIn(await search());
+        assert.strictEqual(shed.refused, 'unavailable', `${call} is shed`);
+        assert.ok(
+          shed.message.includes('concurrent searches'),
+          `${call}'s refusal says why: ${shed.message}`,
+        );
+      }
+      held!();
+      held = null;
+      for (let [call, search] of Object.entries(searches)) {
+        let served = await search();
+        assert.notOk(isRealmRefusal(served), JSON.stringify(served));
+        assert.strictEqual(
+          getSearchInFlight(),
+          0,
+          `${call} hands its slot back`,
+        );
+        assert.strictEqual(
+          getSearchRequestsInFlight(),
+          0,
+          `${call} ends its request`,
+        );
+      }
+    } finally {
+      held?.();
+      resetSearchAdmissionForTests();
+    }
   });
 
   test('every /mcp token holding the tool’s scope has a ceiling', function (assert) {
