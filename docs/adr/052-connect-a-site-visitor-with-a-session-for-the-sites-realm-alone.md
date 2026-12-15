@@ -65,8 +65,9 @@ A connect session MUST carry only `user`, `realm`, `connection`, `jti`,
 its own, derived from the realm secret seed and never the bare seed, so every
 realm-server route refuses it on its signature.
 
-A realm MUST admit a connect session in Clear (ADR 056 §1.1), before any
-other check, and only when Connect is on for the server, the token names this
+A realm MUST admit a connect session in Clear (ADR 056 §1.1), after run
+admission and before OAuth admission and every check that judges the caller
+by the realm's permissions, and only when Connect is on for the server, the token names this
 realm, its row has not ended, its host URL still exists with Connect on, its
 `jti` is the row's current one, and the visitor's sessions were not revoked
 after it was minted. The realm MUST then judge the call as the visitor under

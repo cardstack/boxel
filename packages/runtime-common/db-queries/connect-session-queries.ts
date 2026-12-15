@@ -52,16 +52,22 @@ export async function connectionState(
   };
 }
 
+// What spending a connect code yields: the connection it was issued for, the
+// visitor, and what the code was bound to when it was issued.
+export interface SpentConnectCode {
+  connection: string;
+  user: string;
+  nonceHash: string;
+  origin: string;
+}
+
 // Spends a connect code issued for a connection in `realmURL` whose row is
 // live and whose host URL still has Connect on. The code is spent whatever
 // the caller then makes of the nonce and origin, so a code is tried once.
 export async function spendConnectCode(
   dbAdapter: DBAdapter,
   { codeHash, realmURL }: { codeHash: string; realmURL: string },
-): Promise<
-  | { connection: string; user: string; nonceHash: string; origin: string }
-  | undefined
-> {
+): Promise<SpentConnectCode | undefined> {
   let [row] = (await query(dbAdapter, [
     `UPDATE realm_connect_codes k SET used_at = now()`,
     `FROM realm_connections c JOIN realm_host_urls h ON h.id = c.host_url_id`,

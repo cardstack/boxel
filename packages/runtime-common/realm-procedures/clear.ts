@@ -147,10 +147,11 @@ export async function clearRealmCall(
     // The route that answers, which reads the context the run admission
     // filled.
     let dispatch = host.route(context);
-    // A connect session is admitted, or refused as dead, before anything else
-    // judges the call, so a dead one is never answered as nobody, even where
-    // the realm lets anyone read (ADR 052). A route that answers without
-    // credentials checks its own.
+    // A connect session is admitted, or refused as dead, before the OAuth,
+    // ACL and policy checks judge the call, so a dead one is never answered
+    // as nobody, even where the realm lets anyone read (ADR 052). A route
+    // that answers without credentials is not asked: the exchange admits any
+    // caller, and the disconnect checks its own session (ADR 056 §1.3).
     if (!isLocal && !automation && !dispatch.answersWithoutCredentials) {
       let dead = await host.admitConnectSession(requester, context);
       if (dead) {

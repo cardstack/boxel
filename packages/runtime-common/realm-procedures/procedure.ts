@@ -1,6 +1,7 @@
 import type { LocalPath, RealmPaths } from '../paths.ts';
 import type { RouteDescriptor } from '../router.ts';
 import type { AutomationRunCall, Kind, RequestContext } from '../realm.ts';
+import type { SpentConnectCode } from '../db-queries/connect-session-queries.ts';
 import type { Clearance } from './clearance.ts';
 import type { Procedure, ProcedureCall } from './contract.ts';
 import type { Refusal } from './refusal.ts';
@@ -49,6 +50,19 @@ export interface RealmProcedureHost {
   lastModified(path: LocalPath): Promise<number | undefined>;
   createdAt(path: LocalPath): Promise<number | undefined>;
   warn(message: string): void;
+  // The realm's URL.
+  realmURL: string;
+  // Whether Boxel Connect is on for the server (ADR 052 §1.1).
+  connectEnabled(): boolean;
+  // Spends a connect code, by the hash it was issued under, for a live
+  // connection in this realm. A code is spent whatever its caller then makes
+  // of it.
+  spendConnectCode(codeHash: string): Promise<SpentConnectCode | undefined>;
+  // Mints the connect session of a spent code's connection and makes it the
+  // connection's current one, or answers that the connection ended meanwhile.
+  mintConnectSession(
+    spent: SpentConnectCode,
+  ): Promise<{ token: string; expiresAt: string } | undefined>;
 }
 
 // A realm procedure, as `executeProcedure` runs it: its descriptor and its

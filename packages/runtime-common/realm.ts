@@ -732,6 +732,11 @@ import {
   type DirectoryListing,
   type ListDirectoryInput,
 } from './realm-procedures/procedures/list-directory.ts';
+import {
+  exchangeConnectCode,
+  type ConnectExchange,
+  type ConnectExchangeInput,
+} from './realm-procedures/procedures/exchange-connect-code.ts';
 import { PERMISSIONS_PATH_READ } from './realm-procedures/permissions-path.ts';
 import {
   decideAccess,
@@ -3956,6 +3961,56 @@ const directoryListingCodec: RealmCodec<
       : notFound(request, requestContext),
 };
 
+// The connect code exchange's codec around `exchangeConnectCode`: the code
+// and the nonce are in the JSON body, the origin is the request's. What the
+// procedure refuses is the JSON:API error a site reads, at the status the
+// procedure names.
+const connectExchangeCodec: RealmCodec<ConnectExchangeInput, ConnectExchange> =
+  {
+    target: (request) => ({ url: request.url }),
+    input: async (request) => {
+      let body: { code?: unknown; nonce?: unknown };
+      try {
+        body = JSON.parse(await request.text());
+      } catch {
+        return { malformed: 'the body is not JSON' };
+      }
+      let { code, nonce } = body ?? {};
+      if (typeof code !== 'string' || !code || typeof nonce !== 'string') {
+        return { malformed: 'code and nonce are required' };
+      }
+      return {
+        code,
+        nonce,
+        origin: request.headers.get('Origin'),
+        url: request.url,
+      };
+    },
+    encode: (exchange, { requestContext }) => {
+      if ('refused' in exchange) {
+        let { status, title } = exchange.refused;
+        return createResponse({
+          body: JSON.stringify({
+            errors: [{ status: String(status), title }],
+          }),
+          init: {
+            status,
+            headers: { 'content-type': SupportedMimeType.JSONAPI },
+          },
+          requestContext,
+        });
+      }
+      return createResponse({
+        body: JSON.stringify(exchange.issued),
+        init: {
+          status: 201,
+          headers: { 'content-type': SupportedMimeType.JSON },
+        },
+        requestContext,
+      });
+    },
+  };
+
 // A route as `Realm.routeDescriptions` lists it: a router route, the hashed
 // stylesheet serve under its path prefix, or the fallback file and module
 // serve for one method, which answers whatever path and media type no router
@@ -4306,21 +4361,6 @@ function connectTokenOf(request: Request): string | undefined {
   return header.startsWith('Bearer ')
     ? header.slice('Bearer '.length).trim()
     : header;
-}
-
-async function sha256Base64URL(text: string): Promise<string> {
-  let digest = await crypto.subtle.digest(
-    'SHA-256',
-    new TextEncoder().encode(text),
-  );
-  let binary = '';
-  for (let byte of new Uint8Array(digest)) {
-    binary += String.fromCharCode(byte);
-  }
-  return btoa(binary)
-    .replace(/\+/g, '-')
-    .replace(/\//g, '_')
-    .replace(/=+$/, '');
 }
 
 export class Realm {
@@ -5014,17 +5054,13 @@ export class Realm {
         },
       )
       // Boxel Connect (ADR 052): a site exchanges its single-use connect
-      // code for a connect session, and disconnects with that session. Both
-      // check their own credential, so an expired session still disconnects.
+      // code for a connect session, served from its procedure, which admits
+      // any caller, and disconnects with that session, which checks its own
+      // credential so an expired session still disconnects (ADR 056 §1.3).
       .post(
         `/${CONNECT_SESSION_REALM_PATH}`,
         SupportedMimeType.JSON,
-        this.exchangeConnectCode.bind(this),
-        {
-          name: 'connect-session.create',
-          level: 'write',
-          posture: OPERATIONAL_ENDPOINT,
-        },
+        this.serve(exchangeConnectCode, connectExchangeCodec),
       )
       .delete(
         `/${CONNECT_SESSION_REALM_PATH}`,
@@ -11928,89 +11964,10 @@ export class Realm {
     return getMatrixUsername(userId);
   }
 
-  // POST `_connect-session` (ADR 052): a site exchanges the single-use code
-  // the realm server issued on its visitor's consent, with the nonce whose
-  // hash the code was issued against, for a connect session in this realm.
-  // The code is spent on the first attempt, whatever its outcome; it must
-  // have been issued for this realm, within the last minute, to the origin
-  // the request comes from.
-  private async exchangeConnectCode(
-    request: Request,
-    requestContext: RequestContext,
-  ): Promise<Response> {
-    let refuse = (status: number, title: string) =>
-      createResponse({
-        body: JSON.stringify({ errors: [{ status: String(status), title }] }),
-        init: {
-          status,
-          headers: { 'content-type': SupportedMimeType.JSONAPI },
-        },
-        requestContext,
-      });
-    if (!this.#connectEnabled()) {
-      return refuse(404, 'Not Found');
-    }
-    let body: { code?: unknown; nonce?: unknown };
-    try {
-      body = JSON.parse(await request.text());
-    } catch {
-      return refuse(400, 'the body is not JSON');
-    }
-    let { code, nonce } = body ?? {};
-    if (typeof code !== 'string' || !code || typeof nonce !== 'string') {
-      return refuse(400, 'code and nonce are required');
-    }
-    let spent = await spendConnectCode(this.#dbAdapter, {
-      codeHash: await sha256Base64URL(code),
-      realmURL: this.url,
-    });
-    if (
-      !spent ||
-      request.headers.get('Origin') !== spent.origin ||
-      (await sha256Base64URL(nonce)) !== spent.nonceHash
-    ) {
-      this.#log.warn(
-        `connect code refused for ${maskLoggedURL(request.url)}: ${!spent ? 'no live code for this realm' : 'its origin or nonce does not match'}`,
-      );
-      return refuse(400, 'this connect code cannot be used');
-    }
-    let jti = crypto.randomUUID();
-    let token = this.#adapter.createJWT(
-      {
-        user: spent.user,
-        realm: this.url,
-        connection: spent.connection,
-        jti,
-      } as unknown as TokenClaims,
-      `${CONNECT_SESSION_LIFETIME_SEC}s`,
-      connectSessionSecret(this.#realmSecretSeed),
-    );
-    if (
-      !(await setCurrentSession(this.#dbAdapter, {
-        connection: spent.connection,
-        jti,
-      }))
-    ) {
-      return refuse(400, 'this connect code cannot be used');
-    }
-    let { exp } = unverifiedConnectClaims(token) as { exp: number };
-    return createResponse({
-      body: JSON.stringify({
-        token,
-        realm: this.url,
-        user: spent.user,
-        expiresAt: new Date(exp * 1000).toISOString(),
-      }),
-      init: {
-        status: 201,
-        headers: { 'content-type': SupportedMimeType.JSON },
-      },
-      requestContext,
-    });
-  }
-
   // DELETE `_connect-session` (ADR 052): a site ends its own connection with
-  // the connect session it holds, expired or not.
+  // the connect session it holds, expired or not. Clear's connect-session
+  // admission refuses an expired session, so this route, which answers
+  // without credentials, verifies the session itself (ADR 056 §1.3).
   private async endConnectSession(
     request: Request,
     requestContext: RequestContext,
@@ -25220,6 +25177,33 @@ export class Realm {
       lastModified: (path) => this.#adapter.lastModified(path),
       createdAt: (path) => this.getCreatedTime(path),
       warn: (message) => this.#log.warn(message),
+      realmURL: this.url,
+      connectEnabled: () => this.#connectEnabled(),
+      spendConnectCode: (codeHash) =>
+        spendConnectCode(this.#dbAdapter, { codeHash, realmURL: this.url }),
+      mintConnectSession: async (spent) => {
+        let jti = crypto.randomUUID();
+        let token = this.#adapter.createJWT(
+          {
+            user: spent.user,
+            realm: this.url,
+            connection: spent.connection,
+            jti,
+          } as unknown as TokenClaims,
+          `${CONNECT_SESSION_LIFETIME_SEC}s`,
+          connectSessionSecret(this.#realmSecretSeed),
+        );
+        if (
+          !(await setCurrentSession(this.#dbAdapter, {
+            connection: spent.connection,
+            jti,
+          }))
+        ) {
+          return undefined;
+        }
+        let { exp } = unverifiedConnectClaims(token) as { exp: number };
+        return { token, expiresAt: new Date(exp * 1000).toISOString() };
+      },
     };
   }
 
