@@ -17,6 +17,18 @@ import {
   type RealmRequest,
 } from './helpers/index.ts';
 import { resetCatalogRealms } from '../handlers/handle-fetch-catalog-realms.ts';
+import type { PgAdapter } from '@cardstack/postgres';
+import type { OAuthCaller } from '@cardstack/runtime-common/oauth-route-admission';
+import { isRealmRefusal } from '@cardstack/mcp-server/src/realm-access';
+import { inProcessRealmAccess } from '../lib/mcp-realm-access.ts';
+import {
+  MCP_RESOURCE_PATH,
+  buildRegistry,
+  type OAuthResource,
+} from '../lib/oauth-provider/registry.ts';
+import { resourcePath } from '../lib/oauth-provider/resource.ts';
+import { requesterFromOAuthCaller } from '../realm-procedures/requester.ts';
+import { inProcessHostFor } from './helpers/workspace-list.ts';
 
 // A card read whose type's definition cannot be read just now (its module's
 // prerender timed out, or the prerenderer was unavailable) says nothing about
@@ -87,6 +99,7 @@ async function serveTimeLinesDuring(
 module(basename(import.meta.filename), function (hooks) {
   let provider: Realm;
   let providerPath: string;
+  let dbAdapter: PgAdapter;
   let providerRequest: RealmRequest;
   let consumerRequest: RealmRequest;
   let restore: (() => void) | undefined;
@@ -138,7 +151,8 @@ module(basename(import.meta.filename), function (hooks) {
         },
       },
     ],
-    onRealmSetup({ realms }) {
+    onRealmSetup({ realms, dbAdapter: adapter }) {
+      dbAdapter = adapter;
       let [providerFixture, consumerFixture] = realms.slice(-2);
       provider = providerFixture.realm;
       providerPath = providerFixture.realmPath;
@@ -243,6 +257,54 @@ module(basename(import.meta.filename), function (hooks) {
       .set('Accept', 'application/vnd.card+json');
     assert.strictEqual(served.status, 200, `HTTP 200: ${served.text}`);
     assert.strictEqual(served.body.data.attributes.cardTitle, 'Model 1');
+  });
+
+  // `/mcp` reads the card through the same procedure, and is told it is
+  // unavailable for now, in the 503's words.
+  test('an /mcp read of a card whose type definition cannot be read just now is unavailable, then reads once it can', async function (assert) {
+    let origin = new URL(providerRealmURL).origin;
+    let mcp = buildRegistry(origin).find(
+      (resource) => resourcePath(resource) === MCP_RESOURCE_PATH,
+    ) as OAuthResource;
+    let oauthCaller: OAuthCaller = {
+      user: '@mcp-reader:localhost',
+      userId: 'mcp-reader',
+      grantId: 'unused',
+      clientId: 'test-client',
+      scopes: ['boxel:read'],
+      grantCreatedAt: 1_700_000_000,
+    };
+    let caller = {
+      scopes: oauthCaller.scopes,
+      oauthCaller,
+      requester: requesterFromOAuthCaller(oauthCaller, mcp),
+    };
+    let access = inProcessRealmAccess(
+      inProcessHostFor(dbAdapter, origin, async (url) =>
+        String(url).startsWith(providerRealmURL) ? provider : undefined,
+      ),
+    );
+    let url = `${providerRealmURL}model-1`;
+
+    let { recover } = failModelLookups();
+    let refused = await access.readCard({ url }, caller);
+    assert.true(isRealmRefusal(refused), JSON.stringify(refused));
+    assert.strictEqual((refused as { refused: string }).refused, 'unavailable');
+    assert.true(
+      (refused as { message: string }).message.startsWith(
+        'Definition not ready: ',
+      ),
+      (refused as { message: string }).message,
+    );
+
+    recover();
+    let read = await access.readCard({ url }, caller);
+    assert.false(isRealmRefusal(read), JSON.stringify(read));
+    assert.strictEqual(
+      (read as unknown as { data: { attributes: { cardTitle: string } } }).data
+        .attributes.cardTitle,
+      'Model 1',
+    );
   });
 
   test('a card whose cross-realm link cannot be read just now answers 503, then serves once it can', async function (assert) {

@@ -1,6 +1,8 @@
 import QUnit from 'qunit';
 const { module, test } = QUnit;
-import { basename } from 'path';
+import { basename, join } from 'path';
+import fsExtra from 'fs-extra';
+const { writeFileSync } = fsExtra;
 import { v4 as uuidv4 } from 'uuid';
 import { getOrCreateUser, param, query } from '@cardstack/runtime-common';
 import { MatrixClient } from '@cardstack/runtime-common/matrix-client';
@@ -169,6 +171,7 @@ function refusalIn(outcome: unknown): RealmRefusal {
 module(basename(import.meta.filename), function (hooks) {
   let db: PgAdapter;
   let readRealm: Realm;
+  let readRealmPath: string;
 
   hooks.before(async function () {
     await ensureMatrixAdminUser();
@@ -182,9 +185,10 @@ module(basename(import.meta.filename), function (hooks) {
       [READ_REALM_READER]: ['read'],
     },
     fileSystem: READ_REALM_FILES,
-    onRealmSetup: ({ dbAdapter, testRealm }) => {
+    onRealmSetup: ({ dbAdapter, testRealm, testRealmPath }) => {
       db = dbAdapter;
       readRealm = testRealm;
+      readRealmPath = testRealmPath;
     },
   });
 
@@ -252,6 +256,84 @@ module(basename(import.meta.filename), function (hooks) {
       await run(assert);
     });
   }
+
+  // What an `/mcp` card read is told when the card's assembly ends short of
+  // a document (`cardDocumentOf`): a card whose source the index hasn't
+  // caught up with, and one whose index row records an error. A card whose
+  // type definition can't be read just now is
+  // `card-read-definition-not-ready-test.ts`'s.
+  test('a card the index has not caught up with is not found, and says so', async function (assert) {
+    // Written straight to disk, so the realm has no index row for it.
+    writeFileSync(
+      join(readRealmPath, 'unindexed.json'),
+      JSON.stringify({
+        data: {
+          type: 'card',
+          attributes: { firstName: 'Pending' },
+          meta: { adoptsFrom: { module: './person', name: 'Person' } },
+        },
+      }),
+    );
+    let url = `${READ_REALM}unindexed`;
+    assert.deepEqual(
+      refusalIn(
+        await inProcessRealmAccess(mcpHost(db, readRealm)).readCard(
+          { url },
+          callerOf(READ_REALM_READER, ['boxel:read']),
+        ),
+      ),
+      { refused: 'not-found', message: `${url} has not finished indexing` },
+    );
+  });
+
+  test("a card whose index row records an error is refused by the error's status, and as unavailable where the route would not mirror it", async function (assert) {
+    let access = inProcessRealmAccess(mcpHost(db, readRealm));
+    let caller = callerOf(READ_REALM_READER, ['boxel:read']);
+    let url = `${READ_REALM}${READ_WORKSPACE.card}`;
+    let cases: [number, RealmRefusalCode][] = [
+      [400, 'invalid-input'],
+      [401, 'authentication-required'],
+      [403, 'forbidden'],
+      [409, 'version-conflict'],
+      [422, 'invalid-input'],
+      [429, 'rate-limited'],
+      [500, 'unavailable'],
+      // A status in range that no refusal names.
+      [520, 'unavailable'],
+      // The route keeps 404 for a card that isn't there, and answers an
+      // errored row's 404 as a 500.
+      [404, 'unavailable'],
+      // No HTTP error at all: a fetch failure recorded as 0, and a success.
+      [0, 'unavailable'],
+      [200, 'unavailable'],
+    ];
+    for (let [status, refused] of cases) {
+      // The instance row is keyed by its `.json` URL, with the card's URL as
+      // its alias.
+      await db.execute(
+        `UPDATE boxel_index
+         SET has_error = TRUE, error_doc = $1::jsonb
+         WHERE (url = $2 OR file_alias = $2) AND type = 'instance'`,
+        {
+          bind: [
+            JSON.stringify({
+              message: 'boom',
+              status,
+              title: 'Some Error',
+              additionalErrors: null,
+            }),
+            url,
+          ],
+        },
+      );
+      let outcome = refusalIn(await access.readCard({ url }, caller));
+      assert.strictEqual(outcome.refused, refused, `status ${status}`);
+      assert.true(
+        outcome.message.includes('boom'),
+        `status ${status}: the message carries the error's: ${outcome.message}`,
+      );
+    }
+  });
 
   // The procedure refuses a caller whose credential can't list, and the
   // access passes that on as the connector's code. None of these can reach

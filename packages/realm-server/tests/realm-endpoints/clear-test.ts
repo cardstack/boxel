@@ -2010,10 +2010,16 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function (hooks) {
             oauthCaller: lookup.caller,
             requester: requesterFromOAuthCaller(lookup.caller, mcp),
           };
+          // Whether the caller reads the card every realm holds, so Clear
+          // admits them to any card in this realm.
+          let readsCards = false;
           // A card every realm holds, and one no realm holds.
           for (let path of ['person-1', 'no-such-card']) {
             let url = `${target.url}${path}`;
             let response = await read(target, url, token);
+            if (path === 'person-1') {
+              readsCards = response.status === 200;
+            }
             let route: unknown;
             if (response.status === 200) {
               route = JSON.parse(await response.text());
@@ -2048,8 +2054,19 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function (hooks) {
               `${kind} | ${label} | ${path}: ${response.status}`,
             );
             // The `.json` spelling: the route redirects a caller Clear admits
-            // to the card, and `/mcp` reads that card.
+            // to the card, before the work runs, so whether or not the card
+            // is there; and `/mcp` reads that card. A caller who reads the
+            // card is one Clear admits; one who doesn't may be refused by
+            // Clear or, in a realm with a policy, by the gate in the work,
+            // after the redirect is answered.
             let spelled = await read(target, `${url}.json`, token);
+            if (readsCards) {
+              assert.strictEqual(
+                spelled.status,
+                302,
+                `${kind} | ${label} | ${path}.json: redirected`,
+              );
+            }
             if (spelled.status === 302) {
               assert.strictEqual(
                 new URL(spelled.headers.get('Location')!, url).href,
@@ -2077,10 +2094,10 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function (hooks) {
     });
 
     // Over HTTP the permissions path belongs to the permissions routes, and
-    // a card read of it asks for administer. The card read, served from a
-    // procedure, never claims it, so the file serve answers an administrator
-    // there. `/mcp` names a card, never that URL, so the read asks for its
-    // own level there, as for any card.
+    // a card read of it asks for administer. Route choice answers it through
+    // the card read's second procedure at that level, so an administrator
+    // gets the card read's answer there. `/mcp` names a card, never that URL,
+    // so the read asks for its own level there, as for any card.
     test('reads the permissions path only for an administrator over HTTP, and at read through /mcp', async function (assert) {
       let target = started.realms.private;
       let origin = new URL(target.url).origin;
