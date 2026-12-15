@@ -1,5 +1,6 @@
 ---
-status: accepted
+status: superseded
+superseded-by: 062
 date: 2026-11-10
 scope:
   - packages/base/realm-config.gts
