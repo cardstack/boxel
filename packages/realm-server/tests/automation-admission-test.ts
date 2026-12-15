@@ -2559,6 +2559,12 @@ module(basename(import.meta.filename), function (hooks) {
       ['error', 'journal-unreachable'],
       'a run with no batch to wait on ends',
     );
+    assert.true(
+      (await getAutomationRun(dbAdapter, orphan.id))?.errorMessage?.includes(
+        'no batch to wait on',
+      ),
+      'the run says it ended for having no batch, not for having sent requests',
+    );
   });
 
   test('a pause leaves a waiting run as it is, and a pass that starts while its automation is paused or waiting for a key approval is held rather than ended', async function (assert) {
