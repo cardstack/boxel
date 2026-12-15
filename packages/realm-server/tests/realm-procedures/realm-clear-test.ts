@@ -4,7 +4,7 @@ import { basename } from 'path';
 import type {
   Realm,
   RequestContext,
-  RequestDispatch,
+  RouteFacts,
 } from '@cardstack/runtime-common/realm';
 import {
   clearRealmCall,
@@ -72,7 +72,7 @@ function target(url = URL_IN_REALM): RealmTarget {
   return { url };
 }
 
-function dispatch(flags: Partial<RequestDispatch> = {}): RequestDispatch {
+function route(flags: Partial<RouteFacts> = {}): RouteFacts {
   return {
     name: 'fake',
     consumesCoarseOutcome: false,
@@ -83,11 +83,8 @@ function dispatch(flags: Partial<RequestDispatch> = {}): RequestDispatch {
     operationalEndpoint: false,
     aclOnly: false,
     takesRunWrites: false,
-    handle: async () => {
-      throw new Error('a fake dispatch is never run');
-    },
     ...flags,
-  } as RequestDispatch;
+  } as RouteFacts;
 }
 
 function refusal(reason: Refusal['reason']['code'], kind = 'final'): Refusal {
@@ -103,6 +100,8 @@ function refusal(reason: Refusal['reason']['code'], kind = 'final'): Refusal {
 interface Fake {
   host: RealmClearHost;
   steps: string[];
+  // The URLs Clear asked run admission about.
+  admittedRunsAt: string[];
   // The requester Clear opened the call with.
   opened: Requester[];
   context: () => RequestContext;
@@ -114,7 +113,7 @@ function fakeRealm(
   answers: {
     method?: string;
     automation?: boolean;
-    dispatch?: RequestDispatch;
+    route?: RouteFacts;
     oauthRefusal?: Refusal;
     capturedAs?: string;
     coarse?: 'allowed' | Declined;
@@ -127,6 +126,7 @@ function fakeRealm(
   } = {},
 ): Fake {
   let steps: string[] = [];
+  let admittedRunsAt: string[] = [];
   let opened: Requester[] = [];
   let context: RequestContext | undefined;
   let draft: ClearanceDraft = {};
@@ -159,8 +159,9 @@ function fakeRealm(
       Object.assign(ctx, facts);
     },
     draft: () => draft,
-    admitRun: async (requester) => {
+    admitRun: async (requester, url) => {
       steps.push('admitRun');
+      admittedRunsAt.push(url);
       return {
         runId: 'run-1',
         attempt: 1,
@@ -171,9 +172,9 @@ function fakeRealm(
         readOnly: false,
       } as unknown as NonNullable<RequestContext['automationRun']>;
     },
-    bind: () => {
-      steps.push('bind');
-      return answers.dispatch ?? dispatch();
+    route: () => {
+      steps.push('route');
+      return answers.route ?? route();
     },
     admitOAuthCaller: () => {
       steps.push('admitOAuthCaller');
@@ -228,6 +229,7 @@ function fakeRealm(
   return {
     host,
     steps,
+    admittedRunsAt,
     opened,
     context: () => {
       if (!context) {
@@ -257,7 +259,7 @@ module(`realm-procedures/${basename(import.meta.filename)}`, function () {
       }
       assert.deepEqual(realm.steps, [
         'open',
-        'bind',
+        'route',
         'admitOAuthCaller',
         'recordCoarsePermission',
         'isSealed',
@@ -283,7 +285,7 @@ module(`realm-procedures/${basename(import.meta.filename)}`, function () {
       }
       assert.deepEqual(realm.steps, [
         'open',
-        'bind',
+        'route',
         'admitOAuthCaller',
         'recordCoarsePermission',
         'refusalUnderPolicy',
@@ -318,13 +320,13 @@ module(`realm-procedures/${basename(import.meta.filename)}`, function () {
         realm.host,
       );
       assert.false(isRefusal(outcome), 'cleared');
-      assert.deepEqual(realm.steps, ['open', 'bind', 'grant', 'close']);
+      assert.deepEqual(realm.steps, ['open', 'route', 'grant', 'close']);
     });
 
     test('a run-token call is admitted as its run first, and skips the OAuth admission', async function (assert) {
       let realm = fakeRealm({
         automation: true,
-        dispatch: dispatch({ takesRunWrites: true }),
+        route: route({ takesRunWrites: true }),
       });
       let outcome = await clearRealmCall(
         {
@@ -341,9 +343,14 @@ module(`realm-procedures/${basename(import.meta.filename)}`, function () {
       assert.deepEqual(realm.steps.slice(0, 4), [
         'open',
         'admitRun',
-        'bind',
+        'route',
         'recordCoarsePermission',
       ]);
+      assert.deepEqual(
+        realm.admittedRunsAt,
+        [URL_IN_REALM],
+        'the run is admitted for the URL the call names',
+      );
     });
 
     test('a run’s write to a route that doesn’t stage it is refused, naming the run', async function (assert) {
@@ -383,7 +390,7 @@ module(`realm-procedures/${basename(import.meta.filename)}`, function () {
       assert.strictEqual(outcome, refused);
       assert.deepEqual(realm.steps, [
         'open',
-        'bind',
+        'route',
         'admitOAuthCaller',
         'close',
       ]);
@@ -422,7 +429,7 @@ module(`realm-procedures/${basename(import.meta.filename)}`, function () {
       assert.false(isRefusal(outcome), 'cleared');
       assert.deepEqual(realm.steps, [
         'open',
-        'bind',
+        'route',
         'admitOAuthCaller',
         'capturedAs',
         'recordCoarsePermission',
@@ -452,7 +459,7 @@ module(`realm-procedures/${basename(import.meta.filename)}`, function () {
     test('a route that consumes the ACL’s refusal answers a caller it admits despite it', async function (assert) {
       let realm = fakeRealm({
         coarse: declined('acl-insufficient', 'Insufficient permissions'),
-        dispatch: dispatch({ consumesCoarseOutcome: true }),
+        route: route({ consumesCoarseOutcome: true }),
         admitsDespite: true,
       });
       let outcome = await clearRealmCall(
@@ -469,7 +476,7 @@ module(`realm-procedures/${basename(import.meta.filename)}`, function () {
       let worded = refusal('not-found', 'insufficient');
       let realm = fakeRealm({
         coarse: declined('acl-insufficient', 'Insufficient permissions'),
-        dispatch: dispatch({ consumesCoarseOutcome: true }),
+        route: route({ consumesCoarseOutcome: true }),
         policyRefusal: worded,
       });
       let outcome = await clearRealmCall(
@@ -485,7 +492,7 @@ module(`realm-procedures/${basename(import.meta.filename)}`, function () {
     test('a refusal of administration is never consumed', async function (assert) {
       let realm = fakeRealm({
         coarse: declined('acl-insufficient', 'Insufficient permissions'),
-        dispatch: dispatch({ consumesCoarseOutcome: true }),
+        route: route({ consumesCoarseOutcome: true }),
         admitsDespite: true,
       });
       let outcome = await clearRealmCall(
@@ -521,7 +528,7 @@ module(`realm-procedures/${basename(import.meta.filename)}`, function () {
       let realm = fakeRealm({
         sealed: true,
         coarse: declined('acl-insufficient', 'Insufficient permissions'),
-        dispatch: dispatch({
+        route: route({
           consumesCoarseOutcome: true,
           appliesArchivedSeal: true,
         }),
@@ -546,7 +553,7 @@ module(`realm-procedures/${basename(import.meta.filename)}`, function () {
       });
       let realm = fakeRealm({
         method: 'HEAD',
-        dispatch: dispatch({ coarseReadOnly: true }),
+        route: route({ coarseReadOnly: true }),
         headRefusal: discovery,
       });
       let outcome = await clearRealmCall(
