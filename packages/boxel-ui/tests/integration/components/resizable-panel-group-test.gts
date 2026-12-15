@@ -65,13 +65,11 @@ let orientationPropertiesToTest = [
     orientation: 'horizontal' as Orientation,
     axis: 'x',
     dimension: 'width',
-    perpendicularDimension: 'height',
   },
   {
     orientation: 'vertical' as Orientation,
     axis: 'y',
     dimension: 'height',
-    perpendicularDimension: 'width',
   },
 ];
 
@@ -215,20 +213,9 @@ orientationPropertiesToTest.forEach((orientationProperties) => {
       async function renderResizablePanelGroup(
         renderController: RenderController,
       ) {
-        // Putting this in <style scoped> causes syntax highlighting to break
-        let testContainerStyles = `
-            #test-container {
-              ${orientationProperties.perpendicularDimension}: 100px;
-              max-${orientationProperties.dimension}: 100%;
-            }
-        `;
-
         await render(
           <template>
             {{! template-lint-disable no-inline-styles }}
-            <style scoped>
-              {{testContainerStyles}}
-            </style>
             <div style={{htmlSafe renderController.containerStyle}}>
               <ResizablePanelGroup
                 @orientation={{orientationProperties.orientation}}

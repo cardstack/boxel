@@ -144,5 +144,10 @@ module('Unit | run-automation outcome', function () {
       undefined,
       "a pass that threw because its batch's results couldn't be read",
     );
+    assert.strictEqual(
+      runScriptEndOf({ state: 'waiting', journalUnreachable: true }),
+      undefined,
+      'a pass that threw because its journal read got no answer',
+    );
   });
 });
