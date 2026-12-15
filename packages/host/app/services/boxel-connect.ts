@@ -4,6 +4,7 @@ import { tracked } from '@glimmer/tracking';
 import window from 'ember-window-mock';
 
 import { ensureTrailingSlash } from '@cardstack/runtime-common';
+import { CONNECT_RENEWAL_GRACE_SEC } from '@cardstack/runtime-common/connect-session';
 
 import ENV from '@cardstack/host/config/environment';
 import {
@@ -47,7 +48,10 @@ const RENEW_BEFORE_MS = 10 * 60 * 1000;
 // expired by more than this is never presented.
 const RENEWABLE_AFTER_EXPIRY_MS = 24 * 60 * 60 * 1000;
 // How long to wait before renewing again when the realm couldn't be reached.
-const RENEW_RETRY_MS = 60 * 1000;
+// Shorter than the realm's grace for a replaced session, so a renewal whose
+// answer was lost is retried while the realm still answers it with the
+// successor rather than ending the connection as reused.
+const RENEW_RETRY_MS = (CONNECT_RENEWAL_GRACE_SEC * 1000) / 3;
 // The longest a timer may wait.
 const MAX_TIMER_MS = 2 ** 31 - 1;
 
@@ -236,6 +240,13 @@ export default class BoxelConnectService extends Service {
     }
     let status = await this.connectStatusOf(response);
     if (this.session?.token !== token.replace(/^Bearer /, '')) {
+      return;
+    }
+    // Another tab may have renewed the session before this one heard of it:
+    // its successor, already stored, is taken up rather than ended.
+    let stored = this.siteRealm ? storedSession(this.siteRealm) : undefined;
+    if (stored && stored.token !== this.session.token) {
+      this.adoptStoredSession();
       return;
     }
     // A renewal in flight settles the session itself.

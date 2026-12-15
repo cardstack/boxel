@@ -857,6 +857,39 @@ module('Unit | Service | boxel-connect', function (hooks) {
       assert.strictEqual(renewals().length, 0, 'no request of its own');
     });
 
+    test('a request refused because another tab already renewed takes up the stored successor rather than ending it', async function (assert) {
+      holdSession();
+      window.location.href = PAGE;
+      let { connect, network } = services(this.owner);
+      mountSite(network, {
+        dead: { token: TOKEN, connectStatus: 'signed-out' },
+      });
+      await connect.start();
+      // Another tab renewed; this one hasn't heard the storage event yet.
+      window.localStorage.setItem(
+        'boxel-connect-session',
+        JSON.stringify({
+          [SITE_REALM]: {
+            token: RENEWED_TOKEN,
+            realm: SITE_REALM,
+            user: VISITOR,
+            expiresAt: LATER,
+          },
+        }),
+      );
+      let response = await network.authedFetch(`${SITE_REALM}card.json`);
+      assert.strictEqual(response.status, 200, 'sent again with the successor');
+      assert.strictEqual(connect.session?.token, RENEWED_TOKEN);
+      assert.strictEqual(connect.status, 'connected');
+      assert.true(
+        window.localStorage
+          .getItem('boxel-connect-session')!
+          .includes(RENEWED_TOKEN),
+        'the successor stays stored for the other tabs',
+      );
+      assert.strictEqual(renewals().length, 0);
+    });
+
     test('another tab’s renewal, announced through storage, is picked up', async function (assert) {
       holdSession();
       window.location.href = PAGE;
