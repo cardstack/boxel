@@ -1,6 +1,7 @@
 import * as fs from 'fs';
 import { isUtf8 } from 'buffer';
 import type { Command } from 'commander';
+import type { RealmIdentifier } from '@cardstack/runtime-common/realm-identifiers';
 import {
   findRealmRevision,
   readRealmAtRevision,
@@ -21,7 +22,7 @@ const REVISION_PATTERN = /^[0-9a-f]{4,40}$/i;
  * `Cards/` both list the directory.
  */
 export async function readAtRevision(
-  realmUrl: string,
+  realmUrl: RealmIdentifier,
   revision: string,
   path: string,
   options: HistoryRequestOptions = {},
@@ -50,7 +51,7 @@ export async function readAtRevision(
 
 const REFUSALS: Record<string, (revision: string, path: string) => string> = {
   'revision-not-found': (revision) =>
-    `No revision ${revision} in the realm's history.`,
+    `No revision ${revision} in the realm's history, or more than one starts with it.`,
   'path-not-found-at-revision': (revision, path) =>
     `${path} did not exist at ${revision}.`,
   'path-deleted-at-revision': (revision, path) =>
@@ -98,6 +99,7 @@ export function registerShowCommand(realm: Command): void {
         pathArg: string | undefined,
         opts: ShowCliOptions,
       ) => {
+        revision = revision.toLowerCase();
         if (!REVISION_PATTERN.test(revision)) {
           bailout(
             `${revision} is not a revision id: use one from \`boxel realm history\`, or 4 or more of its first characters.`,
@@ -115,7 +117,7 @@ export function registerShowCommand(realm: Command): void {
 }
 
 async function showRevision(
-  realmUrl: string,
+  realmUrl: RealmIdentifier,
   revision: string,
   opts: ShowCliOptions,
 ): Promise<void> {
@@ -163,7 +165,7 @@ async function showRevision(
 }
 
 async function showPath(
-  realmUrl: string,
+  realmUrl: RealmIdentifier,
   revision: string,
   path: string,
   opts: ShowCliOptions,
