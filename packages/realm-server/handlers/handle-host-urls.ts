@@ -33,6 +33,7 @@ import { domainHostFromKey } from '../lib/domain-host.ts';
 import {
   announceHostURLChanges,
   hostURLOfRow,
+  hostURLsLockKey,
 } from '../lib/realm-host-urls.ts';
 import { renderAgainAfterHostURLChange } from '../lib/host-url-rerender.ts';
 import { endConnectionsForHostURL } from '../lib/boxel-connect.ts';
@@ -623,14 +624,11 @@ export function handleUnmountHostURL(
   };
 }
 
-// Host URL changes for one realm are serialized on their own key, not on the
-// realm's write lock, so they never wait for the realm's file writes. A
-// realm delete still can't leave a host URL behind: the row's foreign key on
-// the registry makes a mount that races it fail.
-function hostURLsLockKey(realmId: string): string {
-  return `host-urls:${realmId}`;
-}
-
+// Host URL changes for one realm are serialized on their own lock
+// (`hostURLsLockKey`), not on the realm's write lock, so they never wait for
+// the realm's file writes. A realm delete still can't leave a host URL
+// behind: the row's foreign key on the registry makes a mount that races it
+// fail.
 class RefusedChange<T> extends Error {
   readonly outcome: Outcome<T>;
   constructor(outcome: Outcome<T>) {

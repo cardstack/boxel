@@ -127,6 +127,7 @@ export type ClearanceDraft = Partial<
     | 'anonymousCaller'
     | 'principal'
     | 'diagnosticSession'
+    | 'connectSession'
     | 'automationRun'
     | 'realmAuthority'
     | 'unvouchedSession'
@@ -256,6 +257,19 @@ export function requesterOf(context: RequestContext): Requester {
   let realmAuthority = context.realmAuthority
     ? { realmAuthority: true as const }
     : {};
+  let connect = context.connectSession;
+  if (connect && context.authenticatedUser) {
+    return {
+      kind: 'user',
+      bearer: context.authenticatedUser,
+      via: 'connect',
+      issuedAt: connect.iat,
+      limits: {
+        boundRealm: ensureTrailingSlash(connect.realm),
+        ceiling: 'write',
+      },
+    };
+  }
   let diagnostic = context.diagnosticSession;
   if (diagnostic && context.authenticatedUser) {
     return {

@@ -1121,9 +1121,13 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function () {
         [
           `POST ${SupportedMimeType.Session} /_session`,
           `GET ${SupportedMimeType.RealmInfo} /_readiness-check`,
+          // Boxel Connect's code exchange and disconnect, which check their
+          // own credential (ADR 052).
+          `POST ${SupportedMimeType.JSON} /_connect-session`,
+          `DELETE ${SupportedMimeType.JSON} /_connect-session`,
           ...probeHeads,
         ].sort(),
-        'the session sign-in and the health probe, and none of the routes that read or write what the realm stores',
+        'the session sign-in, the connect session exchange and the health probe, and none of the routes that read or write what the realm stores',
       );
     });
 

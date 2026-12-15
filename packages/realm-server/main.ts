@@ -1016,6 +1016,7 @@ const reportHostShellToManager = async (dbAdapter: PgAdapter) => {
               : {}),
           }),
           policyWriteAuditor,
+          connectEnabled: readConnectEnabled,
           ...(realmOAuth ? { oauth: realmOAuth } : {}),
           ...(changeJournal
             ? {

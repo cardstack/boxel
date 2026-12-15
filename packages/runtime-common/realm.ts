@@ -213,6 +213,21 @@ import {
   type DiagnosticSessionScope,
 } from './diagnostic-session.ts';
 import {
+  acceptedConnectClaims,
+  CONNECT_SESSION_LIFETIME_SEC,
+  CONNECT_SESSION_REALM_PATH,
+  connectSessionSecret,
+  presentsAsConnectSession,
+  unverifiedConnectClaims,
+  type ConnectStatus,
+} from './connect-session.ts';
+import {
+  connectionState,
+  endConnection,
+  setCurrentSession,
+  spendConnectCode,
+} from './db-queries/connect-session-queries.ts';
+import {
   carriesRealmAuthorityOutOfPlace,
   presentsAsRenderSession,
   renderSessionSecret,
@@ -668,6 +683,7 @@ import {
 } from './realm-procedures/refusal.ts';
 import {
   authenticationRequiredResponse,
+  connectSessionDeadResponse,
   httpResponseFor,
   realmIdentityResponse,
 } from './realm-procedures/http.ts';
@@ -712,6 +728,16 @@ import {
   type DirectoryListing,
   type ListDirectoryInput,
 } from './realm-procedures/procedures/list-directory.ts';
+import {
+  exchangeConnectCode,
+  type ConnectExchange,
+  type ConnectExchangeInput,
+} from './realm-procedures/procedures/exchange-connect-code.ts';
+import {
+  endConnectSession,
+  type ConnectDisconnect,
+  type EndConnectSessionInput,
+} from './realm-procedures/procedures/end-connect-session.ts';
 import {
   indexingErrors,
   runStagedMessage,
@@ -3732,6 +3758,12 @@ export type RequestContext = {
   // capture drawn as its reader, a signed capture URL — treats the caller as
   // no one.
   diagnosticSession?: { scope: DiagnosticSessionScope; realm: string };
+  // Set when the request's session is a connect session (ADR 052), which the
+  // realm admitted as its visitor: the realm it names, its connection, and
+  // when it was issued. It is good in this realm alone, never for
+  // administration, and never as a principal another realm would accept, so
+  // a capture drawn for it is drawn as no one.
+  connectSession?: { realm: string; connection: string; iat: number };
   // What the caller that handed this request to `Realm.handle` in this
   // process asked of a search (see `InProcessRequestOptions`). Unset for
   // every request that came from the network.
@@ -3966,6 +3998,87 @@ const directoryListingCodec: RealmCodec<
           requestContext,
         })
       : notFound(request, requestContext),
+};
+
+// The connect code exchange's codec around `exchangeConnectCode`: the code
+// and the nonce are in the JSON body, the origin is the request's. What the
+// procedure refuses is the JSON:API error a site reads, at the status the
+// procedure names.
+const connectExchangeCodec: RealmCodec<ConnectExchangeInput, ConnectExchange> =
+  {
+    target: (request) => ({ url: request.url }),
+    input: async (request) => {
+      let body: { code?: unknown; nonce?: unknown };
+      try {
+        body = JSON.parse(await request.text());
+      } catch {
+        return { malformed: 'the body is not JSON' };
+      }
+      let { code, nonce } = body ?? {};
+      if (typeof code !== 'string' || !code || typeof nonce !== 'string') {
+        return { malformed: 'code and nonce are required' };
+      }
+      return {
+        code,
+        nonce,
+        origin: request.headers.get('Origin'),
+        url: request.url,
+      };
+    },
+    encode: (exchange, { requestContext }) => {
+      if ('refused' in exchange) {
+        let { status, title } = exchange.refused;
+        return createResponse({
+          body: JSON.stringify({
+            errors: [{ status: String(status), title }],
+          }),
+          init: {
+            status,
+            headers: { 'content-type': SupportedMimeType.JSONAPI },
+          },
+          requestContext,
+        });
+      }
+      return createResponse({
+        body: JSON.stringify(exchange.issued),
+        init: {
+          status: 201,
+          headers: { 'content-type': SupportedMimeType.JSON },
+        },
+        requestContext,
+      });
+    },
+  };
+
+// The token a request's `Authorization` carries, as `Bearer <token>` or as
+// the bare token, which the host's realm auth sends.
+function connectTokenOf(request: Request): string | undefined {
+  let header = request.headers.get('Authorization')?.trim();
+  if (!header) {
+    return undefined;
+  }
+  return header.startsWith('Bearer ')
+    ? header.slice('Bearer '.length).trim()
+    : header;
+}
+
+// The disconnect's codec around `endConnectSession`: the connect session is
+// the request's `Authorization` token, and a call with no live session is the
+// `connect-session-dead` answer a site reads.
+const connectDisconnectCodec: RealmCodec<
+  EndConnectSessionInput,
+  ConnectDisconnect
+> = {
+  target: (request) => ({ url: request.url }),
+  input: async (request) => ({ token: connectTokenOf(request) }),
+  encode: (result, { requestContext }) =>
+    'dead' in result
+      ? connectSessionDeadResponse(requestContext, result.dead)
+      : createResponse({
+          body: null,
+          init: { status: 204 },
+          requestContext,
+        }),
 };
 
 // The indexing errors route's codec around `indexingErrors`: a request that
@@ -4346,6 +4459,7 @@ class CodecRedirect extends Error {
 
 export class Realm {
   #startedUp = new Deferred<void>();
+  #connectEnabled: () => boolean;
   #matrixClient: MatrixClient;
   #matrixClientUserId: string;
   #realmServerURL: string;
@@ -4740,6 +4854,7 @@ export class Realm {
       policyWriteAuditor,
       oauth,
       history,
+      connectEnabled,
     }: {
       url: string;
       // The name the realm's resources have wherever they are referred to
@@ -4809,6 +4924,10 @@ export class Realm {
       // updates its file meta, and the reader the history operations use.
       // Without it, the realm records no history.
       history?: RealmHistory;
+      // Whether Boxel Connect is on for this server (ADR 052), asked on each
+      // use. Without it, Connect is off: the realm exchanges no connect code
+      // and refuses every connect session.
+      connectEnabled?: () => boolean;
     },
     opts?: Options,
   ) {
@@ -4828,6 +4947,7 @@ export class Realm {
     this.#policyWriteAuditor = policyWriteAuditor;
     this.#oauth = oauth;
     this.#history = history;
+    this.#connectEnabled = connectEnabled ?? (() => false);
     this.#fullIndexOnStartup = opts?.fullIndexOnStartup ?? false;
     this.#skipBootIndex = opts?.skipBootIndex ?? false;
     this.#fromScratchIndexPriority =
@@ -5025,6 +5145,21 @@ export class Realm {
           level: 'write',
           posture: OPERATIONAL_ENDPOINT,
         },
+      )
+      // Boxel Connect (ADR 052): a site exchanges its single-use connect
+      // code for a connect session, and disconnects with that session. Both
+      // are served from procedures that admit any caller. The disconnect
+      // verifies its own session so an expired one still disconnects (ADR 056
+      // §1.3).
+      .post(
+        `/${CONNECT_SESSION_REALM_PATH}`,
+        SupportedMimeType.JSON,
+        this.serve(exchangeConnectCode, connectExchangeCodec),
+      )
+      .delete(
+        `/${CONNECT_SESSION_REALM_PATH}`,
+        SupportedMimeType.JSON,
+        this.serve(endConnectSession, connectDisconnectCodec),
       )
       // Signs the URLs of the capture serve, which the realm ACL alone admits
       // a caller to, so it is answered on the ACL alone too.
@@ -11314,6 +11449,7 @@ export class Realm {
   async #captureReader(requestContext: RequestContext): Promise<string> {
     if (
       requestContext.diagnosticSession ||
+      requestContext.connectSession ||
       requestContext.automationRun ||
       requestContext.realmAuthority
     ) {
@@ -12250,6 +12386,8 @@ export class Realm {
         state.route = route;
         return route;
       },
+      admitConnectSession: (requester, requestContext) =>
+        this.#admitConnectSession(requester, requestContext, via.label),
       admitOAuthCaller: (requester, requestContext, dispatch, level) =>
         this.#admitOAuthCaller(
           requester,
@@ -15750,6 +15888,14 @@ export class Realm {
         warnRefusal,
       );
     }
+    if (requestContext.connectSession) {
+      return await this.#checkConnectSessionPermission(
+        entry,
+        requestContext,
+        requiredPermission,
+        warnRefusal,
+      );
+    }
     let decision = await decideAccess(
       requester,
       requiredPermission,
@@ -16573,7 +16719,9 @@ export class Realm {
           ? renderSessionSecret(this.#realmSecretSeed)
           : presentsAsCommandSession(tokenString)
             ? commandSessionSecret(this.#realmSecretSeed)
-            : this.#realmSecretSeed,
+            : presentsAsConnectSession(tokenString)
+              ? connectSessionSecret(this.#realmSecretSeed)
+              : this.#realmSecretSeed,
     );
     if (carriesRealmAuthorityOutOfPlace(claims)) {
       warnRefusal?.(
@@ -16584,6 +16732,149 @@ export class Realm {
     return claims;
   }
 
+  // Admits a call presenting a connect session (ADR 052) as the visitor it
+  // names, or answers why the session is dead. A call presenting anything
+  // else is left alone. Identify verified the session's signature and expiry
+  // under the connect key; this is the rest: it must name this realm and a
+  // connection that is live, whose host URL still has Connect on, and whose
+  // current session it is; and Connect must be on for the server. It never
+  // assumes another user. A dead session is a 401 the site reads as
+  // `sign-in-again` when it merely expired and `signed-out` otherwise; it is
+  // never answered as nobody. An expired session is judged like any other
+  // first (its connection live, its host URL on, its jti current) and is
+  // `sign-in-again` only when that all holds, so a visitor who disconnected,
+  // or a host URL that lost Connect, while the browser was closed reads as
+  // signed out.
+  async #admitConnectSession(
+    requester: Requester,
+    requestContext: RequestContext,
+    label: DecisionEntry,
+  ): Promise<Refusal | undefined> {
+    if (
+      (requester.kind !== 'user' && requester.kind !== 'unidentified') ||
+      requester.presentsAs !== 'connect'
+    ) {
+      return undefined;
+    }
+    let dead = (why: string, status: ConnectStatus): Refusal => {
+      this.#log.warn(`connect session refused for ${label.call}: ${why}`);
+      return {
+        refusal: true,
+        kind: 'final',
+        reason: { code: 'connect-session-dead', connectStatus: status },
+        requester,
+        message: `connect session is dead: ${why}`,
+      };
+    };
+    if (!this.#connectEnabled()) {
+      return dead('Connect is off for this server', 'signed-out');
+    }
+    let expiredAt: unknown;
+    let verified: Record<string, unknown> | undefined;
+    if (requester.kind === 'unidentified') {
+      let failure = requester.failure;
+      // The signature verified and only the lifetime ran out, so the claims
+      // are the realm's own and the rest is judged as for a live session.
+      if (failure?.kind !== 'expired' || !failure.claims) {
+        return dead(
+          `it did not verify: ${failure && 'message' in failure ? failure.message : (failure?.kind ?? 'unknown')}`,
+          'signed-out',
+        );
+      }
+      expiredAt = failure.expiredAt;
+      verified = failure.claims;
+    } else {
+      verified = requester.session as unknown as Record<string, unknown>;
+    }
+    let claims = verified && acceptedConnectClaims(verified, this.url);
+    if (!claims) {
+      return dead(`it is not a session for ${this.url}`, 'signed-out');
+    }
+    if (await isSessionRevoked(this.#dbAdapter, claims.user, claims.iat)) {
+      return dead(
+        `the sessions of ${claims.user} were revoked after it was minted`,
+        'signed-out',
+      );
+    }
+    let state = await connectionState(this.#dbAdapter, {
+      connection: claims.connection,
+      user: claims.user,
+      realmURL: this.url,
+    });
+    if (!state || state.ended) {
+      return dead(`connection ${claims.connection} has ended`, 'signed-out');
+    }
+    if (!state.connectOn) {
+      return dead(
+        `the host URL of connection ${claims.connection} no longer has Connect on`,
+        'signed-out',
+      );
+    }
+    if (state.currentJti !== claims.jti) {
+      return dead(
+        `it is not the current session of connection ${claims.connection}`,
+        'signed-out',
+      );
+    }
+    if (expiredAt !== undefined) {
+      return dead(`it expired at ${expiredAt}`, 'sign-in-again');
+    }
+    this.#record(requestContext, {
+      connectSession: {
+        realm: claims.realm,
+        connection: claims.connection,
+        iat: claims.iat,
+      },
+      authenticatedUser: claims.user,
+    });
+    if (requester.assumes) {
+      this.#log.warn(
+        `connect session refused for ${label.call}: it attempted to assume another user`,
+      );
+      return {
+        refusal: true,
+        kind: 'final',
+        reason: { code: 'forbidden' },
+        requester,
+        effectiveUser: claims.user,
+        message: 'A connect session cannot assume another user',
+      };
+    }
+    return undefined;
+  }
+
+  // The permission check for a call Clear admitted on a connect session: the
+  // visitor's own permissions here, up to `write`. A visitor the ACL declines
+  // is kept as who they are, so the realm's policy judges them.
+  async #checkConnectSessionPermission(
+    entry: DecisionEntry,
+    requestContext: RequestContext,
+    requiredPermission: RequiredPermission,
+    warnRefusal: (message: string) => void,
+  ): Promise<Declined | undefined> {
+    let user = requestContext.authenticatedUser!;
+    if (requiredPermission === 'administer') {
+      warnRefusal(
+        `auth failed for ${entry.call}, connect session for user ${user} attempted administer; connect sessions go no further than write`,
+      );
+      return declined('authorization', 'A connect session cannot administer');
+    }
+    let checker = new RealmPermissionChecker(
+      requestContext.permissions,
+      this.#dbAdapter,
+      this.#matrixClient.serverName,
+    );
+    if (!(await checker.can(user, requiredPermission))) {
+      warnRefusal(
+        `auth failed for ${entry.call}, connect session for user ${user} lacks ${requiredPermission}`,
+      );
+      return declined(
+        'acl-insufficient',
+        'Insufficient permissions to perform this action',
+      );
+    }
+    return undefined;
+  }
   // The overlay a run-token call reads through and stages into (ADR 027):
   // the run's files for this realm, for an admitted run call in the run's own
   // realm or in another realm its card gives `write` (ADR 026 §1.6). A realm
@@ -24995,6 +25286,56 @@ export class Realm {
       lastModified: (path) => this.#adapter.lastModified(path),
       createdAt: (path) => this.getCreatedTime(path),
       warn: (message) => this.#log.warn(message),
+      realmURL: this.url,
+      connectEnabled: () => this.#connectEnabled(),
+      spendConnectCode: (codeHash) =>
+        spendConnectCode(this.#dbAdapter, { codeHash, realmURL: this.url }),
+      mintConnectSession: async (spent) => {
+        let jti = crypto.randomUUID();
+        let token = this.#adapter.createJWT(
+          {
+            user: spent.user,
+            realm: this.url,
+            connection: spent.connection,
+            jti,
+          } as unknown as TokenClaims,
+          `${CONNECT_SESSION_LIFETIME_SEC}s`,
+          connectSessionSecret(this.#realmSecretSeed),
+        );
+        if (
+          !(await setCurrentSession(this.#dbAdapter, {
+            connection: spent.connection,
+            jti,
+          }))
+        ) {
+          return undefined;
+        }
+        let { exp } = unverifiedConnectClaims(token) as { exp: number };
+        return { token, expiresAt: new Date(exp * 1000).toISOString() };
+      },
+      connectClaimsOf: (token) => {
+        try {
+          this.#adapter.verifyJWT(
+            token,
+            connectSessionSecret(this.#realmSecretSeed),
+          );
+        } catch (e: any) {
+          // An expired session still disconnects: its signature verified.
+          if (e?.constructor?.name !== 'TokenExpiredError') {
+            return undefined;
+          }
+        }
+        let claims = unverifiedConnectClaims(token);
+        return claims ? acceptedConnectClaims(claims, this.url) : undefined;
+      },
+      endConnectSessionConnection: async (claims) => {
+        await endConnection(this.#dbAdapter, {
+          connection: claims.connection,
+          user: claims.user,
+          realmURL: this.url,
+          reason: 'disconnected',
+        });
+      },
       drainOwnIndexing: (read) => this.drainRequestersOwnIndexing(read),
       stagedCard: async (run, path) => {
         let key = overlay(run);

@@ -576,6 +576,7 @@ function codeOf({ reason }: Refusal): RealmRefusalCode {
   switch (reason.code) {
     case 'authentication-required':
     case 'token-refused':
+    case 'connect-session-dead':
       return 'authentication-required';
     // A token sent where the route doesn't take one, or a body too large to
     // read: the request was malformed, not unauthenticated (ADR 021 §1.5).

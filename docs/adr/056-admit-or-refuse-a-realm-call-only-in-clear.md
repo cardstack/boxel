@@ -55,8 +55,10 @@ credential is (a signature, an expiry, an OAuth token's lookup); revocation,
 the permission-claim match and assume-user are Clear's decisions.
 
 Every check that admits or refuses a call MUST run inside Clear, in this
-order: run admission as one unit; OAuth admission (a token Identify could not
-take, then the route map for an HTTP call, scope, ceiling, assume-user); the
+order: run admission as one unit; connect-session admission (ADR 052 §1.3),
+which a call presenting a connect session meets unless the route that answers
+it answers without credentials, as an operational endpoint does, or the call
+carries a run token; OAuth admission (a token Identify could not take, then the route map for an HTTP call, scope, ceiling, assume-user); the
 run-write gate; the capture-URL token or the realm ACL, whose decision is
 recorded; the archived seal for a caller the ACL allowed; policy and anonymous
 admission for a caller the ACL declined, then the seal for one they admit; a
@@ -98,6 +100,20 @@ it holds (`Clearance.ask`). A re-ask MUST decide from the requester Identify
 found, and MUST NOT verify its credential again. The policy gate judges an
 operation under the clearance's inputs (`Clearance.gateInputs`); it is not a
 second admission.
+
+One procedure MAY verify its credential after Clear: the one that serves
+`DELETE <realm>_connect-session` (ADR 052 §1.4), which takes the session as
+its input. It ends the connection of a connect session even once the
+session has expired, so that a visitor can always disconnect. Clear's
+connect-session admission refuses an expired session as dead, and is not asked
+about a route that answers without credentials, so it cannot admit this call.
+The procedure MUST verify the session's signature under the connect key and that
+it names this realm, MUST accept it expired, and MUST answer a call that
+presents none, or one that does not verify, as a session that is `signed-out`.
+It MUST end only the connection the session names. The exchange of a connect
+code (`POST <realm>_connect-session`) is no such exception: its code and nonce
+are the procedure's input, not a credential, so Clear admits it for any
+caller.
 
 ### 1.4. The OAuth ceiling is Clear's
 

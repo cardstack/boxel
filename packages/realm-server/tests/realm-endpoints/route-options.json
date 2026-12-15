@@ -14,6 +14,19 @@
   },
   {
     "method": "DELETE",
+    "mimeType": "application/json",
+    "path": "/_connect-session",
+    "consumesCoarseOutcome": false,
+    "coarseReadOnly": false,
+    "appliesArchivedSeal": false,
+    "admitsVerifiedNonReaders": false,
+    "grantableBytes": false,
+    "operationalEndpoint": true,
+    "aclOnly": false,
+    "takesRunWrites": false
+  },
+  {
+    "method": "DELETE",
     "mimeType": "application/vnd.card+json",
     "path": "/|/.+(?<!.json)",
     "consumesCoarseOutcome": true,
@@ -854,6 +867,19 @@
       "operations": "any",
       "counted": "by-handler"
     }
+  },
+  {
+    "method": "POST",
+    "mimeType": "application/json",
+    "path": "/_connect-session",
+    "consumesCoarseOutcome": false,
+    "coarseReadOnly": false,
+    "appliesArchivedSeal": false,
+    "admitsVerifiedNonReaders": false,
+    "grantableBytes": false,
+    "operationalEndpoint": true,
+    "aclOnly": false,
+    "takesRunWrites": false
   },
   {
     "method": "POST",
