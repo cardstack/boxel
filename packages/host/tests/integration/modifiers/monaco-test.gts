@@ -48,13 +48,14 @@ module('Integration | modifier | monaco', function (hooks) {
     };
   }
 
-  test('it highlights an invisible character, including inside a regex, comment and string', async function (assert) {
+  test('it highlights an invisible character in a regex, comment and string, but not common typography', async function (assert) {
     let zwnbsp = String.fromCharCode(0xfeff);
     let state = new EditorArgs();
     state.content = [
       `let regex = /a${zwnbsp}b/;`,
       `// comment${zwnbsp}`,
       `let text = 'str${zwnbsp}ing';`,
+      `let typography = 'it’s “quoted” – 5×…';`,
     ].join('\n');
     let monacoSDK = await getService('monaco-service').getMonacoContext();
     await render(
