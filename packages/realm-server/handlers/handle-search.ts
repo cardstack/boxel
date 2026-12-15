@@ -298,7 +298,19 @@ async function respondWithJobScopedSearchCache(
     let generations = await searchCache!.realmGenerations([
       ...new Set([...realms, consumingRealm!]),
     ]);
-    let keyOpts = { ...(args.opts as Record<string, unknown>), generations };
+    // The reader rides in the key too. A body carries the cards it reaches in
+    // another realm as its reader may read them, and the two headers that make
+    // a request cacheable are ones any caller can send, so a body filed
+    // without its reader could be handed to someone else under the same job
+    // id. A job's own renders all read as one reader, so this splits nothing
+    // the indexer shares.
+    let keyOpts = {
+      ...(args.opts as Record<string, unknown>),
+      generations,
+      ...(args.liveSearch?.reader
+        ? { reader: args.liveSearch.reader.key }
+        : {}),
+    };
     let expectedEtag = searchCache!.computeETag({
       jobId: jobId!,
       realms,

@@ -127,6 +127,7 @@ export type ClearanceDraft = Partial<
     | 'automationRun'
     | 'realmAuthority'
     | 'unvouchedSession'
+    | 'delegatedSession'
     | 'oauthCaller'
     | 'coarseAllowed'
     | 'coarseRefusal'

@@ -1,10 +1,14 @@
 import QUnit from 'qunit';
 const { module, test } = QUnit;
 import supertest from 'supertest';
+import jwt from 'jsonwebtoken';
 import type { Test, SuperTest } from 'supertest';
 import { basename, join } from 'path';
 import { dirSync } from 'tmp';
-import { SupportedMimeType } from '@cardstack/runtime-common';
+import {
+  SupportedMimeType,
+  revokeUserSessions,
+} from '@cardstack/runtime-common';
 import type {
   QueuePublisher,
   QueueRunner,
@@ -33,12 +37,19 @@ import { createJWT as createRealmServerJWT } from '../utils/jwt.ts';
 // Two private realms with one owner. The writer and the reader may read the
 // Notes realm and not the Vault realm, which holds a card nobody but the owner
 // may read. A Notes card links to it, and a Notes card's query field finds it.
+//
+// The Lobby realm anyone may read links to the same card. Two more users may
+// read the vault, one of whose sessions were revoked after their token was
+// minted.
 
 const NOTES = 'http://127.0.0.1:4444/notes/';
 const VAULT = 'http://127.0.0.1:4444/vault/';
+const LOBBY = 'http://127.0.0.1:4444/lobby/';
 const OWNER = '@owner:localhost';
 const WRITER = '@writer:localhost';
 const READER = '@reader:localhost';
+const VAULT_READER = '@vault-reader:localhost';
+const REVOKED = '@revoked-vault-reader:localhost';
 const SECRET = `${VAULT}secrets/one`;
 const MARKER = 'vault-only-marker-7f3a';
 
@@ -96,6 +107,8 @@ const NOTES_PERMISSIONS: RealmPermissions = {
 module(basename(import.meta.filename), function (hooks) {
   let notes: Realm;
   let vault: Realm;
+  let lobby: Realm;
+  let db: PgAdapter;
   let request: SuperTest<Test>;
   let server: Server;
 
@@ -125,7 +138,25 @@ module(basename(import.meta.filename), function (hooks) {
               },
             }),
           },
-          permissions: { [OWNER]: ['read', 'write', 'realm-owner'] },
+          permissions: {
+            [OWNER]: ['read', 'write', 'realm-owner'],
+            [VAULT_READER]: ['read'],
+            [REVOKED]: ['read'],
+          },
+        },
+        {
+          realmURL: new URL(LOBBY),
+          fileSystem: {
+            'realm.json': realmConfigCardJSON({ name: 'Lobby' }),
+            'holder.gts': HOLDER_MODULE,
+            'holders/one.json': instance('../holder', 'Holder', {
+              secret: { links: { self: SECRET } },
+            }),
+          },
+          permissions: {
+            '*': ['read'],
+            [OWNER]: ['read', 'write', 'realm-owner'],
+          },
         },
         {
           realmURL: new URL(NOTES),
@@ -150,6 +181,8 @@ module(basename(import.meta.filename), function (hooks) {
     request = supertest(server);
     notes = result.realms.find((realm) => realm.url === NOTES)!;
     vault = result.realms.find((realm) => realm.url === VAULT)!;
+    lobby = result.realms.find((realm) => realm.url === LOBBY)!;
+    db = dbAdapter;
   }
 
   // One server for the whole module, since every test only reads. Booting it
@@ -163,7 +196,7 @@ module(basename(import.meta.filename), function (hooks) {
       await start({ dbAdapter, publisher, runner });
     },
     after: async () => {
-      for (let realm of [notes, vault]) {
+      for (let realm of [notes, vault, lobby]) {
         realm?.unsubscribe();
       }
       if (server) {
@@ -400,5 +433,81 @@ module(basename(import.meta.filename), function (hooks) {
     assert.true(owner.text.includes(MARKER), 'owner: the vault card is there');
     assert.false(writer.text.includes(MARKER), 'writer: it is not');
     assert.false(reader.text.includes(MARKER), 'reader: it is not');
+  });
+
+  test('a reader who sends back the owner’s validator is sent their own body', async function (assert) {
+    let owner = await readCard('owner', 'finders/one');
+    assert.true(owner.text.includes(MARKER), 'owner: the vault card is there');
+    let ownerEtag = owner.headers['etag'];
+    assert.ok(ownerEtag, 'the owner was sent a validator');
+
+    let again = await request
+      .get(new URL(`${NOTES}finders/one`).pathname)
+      .set('Accept', SupportedMimeType.CardJson)
+      .set('Authorization', bearer('owner'))
+      .set('If-None-Match', ownerEtag);
+    assert.strictEqual(again.status, 304, 'owner: their own validator holds');
+
+    let reader = await request
+      .get(new URL(`${NOTES}finders/one`).pathname)
+      .set('Accept', SupportedMimeType.CardJson)
+      .set('Authorization', bearer('reader'))
+      .set('If-None-Match', ownerEtag);
+    assert.strictEqual(reader.status, 200, 'reader: not a 304');
+    assert.false(reader.text.includes(MARKER), 'reader: no vault card');
+    assert.notStrictEqual(
+      reader.headers['etag'],
+      ownerEtag,
+      'reader: a validator of their own',
+    );
+  });
+
+  // On a realm anyone may read, the realm takes a session without checking
+  // it, so another realm is read as its user only once those checks pass.
+  test('a public card carries the vault card to a vault reader, and not on a revoked session', async function (assert) {
+    // Issued a minute ago, so a revocation made now covers it.
+    function lobbySession(user: string) {
+      let iat = Math.floor(Date.now() / 1000) - 60;
+      return jwt.sign(
+        {
+          user,
+          realm: LOBBY,
+          permissions: [],
+          sessionRoom: `session-room-${user}`,
+          realmServerURL: lobby.realmServerURL,
+          iat,
+          exp: iat + 900,
+        },
+        realmSecretSeed,
+      );
+    }
+    async function readLobby(authorization?: string) {
+      let pending = request
+        .get(new URL(`${LOBBY}holders/one`).pathname)
+        .set('Accept', SupportedMimeType.CardJson);
+      return await (authorization
+        ? pending.set('Authorization', `Bearer ${authorization}`)
+        : pending);
+    }
+
+    let vaultReader = await readLobby(lobbySession(VAULT_READER));
+    assert.strictEqual(vaultReader.status, 200);
+    assert.true(
+      vaultReader.text.includes(MARKER),
+      'a vault reader: the vault card is there',
+    );
+
+    let anonymous = await readLobby();
+    assert.strictEqual(anonymous.status, 200);
+    assert.false(anonymous.text.includes(MARKER), 'no one: it is not');
+
+    let revokedSession = lobbySession(REVOKED);
+    await revokeUserSessions(db, REVOKED);
+    let revoked = await readLobby(revokedSession);
+    assert.strictEqual(revoked.status, 200, 'the public card is still served');
+    assert.false(
+      revoked.text.includes(MARKER),
+      'a revoked session: the vault card is not there',
+    );
   });
 });
