@@ -11,6 +11,20 @@ import {
   type RealmRequest,
 } from './helpers/index.ts';
 import { resetCatalogRealms } from '../handlers/handle-fetch-catalog-realms.ts';
+import type { PgAdapter } from '@cardstack/postgres';
+import { isRealmRefusal } from '@cardstack/mcp-server/src/realm-access';
+import { inProcessRealmAccess } from '../lib/mcp-realm-access.ts';
+import { resolveOAuthAccessToken } from '../lib/oauth-provider/lookup.ts';
+import {
+  MCP_RESOURCE_PATH,
+  buildRegistry,
+  oauthIssuer,
+  type OAuthResource,
+} from '../lib/oauth-provider/registry.ts';
+import { resourcePath } from '../lib/oauth-provider/resource.ts';
+import { requesterFromOAuthCaller } from '../realm-procedures/requester.ts';
+import { inProcessHostFor } from './helpers/workspace-list.ts';
+import { insertBoxelApiAccessToken } from './server-endpoints/helpers.ts';
 
 // The card read endpoints (card+json / card+html GET) gate on the
 // requester's OWN in-flight incremental indexing — scoped and bounded — via
@@ -71,6 +85,7 @@ module(basename(import.meta.filename), function () {
     let testRealm: Realm;
     let testRealmHttpServer: Server;
     let request: RealmRequest;
+    let dbAdapter: PgAdapter;
 
     hooks.afterEach(async function () {
       await closeServer(testRealmHttpServer);
@@ -90,10 +105,12 @@ module(basename(import.meta.filename), function () {
         testRealm: Realm;
         testRealmHttpServer: Server;
         request: any;
+        dbAdapter: PgAdapter;
       }) {
         testRealm = args.testRealm;
         testRealmHttpServer = args.testRealmHttpServer;
         request = withRealmPath(args.request, realmURL);
+        dbAdapter = args.dbAdapter;
       },
     });
 
@@ -192,6 +209,67 @@ module(basename(import.meta.filename), function () {
         assert.true(
           elapsed >= GATE_RESOLVE_MS - 20,
           `read held until the writer's own job settled (took ${elapsed}ms)`,
+        );
+      } finally {
+        restore();
+      }
+    });
+
+    // `/mcp` reads a card through the same procedure the route serves, so an
+    // OAuth caller's read waits on the indexing their own writes started, as
+    // their read over HTTP does.
+    test("an OAuth caller's /mcp card read waits for their own in-flight indexing", async function (assert) {
+      let origin = realmURL.origin;
+      let mcp = buildRegistry(origin).find(
+        (resource) => resourcePath(resource) === MCP_RESOURCE_PATH,
+      ) as OAuthResource;
+      let { token } = await insertBoxelApiAccessToken(
+        dbAdapter,
+        'hassan',
+        'boxel:read',
+        { origin },
+      );
+      let lookup = await resolveOAuthAccessToken(
+        dbAdapter,
+        token,
+        oauthIssuer(origin),
+      );
+      if (!lookup.ok) {
+        throw new Error('the token did not resolve');
+      }
+      let caller = {
+        scopes: lookup.caller.scopes,
+        oauthCaller: lookup.caller,
+        requester: requesterFromOAuthCaller(lookup.caller, mcp),
+      };
+      let access = inProcessRealmAccess(
+        inProcessHostFor(dbAdapter, origin, async () => testRealm),
+      );
+      let read = () =>
+        access.readCard({ url: `${realmURL.href}person-1` }, caller);
+      let warm = await read();
+      assert.false(isRealmRefusal(warm), 'warm-up read is answered');
+
+      let gateResolved = false;
+      let gate = resolveAfter(GATE_RESOLVE_MS).then(() => {
+        gateResolved = true;
+      });
+      let restore = stubUpdaterGates(testRealm, {
+        initiatedBy: (user) => (user === 'hassan' ? gate : undefined),
+        all: () => gate,
+      });
+      try {
+        let startedAt = Date.now();
+        let read2 = await read();
+        let elapsed = Date.now() - startedAt;
+        assert.false(isRealmRefusal(read2), 'the card is read');
+        assert.true(
+          gateResolved,
+          'the read did not return before the gate settled',
+        );
+        assert.true(
+          elapsed >= GATE_RESOLVE_MS - 20,
+          `read held until the caller's own job settled (took ${elapsed}ms)`,
         );
       } finally {
         restore();
