@@ -58,6 +58,26 @@ expired, the request's `Origin` is the code's origin, and the nonce hashes to
 the stored hash. The session it mints MUST become the row's current session
 (`current_jti`), so only the newest session a connection minted is accepted.
 
+### 1.2.1. Remembered consent
+
+Allowing MUST also record the visitor's consent for the site's origin and the
+one workspace (`realm_connect_consents`), per visitor and not per device. While
+it stands, the secure origin MUST NOT show the consent screen again for that
+visitor, site and workspace: the preview (`POST /_connect-preview`) says
+`remembered`, and the window asks for the code at once. The visitor MUST still
+be signed in on the secure origin, and the code, its nonce, the origin check,
+and the switch and listing checks are unchanged. `POST /_connect-code` MUST
+issue a code only when the visitor allowed the site in that request or their
+consent stands, and MUST otherwise answer 403 `consent-required`.
+
+The consent MUST be cleared when the visitor disconnects, when a session is
+reused (§1.5), and when the host URL stops accepting visitors (the switch is
+turned off, the canonical mark moves, or the host URL is removed). It MUST NOT
+be cleared when a connection merely runs out of renewals (§1.5): the visitor
+signs in again on the secure origin and is sent back with no consent screen. A
+cleared consent MUST be kept as a row with its clearing time, so whether a
+visitor has ever connected to a site stays answerable.
+
 ### 1.3. The connect session
 
 A connect session MUST carry only `user`, `realm`, `connection`, `jti`,
