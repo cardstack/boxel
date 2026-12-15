@@ -12,6 +12,8 @@ import {
   unarchiveRealm,
 } from '@cardstack/runtime-common';
 import { MatrixClient } from '@cardstack/runtime-common/matrix-client';
+import { routeFlagsOf } from '@cardstack/runtime-common/router';
+import { INDEXING_ERRORS } from '@cardstack/runtime-common/realm-procedures/procedures/indexing-errors';
 import {
   setupPermissionedRealmCached,
   createJWT,
@@ -624,6 +626,38 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function () {
           `${name}: one level and posture (${[...declared].join(' vs ')})`,
         );
       }
+    });
+
+    // A route served from a procedure registers under the procedure's own
+    // descriptor (ADR 055 §1.2), so the options the router generates are the
+    // procedure's posture, and the level the pipeline asks for a request is
+    // the procedure's level.
+    test("the indexing errors route takes its options and level from the procedure's descriptor", async function (assert) {
+      let [route, ...others] = testRealm
+        .routeDescriptions()
+        .filter(
+          (route) =>
+            route.method === 'GET' && route.path === '/_indexing-errors',
+        );
+      assert.strictEqual(others.length, 0, 'one route');
+      let { method: _m, mimeType, path: _p, name, level, ...options } = route;
+      assert.strictEqual(mimeType, SupportedMimeType.JSONAPI);
+      assert.strictEqual(name, INDEXING_ERRORS.name, 'name');
+      assert.strictEqual(level, INDEXING_ERRORS.level, 'level');
+      assert.deepEqual(
+        options,
+        routeFlagsOf(INDEXING_ERRORS.posture),
+        "the options are the procedure's posture",
+      );
+      assert.deepEqual(
+        testRealm.descriptorFor(
+          new Request(`${testRealm.url}_indexing-errors`, {
+            headers: { Accept: SupportedMimeType.JSONAPI },
+          }),
+        ),
+        { name: INDEXING_ERRORS.name, level: INDEXING_ERRORS.level },
+        "the pipeline asks for the procedure's level",
+      );
     });
 
     // The dispatches made on a request's path alone declare descriptors of
