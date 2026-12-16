@@ -920,6 +920,67 @@ module('Integration | key pages', function (hooks) {
       ]);
     });
 
+    test('groups automations that ask the same approval into one entry, approved on one approve page', async function (assert) {
+      let operations = [
+        {
+          operation: 'list',
+          targetType: { module: `${REALM}inbox`, name: 'Inbox' },
+          destination: 'https://api.vendor.example/v1/list',
+          ask: 'approve',
+        },
+      ];
+      let automations = [1, 2, 3, 4, 5].map(
+        (n) => `${REALM}automations/bot-${n}`,
+      );
+      serve({
+        'GET _key-approval-notices': () =>
+          json(200, {
+            data: automations.map((automation, i) => ({
+              type: 'key-approval-notice',
+              id: String(10 + i),
+              attributes: {
+                automation,
+                realm: REALM,
+                title: `Bot ${i + 1}`,
+                operations,
+                readAt: '2026-11-25T12:00:00.000Z',
+                createdAt: '2026-11-25T12:00:00.000Z',
+              },
+            })),
+            meta: { unread: 0 },
+          }),
+      });
+      visitShell('keys');
+      await render(KeyPage);
+      await waitFor('[data-test-key-approval-notices]');
+      await settled();
+      assert
+        .dom('[data-test-key-approval-notice]')
+        .exists({ count: 1 }, 'one entry for the five automations');
+      assert
+        .dom('[data-test-key-approval-notice-count]')
+        .hasText('5 automations');
+      assert
+        .dom('[data-test-key-approval-notice-approve]')
+        .hasText('Review and approve 5…');
+      assert
+        .dom('[data-test-key-approval-notice-explain]')
+        .hasText(
+          'The 5 automations make the same calls, so one approval covers all 5.',
+        );
+      await click('[data-test-key-approval-notice-approve]');
+      assert.deepEqual(navigations, [
+        {
+          how: 'assign',
+          url: `/secure/approve#${new URLSearchParams({
+            automations: automations.join(','),
+            then: 'keys',
+            back: 'keys',
+          })}`,
+        },
+      ]);
+    });
+
     test('a page whose notices are all read marks nothing', async function (assert) {
       serve({
         'GET _key-policy-notices': () =>

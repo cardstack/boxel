@@ -31,6 +31,8 @@ import { Spinner } from '@cardstack/pretui/components/spinner';
 import CalendarClockIcon from '@cardstack/boxel-icons/calendar-clock';
 import PlusIcon from '@cardstack/boxel-icons/plus';
 import AuthedFetchTool from '@cardstack/boxel-host/tools/authed-fetch';
+import ListWaitingAutomationApprovalsTool from '@cardstack/boxel-host/tools/list-waiting-automation-approvals';
+import OpenSecureWindowTool from '@cardstack/boxel-host/tools/open-secure-window';
 import ShowCardTool from '@cardstack/boxel-host/tools/show-card';
 import { concat, fn } from '@ember/helper';
 import { on } from '@ember/modifier';
@@ -693,6 +695,10 @@ export default class RealmAutomations extends GlimmerComponent<RealmAutomationsS
   @tracked private readersFailed = false;
   @tracked private loadFailed = false;
   @tracked private createFailed = false;
+  // The automations waiting for the viewer's key approval, grouped into one
+  // approval with what changed since the viewer last approved them and the
+  // code the approve page shows (ADR 039), rather than one notice each.
+  @tracked private waiting: WaitingApprovals | undefined;
   // The automation an automation card opened the console on, which the
   // console marks until someone opens another automation from the list.
   @tracked private focused: string | undefined;
@@ -775,6 +781,7 @@ export default class RealmAutomations extends GlimmerComponent<RealmAutomationsS
               : [];
           this.readersFailed = this.visible && !readers.ok;
           this.loadFailed = false;
+          this.waiting = await this.readWaiting(realm);
           this.args.onNotices?.(this.noticed);
         } else if (result.status === 401 || result.status === 403) {
           this.visible = false;
@@ -793,6 +800,61 @@ export default class RealmAutomations extends GlimmerComponent<RealmAutomationsS
       }
     },
   );
+
+  // The automations waiting for the viewer's key approval, when any listed
+  // automation waits for a key approval at all. A failed read leaves each
+  // automation's own notice to say it waits.
+  private async readWaiting(realm: string) {
+    let toolContext = this.toolContext;
+    if (
+      !toolContext ||
+      !this.automations.some(
+        (automation) =>
+          automation.attributes.state === 'waiting-for-key-approval',
+      )
+    ) {
+      return undefined;
+    }
+    try {
+      let result = await new ListWaitingAutomationApprovalsTool(
+        toolContext,
+      ).execute({ realm });
+      return result.visible && result.automations.length > 0
+        ? {
+            automations: result.automations.map(
+              (a: { id: string; title?: string }) => ({
+                id: a.id,
+                title: a.title,
+              }),
+            ),
+            changes: [...result.changes],
+            code: result.code,
+          }
+        : undefined;
+    } catch {
+      return undefined;
+    }
+  }
+
+  // Opens the approve page once for every automation waiting on the viewer.
+  // The page alone records the approval; the section reads the automations
+  // again from the events the approval sends.
+  private reviewWaiting = task(async () => {
+    let toolContext = this.toolContext;
+    let waiting = this.waiting;
+    if (!toolContext || !waiting) {
+      return;
+    }
+    await new OpenSecureWindowTool(toolContext).execute({
+      mode: 'approve',
+      automations: waiting.automations.map((a) => a.id),
+      reason: `Approve ${waiting.automations.length === 1 ? 'an automation' : `${waiting.automations.length} automations`} from Workspace settings`,
+    });
+  });
+
+  private openWaitingApproval = () => {
+    this.reviewWaiting.perform();
+  };
 
   // Makes a new automation in the realm through the store, with no round
   // trip through the realm's index, and opens it in its edit view in the
@@ -840,9 +902,17 @@ export default class RealmAutomations extends GlimmerComponent<RealmAutomationsS
     this.focused === automation.id;
 
   // The listed automations with a notice for the viewer, in the list's order.
+  // One waiting for the viewer's key approval is in the grouped approval
+  // instead.
   private get noticed(): Automation[] {
+    let grouped = new Set(this.waiting?.automations.map((a) => a.id) ?? []);
     return this.automations.filter(
-      (automation) => automation.attributes.notice?.forViewer,
+      (automation) =>
+        automation.attributes.notice?.forViewer &&
+        !(
+          automation.attributes.notice.reason === 'waiting-for-key-approval' &&
+          grouped.has(automation.id)
+        ),
     );
   }
 
@@ -967,6 +1037,13 @@ export default class RealmAutomations extends GlimmerComponent<RealmAutomationsS
                   </Button>
                 </:action>
               </Alert>
+            {{/if}}
+            {{#if this.waiting}}
+              <WaitingKeyApprovals
+                @waiting={{this.waiting}}
+                @busy={{this.reviewWaiting.isRunning}}
+                @onReview={{this.openWaitingApproval}}
+              />
             {{/if}}
             {{#if this.listsNotices}}
               <RealmAutomationNotices
@@ -1210,6 +1287,99 @@ export class RealmAutomationNotices extends GlimmerComponent<RealmAutomationNoti
         flex-wrap: wrap;
         align-items: baseline;
         column-gap: var(--boxel-sp-xs);
+      }
+    </style>
+  </template>
+}
+
+interface WaitingApprovals {
+  automations: { id: string; title: string | undefined }[];
+  // What changed since the viewer last approved them, as the short lines
+  // every surface shows.
+  changes: string[];
+  code: string | undefined;
+}
+
+interface WaitingKeyApprovalsSignature {
+  Args: { waiting: WaitingApprovals; busy: boolean; onReview: () => void };
+}
+
+// The automations waiting for the viewer's key approval, as one approval:
+// how many, what changed, and one button that opens the approve page for all
+// of them, which shows the same code.
+class WaitingKeyApprovals extends GlimmerComponent<WaitingKeyApprovalsSignature> {
+  private get count() {
+    return this.args.waiting.automations.length;
+  }
+
+  private get title() {
+    return this.count === 1
+      ? 'An automation waits for your key approval'
+      : `${this.count} automations wait for your key approval`;
+  }
+
+  private get names() {
+    return this.args.waiting.automations.map((a) => a.title ?? a.id).join(', ');
+  }
+
+  <template>
+    <Alert
+      @tone='warning'
+      @title={{this.title}}
+      data-test-waiting-key-approvals
+    >
+      <:default>
+        <div class='waiting'>
+          <p
+            class='names'
+            data-test-waiting-key-approvals-names
+          >{{this.names}}</p>
+          {{#if @waiting.changes.length}}
+            <ul class='changes' aria-label='What changed since you approved'>
+              {{#each @waiting.changes as |line|}}
+                <li data-test-waiting-key-approvals-change>{{line}}</li>
+              {{/each}}
+            </ul>
+          {{/if}}
+          {{#if @waiting.code}}
+            <p class='code' data-test-waiting-key-approvals-code>
+              Approve only if the Boxel popup shows code
+              <code>{{@waiting.code}}</code>. A different code means the popup
+              asks about something else.
+            </p>
+          {{/if}}
+        </div>
+      </:default>
+      <:action>
+        <Button
+          @size='s'
+          @busy={{@busy}}
+          {{on 'click' @onReview}}
+          data-test-waiting-key-approvals-review
+        >
+          {{if
+            (eq this.count 1)
+            'Review and approve…'
+            (concat 'Review and approve ' this.count '…')
+          }}
+        </Button>
+      </:action>
+    </Alert>
+    <style scoped>
+      .waiting {
+        display: grid;
+        gap: var(--boxel-sp-4xs);
+      }
+      .names,
+      .code {
+        margin: 0;
+      }
+      .changes {
+        margin: 0;
+        padding-inline-start: var(--boxel-sp);
+      }
+      .code code {
+        font-family: var(--font-mono);
       }
     </style>
   </template>

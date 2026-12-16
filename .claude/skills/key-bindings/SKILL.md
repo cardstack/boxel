@@ -193,7 +193,11 @@ confirmation names back (`automation` on `POST /_key-bindings`). The batch
 answers 404 for an automation that isn't switched on in the card's realm, and
 409 when the card or script can't be read. The approve page opened with
 `#automation=<card>` asks for it (see the `automations` skill's _The switch-on
-screen_).
+screen_). A batch asked with `automations: [...]`
+(several automations of one realm, opened with `#automations=`) answers
+`automations` (each with its version) and `changes` (the short lines, their
+`digest` and `code`), and the confirmation names both back; see the
+`automations` skill's _Who can clear the state_.
 
 The answer carries each binding with `meta.request` (the snapshot below) and
 `meta.grant` (with `created`). `GET /_key-bindings` lists the caller's own

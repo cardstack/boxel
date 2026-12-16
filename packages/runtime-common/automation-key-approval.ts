@@ -62,9 +62,13 @@ export interface AutomationVersionKey {
 }
 
 // A version computed from an automation's card and script, which always
-// carries its capability.
+// carries its capability. `capability.key` is the scope key (`scopeKeyOf`),
+// which approvals match on. `legacyCapabilityKey` (`capabilityKeyOf`) is
+// written beside it into the older `capability_key` columns, which a realm
+// server still running the previous release matches on.
 export type CurrentAutomationVersionKey = {
   capability: { key: string; caps: AutomationCaps };
+  legacyCapabilityKey: string;
 };
 
 // What a confirmation names as the version its approve page was opened on:
@@ -328,14 +332,44 @@ export async function capabilityKeyOf(
   );
 }
 
+// The SHA-256 of the version's scope: who pays, which operations it
+// declares, and which webhooks can start it, sorted. An approval matches on
+// the scope and the caps. The script and the params are left out: a change
+// to them stays within the requests, keys and caps the key's owner approved,
+// so it runs on and tells the owner afterwards rather than asking again.
+// The migration that adds `scope_key` computes the same key from each
+// approval's recorded `version`.
+export async function scopeKeyOf(
+  version: Pick<AutomationVersion, 'payer' | 'operations' | 'triggers'>,
+): Promise<string> {
+  return await sha256Hex(
+    JSON.stringify([
+      version.payer,
+      version.operations,
+      webhookPathsOf(version.triggers),
+    ]),
+  );
+}
+
+function webhookPathsOf(triggers: AutomationVersion['triggers']): string[] {
+  return [
+    ...new Set(
+      triggers
+        .map(({ webhookPath }) => webhookPath)
+        .filter((path): path is string => typeof path === 'string'),
+    ),
+  ].sort();
+}
+
 export async function versionKeyOf(
   version: AutomationVersion,
 ): Promise<CurrentAutomationVersionKey> {
   return {
     capability: {
-      key: await capabilityKeyOf(version),
+      key: await scopeKeyOf(version),
       caps: version.caps,
     },
+    legacyCapabilityKey: await capabilityKeyOf(version),
   };
 }
 
@@ -415,7 +449,7 @@ export async function readApprovedVersions(
     return [];
   }
   let rows = await querier([
-    'SELECT a.capability_key, a.caps FROM automation_key_approvals a JOIN key_bindings b ON b.id = a.binding_id WHERE a.automation_id =',
+    'SELECT a.scope_key, a.caps FROM automation_key_approvals a JOIN key_bindings b ON b.id = a.binding_id WHERE a.automation_id =',
     param(automationId),
     'AND b.realm_url =',
     param(realmURL),
@@ -436,7 +470,7 @@ export async function readApprovedVersions(
   ]);
   return rows.map((row) =>
     recordedVersionKey({
-      capabilityKey: row.capability_key,
+      capabilityKey: row.scope_key,
       caps: row.caps,
     }),
   );

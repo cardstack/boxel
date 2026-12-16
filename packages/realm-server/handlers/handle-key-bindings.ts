@@ -1,6 +1,7 @@
 import type Koa from 'koa';
 import {
   fetchRealmPermissions,
+  isDirectWriter,
   reportAutomationChanges,
   rri,
   trimExecutableExtension,
@@ -14,10 +15,12 @@ import { normalizeRealmURL } from '../utils/realm-url.ts';
 import { secretsKeyring } from '../lib/secrets-at-rest/index.ts';
 import {
   approveBindings,
+  bindingType,
   canonicalInstance,
   listOwnBindings,
   previewBindings,
   revokeBinding,
+  type ApprovedAutomation,
   type ApprovedBinding,
   type KeyBinding,
   type OperationApproval,
@@ -32,7 +35,10 @@ import {
 import { codeRefOf, secureClientOf } from './handle-user-key-grants.ts';
 import {
   approvalBatch,
+  batchChanges,
+  keepReadableOperations,
   bindingNames,
+  MAX_BATCH_AUTOMATIONS,
   type ApprovalBatchRequest,
   type BindingNames,
 } from '../lib/key-binding-batch.ts';
@@ -45,7 +51,8 @@ import {
 } from '../lib/automation-key-approvals.ts';
 import { getAutomation } from '@cardstack/runtime-common/automations';
 import { readRunDeclaration } from '@cardstack/runtime-common/automation-run-limits';
-import type { AutomationVersion } from '@cardstack/runtime-common/automation-key-approval';
+import { versionChanges } from '@cardstack/runtime-common/automation-key-approval-changes';
+import { approvedVersionOf } from '../lib/automation-key-approval-records.ts';
 import { isSecureSession } from '../lib/secure-session.ts';
 import { validateContextRequest } from '../lib/secure-window.ts';
 import type { RealmServerTokenClaim } from '../utils/jwt.ts';
@@ -69,6 +76,8 @@ const APPROVE_ATTRIBUTES = new Set([
   'anonymous',
   'dailyBudgets',
   'automation',
+  'automations',
+  'changes',
 ]);
 const OPERATION_MEMBERS = new Set([
   'codeRef',
@@ -228,7 +237,7 @@ export function handleApproveKeyBindings(args: CreateRoutesArgs): Handler {
     }
     let { realm, operations, interactive, anonymous, dailyBudgets } =
       attributes;
-    let named = automationNamed(attributes.automation);
+    let named = automationsNamed(attributes);
     if (!Array.isArray(operations)) {
       throw new UserKeyError(400, 'an approval lists its operations');
     }
@@ -247,9 +256,55 @@ export function handleApproveKeyBindings(args: CreateRoutesArgs): Handler {
       operationOf(args.virtualNetwork, operation),
     );
     let { realmURL, target } = await readableRealm(args, approver, realm);
-    let automation = named
-      ? await approvedAutomation(args, target, realmURL, named)
-      : undefined;
+    let automations: ApprovedAutomation[] = [];
+    for (let one of named.automations) {
+      automations.push(await approvedAutomation(args, target, realmURL, one));
+    }
+    // The summary the page showed, named by its digest, must be the summary
+    // of the automations as they are now, as the caller last approved them:
+    // a change to the script or the params since needs no approval, but the
+    // page would have shown a summary the approval doesn't describe.
+    if (named.changes !== undefined) {
+      let deps = {
+        dbAdapter: args.dbAdapter,
+        matrixServerName: args.matrixClient.serverName,
+        findRealm: (url: URL) =>
+          findRealm(url, {
+            realms: args.realms,
+            reconciler: args.reconciler,
+            dbAdapter: args.dbAdapter,
+          }),
+        definitionLookup: args.definitionLookup,
+        virtualNetwork: args.virtualNetwork,
+      };
+      let readable = new Map<string, boolean>();
+      let shown = [];
+      for (let a of automations) {
+        let changes = versionChanges(
+          await approvedVersionOf(args.dbAdapter, a.automationId, approver),
+          a.current,
+        );
+        await keepReadableOperations(
+          deps,
+          approver,
+          realmURL.href,
+          changes,
+          readable,
+        );
+        shown.push({
+          id: args.virtualNetwork.toURLHref(a.automationId),
+          version: a.expectedVersion,
+          changes,
+        });
+      }
+      let now = await batchChanges(shown);
+      if (now.digest !== named.changes) {
+        throw new UserKeyError(
+          409,
+          'what changed in the automations is not what the approval showed; show it again',
+        );
+      }
+    }
     let { batchId, approved, affected } = await approveBindings(
       args.dbAdapter,
       secretsKeyring(),
@@ -262,7 +317,7 @@ export function handleApproveKeyBindings(args: CreateRoutesArgs): Handler {
         interactive: interactive === true,
         anonymous: anonymous === true,
         dailyBudgets: (dailyBudgets ?? {}) as Record<string, number>,
-        ...(automation ? { automation } : {}),
+        automations,
       },
     );
     // A slot approved again with another key or share ended the automation
@@ -298,29 +353,63 @@ export function handleApproveKeyBindings(args: CreateRoutesArgs): Handler {
   });
 }
 
-// The automation an approval names, as `{id, version}`: its card, and the
-// version of it the approver was shown.
-function automationNamed(
-  value: unknown,
-): { id: string; version: string } | undefined {
-  if (value === undefined) {
-    return undefined;
-  }
-  let named = value as Record<string, unknown> | null;
-  if (
-    !named ||
-    typeof named !== 'object' ||
-    Array.isArray(named) ||
-    typeof named.id !== 'string' ||
-    typeof named.version !== 'string' ||
-    Object.keys(named).some((key) => key !== 'id' && key !== 'version')
-  ) {
+// The automations an approval names: `automation` as `{id, version}`, its
+// card and the version of it the approver was shown, or `automations` as a
+// list of those, and `changes`, the digest of the summary the approver was
+// shown for them (`batchChanges`).
+function automationsNamed(attributes: Record<string, unknown>): {
+  automations: { id: string; version: string }[];
+  changes?: string;
+} {
+  let { automation, automations, changes } = attributes;
+  if (automation !== undefined && automations !== undefined) {
     throw new UserKeyError(
       400,
-      'automation names the automation card as id and the version its approver was shown as version',
+      'an approval names one automation as automation or several as automations, not both',
     );
   }
-  return { id: named.id, version: named.version };
+  if (changes !== undefined && typeof changes !== 'string') {
+    throw new UserKeyError(400, 'changes is the digest of what was shown');
+  }
+  let listed =
+    automation !== undefined
+      ? [automation]
+      : automations === undefined
+        ? []
+        : Array.isArray(automations) &&
+            automations.length > 0 &&
+            automations.length <= MAX_BATCH_AUTOMATIONS
+          ? automations
+          : undefined;
+  if (!listed) {
+    throw new UserKeyError(
+      400,
+      `automations lists between 1 and ${MAX_BATCH_AUTOMATIONS} automations`,
+    );
+  }
+  if (changes !== undefined && listed.length === 0) {
+    throw new UserKeyError(400, 'changes is named with the automations');
+  }
+  return {
+    automations: listed.map((value) => {
+      let named = value as Record<string, unknown> | null;
+      if (
+        !named ||
+        typeof named !== 'object' ||
+        Array.isArray(named) ||
+        typeof named.id !== 'string' ||
+        typeof named.version !== 'string' ||
+        Object.keys(named).some((key) => key !== 'id' && key !== 'version')
+      ) {
+        throw new UserKeyError(
+          400,
+          'an automation is named by its card as id and the version its approver was shown as version',
+        );
+      }
+      return { id: named.id, version: named.version };
+    }),
+    ...(changes !== undefined ? { changes } : {}),
+  };
 }
 
 // The automation an approval names, switched on in the realm, with its
@@ -330,11 +419,7 @@ async function approvedAutomation(
   target: CreateRoutesArgs['realms'][number],
   realmURL: URL,
   named: { id: string; version: string },
-): Promise<{
-  automationId: string;
-  expectedVersion: string;
-  current: AutomationVersion;
-}> {
+): Promise<ApprovedAutomation> {
   let cardURL = resolved(args.virtualNetwork, named.id).replace(/\.json$/, '');
   let automationId = rri(args.virtualNetwork.unresolveURL(cardURL));
   let row = await getAutomation(args.dbAdapter, automationId);
@@ -362,7 +447,20 @@ async function approvedAutomation(
       "the automation's card or script can't be read, so its approval can't be given now",
     );
   }
-  return { automationId, expectedVersion: named.version, current };
+  let operations = new Set(
+    read.ok
+      ? read.declaration.operations.flatMap(({ targetType, operation }) => {
+          let type = bindingType(target.operationCore, targetType, realmURL);
+          return type ? [`${type.module}#${type.name}/${operation}`] : [];
+        })
+      : [],
+  );
+  return {
+    automationId,
+    expectedVersion: named.version,
+    current,
+    operations,
+  };
 }
 
 // Which of the user's bindings `?realm=&module=&name=&operation=&instance=`
@@ -490,6 +588,7 @@ export function handlePreviewKeyBindings(args: CreateRoutesArgs): Handler {
 const BATCH_ATTRIBUTES = new Set([
   'target',
   'automation',
+  'automations',
   'review',
   'interactive',
   'operations',
@@ -561,24 +660,41 @@ export function handleKeyBindingBatch(args: CreateRoutesArgs): Handler {
     ) {
       throw new UserKeyError(400, 'operations is a list of operation names');
     }
-    let { automation } = attributes;
+    let { automation, automations } = attributes;
     let request: ApprovalBatchRequest;
-    if (automation !== undefined) {
+    if (automation !== undefined || automations !== undefined) {
       if (
         attributes.target !== undefined ||
         review !== undefined ||
-        interactive !== undefined
+        interactive !== undefined ||
+        (automation !== undefined && automations !== undefined)
       ) {
         throw new UserKeyError(
           400,
-          "an automation's batch names the automation card as automation, with no target, review or interactive",
+          "an automation's batch names the automation card as automation, or several as automations, with no target, review or interactive",
         );
       }
-      let card = validateContextRequest({
-        target: { kind: 'instance', url: automation },
-      }).target as { url: string };
+      let named =
+        automation !== undefined
+          ? [automation]
+          : Array.isArray(automations) && automations.length > 0
+            ? automations
+            : undefined;
+      if (!named) {
+        throw new UserKeyError(
+          400,
+          'automations is a list of automation cards',
+        );
+      }
       request = {
-        automation: card.url,
+        automations: named.map(
+          (url) =>
+            (
+              validateContextRequest({
+                target: { kind: 'instance', url },
+              }).target as { url: string }
+            ).url,
+        ),
         ...(operations !== undefined
           ? { operations: operations as string[] }
           : {}),
@@ -637,5 +753,84 @@ export function handleRevokeKeyBinding(args: CreateRoutesArgs): Handler {
     });
     await followEndedKeyApprovals(args, affected);
     await setContextResponse(ctxt, new Response(null, { status: 204 }));
+  });
+}
+
+// The switched-on automations in `?realm=` that wait for key approvals the
+// caller can give, as the assistant and the realm config's Automations
+// section show them before they open the secure window: each automation's
+// title, its version and what changed since the caller last approved it, and
+// the summary of those changes with its digest and code (`batchChanges`),
+// which the approve page shows again. Asked with the app's session: it names
+// no key or share, and approves nothing. Only a direct writer of the realm
+// may ask, since every key owner an automation waits on is one.
+export function handleWaitingAutomationApprovals(
+  args: CreateRoutesArgs,
+): Handler {
+  let { dbAdapter, definitionLookup, virtualNetwork, realms, reconciler } =
+    args;
+  return keysHandler(async (ctxt) => {
+    let user = ownerOf(ctxt);
+    let realm = ctxt.query.realm;
+    if (typeof realm !== 'string' || realm === '') {
+      throw new UserKeyError(400, 'realm names the workspace to ask about');
+    }
+    let realmURL = normalizeRealmURL(resolved(virtualNetwork, realm));
+    if (
+      !realmURL ||
+      !(await isDirectWriter(
+        dbAdapter,
+        realmURL,
+        user,
+        args.matrixClient.serverName,
+      ))
+    ) {
+      throw new UserKeyError(404, 'no workspace by that name');
+    }
+    let waiting = await automationsWaitingForKeyApproval(
+      dbAdapter,
+      realmURL,
+      args,
+    );
+    let batch =
+      waiting.length > 0
+        ? await approvalBatch(
+            {
+              dbAdapter,
+              matrixServerName: args.matrixClient.serverName,
+              findRealm: (url) =>
+                findRealm(url, { realms, reconciler, dbAdapter }),
+              definitionLookup,
+              virtualNetwork,
+            },
+            user,
+            {
+              automations: waiting
+                .slice(0, MAX_BATCH_AUTOMATIONS)
+                .map((id) => virtualNetwork.toURLHref(id)),
+            },
+          )
+        : undefined;
+    // A batch with no operation has nothing for the caller to give.
+    let operations = (batch?.groups ?? []).flatMap((g) => g.operations);
+    let mine = operations.length > 0 ? batch : undefined;
+    await sendJSON(ctxt, 200, {
+      data: {
+        type: 'waiting-automation-approvals',
+        attributes: {
+          realm: realmURL.href,
+          automations: mine?.automations ?? [],
+          changes: mine?.changes ?? null,
+          operations: operations.map((o) => ({
+            card: o.card?.name ?? null,
+            label: o.label,
+            method: o.method,
+            path: o.path,
+            status: o.status,
+          })),
+          remaining: mine?.remaining ?? 0,
+        },
+      },
+    });
   });
 }

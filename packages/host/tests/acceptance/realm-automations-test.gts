@@ -18,7 +18,12 @@ import {
 } from '../helpers';
 import { setupCatalogTestSubset } from '../helpers/catalog-test-subset';
 import { setupMockMatrix } from '../helpers/mock-matrix';
+import {
+  registerRealmServerRoute,
+  unregisterRealmServerRoute,
+} from '../helpers/realm-server-mock/routes';
 import { setupApplicationTest } from '../helpers/setup';
+import { stubWindowOpen } from '../helpers/window-open';
 
 const ME = '@testuser:localhost';
 const NIGHTLY = `${testRealmURL}automations/nightly`;
@@ -375,6 +380,110 @@ module('Acceptance | realm config | Automations', function (hooks) {
       assert
         .dom('[data-test-realm-automations-notices]')
         .doesNotExist('the notice ends once the automation runs again');
+    });
+
+    test('automations waiting for the viewer’s key approval are one approval, whose button opens the popup once for all of them', async function (assert) {
+      let waitingNotice = {
+        reason: 'waiting-for-key-approval',
+        audience: 'direct-writers',
+        forViewer: true,
+        run: null,
+        operation: null,
+        shareId: null,
+        credential: null,
+      };
+      answer = {
+        status: 200,
+        data: [
+          summary(NIGHTLY, {
+            ...(ACTIVE.attributes as Record<string, unknown>),
+            state: 'waiting-for-key-approval',
+            notice: waitingNotice,
+          }),
+          summary(WEEKLY, {
+            ...(ACTIVE.attributes as Record<string, unknown>),
+            title: 'Weekly digest',
+            state: 'waiting-for-key-approval',
+            notice: waitingNotice,
+          }),
+        ],
+      };
+      let waitingAsked: (string | null)[] = [];
+      registerRealmServerRoute({
+        path: '/_key-bindings/waiting',
+        handler: async (_req, url) => {
+          waitingAsked.push(url.searchParams.get('realm'));
+          return new Response(
+            JSON.stringify({
+              data: {
+                type: 'waiting-automation-approvals',
+                attributes: {
+                  realm: testRealmURL,
+                  automations: [
+                    { id: NIGHTLY, title: 'Nightly import', version: 'a' },
+                    { id: WEEKLY, title: 'Weekly digest', version: 'b' },
+                  ],
+                  changes: {
+                    lines: [
+                      'New call: Issue create',
+                      'GitHub calls per run: 40 (was 20)',
+                    ],
+                    code: 'K7-4QF',
+                    digest: 'd',
+                  },
+                  operations: [],
+                  remaining: 0,
+                },
+              },
+            }),
+            {
+              status: 200,
+              headers: { 'content-type': 'application/vnd.api+json' },
+            },
+          );
+        },
+      });
+      let popup = stubWindowOpen(window);
+      let { calls } = popup;
+      try {
+        await visitConfig();
+        await waitFor('[data-test-waiting-key-approvals]');
+        assert.deepEqual(waitingAsked.slice(0, 1), [testRealmURL]);
+        assert
+          .dom('[data-test-waiting-key-approvals]')
+          .containsText('2 automations wait for your key approval');
+        assert
+          .dom('[data-test-waiting-key-approvals-names]')
+          .hasText('Nightly import, Weekly digest');
+        assert.deepEqual(
+          [
+            ...document.querySelectorAll(
+              '[data-test-waiting-key-approvals-change]',
+            ),
+          ].map((el) => el.textContent?.trim()),
+          ['New call: Issue create', 'GitHub calls per run: 40 (was 20)'],
+        );
+        assert
+          .dom('[data-test-waiting-key-approvals-code]')
+          .hasText(
+            'Approve only if the Boxel popup shows code K7-4QF. A different code means the popup asks about something else.',
+          );
+        assert
+          .dom('[data-test-realm-automations-notices]')
+          .doesNotExist('the grouped automations get no notice each');
+
+        await click('[data-test-waiting-key-approvals-review]');
+        assert.strictEqual(calls.length, 1, 'one popup for both');
+        let opened = new URL(calls[0].url);
+        assert.strictEqual(opened.pathname.split('/').pop(), 'approve');
+        assert.deepEqual(
+          new URLSearchParams(opened.hash.slice(1)).get('automations'),
+          `${NIGHTLY},${WEEKLY}`,
+        );
+      } finally {
+        popup.restore();
+        unregisterRealmServerRoute('/_key-bindings/waiting');
+      }
     });
 
     test('the realm config edit view has the Automations section, led by the notices for the viewer, whose Show marks the automation in that section', async function (assert) {
