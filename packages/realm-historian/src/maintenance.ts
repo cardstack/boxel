@@ -198,9 +198,16 @@ export function maintenanceKinds({
             ? 'prune-rerun'
             : 'head-moved';
         let result: MaintenanceResult;
+        // For the record only, so failing to count leaves the pass to run.
         let pastCommitGraph: number | undefined;
         try {
           pastCommitGraph = await revisionsPastCommitGraph(gitDir, signal);
+        } catch (error) {
+          log.warn(
+            `couldn't count the revisions past the commit-graph of ${realm.url}: ${String(error)}`,
+          );
+        }
+        try {
           result = await maintainRepo(gitDir, {
             signal,
             pruneExpiryMs,
@@ -534,10 +541,10 @@ async function graphBloomFilterVersion(
 }
 
 // How many commits a commit-graph file holds: the last entry of its OID
-// Fanout chunk (`OIDF`). 0 for a file that is gone or can't be read.
-async function graphCommitCount(path: string): Promise<number> {
+// Fanout chunk (`OIDF`). Undefined for a file that is gone or can't be read.
+async function graphCommitCount(path: string): Promise<number | undefined> {
   let fanout = await readGraphChunk(path, 'OIDF', 256 * 4);
-  return fanout instanceof Buffer ? fanout.readUInt32BE(255 * 4) : 0;
+  return fanout instanceof Buffer ? fanout.readUInt32BE(255 * 4) : undefined;
 }
 
 // The first `length` bytes of chunk `id` of a commit-graph file, read
@@ -589,7 +596,9 @@ async function readGraphChunk(
 }
 
 // The revisions HEAD reaches that the commit-graph doesn't hold. History is
-// never rewritten, so every commit the graph holds is one HEAD reaches.
+// never rewritten, so every commit the graph holds is one HEAD reaches. The
+// graph git reads is counted: a non-split `objects/info/commit-graph` when
+// it can be read, else the chain's layers up to the first that can't be.
 export async function revisionsPastCommitGraph(
   gitDir: string,
   signal?: AbortSignal,
@@ -610,8 +619,17 @@ export async function revisionsPastCommitGraph(
     '',
   );
   let held = await graphCommitCount(join(info, 'commit-graph'));
-  for (let layer of chain.split('\n').filter(Boolean)) {
-    held += await graphCommitCount(join(directory, `graph-${layer}.graph`));
+  if (held === undefined) {
+    held = 0;
+    for (let layer of chain.split('\n').filter(Boolean)) {
+      let count = await graphCommitCount(
+        join(directory, `graph-${layer}.graph`),
+      );
+      if (count === undefined) {
+        break;
+      }
+      held += count;
+    }
   }
   return Math.max(0, reachable - held);
 }

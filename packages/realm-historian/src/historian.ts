@@ -195,6 +195,7 @@ export class Historian {
   #retentionAbort = new AbortController();
   #retentionDueAt = -Infinity;
   #sampleDueAt = -Infinity;
+  #sample: Promise<void> | undefined;
 
   constructor(options: HistorianOptions) {
     this.#options = options;
@@ -298,7 +299,7 @@ export class Historian {
           if (this.#running()) {
             this.#background.dispatch();
             this.#expireJournalIfDue();
-            await this.#sampleIfDue();
+            this.#sampleIfDue();
           }
         }
         if (this.#running()) {
@@ -320,6 +321,7 @@ export class Historian {
       await Promise.all([
         background,
         this.#retention,
+        this.#sample,
         ...this.#stopping.keys(),
       ]);
       // An unsubscribe that fails, as it can when the database is gone, is
@@ -378,17 +380,29 @@ export class Historian {
   // Writes the task's `sample` record, and a `backlog` record per realm it
   // records with unrecorded events and a `due` record per background kind
   // long due, when the last sample was long enough ago. A sample that fails
-  // is logged and taken at the next interval.
-  async #sampleIfDue(): Promise<void> {
-    let { sampleEveryMs = DEFAULT_SAMPLE_EVERY_MS, db, lease } = this.#options;
-    if (sampleEveryMs === false || Date.now() < this.#sampleDueAt) {
+  // is logged and taken at the next interval. The loop doesn't wait for it,
+  // and a sample still running when the next comes due is the one taken.
+  #sampleIfDue(): void {
+    let { sampleEveryMs = DEFAULT_SAMPLE_EVERY_MS } = this.#options;
+    if (
+      sampleEveryMs === false ||
+      this.#sample ||
+      Date.now() < this.#sampleDueAt
+    ) {
       return;
     }
     this.#sampleDueAt = Date.now() + sampleEveryMs;
+    this.#sample = this.#takeSample().finally(() => {
+      this.#sample = undefined;
+    });
+  }
+
+  async #takeSample(): Promise<void> {
+    let { db, lease } = this.#options;
     try {
-      let backlog = (await unrecordedEvents(db)).filter((row) =>
-        this.#realms.has(row.realmId),
-      );
+      let backlog = (
+        await unrecordedEvents(db, [...this.#realms.keys()])
+      ).filter((row) => this.#realms.has(row.realmId));
       let horizonAge = await horizonAgeMs(db);
       emitRealmHistory({
         kind: 'sample',

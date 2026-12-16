@@ -15,8 +15,10 @@ LEFT JOIN realm_historian_leases lease
 ORDER BY candidate.shard`;
 
 // One row per recorded realm with events its history doesn't hold yet:
-// how many, and how long ago the oldest happened.
-export const UNRECORDED_EVENTS_SQL = `SELECT state.realm_id::text AS realm_id,
+// how many, and how long ago the oldest happened. `scope` narrows the realms.
+const unrecordedEventsSql = (
+  scope: string,
+) => `SELECT state.realm_id::text AS realm_id,
        registry.url,
        count(*)::int AS events,
        (extract(epoch FROM now() - min(events.occurred_at)) * 1000)::float8
@@ -26,9 +28,10 @@ JOIN realm_registry registry ON registry.id = state.realm_id
 JOIN realm_change_events events
   ON events.realm_id = state.realm_id
  AND (events.xid, events.seq) > (state.cursor_xid, state.cursor_seq)
-WHERE state.enabled AND registry.kind <> 'published'
+WHERE ${scope}state.enabled AND registry.kind <> 'published'
 GROUP BY state.realm_id, registry.url
 ORDER BY oldest_unrecorded_ms DESC`;
+export const UNRECORDED_EVENTS_SQL = unrecordedEventsSql('');
 
 export interface ShardLease {
   shard: number;
@@ -53,10 +56,17 @@ export interface UnrecordedEvents {
   oldestUnrecordedMs: number;
 }
 
+// Of every recorded realm, or of `realmIds`, so a task reads only its own.
 export async function unrecordedEvents(
   db: DBAdapter,
+  realmIds?: string[],
 ): Promise<UnrecordedEvents[]> {
-  let rows = await db.execute(UNRECORDED_EVENTS_SQL);
+  let rows = realmIds
+    ? await db.execute(
+        unrecordedEventsSql('state.realm_id = ANY($1::uuid[]) AND '),
+        { bind: [realmIds] },
+      )
+    : await db.execute(UNRECORDED_EVENTS_SQL);
   return rows.map((row) => ({
     realmId: row.realm_id as string,
     url: row.url as string,

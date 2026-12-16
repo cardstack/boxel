@@ -135,6 +135,9 @@ interface Due {
   // being due that long was last warned of.
   dueSince: number;
   dueWarnedAt: number;
+  // Whether a job of the kind is running on the realm. A running kind
+  // isn't due: its timer and commits move only once the job ends.
+  running: boolean;
 }
 
 type Ending =
@@ -213,6 +216,7 @@ export class BackgroundScheduler {
           timerBy: kind.atStart ? 'start' : 'every',
           dueSince: Infinity,
           dueWarnedAt: -Infinity,
+          running: false,
         });
       }
       this.#schedule.set(id, kinds);
@@ -396,8 +400,14 @@ export class BackgroundScheduler {
     for (let [realmId, kinds] of this.#schedule) {
       for (let kind of this.#kinds) {
         let due = kinds.get(kind.name)!;
+        if (due.running) {
+          continue;
+        }
         let { at } = this.#cameDueAt(kind, due);
         if (at > now) {
+          // Commits since it came due can move it past now again.
+          due.dueSince = Infinity;
+          due.dueWarnedAt = -Infinity;
           continue;
         }
         due.dueSince = Math.min(due.dueSince, at);
@@ -423,9 +433,15 @@ export class BackgroundScheduler {
     let overdue: { realm: RecordedRealm; job: string; dueMs: number }[] = [];
     for (let [realmId, kinds] of this.#schedule) {
       let realm = this.#realms.get(realmId);
-      for (let [job, due] of kinds) {
-        if (realm && now - due.dueSince >= minMs) {
-          overdue.push({ realm, job, dueMs: now - due.dueSince });
+      for (let kind of this.#kinds) {
+        let due = kinds.get(kind.name)!;
+        if (
+          realm &&
+          !due.running &&
+          this.#cameDueAt(kind, due).at <= now &&
+          now - due.dueSince >= minMs
+        ) {
+          overdue.push({ realm, job: kind.name, dueMs: now - due.dueSince });
         }
       }
     }
@@ -434,6 +450,7 @@ export class BackgroundScheduler {
 
   #start(realm: RecordedRealm, kind: BackgroundKind, due: Due): void {
     this.#busyRealms.add(realm.id);
+    due.running = true;
     let now = this.#now();
     let started = {
       commits: due.commits,
@@ -495,6 +512,7 @@ export class BackgroundScheduler {
     },
   ): void {
     let now = this.#now();
+    due.running = false;
     emitRealmHistory({
       kind: 'background',
       job: kind.name,

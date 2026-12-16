@@ -15,8 +15,8 @@
 // * `revision`: one line per revision a recorder commits, with its realm,
 //   event range, operation IDs, what it records, how long the commit took,
 //   the recording lag and the capture latency. The lost-write rate is the
-//   `superseded` count; unattributed, gap, partial and size-only revisions
-//   are counted from their fields.
+//   `superseded` count, in paths; unattributed, gap, partial and size-only
+//   revisions are counted from their fields.
 // * `stalled`: a realm's recorder stalled.
 // * `background`: a background job ended: its kind (`maintain`, `reconcile`,
 //   `sweep`, ...), why it was due, how it ended, how long it ran, and how long
@@ -62,8 +62,9 @@ export interface RevisionRecord {
   // Paths it changes, of those the size-only entries.
   paths: number;
   sizeOnly: number;
-  // Writes it left out because a newer write replaced them before capture,
-  // and the superseding revisions it names.
+  // Paths whose writes it left out because a newer write replaced them
+  // before capture (`Boxel-Superseded`), and the superseding revisions it
+  // names (`Boxel-Includes-Superseded`).
   superseded: number;
   includesSuperseded: number;
   partial: boolean;

@@ -785,6 +785,69 @@ module('background scheduler', (hooks) => {
     }
   });
 
+  test('a kind running for hours is not due, and one whose due time moves past now is no longer overdue', async (assert) => {
+    let warnings: string[] = [];
+    let backgroundLog = logger('realm-historian:background');
+    let original = backgroundLog.warn;
+    backgroundLog.warn = (...args: unknown[]) => {
+      warnings.push(args.map(String).join(' '));
+    };
+    try {
+      let held = gate();
+      let target = scheduler([
+        {
+          name: 'maintain',
+          atStart: true,
+          everyMs: 60 * MINUTE,
+          run: (realm) => held.run(realm, 'maintain'),
+        },
+        {
+          name: 'sweep',
+          afterCommits: 1,
+          quietMs: 10 * MINUTE,
+          run: async () => {},
+        },
+      ]);
+      let a = realmNamed('a');
+      target.setRealms(realmsOf(a));
+      target.dispatch();
+      await waitUntil(() => held.running === 1, { what: 'the pass to start' });
+      for (let minutes = 0; minutes < 240; minutes += 10) {
+        clock += 10 * MINUTE;
+        target.dispatch();
+      }
+      assert.deepEqual(
+        warnings.filter((line) => /maintain .* has been due for/.test(line)),
+        [],
+        'a pass that keeps running is never warned of',
+      );
+      assert.deepEqual(
+        target.overdue(0).map(({ job }) => job),
+        [],
+        'nor reported overdue',
+      );
+
+      target.commitsRecorded(a.id, 1);
+      clock += 10 * MINUTE;
+      target.dispatch();
+      assert.deepEqual(
+        target.overdue(0).map(({ job }) => job),
+        ['sweep'],
+        'a sweep waiting for the running pass is overdue',
+      );
+      target.commitsRecorded(a.id, 1);
+      assert.deepEqual(
+        target.overdue(0).map(({ job }) => job),
+        [],
+        'a commit that moves its due time past now ends it being overdue',
+      );
+      held.releaseAll();
+      await drained(target);
+    } finally {
+      backgroundLog.warn = original;
+    }
+  });
+
   test('a stopped scheduler starts nothing more and waits for the jobs running', async (assert) => {
     let held = gate();
     let target = scheduler([

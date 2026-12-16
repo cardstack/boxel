@@ -2138,9 +2138,16 @@ export class Recorder implements ManagedRecorder {
     group?: Group,
   ): void {
     let range = parseJournalSeq(trailers.journalSeq?.[0] ?? '');
-    let captures = (group?.events ?? []).flatMap(({ event, changes }) =>
-      [...changes.values()].map(({ capturedAt }) => capturedAt - timeOf(event)),
-    );
+    // A loop, not `Math.max(...)`, which throws past ~100k arguments, and
+    // HEAD has already moved.
+    let captureMsMax: number | undefined;
+    for (let { event, changes } of group?.events ?? []) {
+      for (let { capturedAt } of changes.values()) {
+        let ms = capturedAt - timeOf(event);
+        captureMsMax =
+          captureMsMax === undefined ? ms : Math.max(captureMsMax, ms);
+      }
+    }
     emitRealmHistory({
       kind: 'revision',
       realm: this.#options.realm.url,
@@ -2162,7 +2169,7 @@ export class Recorder implements ManagedRecorder {
             closedBy: group.closedBy,
           }
         : {}),
-      ...(captures.length > 0 ? { captureMsMax: Math.max(...captures) } : {}),
+      ...(captureMsMax !== undefined ? { captureMsMax } : {}),
     });
   }
 

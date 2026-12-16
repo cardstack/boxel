@@ -98,6 +98,20 @@ module('liveness', (hooks) => {
       age >= 60_000 ? age < 110_000 : false,
       `the age is the oldest unrecorded event's, not the recorded one's: ${age}`,
     );
+    assert.deepEqual(
+      (await unrecordedEvents(database.db, [caughtUp.id])).map(
+        ({ realmId }) => realmId,
+      ),
+      [],
+      "a task's realms leave out another's backlog",
+    );
+    assert.deepEqual(
+      (await unrecordedEvents(database.db, [caughtUp.id, behind.id])).map(
+        ({ realmId }) => realmId,
+      ),
+      [behind.id],
+      "and keep its own realms'",
+    );
   });
 
   test("the visibility horizon's age is how long a transaction that holds it has been open", async (assert) => {

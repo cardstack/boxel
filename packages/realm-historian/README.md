@@ -382,8 +382,8 @@ percentiles are taken over the lines. Each line has a `kind`:
 
 - `start`, once per task start, for the restart alert.
 - `revision`, per revision: realm, revision, `seq` range, operation IDs, what
-  it records (`subject`), events, paths, size-only entries, superseded
-  writes, partial events, commit time, recording lag and capture latency.
+  it records (`subject`), events, paths, size-only entries, paths whose
+  writes were superseded, partial events, commit time, recording lag and capture latency.
 - `stalled`, when a realm's recorder stalls.
 - `background`, per background job: kind, why it was due, outcome, duration
   and how long it had been due.
