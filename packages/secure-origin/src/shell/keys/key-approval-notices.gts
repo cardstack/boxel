@@ -53,12 +53,17 @@ interface Entry {
   operations: KeyApprovalNoticeOperation[];
 }
 
+// The most automations one confirmation approves, as the realm server
+// refuses a batch of more (`MAX_BATCH_AUTOMATIONS`).
+const MOST_PER_APPROVAL = 50;
+
 // One entry per ask, grouping the approvals that ask the same of the user:
-// the same workspace and the same calls to the same destinations. A key
-// needed stays one entry per notice, after the approvals, since sharing a
-// key leads to an approval of its own.
+// the same workspace and the same calls to the same destinations, at most
+// `MOST_PER_APPROVAL` to an entry. A key needed stays one entry per notice,
+// after the approvals, since sharing a key leads to an approval of its own.
 function entries(notices: KeyApprovalNotice[]): Entry[] {
   let approvals = new Map<string, Entry>();
+  let full: Entry[] = [];
   let keysNeeded: Entry[] = [];
   for (let notice of notices) {
     for (let ask of ['approve', 'share-a-key'] as const) {
@@ -75,14 +80,17 @@ function entries(notices: KeyApprovalNotice[]): Entry[] {
         operations.map((o) => `${o.operation} ${o.destination}`).sort(),
       ]);
       let entry = approvals.get(group);
-      if (entry) {
+      if (entry && entry.notices.length < MOST_PER_APPROVAL) {
         entry.notices.push(notice);
       } else {
+        if (entry) {
+          full.push(entry);
+        }
         approvals.set(group, { notices: [notice], notice, ask, operations });
       }
     }
   }
-  return [...approvals.values(), ...keysNeeded];
+  return [...full, ...approvals.values(), ...keysNeeded];
 }
 
 function grouped(entry: Entry): boolean {

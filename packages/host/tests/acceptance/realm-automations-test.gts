@@ -616,6 +616,101 @@ module('Acceptance | realm config | Automations', function (hooks) {
       );
     });
 
+    test('in the edit view, the automations waiting for the viewer’s key approval lead the view as notices, while the section groups them in one approval', async function (assert) {
+      let waitingNotice = {
+        reason: 'waiting-for-key-approval',
+        audience: 'direct-writers',
+        forViewer: true,
+        run: null,
+        operation: null,
+        shareId: null,
+        credential: null,
+      };
+      answer = {
+        status: 200,
+        data: [
+          summary(NIGHTLY, {
+            ...(ACTIVE.attributes as Record<string, unknown>),
+            state: 'waiting-for-key-approval',
+            notice: waitingNotice,
+          }),
+          summary(WEEKLY, {
+            ...(ACTIVE.attributes as Record<string, unknown>),
+            title: 'Weekly digest',
+            state: 'waiting-for-key-approval',
+            notice: waitingNotice,
+          }),
+        ],
+      };
+      registerRealmServerRoute({
+        path: '/_key-bindings/waiting',
+        handler: async () =>
+          new Response(
+            JSON.stringify({
+              data: {
+                type: 'waiting-automation-approvals',
+                attributes: {
+                  realm: testRealmURL,
+                  automations: [
+                    { id: NIGHTLY, title: 'Nightly import', version: 'a' },
+                    { id: WEEKLY, title: 'Weekly digest', version: 'b' },
+                  ],
+                  changes: {
+                    lines: ['New call: Issue create'],
+                    code: 'K7-4QF',
+                    digest: 'd',
+                  },
+                  operations: [],
+                  remaining: 0,
+                },
+              },
+            }),
+            {
+              status: 200,
+              headers: { 'content-type': 'application/vnd.api+json' },
+            },
+          ),
+      });
+      try {
+        await visitOperatorMode({
+          stacks: [[{ id: `${testRealmURL}realm`, format: 'edit' }]],
+        });
+        let section =
+          '[data-test-realm-config-edit] [data-test-realm-automations]';
+        await waitFor(`${section} [data-test-waiting-key-approvals]`);
+        await waitFor(
+          '[data-test-realm-config-automation-notices] [data-test-automation-notice]',
+        );
+        assert.deepEqual(
+          [
+            ...document.querySelectorAll(
+              '[data-test-realm-config-automation-notices] [data-test-automation-notice]',
+            ),
+          ].map((el) => el.getAttribute('data-test-automation-notice')),
+          [NIGHTLY, WEEKLY],
+          'the edit view leads with a notice for each waiting automation',
+        );
+        assert
+          .dom(
+            `[data-test-realm-config-automation-notices] [data-test-automation-notice="${NIGHTLY}"]`,
+          )
+          .containsText(
+            'Boxel has paused every run of Nightly import until each key’s owner approves the automation.',
+          );
+        assert
+          .dom(`${section} [data-test-waiting-key-approvals]`)
+          .containsText(
+            '2 automations wait for your key approval',
+            'the section groups them in one approval',
+          );
+        assert
+          .dom(`${section} [data-test-realm-automations-notices]`)
+          .doesNotExist('the section lists no notice of its own for them');
+      } finally {
+        unregisterRealmServerRoute('/_key-bindings/waiting');
+      }
+    });
+
     test('in the edit view, a failed re-read keeps the rows and the notices listed under the error, and Show marks the automation', async function (assert) {
       answer = {
         status: 200,

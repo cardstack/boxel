@@ -105,6 +105,7 @@ import {
   submitAIBatch,
 } from './realm-procedures/procedures/ai-batches.ts';
 import { handleAIBatchCallback } from './handlers/handle-ai-batch-callback.ts';
+import { waitingAutomationApprovals } from './realm-procedures/procedures/waiting-automation-approvals.ts';
 import {
   AI_BATCHES_PATH,
   AI_BATCH_CALLBACK_PATH,
@@ -236,7 +237,7 @@ import {
   handleListKeyBindings,
   handlePreviewKeyBindings,
   handleKeyBindingBatch,
-  handleWaitingAutomationApprovals,
+  waitingAutomationApprovalsCodec,
   handleRevokeKeyBinding,
 } from './handlers/handle-key-bindings.ts';
 import {
@@ -742,7 +743,11 @@ export function createRoutes(args: CreateRoutesArgs) {
   router.get(
     `${KEY_BINDINGS_PATH}/waiting`,
     jwtMiddleware(args.realmSecretSeed, args.dbAdapter),
-    handleWaitingAutomationApprovals(args),
+    serve(
+      waitingAutomationApprovals,
+      server,
+      waitingAutomationApprovalsCodec(args),
+    ),
   );
   router.post(
     `${KEY_BINDINGS_PATH}/batch`,

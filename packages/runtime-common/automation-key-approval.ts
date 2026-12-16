@@ -2,15 +2,17 @@
 // they let one automation use one of their bindings, and how a later version
 // of the automation is compared with it.
 //
-// An automation's *version* is what the key's owner can judge. Its
-// *capability* is who pays, the operations it declares, its script, its
-// params and the webhooks that can start it; its caps bound how much each
-// run, day and month may spend. An approval *matches* the automation when
-// the capability is the same and no cap is higher than the approved one: a
-// lower cap spends less, so it asks nothing again. The schedule (each
-// trigger's label, timing and run count) is part of the version only as
-// information an approval shows, and no change to it asks again. A version
-// that changes back to an approved one matches again.
+// An automation's *version* is what the key's owner can judge. Its *scope*
+// is who pays, the operations it declares and the webhooks that can start
+// it; its caps bound how much each run, day and month may spend. An approval
+// *matches* the automation when the scope is the same and no cap is higher
+// than the approved one: a lower cap spends less, so it asks nothing again.
+// The script and the params are part of the version, but not of the scope:
+// an edit to them stays within the calls, keys and caps the owner approved,
+// so it asks nothing again (ADR 039 §1.6). The schedule (each trigger's
+// label, timing and run count) is part of the version only as information an
+// approval shows, and no change to it asks again. A version that changes back
+// to an approved one matches again.
 //
 // The records live beside the bindings, in `automation_key_approvals`, which
 // the realm server writes and reads (`lib/automation-key-approvals.ts`). This
@@ -336,7 +338,7 @@ export async function capabilityKeyOf(
 // declares, and which webhooks can start it, sorted. An approval matches on
 // the scope and the caps. The script and the params are left out: a change
 // to them stays within the requests, keys and caps the key's owner approved,
-// so it runs on and tells the owner afterwards rather than asking again.
+// so it runs on without asking again.
 // The migration that adds `scope_key` computes the same key from each
 // approval's recorded `version`.
 export async function scopeKeyOf(

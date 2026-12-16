@@ -172,6 +172,12 @@ When an approval still matches but the script or the params differ from the
 version it recorded, the automation MUST keep running, and the server MUST
 NOT ask or notify the approval's key owner.
 
+An approval given before this rule, on a page that said a script or params
+edit asks again, carries over: it matches later script and params edits like
+any other. An approval of an automation that waited for key approval or was
+paused when the rule arrived may already have stopped matching, and MUST NOT
+match again on its own: the key's owner is asked once more, under this rule.
+
 A change to the vendor request an operation sends is a change to the binding,
 not to the automation. It follows the API Keys rules, which move the binding
 to `needs-reapproval`. The server learns of that only at a call, so that run

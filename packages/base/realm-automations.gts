@@ -782,13 +782,13 @@ export default class RealmAutomations extends GlimmerComponent<RealmAutomationsS
           this.readersFailed = this.visible && !readers.ok;
           this.loadFailed = false;
           this.waiting = await this.readWaiting(realm);
-          this.args.onNotices?.(this.noticed);
+          this.args.onNotices?.(this.forViewer);
         } else if (result.status === 401 || result.status === 403) {
           this.visible = false;
           this.automations = [];
           this.readers = [];
           this.loadFailed = false;
-          this.args.onNotices?.(this.noticed);
+          this.args.onNotices?.(this.forViewer);
         } else {
           // A failed read says so with a way to try again, but only in a
           // section already showing: until the realm says the viewer is a
@@ -901,16 +901,22 @@ export default class RealmAutomations extends GlimmerComponent<RealmAutomationsS
   private isFocused = (automation: Automation) =>
     this.focused === automation.id;
 
-  // The listed automations with a notice for the viewer, in the list's order.
-  // One waiting for the viewer's key approval is in the grouped approval
-  // instead.
+  // The listed automations with a notice for the viewer, in the list's order,
+  // as the view around the section lists them at its top.
+  private get forViewer(): Automation[] {
+    return this.automations.filter(
+      (automation) => automation.attributes.notice?.forViewer,
+    );
+  }
+
+  // The notices the section lists itself. One waiting for the viewer's key
+  // approval is in the grouped approval instead.
   private get noticed(): Automation[] {
     let grouped = new Set(this.waiting?.automations.map((a) => a.id) ?? []);
-    return this.automations.filter(
+    return this.forViewer.filter(
       (automation) =>
-        automation.attributes.notice?.forViewer &&
         !(
-          automation.attributes.notice.reason === 'waiting-for-key-approval' &&
+          automation.attributes.notice?.reason === 'waiting-for-key-approval' &&
           grouped.has(automation.id)
         ),
     );

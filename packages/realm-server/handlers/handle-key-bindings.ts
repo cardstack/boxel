@@ -1,10 +1,10 @@
 import type Koa from 'koa';
 import {
   fetchRealmPermissions,
-  isDirectWriter,
   reportAutomationChanges,
   rri,
   trimExecutableExtension,
+  type RealmResourceIdentifier,
   type VirtualNetwork,
 } from '@cardstack/runtime-common';
 import { realmServerAutomationChangeReporter } from '../lib/run-change-reporter.ts';
@@ -12,6 +12,12 @@ import RealmPermissionChecker from '@cardstack/runtime-common/realm-permission-c
 import { setContextResponse } from '../middleware/index.ts';
 import type { CreateRoutesArgs } from '../routes.ts';
 import { normalizeRealmURL } from '../utils/realm-url.ts';
+import type { UserRequester } from '@cardstack/runtime-common/realm-procedures/requester';
+import { callerTarget, type ServeCodec } from '../realm-procedures/http.ts';
+import type {
+  WaitingAutomationApprovals,
+  WaitingAutomationApprovalsInput,
+} from '../realm-procedures/procedures/waiting-automation-approvals.ts';
 import { secretsKeyring } from '../lib/secrets-at-rest/index.ts';
 import {
   approveBindings,
@@ -35,8 +41,6 @@ import {
 import { codeRefOf, secureClientOf } from './handle-user-key-grants.ts';
 import {
   approvalBatch,
-  batchChanges,
-  keepReadableOperations,
   bindingNames,
   MAX_BATCH_AUTOMATIONS,
   type ApprovalBatchRequest,
@@ -51,8 +55,6 @@ import {
 } from '../lib/automation-key-approvals.ts';
 import { getAutomation } from '@cardstack/runtime-common/automations';
 import { readRunDeclaration } from '@cardstack/runtime-common/automation-run-limits';
-import { versionChanges } from '@cardstack/runtime-common/automation-key-approval-changes';
-import { approvedVersionOf } from '../lib/automation-key-approval-records.ts';
 import { isSecureSession } from '../lib/secure-session.ts';
 import { validateContextRequest } from '../lib/secure-window.ts';
 import type { RealmServerTokenClaim } from '../utils/jwt.ts';
@@ -261,44 +263,34 @@ export function handleApproveKeyBindings(args: CreateRoutesArgs): Handler {
       automations.push(await approvedAutomation(args, target, realmURL, one));
     }
     // The summary the page showed, named by its digest, must be the summary
-    // of the automations as they are now, as the caller last approved them:
-    // a change to the script or the params since needs no approval, but the
-    // page would have shown a summary the approval doesn't describe.
+    // of the automations' batch as it is now: the same automations, versions,
+    // changes and waiting calls. A change to the script or the params since
+    // needs no approval, but the page would have shown a summary the
+    // approval doesn't describe.
     if (named.changes !== undefined) {
-      let deps = {
-        dbAdapter: args.dbAdapter,
-        matrixServerName: args.matrixClient.serverName,
-        findRealm: (url: URL) =>
-          findRealm(url, {
-            realms: args.realms,
-            reconciler: args.reconciler,
-            dbAdapter: args.dbAdapter,
-          }),
-        definitionLookup: args.definitionLookup,
-        virtualNetwork: args.virtualNetwork,
-      };
-      let readable = new Map<string, boolean>();
-      let shown = [];
-      for (let a of automations) {
-        let changes = versionChanges(
-          await approvedVersionOf(args.dbAdapter, a.automationId, approver),
-          a.current,
-        );
-        await keepReadableOperations(
-          deps,
-          approver,
-          realmURL.href,
-          changes,
-          readable,
-        );
-        shown.push({
-          id: args.virtualNetwork.toURLHref(a.automationId),
-          version: a.expectedVersion,
-          changes,
-        });
-      }
-      let now = await batchChanges(shown);
-      if (now.digest !== named.changes) {
+      let now = await approvalBatch(
+        {
+          dbAdapter: args.dbAdapter,
+          matrixServerName: args.matrixClient.serverName,
+          findRealm: (url: URL) =>
+            findRealm(url, {
+              realms: args.realms,
+              reconciler: args.reconciler,
+              dbAdapter: args.dbAdapter,
+            }),
+          definitionLookup: args.definitionLookup,
+          virtualNetwork: args.virtualNetwork,
+        },
+        approver,
+        {
+          automations: automations.map(({ automationId }) =>
+            args.virtualNetwork.toURLHref(
+              automationId as RealmResourceIdentifier,
+            ),
+          ),
+        },
+      );
+      if (now.changes?.digest !== named.changes) {
         throw new UserKeyError(
           409,
           'what changed in the automations is not what the approval showed; show it again',
@@ -389,6 +381,14 @@ function automationsNamed(attributes: Record<string, unknown>): {
   }
   if (changes !== undefined && listed.length === 0) {
     throw new UserKeyError(400, 'changes is named with the automations');
+  }
+  // Several automations are approved only on the summary shown for them
+  // (ADR 039 §1.3).
+  if (automations !== undefined && changes === undefined) {
+    throw new UserKeyError(
+      400,
+      'an approval of automations names the digest of what was shown as changes',
+    );
   }
   return {
     automations: listed.map((value) => {
@@ -756,81 +756,48 @@ export function handleRevokeKeyBinding(args: CreateRoutesArgs): Handler {
   });
 }
 
-// The switched-on automations in `?realm=` that wait for key approvals the
-// caller can give, as the assistant and the realm config's Automations
-// section show them before they open the secure window: each automation's
-// title, its version and what changed since the caller last approved it, and
-// the summary of those changes with its digest and code (`batchChanges`),
-// which the approve page shows again. Asked with the app's session: it names
-// no key or share, and approves nothing. Only a direct writer of the realm
-// may ask, since every key owner an automation waits on is one.
-export function handleWaitingAutomationApprovals(
-  args: CreateRoutesArgs,
-): Handler {
-  let { dbAdapter, definitionLookup, virtualNetwork, realms, reconciler } =
-    args;
-  return keysHandler(async (ctxt) => {
-    let user = ownerOf(ctxt);
-    let realm = ctxt.query.realm;
-    if (typeof realm !== 'string' || realm === '') {
-      throw new UserKeyError(400, 'realm names the workspace to ask about');
-    }
-    let realmURL = normalizeRealmURL(resolved(virtualNetwork, realm));
-    if (
-      !realmURL ||
-      !(await isDirectWriter(
-        dbAdapter,
-        realmURL,
-        user,
-        args.matrixClient.serverName,
-      ))
-    ) {
-      throw new UserKeyError(404, 'no workspace by that name');
-    }
-    let waiting = await automationsWaitingForKeyApproval(
-      dbAdapter,
-      realmURL,
-      args,
-    );
-    let batch =
-      waiting.length > 0
-        ? await approvalBatch(
-            {
-              dbAdapter,
-              matrixServerName: args.matrixClient.serverName,
-              findRealm: (url) =>
-                findRealm(url, { realms, reconciler, dbAdapter }),
-              definitionLookup,
-              virtualNetwork,
-            },
-            user,
-            {
-              automations: waiting
-                .slice(0, MAX_BATCH_AUTOMATIONS)
-                .map((id) => virtualNetwork.toURLHref(id)),
-            },
-          )
-        : undefined;
-    // A batch with no operation has nothing for the caller to give.
-    let operations = (batch?.groups ?? []).flatMap((g) => g.operations);
-    let mine = operations.length > 0 ? batch : undefined;
-    await sendJSON(ctxt, 200, {
-      data: {
-        type: 'waiting-automation-approvals',
-        attributes: {
-          realm: realmURL.href,
-          automations: mine?.automations ?? [],
-          changes: mine?.changes ?? null,
-          operations: operations.map((o) => ({
-            card: o.card?.name ?? null,
-            label: o.label,
-            method: o.method,
-            path: o.path,
-            status: o.status,
-          })),
-          remaining: mine?.remaining ?? 0,
+// `GET /_key-bindings/waiting?realm=`: the route's codec around
+// `waitingAutomationApprovals`
+// (`realm-procedures/procedures/waiting-automation-approvals.ts`), which
+// `serve` runs. The realm is named in prefix form or as its URL.
+export function waitingAutomationApprovalsCodec(
+  args: Pick<CreateRoutesArgs, 'virtualNetwork'>,
+): ServeCodec<
+  WaitingAutomationApprovalsInput,
+  WaitingAutomationApprovals,
+  UserRequester
+> {
+  return {
+    target: callerTarget,
+    async input(ctxt) {
+      let realm = ctxt.query.realm;
+      return {
+        realm:
+          typeof realm === 'string' && realm !== ''
+            ? resolved(args.virtualNetwork, realm)
+            : '',
+      };
+    },
+    async encode(ctxt, { realm, batch }) {
+      let operations = (batch?.groups ?? []).flatMap((g) => g.operations);
+      await sendJSON(ctxt, 200, {
+        data: {
+          type: 'waiting-automation-approvals',
+          attributes: {
+            realm,
+            automations: batch?.automations ?? [],
+            changes: batch?.changes ?? null,
+            operations: operations.map((o) => ({
+              card: o.card?.name ?? null,
+              label: o.label,
+              method: o.method,
+              path: o.path,
+              status: o.status,
+            })),
+            remaining: batch?.remaining ?? 0,
+          },
         },
-      },
-    });
-  });
+      });
+    },
+  };
 }

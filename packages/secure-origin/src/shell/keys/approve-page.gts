@@ -461,7 +461,8 @@ class Approve extends Component<{ Args: ApproveArgs }> {
               <Button
                 class='details-toggle'
                 type='button'
-                @variant='link'
+                @tone='primary'
+                @appearance='link'
                 @size='s'
                 aria-expanded={{if this.showDetails 'true' 'false'}}
                 aria-controls='approve-details'
@@ -871,8 +872,10 @@ class Approve extends Component<{ Args: ApproveArgs }> {
         display: grid;
         gap: inherit;
       }
+      .automation-names,
+      .automation-changes h2,
+      .automation-changes ul,
       .automation-names {
-        margin: 0;
         padding-inline-start: var(--boxel-sp);
       }
       .automation-changes {
@@ -883,12 +886,10 @@ class Approve extends Component<{ Args: ApproveArgs }> {
         background-color: var(--muted);
       }
       .automation-changes h2 {
-        margin: 0;
         font: var(--boxel-font-sm);
         color: var(--muted-foreground);
       }
       .automation-changes ul {
-        margin: 0;
         padding-inline-start: var(--boxel-sp);
       }
       .code {
@@ -897,9 +898,6 @@ class Approve extends Component<{ Args: ApproveArgs }> {
         gap: var(--boxel-sp-xs);
         font: var(--boxel-font-sm);
         color: var(--muted-foreground);
-      }
-      .code p {
-        margin: 0;
       }
       .code code {
         flex-shrink: 0;
@@ -1235,10 +1233,17 @@ class Approve extends Component<{ Args: ApproveArgs }> {
     toggled: undefined as boolean | undefined,
   });
 
+  // The details open by themselves when a choice is left to make, when a
+  // call's request changed since it was approved, or when approving sends a
+  // key somewhere it hasn't gone before or lets people who aren't signed in
+  // use it, so none of those is folded away.
   private get showDetails() {
     return (
       this.details.toggled ??
-      this.choices.some((choice) => choice.options.length !== 1)
+      (this.choices.some((choice) => choice.options.length !== 1) ||
+        this.tickedOperations.some((o) => o.status === 'changed') ||
+        this.newGrants.length > 0 ||
+        this.visitors.anyone.length > 0)
     );
   }
 
@@ -1272,7 +1277,7 @@ class Approve extends Component<{ Args: ApproveArgs }> {
 
   private get changesShown() {
     return (
-      Boolean(this.automationChanges) &&
+      Boolean(this.automationChanges?.lines.length) &&
       (!this.compact || !this.codeShown || this.showDetails)
     );
   }
@@ -1315,9 +1320,7 @@ class Approve extends Component<{ Args: ApproveArgs }> {
   // quoted. Shown only when there is something to say.
   private get automationChanges() {
     let changes = this.choosing?.batch.changes;
-    return changes && changes.lines.length > 0
-      ? { ...changes, first: changes.first > 0 }
-      : undefined;
+    return changes ? { ...changes, first: changes.first > 0 } : undefined;
   }
   private get loading() {
     return this.page.state.name === 'loading';
@@ -1952,7 +1955,11 @@ class Approve extends Component<{ Args: ApproveArgs }> {
           chosen: { ...this.form.chosen },
           ticked: new Set(this.form.ticked),
         });
-        this.form.error = `${failureMessage(e)} The calls below are as the card makes them now.`;
+        this.form.error = `${failureMessage(e)} ${
+          this.forAutomation
+            ? 'The page now shows the automations as they are.'
+            : 'The calls below are as the card makes them now.'
+        }`;
         return;
       }
       this.form.error = failureMessage(e);

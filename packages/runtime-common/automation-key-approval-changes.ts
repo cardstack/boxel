@@ -91,20 +91,6 @@ export function versionChanges(
   };
 }
 
-// Whether the changes ask the key's owner again: anything but the script
-// and the params.
-export function asksAgain(changes: AutomationVersionChanges): boolean {
-  return (
-    changes.first ||
-    changes.payer ||
-    changes.operations.added.length > 0 ||
-    changes.operations.removed.length > 0 ||
-    changes.webhooks.added.length > 0 ||
-    changes.webhooks.removed.length > 0 ||
-    changes.raisedCaps.length > 0
-  );
-}
-
 // The digest of a summary, which a confirmation names: the SHA-256 of the
 // summary's JSON, with its lists already sorted.
 export async function changesDigest(summary: unknown): Promise<string> {
@@ -157,6 +143,11 @@ export interface ChangesSummary {
   raisedCaps: RaisedCap[];
   script: number;
   params: string[];
+  // The calls that wait for reasons the version doesn't carry, as
+  // `<module>#<name>/<operation>`: one whose vendor request changed since it
+  // was approved, and one the version already had that the caller hasn't
+  // approved for these automations yet.
+  requests: { changed: string[]; waiting: string[] };
 }
 
 // The summary as the short lines every surface shows, the ones that ask for
@@ -182,6 +173,12 @@ export function changeLines(summary: ChangesSummary, total: number): string[] {
   for (let op of summary.operations.removed) {
     lines.push(`No longer calls ${operationName(op)}`);
   }
+  for (let op of summary.requests.changed) {
+    lines.push(`Request changed: ${operationName(op)}`);
+  }
+  for (let op of summary.requests.waiting) {
+    lines.push(`Not approved yet: ${operationName(op)}`);
+  }
   for (let hook of summary.webhooks.added) {
     lines.push(`New webhook trigger: ${hook}`);
   }
@@ -205,14 +202,4 @@ export function changeLines(summary: ChangesSummary, total: number): string[] {
 function operationName(key: string): string {
   let hash = key.lastIndexOf('#');
   return (hash >= 0 ? key.slice(hash + 1) : key).replace('/', ' ');
-}
-
-// One automation's changes as a summary of one.
-export function summaryOf(changes: AutomationVersionChanges): ChangesSummary {
-  return {
-    ...changes,
-    first: changes.first ? 1 : 0,
-    payer: changes.payer ? 1 : 0,
-    script: changes.script ? 1 : 0,
-  };
 }

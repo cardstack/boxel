@@ -624,8 +624,30 @@ module('Integration | approve pages', function (hooks) {
       .includesText('on every scheduled run, without asking you again');
   });
 
-  // Five automations waiting on one key, which fills every slot.
-  function serveBots(BOTS: string[]) {
+  // Five automations waiting on one key, which fills every slot and has been
+  // sent to the hosts `covers` names. `lines` are the summary's lines, and
+  // `changed` names an operation whose request changed since it was approved.
+  function serveBots(
+    BOTS: string[],
+    {
+      covers = [GRAPHQL, UPLOADS],
+      lines = ['New call: Issue create', 'GitHub calls per run: 40 (was 20)'],
+      changed,
+    }: { covers?: string[]; lines?: string[]; changed?: string } = {},
+  ) {
+    let base = batch();
+    let groups = base.groups.map((group) => ({
+      ...group,
+      operations: group.operations.map((o) =>
+        o.name === changed
+          ? {
+              ...o,
+              status: 'changed',
+              slots: o.slots.map((slot) => ({ ...slot, status: 'changed' })),
+            }
+          : o,
+      ),
+    }));
     serve({
       'POST _key-bindings/batch': () =>
         json(200, {
@@ -644,12 +666,10 @@ module('Integration | approve pages', function (hooks) {
                   version: `v${i + 1}`,
                   changes: {},
                 })),
+                groups,
                 changes: {
                   first: 0,
-                  lines: [
-                    'New call: Issue create',
-                    'GitHub calls per run: 40 (was 20)',
-                  ],
+                  lines,
                   digest: 'the-digest',
                   code: 'K7-4QF',
                 },
@@ -660,7 +680,7 @@ module('Integration | approve pages', function (hooks) {
                     name: 'GitHub token',
                     kind: 'static',
                     state: 'active',
-                    covers: [GRAPHQL, UPLOADS],
+                    covers,
                   },
                 ],
               }),
@@ -755,6 +775,62 @@ module('Integration | approve pages', function (hooks) {
     assert
       .dom('[data-test-approve-done-audience]')
       .doesNotExist('approved for the scheduled runs alone, nothing to add');
+  });
+
+  test('opened for several automations whose key goes to a host for the first time, the page shows the details with that warning', async function (assert) {
+    const BOTS = [1, 2, 3, 4, 5].map((n) => `${REALM}Automation/bot-${n}`);
+    serveBots(BOTS, { covers: [GRAPHQL] });
+    visitShell(
+      `approve#${new URLSearchParams({ automations: BOTS.join(',') })}`,
+    );
+    await render(<template><ApprovePage /></template>);
+    await waitFor('[data-test-approve-form]');
+
+    assert
+      .dom('[data-test-approve-details-toggle]')
+      .hasAttribute('aria-expanded', 'true');
+    assert
+      .dom('[data-test-approve-new-grant="uploads.github.com"]')
+      .includesText('GitHub token hasn’t been sent to uploads.github.com');
+  });
+
+  test('opened for several automations waiting on a call whose request changed, the page shows the code and opens the details on that call', async function (assert) {
+    const BOTS = [1, 2, 3, 4, 5].map((n) => `${REALM}Automation/bot-${n}`);
+    serveBots(BOTS, {
+      lines: ['Request changed: Inbox listPRs'],
+      changed: 'listPRs',
+    });
+    visitShell(
+      `approve#${new URLSearchParams({ automations: BOTS.join(',') })}`,
+    );
+    await render(<template><ApprovePage /></template>);
+    await waitFor('[data-test-approve-form]');
+
+    assert.dom('[data-test-approve-code] code').hasText('K7-4QF');
+    assert
+      .dom('[data-test-approve-details-toggle]')
+      .hasAttribute('aria-expanded', 'true');
+    assert
+      .dom('[data-test-approve-change]')
+      .hasText('Request changed: Inbox listPRs');
+    assert
+      .dom(
+        '[data-test-approve-operation="listPRs"] [data-test-approve-changed]',
+      )
+      .exists();
+  });
+
+  test('a summary with no lines still shows its code', async function (assert) {
+    const BOTS = [1, 2].map((n) => `${REALM}Automation/bot-${n}`);
+    serveBots(BOTS, { lines: [] });
+    visitShell(
+      `approve#${new URLSearchParams({ automations: BOTS.join(',') })}`,
+    );
+    await render(<template><ApprovePage /></template>);
+    await waitFor('[data-test-approve-form]');
+
+    assert.dom('[data-test-approve-code] code').hasText('K7-4QF');
+    assert.dom('[data-test-approve-changes]').doesNotExist();
   });
 
   test('opened from the key page for several automations, the page leads with what changed and shows no code', async function (assert) {

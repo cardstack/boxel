@@ -1284,10 +1284,15 @@ export type BindingLookup = Omit<CallApiSlotLookup, 'instance'> & {
 // the automation the attempt that owns it read, with the run's identity as
 // payer. `automationId` is null for a run with no row, and `version` is null
 // until the attempt records it; either way no automation approval matches.
+// `matchesOn` names the approval column the version's key is compared with: a
+// run whose attempt recorded only the older capability key (an attempt that
+// started before the scope key existed, or one a worker on the previous
+// release admitted) matches the approvals that carry the same capability key.
 export interface RunApproval {
   automationId: string | null;
   manual: boolean;
   version: AutomationVersionKey | null;
+  matchesOn: 'scope_key' | 'capability_key';
 }
 
 // The run `runId` names, as its calls are checked against it.
@@ -1297,23 +1302,34 @@ export async function runApprovalOf(
 ): Promise<RunApproval> {
   let [row] = runId
     ? await query(dbAdapter, [
-        'SELECT automation_id, trigger, version_scope_key, version_caps FROM automation_runs WHERE id =',
+        'SELECT automation_id, trigger, version_scope_key, version_capability_key, version_caps FROM automation_runs WHERE id =',
         param(runId),
       ])
     : [];
   if (!row) {
-    return { automationId: null, manual: false, version: null };
+    return {
+      automationId: null,
+      manual: false,
+      version: null,
+      matchesOn: 'scope_key',
+    };
   }
+  let matchesOn: RunApproval['matchesOn'] =
+    row.version_scope_key == null && row.version_capability_key != null
+      ? 'capability_key'
+      : 'scope_key';
+  let key =
+    matchesOn === 'scope_key'
+      ? row.version_scope_key
+      : row.version_capability_key;
   return {
     automationId: String(row.automation_id),
     manual: row.trigger === MANUAL_RUN_TRIGGER,
     version:
-      row.version_scope_key == null
+      key == null
         ? null
-        : recordedVersionKey({
-            capabilityKey: row.version_scope_key,
-            caps: row.version_caps,
-          }),
+        : recordedVersionKey({ capabilityKey: key, caps: row.version_caps }),
+    matchesOn,
   };
 }
 
@@ -1326,7 +1342,7 @@ function runApprovedColumn(run: RunApproval | undefined): Expression {
     return ['FALSE'];
   }
   let matches: Expression = [
-    'a.scope_key = ',
+    `a.${run.matchesOn} = `,
     param(capability.key),
     ...AUTOMATION_CAP_NAMES.flatMap((name): Expression => {
       // A ceiling the approval leaves null or unnamed bounds nothing; a cap

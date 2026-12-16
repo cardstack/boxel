@@ -1,7 +1,7 @@
 import QUnit from 'qunit';
 const { module, test } = QUnit;
 import { basename, join } from 'path';
-import { writeFileSync } from 'fs';
+import { statSync, utimesSync, writeFileSync } from 'fs';
 import { createHmac, randomUUID } from 'crypto';
 import type { SuperTest, Test } from 'supertest';
 import type { PgAdapter } from '@cardstack/postgres';
@@ -1903,6 +1903,31 @@ module(basename(import.meta.filename), function (hooks) {
         ['new'],
         'the payer is asked only for the keyed operation, their own key',
       );
+      // One waiting automation whose card or script can't be read leaves
+      // the others to be asked about.
+      let check = realm.checkAutomationKeyApprovals.bind(realm);
+      realm.checkAutomationKeyApprovals = async (args) =>
+        args.automationId === automationId(SHARED) ? undefined : check(args);
+      try {
+        let unreadable = await request
+          .get('/_key-bindings/waiting')
+          .query({ realm: realmURL.href })
+          .set('Authorization', auth(WRITER));
+        assert.strictEqual(unreadable.status, 200, unreadable.text);
+        assert.deepEqual(
+          unreadable.body.data.attributes.automations.map(
+            (a: { id: string }) => a.id,
+          ),
+          [cardURL(KEYED_AND_SHARED)],
+        );
+      } finally {
+        realm.checkAutomationKeyApprovals = check;
+      }
+      let notAWriter = await request
+        .get('/_key-bindings/waiting')
+        .query({ realm: realmURL.href })
+        .set('Authorization', auth(READER));
+      assert.strictEqual(notAWriter.status, 404, notAWriter.text);
 
       let shown = (
         await request
@@ -1915,7 +1940,7 @@ module(basename(import.meta.filename), function (hooks) {
           })
           .set('Authorization', authorization)
       ).body.data.attributes;
-      let confirm = (changes: string) =>
+      let confirm = (changes: string | undefined) =>
         request
           .post('/_key-bindings')
           .set('Authorization', authorization)
@@ -1949,6 +1974,12 @@ module(basename(import.meta.filename), function (hooks) {
               },
             },
           });
+      let unnamed = await confirm(undefined);
+      assert.strictEqual(
+        unnamed.status,
+        400,
+        'several automations are approved only on the summary shown for them',
+      );
       let stale = await confirm('0'.repeat(64));
       assert.strictEqual(
         stale.status,
@@ -2817,15 +2848,90 @@ module(basename(import.meta.filename), function (hooks) {
           1,
           'a run that read lower caps is served',
         );
+        let legacy = await reading(() => {});
+        await dbAdapter.execute(
+          `UPDATE automation_runs SET version_scope_key = NULL WHERE id = $1`,
+          { bind: [legacy.id] },
+        );
+        assert.strictEqual(
+          (await fillFor(legacy, 'list')).length,
+          1,
+          'a run that recorded only the capability key, as the previous release records it, is served',
+        );
         let noCapability = await reading(() => {});
         await dbAdapter.execute(
-          `UPDATE automation_runs SET version_scope_key = NULL, version_caps = NULL WHERE id = $1`,
+          `UPDATE automation_runs SET version_scope_key = NULL, version_capability_key = NULL, version_caps = NULL WHERE id = $1`,
           { bind: [noCapability.id] },
         );
         assert.strictEqual(
           await refusalOf(fillFor(noCapability, 'list')),
           'key-approval-ended',
           'a run whose recorded version has no capability is refused',
+        );
+      });
+
+      test('an approved automation waiting on a changed request lists that request in its summary, with a code', async function (assert) {
+        await switchOnApproved();
+        await dbAdapter.execute(
+          `UPDATE key_bindings SET state = 'needs-reapproval' WHERE realm_url = $1 AND operation_name = 'list'`,
+          { bind: [realmURL.href] },
+        );
+        await dbAdapter.execute(
+          `UPDATE automations SET state = 'waiting-for-key-approval' WHERE automation_id = $1`,
+          { bind: [automationId(KEYED)] },
+        );
+        let waiting = await request
+          .get('/_key-bindings/waiting')
+          .query({ realm: realmURL.href })
+          .set('Authorization', auth(OWNER));
+        assert.strictEqual(waiting.status, 200, waiting.text);
+        let { changes, operations } = waiting.body.data.attributes;
+        assert.deepEqual(
+          operations.map((o: { status: string }) => o.status),
+          ['changed'],
+        );
+        assert.deepEqual(changes.lines, ['Request changed: Inbox list']);
+        assert.true(/^[2-9A-Z]{2}-[2-9A-Z]{3}$/.test(changes.code));
+      });
+
+      test('an approval moved to a version with the same scope keeps its scope key, and one moved to another scope loses it', async function (assert) {
+        await switchOnApproved();
+        let scopeKey = async () =>
+          (
+            await dbAdapter.execute(
+              `SELECT scope_key FROM automation_key_approvals WHERE automation_id = $1`,
+              { bind: [automationId(KEYED)] },
+            )
+          )[0].scope_key;
+        let approvedKey = await scopeKey();
+        assert.strictEqual(typeof approvedKey, 'string');
+        // An approval of a version that adds a schedule, whose trigger names
+        // no webhook path, re-written with the same scope key.
+        await dbAdapter.execute(
+          `UPDATE automation_key_approvals
+              SET version = jsonb_set(version, '{triggers}',
+                    coalesce(version->'triggers', '[]'::jsonb) || '[{"cron":"0 9 * * *","webhookPath":null}]'::jsonb)
+            WHERE automation_id = $1`,
+          { bind: [automationId(KEYED)] },
+        );
+        assert.strictEqual(
+          await scopeKey(),
+          approvedKey,
+          'a trigger with no webhook path changes no scope',
+        );
+        // The previous release moves the approval to a version with a new
+        // webhook, leaving the scope key as it was.
+        await dbAdapter.execute(
+          `UPDATE automation_key_approvals
+              SET version = jsonb_set(version, '{triggers}',
+                    version->'triggers' || '[{"webhookPath":"new-hook"}]'::jsonb)
+            WHERE automation_id = $1`,
+          { bind: [automationId(KEYED)] },
+        );
+        assert.strictEqual(
+          await scopeKey(),
+          null,
+          'a new webhook clears the scope key nobody approved',
         );
       });
 
@@ -3283,8 +3389,15 @@ module(basename(import.meta.filename), function (hooks) {
     // server watched the files does: no incremental pass indexes it, and the
     // realm holds none of its earlier bytes, so a from-scratch pass is the
     // first to index it.
+    // A from-scratch pass finds the files that changed by their modified
+    // time, which the index holds to the second, so the edit moves the
+    // file's time past the one indexed even when it lands in the same second.
     function editUnwatched(path: string, content: string) {
-      writeFileSync(join(testRealmPath, path), content);
+      let file = join(testRealmPath, path);
+      let indexed = statSync(file).mtimeMs;
+      writeFileSync(file, content);
+      let modified = new Date(Math.max(Date.now(), indexed + 1000));
+      utimesSync(file, modified, modified);
       realm.clearLocalSourceCaches();
     }
 

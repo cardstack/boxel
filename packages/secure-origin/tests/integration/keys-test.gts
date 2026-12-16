@@ -981,6 +981,53 @@ module('Integration | key pages', function (hooks) {
       ]);
     });
 
+    test('splits automations that ask the same approval into entries of at most 50, the most one approval takes', async function (assert) {
+      let operations = [
+        {
+          operation: 'list',
+          targetType: { module: `${REALM}inbox`, name: 'Inbox' },
+          destination: 'https://api.vendor.example/v1/list',
+          ask: 'approve',
+        },
+      ];
+      let automations = Array.from(
+        { length: 51 },
+        (_, i) => `${REALM}automations/bot-${i + 1}`,
+      );
+      serve({
+        'GET _key-approval-notices': () =>
+          json(200, {
+            data: automations.map((automation, i) => ({
+              type: 'key-approval-notice',
+              id: String(100 + i),
+              attributes: {
+                automation,
+                realm: REALM,
+                title: `Bot ${i + 1}`,
+                operations,
+                readAt: '2026-11-25T12:00:00.000Z',
+                createdAt: '2026-11-25T12:00:00.000Z',
+              },
+            })),
+            meta: { unread: 0 },
+          }),
+      });
+      visitShell('keys');
+      await render(KeyPage);
+      await waitFor('[data-test-key-approval-notices]');
+      await settled();
+      assert.deepEqual(
+        [...document.querySelectorAll('[data-test-key-approval-notice]')].map(
+          (entry) =>
+            entry
+              .querySelector('[data-test-key-approval-notice-count]')
+              ?.textContent?.trim() ?? null,
+        ),
+        ['50 automations', null],
+        'the first 50 share an entry, and the 51st has its own',
+      );
+    });
+
     test('a page whose notices are all read marks nothing', async function (assert) {
       serve({
         'GET _key-policy-notices': () =>

@@ -30,6 +30,7 @@ import {
   codeOf,
   versionChanges,
   type AutomationVersionChanges,
+  type ChangesSummary,
 } from '@cardstack/runtime-common/automation-key-approval-changes';
 import {
   approvedVersionOf,
@@ -246,6 +247,7 @@ export interface BatchChanges {
   raisedCaps: AutomationVersionChanges['raisedCaps'];
   script: number;
   params: string[];
+  requests: ChangesSummary['requests'];
   // The summary as the lines every surface shows (`changeLines`).
   lines: string[];
   digest: string;
@@ -285,6 +287,12 @@ export interface CardBatchRequest {
 export interface AutomationBatchRequest {
   automations: string[];
   operations?: string[];
+  // Asked for the realm's waiting automations (`GET /_key-bindings/waiting`),
+  // not by the approve page: an automation whose card or script can't be
+  // read is left out rather than refusing the batch, and the most one
+  // confirmation takes are counted among the automations the caller has
+  // something to give, so any number may be named.
+  waiting?: true;
 }
 
 // What a binding is read as here, with the snapshot of its last approval.
@@ -464,10 +472,13 @@ export async function approvalBatch(
 async function automationApprovalBatch(
   deps: Deps,
   user: string,
-  { automations: named, operations }: AutomationBatchRequest,
+  { automations: named, operations, waiting }: AutomationBatchRequest,
 ): Promise<ApprovalBatch> {
   let { dbAdapter, definitionLookup, virtualNetwork } = deps;
-  if (named.length === 0 || named.length > MAX_BATCH_AUTOMATIONS) {
+  if (
+    named.length === 0 ||
+    (!waiting && named.length > MAX_BATCH_AUTOMATIONS)
+  ) {
     throw new UserKeyError(
       400,
       `a batch names between 1 and ${MAX_BATCH_AUTOMATIONS} automations`,
@@ -531,6 +542,9 @@ async function automationApprovalBatch(
         })
       : undefined;
     if (!approvals || !current) {
+      if (waiting) {
+        continue;
+      }
       throw new UserKeyError(
         409,
         "the automation's card or script can't be read, so its key approvals can't be given now",
@@ -538,7 +552,10 @@ async function automationApprovalBatch(
     }
     checked.push({ automationId, cardURL, approvals, current });
   }
-  let { realm, realmName } = resolvedRealm!;
+  if (!resolvedRealm || checked.length === 0) {
+    throw notFound();
+  }
+  let { realm, realmName } = resolvedRealm;
   let realmURL = new URL(realm.url);
   let ownShares = await sharesIn(dbAdapter, realmURL.href, user);
   let collected = collectedBatch();
@@ -559,9 +576,19 @@ async function automationApprovalBatch(
       tokens: Set<string>;
     }
   >();
-  let approving: typeof checked = [];
+  let approving: (typeof checked)[number][] = [];
+  let givenBy = new Map<
+    (typeof checked)[number],
+    {
+      missing: AutomationKeyApprovals['operations'][number];
+      tokens: string[];
+    }[]
+  >();
   for (let automation of checked) {
-    let gives = false;
+    let gives: {
+      missing: AutomationKeyApprovals['operations'][number];
+      tokens: string[];
+    }[] = [];
     for (let missing of automation.approvals.operations) {
       if (missing.state !== 'missing') {
         continue;
@@ -573,17 +600,24 @@ async function automationApprovalBatch(
             : (shares ?? []).some((share) => share.owner === user),
         )
         .map(({ slot }) => slot);
-      if (tokens.length === 0) {
-        continue;
+      if (tokens.length > 0) {
+        gives.push({ missing, tokens });
       }
-      gives = true;
+    }
+    if (gives.length > 0) {
+      approving.push(automation);
+      givenBy.set(automation, gives);
+    }
+  }
+  if (waiting) {
+    approving = approving.slice(0, MAX_BATCH_AUTOMATIONS);
+  }
+  for (let automation of approving) {
+    for (let { missing, tokens } of givenBy.get(automation)!) {
       let key = operationKeyOf(missing);
       let entry = needed.get(key) ?? { missing, tokens: new Set<string>() };
       tokens.forEach((token) => entry.tokens.add(token));
       needed.set(key, entry);
-    }
-    if (gives) {
-      approving.push(automation);
     }
   }
   for (let { missing, tokens } of needed.values()) {
@@ -740,6 +774,25 @@ async function automationApprovalBatch(
       changes,
     });
   }
+  // The calls that wait for reasons the versions don't show.
+  let added = new Set(
+    automations.flatMap(({ changes }) => changes.operations.added),
+  );
+  let requests: ChangesSummary['requests'] = { changed: [], waiting: [] };
+  for (let group of collected.groups.values()) {
+    for (let { key, status } of group.operations) {
+      if (!key) {
+        continue;
+      }
+      if (status === 'changed') {
+        requests.changed.push(key);
+      } else if (status === 'new' && !added.has(key)) {
+        requests.waiting.push(key);
+      }
+    }
+  }
+  requests.changed = [...new Set(requests.changed)].sort();
+  requests.waiting = [...new Set(requests.waiting)].sort();
   let [first] = shown;
   return completeBatch(dbAdapter, user, collected, {
     realm: { url: realm.url, name: realmName },
@@ -762,7 +815,7 @@ async function automationApprovalBatch(
         }
       : {}),
     automations,
-    changes: await batchChanges(automations),
+    changes: await batchChanges(automations, requests),
     operations,
     ownShares,
   });
@@ -828,6 +881,7 @@ export async function keepReadableOperations(
 // digest and code.
 export async function batchChanges(
   automations: Pick<BatchAutomation, 'id' | 'version' | 'changes'>[],
+  requests: ChangesSummary['requests'] = { changed: [], waiting: [] },
 ): Promise<BatchChanges> {
   let union = (pick: (c: AutomationVersionChanges) => string[]) =>
     [...new Set(automations.flatMap(({ changes }) => pick(changes)))].sort();
@@ -857,11 +911,12 @@ export async function batchChanges(
       );
     }
   }
-  let digest = await changesDigest(
+  let digest = await changesDigest([
     [...automations]
       .sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
       .map(({ id, version, changes }) => [id, version, changes]),
-  );
+    requests,
+  ]);
   let summary = {
     first: count((c) => c.first),
     payer: count((c) => c.payer),
@@ -876,6 +931,7 @@ export async function batchChanges(
     raisedCaps: [...raised.values()],
     script: count((c) => c.script),
     params: union((c) => c.params),
+    requests,
   };
   return {
     ...summary,
