@@ -46,18 +46,15 @@ const FRAGMENT_KEYS = [
 
 // Reads the single-use loginToken, and the device id beside it, and strips
 // both from the URL via `history.replaceState`, returning them (or null if no
-// token is present). A hand-off token is stripped even when it names no
-// account, so it never stays in the address or the history, and is then
-// ignored.
+// token is present). A hand-off token is stripped even when it lacks its
+// account or device, so it never stays in the address or the history, and is
+// then ignored: it is never sent as a login token (ADR 061 §1.5).
 export function consumeLoginTokenFromUrl(): LoginHandoff | null {
   let params = new URLSearchParams(window.location.search);
   let fragment = fragmentParams();
   let handoffToken = fragment.get('handoffToken');
   let handoffUser = fragment.get('userId');
-  let token =
-    params.get('loginToken') ??
-    fragment.get('loginToken') ??
-    (handoffUser ? handoffToken : null);
+  let token = params.get('loginToken') ?? fragment.get('loginToken');
   if (!token && !handoffToken) {
     return null;
   }
@@ -77,15 +74,15 @@ export function consumeLoginTokenFromUrl(): LoginHandoff | null {
   }
   let newUrl = window.location.pathname + (search ? `?${search}` : '') + hash;
   window.history.replaceState({}, '', newUrl);
-  if (!token) {
-    return null;
+  if (token) {
+    return deviceId ? { token, deviceId } : { token };
   }
-  if (handoffToken && token === handoffToken && handoffUser && deviceId) {
+  if (handoffToken && handoffUser && deviceId) {
     return {
-      token,
+      token: handoffToken,
       deviceId,
       handoff: { userId: handoffUser, keepWindows },
     };
   }
-  return deviceId ? { token, deviceId } : { token };
+  return null;
 }
