@@ -192,10 +192,11 @@ export async function userPseudonym(
 // How a refusal names the route it was refused at, so the alerts can tell
 // many routes refused from one route refused many times: the method and the
 // route as its router registered it, never the URL, whose path carries
-// realm names and card IDs. A realm route's path is the realm's own, after
-// `<realm>`; a realm-server route's is the server's; an `/mcp` tool is named
-// `MCP <tool>`. A call that reached no router route is named by its method
-// alone.
+// realm names and card IDs. A realm route's pattern is the realm's own,
+// written as registered after `<realm>` (some are regular expressions, and
+// the fallback serve's is `*`); a realm-server route's is the server's; an
+// `/mcp` tool is named `MCP <tool>`. A call that reached no router route is
+// named by its method alone.
 export type RefusedRoute =
   | { on: 'server'; method: string; path: string | undefined }
   | { on: 'realm'; method: string; path: string | undefined }
@@ -209,7 +210,7 @@ export function refusedRoute(route: RefusedRoute): string {
     return `${route.method} (no route)`;
   }
   if (route.on === 'realm') {
-    return `${route.method} <realm>${route.path.startsWith('/') ? '' : '/'}${route.path}`;
+    return `${route.method} <realm>${route.path}`;
   }
   return `${route.method} ${route.path}`;
 }

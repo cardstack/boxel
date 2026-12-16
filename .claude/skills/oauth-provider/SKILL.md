@@ -428,8 +428,9 @@ that resource's URL instead, in this event and in `token refused: …` lines.
 A verified caller's refusal names the route it was refused at in `route`
 (`refusedRoute` in `events.ts`): the method and the route as its router
 registered it, never the URL. A realm-server route is `GET /_user`, a realm
-route is `GET <realm>/_automation-runs` (the realm's own path after
-`<realm>`; the card routes are patterns such as `POST <realm>/.*`), an `/mcp`
+route is `GET <realm>/_automation-runs` (the realm's own pattern, as
+registered, after `<realm>`: the card routes are regular expressions such as
+`POST <realm>/.*`, and the fallback serve is `<realm>*`), an `/mcp`
 tool is `MCP <tool>`, and a call that reached no router route is
 `<method> (no route)`. The lookup's refusals come before any route is judged
 and carry no `route`.
