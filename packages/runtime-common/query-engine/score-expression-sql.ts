@@ -100,7 +100,10 @@ export function compileScoreExpressionSql(
   alias: string,
   values: unknown[],
   numColMap?: ReadonlyMap<string, string>,
+  dialect: 'pg' | 'sqlite' = 'pg',
 ): string {
+  let isSqlite = dialect === 'sqlite';
+  let jsonPathFor = (segments: string[]) => `$.${segments.join('.')}`;
   if (expr.length > 1024) {
     throw new InvalidQueryError(
       `score expression exceeds maximum length of 1024 characters`,
@@ -143,6 +146,11 @@ export function compileScoreExpressionSql(
           `Invalid field reference "${t.value}" in score expression`,
         );
       }
+      if (isSqlite) {
+        values.push(jsonPathFor(segments));
+        let p = `$${values.length}`;
+        return `(CASE WHEN json_type(${alias}.search_doc, ${p}) IN ('true', 'false') THEN CAST(json_extract(${alias}.search_doc, ${p}) AS INTEGER) <> 0 WHEN json_type(${alias}.search_doc, ${p}) IN ('integer', 'real') THEN CAST(json_extract(${alias}.search_doc, ${p}) AS REAL) <> 0 ELSE 0 END)`;
+      }
       values.push(segments);
       let p = `$${values.length}::text[]`;
       return `(CASE WHEN jsonb_typeof(${alias}.search_doc #> ${p}) = 'boolean' THEN (${alias}.search_doc #>> ${p})::boolean WHEN jsonb_typeof(${alias}.search_doc #> ${p}) = 'number' THEN (${alias}.search_doc #>> ${p})::double precision <> 0 ELSE false END)`;
@@ -167,7 +175,7 @@ export function compileScoreExpressionSql(
       next();
       next();
       next();
-      return `NOW()`;
+      return isSqlite ? `julianday('now')` : `NOW()`;
     }
     if (t.kind === 'ident' && toks[pos + 1]?.kind !== 'lparen') {
       next();
@@ -181,6 +189,11 @@ export function compileScoreExpressionSql(
         throw new InvalidQueryError(
           `Invalid field reference "${t.value}" in DAYS()`,
         );
+      }
+      if (isSqlite) {
+        values.push(jsonPathFor(segments));
+        let p = `$${values.length}`;
+        return `(CASE WHEN json_type(${alias}.search_doc, ${p}) = 'text' THEN julianday(json_extract(${alias}.search_doc, ${p})) ELSE NULL END)`;
       }
       values.push(segments);
       let p = `$${values.length}::text[]`;
@@ -244,7 +257,9 @@ export function compileScoreExpressionSql(
     if (t.kind === 'num') {
       next();
       values.push(Number(t.value));
-      return `$${values.length}::double precision`;
+      return isSqlite
+        ? `CAST($${values.length} AS REAL)`
+        : `$${values.length}::double precision`;
     }
     if (t.kind === 'ident') {
       next();
@@ -256,7 +271,9 @@ export function compileScoreExpressionSql(
             throw new InvalidQueryError(`${t.value}() takes no arguments`);
           }
           next();
-          return `EXTRACT(EPOCH FROM NOW())::double precision`;
+          return isSqlite
+            ? `CAST(unixepoch('subsec') AS REAL)`
+            : `EXTRACT(EPOCH FROM NOW())::double precision`;
         }
         if (upper === 'DAYS') {
           let a = parseTimestampArg();
@@ -269,7 +286,9 @@ export function compileScoreExpressionSql(
             throw new InvalidQueryError(`Expected ")" after DAYS() arguments`);
           }
           next();
-          return `(EXTRACT(EPOCH FROM ((${a}) - (${b}))) / 86400.0)`;
+          return isSqlite
+            ? `((${a}) - (${b}))`
+            : `(EXTRACT(EPOCH FROM ((${a}) - (${b}))) / 86400.0)`;
         }
         if (upper === 'IF') {
           let cond = parseBoolCondition();
@@ -330,10 +349,19 @@ export function compileScoreExpressionSql(
         }
         next();
         if (upper === 'ROUND') {
+          if (isSqlite) {
+            return args.length === 1
+              ? `CAST(ROUND(${args[0]}) AS REAL)`
+              : `CAST(ROUND(${args[0]}, CAST(${args[1]} AS INTEGER)) AS REAL)`;
+          }
           if (args.length === 1) {
             return `ROUND((${args[0]})::numeric)::double precision`;
           }
           return `ROUND((${args[0]})::numeric, (${args[1]})::integer)::double precision`;
+        }
+        if (isSqlite) {
+          if (upper === 'MIN') return `MIN(${args.join(', ')})`;
+          if (upper === 'MAX') return `MAX(${args.join(', ')})`;
         }
         return `${fn}(${args.join(', ')})`;
       }
@@ -347,6 +375,11 @@ export function compileScoreExpressionSql(
         throw new InvalidQueryError(
           `Invalid field reference "${t.value}" in score expression`,
         );
+      }
+      if (isSqlite) {
+        values.push(jsonPathFor(segments));
+        let p = `$${values.length}`;
+        return `(CASE WHEN json_type(${alias}.search_doc, ${p}) IN ('integer', 'real') THEN CAST(json_extract(${alias}.search_doc, ${p}) AS REAL) ELSE NULL END)`;
       }
       values.push(segments);
       let p = `$${values.length}::text[]`;

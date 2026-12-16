@@ -551,15 +551,32 @@ export async function hasPublicPermissions(
 export async function resolveRealmsForFederatedRequest(
   reconciler: RealmRegistryReconciler,
   realmList: string[],
-  opts?: { consumingRealm?: string | null },
+  opts?: { consumingRealm?: string | null; mountTimeoutMs?: number },
 ): Promise<Array<Realm | undefined>> {
   let consumingRealm = opts?.consumingRealm ?? null;
+  let mountTimeoutMs = opts?.mountTimeoutMs;
   let results = await Promise.allSettled(
     realmList.map((url) => {
       if (consumingRealm === url && reconciler.mounted.has(url)) {
         return Promise.resolve(reconciler.mounted.get(url)!);
       }
-      return reconciler.lookupOrMount(url);
+      let mountPromise = reconciler.lookupOrMount(url);
+      if (mountTimeoutMs === undefined) {
+        return mountPromise;
+      }
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      let timeoutPromise = new Promise<undefined>((resolve) => {
+        timer = setTimeout(() => {
+          federatedLog.warn(
+            `realm ${url} did not become ready within ${mountTimeoutMs}ms during federated request; omitting from this search`,
+          );
+          resolve(undefined);
+        }, mountTimeoutMs);
+      });
+      mountPromise.catch(() => {});
+      return Promise.race([mountPromise, timeoutPromise]).finally(() => {
+        if (timer !== undefined) clearTimeout(timer);
+      });
     }),
   );
   return results.map((result, idx) => {

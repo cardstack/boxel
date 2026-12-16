@@ -38,6 +38,7 @@ export default function handleRealmInfo({
       getPublicReadableRealms(dbAdapter, realmList),
       resolveRealmsForFederatedRequest(reconciler, realmList, {
         consumingRealm,
+        mountTimeoutMs: 2_500,
       }),
     ]);
 
@@ -57,27 +58,40 @@ export default function handleRealmInfo({
       log.warn(`Failed to read host URLs for realm info: ${error}`);
     }
 
-    let data: { id: string; type: 'realm-info'; attributes: RealmInfo }[] = [];
-
-    for (let i = 0; i < realmList.length; i++) {
-      let realmURL = realmList[i];
-      let realm = realmInstances[i];
-      if (!realm) {
-        continue;
-      }
-      try {
-        // The detailed variant: this endpoint feeds the host's workspace
-        // chooser, which renders each realm's index counts and timestamps.
-        let info = await realm.getDetailedRealmInfo();
-        data.push({
-          id: realmURL,
-          type: 'realm-info',
-          attributes: { ...info, hostURLs: hostURLs.get(realm.url) ?? [] },
-        });
-      } catch (error) {
-        log.warn(`Failed to fetch realm info for ${realmURL}: ${error}`);
-      }
-    }
+    let infoResults = await Promise.all(
+      realmList.map(
+        async (
+          realmURL,
+          i,
+        ): Promise<
+          { id: string; type: 'realm-info'; attributes: RealmInfo } | undefined
+        > => {
+          let realm = realmInstances[i];
+          if (!realm) {
+            return undefined;
+          }
+          try {
+            // The detailed variant: this endpoint feeds the host's workspace
+            // chooser, which renders each realm's index counts and timestamps.
+            let info = await realm.getDetailedRealmInfo();
+            return {
+              id: realmURL,
+              type: 'realm-info',
+              attributes: { ...info, hostURLs: hostURLs.get(realm.url) ?? [] },
+            };
+          } catch (error) {
+            log.warn(`Failed to fetch realm info for ${realmURL}: ${error}`);
+            return undefined;
+          }
+        },
+      ),
+    );
+    let data = infoResults.filter(
+      (
+        entry,
+      ): entry is { id: string; type: 'realm-info'; attributes: RealmInfo } =>
+        entry !== undefined,
+    );
 
     let headers: Record<string, string> = {
       'content-type': SupportedMimeType.RealmInfo,

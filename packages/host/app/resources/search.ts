@@ -12,8 +12,7 @@ import { tracked, cached } from '@glimmer/tracking';
 import { didCancel, restartableTask, task } from 'ember-concurrency';
 import { Resource } from 'ember-modify-based-class-resource';
 
-import { difference } from 'lodash-es';
-import { isEqual } from 'lodash-es';
+import { cloneDeep, difference, isEqual } from 'lodash-es';
 import { TrackedArray } from 'tracked-built-ins';
 
 import type {
@@ -763,7 +762,7 @@ export class SearchResource<
   // here rather than at each call site — a key set that outlived its query
   // would gate the new one against the old one's anchors.
   #adoptQuery(query: Query): void {
-    this.#previousQuery = structuredClone(query);
+    this.#previousQuery = cloneDeep(query);
     this.#typeGate.forget();
   }
 

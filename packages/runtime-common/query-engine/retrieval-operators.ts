@@ -5,7 +5,12 @@
 //   - `near`: semantic cosine-distance retrieval over `card_embeddings`
 //   - `logLines`: structured log-line filtering over `card_passages`
 
-import { type CardExpression, param } from '../expression.ts';
+import {
+  type CardExpression,
+  type Expression,
+  dbExpression,
+  param,
+} from '../expression.ts';
 import { InvalidQueryError } from '../invalid-query-error.ts';
 import type {
   LogLinesFilter,
@@ -120,7 +125,7 @@ export function compileTextCondition(filter: TextFilter): CardExpression {
       ? `to_tsvector('english', COALESCE(cm_txt.title, ''))`
       : 'cm_txt.search_tsv';
 
-  let matchPred: CardExpression;
+  let matchPred: Expression;
   if (spec.prefix) {
     let prefixQuery = buildPrefixTsQuery(q);
     matchPred = [
@@ -159,10 +164,56 @@ export function compileTextCondition(filter: TextFilter): CardExpression {
     ];
   }
 
+  let sqliteTokens = q
+    .split(/\s+/)
+    .map((t) => t.replace(/[^A-Za-z0-9_]/g, ''))
+    .filter(Boolean);
+  let sqliteTitleExpr = `COALESCE(json_extract(i.search_doc, '$._title'), json_extract(i.search_doc, '$.title'), '')`;
+  let sqliteTarget =
+    scope === 'title'
+      ? sqliteTitleExpr
+      : `(${sqliteTitleExpr} || ' ' || COALESCE(i.search_doc, ''))`;
+  let sqlitePred: Expression = [];
+  if (sqliteTokens.length > 0) {
+    sqlitePred.push('(');
+    sqliteTokens.forEach((tok, idx) => {
+      if (idx > 0) sqlitePred.push('AND');
+      sqlitePred.push(
+        `LOWER(${sqliteTarget}) LIKE LOWER(`,
+        param(`%${escapeIlikeLiteral(tok)}%`),
+        ") ESCAPE '\\'",
+      );
+    });
+    sqlitePred.push(')');
+  } else {
+    sqlitePred.push(
+      `LOWER(${sqliteTarget}) LIKE LOWER(`,
+      param(`%${escapeIlikeLiteral(q)}%`),
+      ") ESCAPE '\\'",
+    );
+  }
+  if (spec.typos) {
+    let minSim = spec.minSimilarity ?? 0.35;
+    sqlitePred = [
+      '(',
+      ...sqlitePred,
+      'OR boxel_word_similarity(',
+      param(q),
+      `, ${sqliteTitleExpr}) >=`,
+      param(minSim),
+      ')',
+    ];
+  }
+
   return [
-    '(i.realm_url, i.url, i.type) IN (SELECT cm_txt.realm_url, cm_txt.url, cm_txt.type FROM card_meta AS cm_txt WHERE cm_txt.is_deleted = FALSE AND',
-    ...matchPred,
-    ')',
+    dbExpression({
+      pg: [
+        '(i.realm_url, i.url, i.type) IN (SELECT cm_txt.realm_url, cm_txt.url, cm_txt.type FROM card_meta AS cm_txt WHERE cm_txt.is_deleted = FALSE AND',
+        ...matchPred,
+        ')',
+      ],
+      sqlite: sqlitePred,
+    }),
   ];
 }
 
@@ -177,20 +228,45 @@ export function compilePatternCondition(filter: PatternFilter): CardExpression {
   assertSafeRegex(regex, 'pattern.regex');
   let op = caseInsensitive ? '~*' : '~';
 
+  let ciFlag = caseInsensitive ? 1 : 0;
+
   if (field === '_title') {
     return [
-      `(i.realm_url, i.url, i.type) IN (SELECT cm_pat.realm_url, cm_pat.url, cm_pat.type FROM card_meta AS cm_pat WHERE cm_pat.is_deleted = FALSE AND cm_pat.title ${op}`,
-      param(regex),
-      ')',
+      dbExpression({
+        pg: [
+          `(i.realm_url, i.url, i.type) IN (SELECT cm_pat.realm_url, cm_pat.url, cm_pat.type FROM card_meta AS cm_pat WHERE cm_pat.is_deleted = FALSE AND cm_pat.title ${op}`,
+          param(regex),
+          ')',
+        ],
+        sqlite: [
+          `boxel_regexp(`,
+          param(regex),
+          `, COALESCE(json_extract(i.search_doc, '$._title'), json_extract(i.search_doc, '$.title'), ''), ${ciFlag}) = 1`,
+        ],
+      }),
     ];
   }
 
+  let sqliteJsonPath = `$.${field}`;
   return [
-    `(i.type = 'instance' AND (i.realm_url::text COLLATE "C", i.url::text COLLATE "C") IN (SELECT vc_pat.realm_url, vc_pat.url FROM boxel_index_value_paths AS vp_pat JOIN boxel_index_value_realms AS vr_pat ON TRUE JOIN boxel_index_values AS v_pat ON v_pat.realm_id = vr_pat.id AND v_pat.path_id = vp_pat.id JOIN boxel_index_value_cards AS vc_pat ON vc_pat.id = v_pat.card_id WHERE vp_pat.path =`,
-    param(field),
-    `AND v_pat.txt IS NOT NULL AND v_pat.txt ${op}`,
-    param(regex),
-    '))',
+    dbExpression({
+      pg: [
+        `(i.type = 'instance' AND (i.realm_url::text COLLATE "C", i.url::text COLLATE "C") IN (SELECT vc_pat.realm_url, vc_pat.url FROM boxel_index_value_paths AS vp_pat JOIN boxel_index_value_realms AS vr_pat ON TRUE JOIN boxel_index_values AS v_pat ON v_pat.realm_id = vr_pat.id AND v_pat.path_id = vp_pat.id JOIN boxel_index_value_cards AS vc_pat ON vc_pat.id = v_pat.card_id WHERE vp_pat.path =`,
+        param(field),
+        `AND v_pat.txt IS NOT NULL AND v_pat.txt ${op}`,
+        param(regex),
+        '))',
+      ],
+      sqlite: [
+        `(i.type = 'instance' AND json_extract(i.search_doc,`,
+        param(sqliteJsonPath),
+        `) IS NOT NULL AND boxel_regexp(`,
+        param(regex),
+        `, CAST(json_extract(i.search_doc,`,
+        param(sqliteJsonPath),
+        `) AS TEXT), ${ciFlag}) = 1)`,
+      ],
+    }),
   ];
 }
 
@@ -201,25 +277,33 @@ export function compileWithinCondition(filter: WithinFilter): CardExpression {
     throw new InvalidQueryError('within.query must be a non-empty string');
   }
 
-  let expr: CardExpression = [
+  let pgExpr: Expression = [
     `EXISTS (SELECT 1 FROM card_passages AS cp_w WHERE cp_w.realm_url = i.realm_url AND cp_w.url = i.url AND cp_w.type = i.type AND cp_w.body_tsv @@ websearch_to_tsquery('english',`,
     param(q),
     ')',
+  ];
+  let sqliteExpr: Expression = [
+    `EXISTS (SELECT 1 FROM card_passages AS cp_w WHERE cp_w.realm_url = i.realm_url AND cp_w.url = i.url AND cp_w.type = i.type AND LOWER(cp_w.body) LIKE LOWER(`,
+    param(`%${escapeIlikeLiteral(q)}%`),
+    ") ESCAPE '\\'",
   ];
   if (spec.heading !== undefined) {
     if (typeof spec.heading !== 'string') {
       throw new InvalidQueryError('within.heading must be a string');
     }
     if (spec.heading) {
-      expr.push(
-        'AND cp_w.heading ILIKE',
-        param(`%${escapeIlikeLiteral(spec.heading)}%`),
-        "ESCAPE '\\'",
+      let headingPat = `%${escapeIlikeLiteral(spec.heading)}%`;
+      pgExpr.push('AND cp_w.heading ILIKE', param(headingPat), "ESCAPE '\\'");
+      sqliteExpr.push(
+        "AND LOWER(COALESCE(cp_w.heading, '')) LIKE LOWER(",
+        param(headingPat),
+        ") ESCAPE '\\'",
       );
     }
   }
-  expr.push(')');
-  return expr;
+  pgExpr.push(')');
+  sqliteExpr.push(')');
+  return [dbExpression({ pg: pgExpr, sqlite: sqliteExpr })];
 }
 
 const LET_VECTOR_REF_BRAND = Symbol('boxel.letVectorRef');
@@ -276,21 +360,42 @@ export function compileNearCondition(filter: NearFilter): CardExpression {
   if (isLetVectorRef(spec.vector)) {
     let ref = spec.vector.__letVectorRef;
     return [
-      `EXISTS (SELECT 1 FROM card_embeddings AS ce_n JOIN card_embeddings AS ce_ref ON ce_ref.realm_url =`,
-      param(ref.realmUrl),
-      'AND ce_ref.url =',
-      param(ref.url),
-      "AND ce_ref.type = 'instance' AND ce_ref.field_path =",
-      param(ref.fieldPath),
-      'AND ce_ref.model =',
-      param(model),
-      'AND ce_ref.vec_pg IS NOT NULL WHERE ce_n.realm_url = i.realm_url AND ce_n.url = i.url AND ce_n.type = i.type AND ce_n.field_path =',
-      param(fieldPath),
-      'AND ce_n.model =',
-      param(model),
-      'AND ce_n.dims = ce_ref.dims AND ce_n.vec_pg IS NOT NULL AND cosine_distance(ce_n.vec_pg, ce_ref.vec_pg) <=',
-      param(maxDistance),
-      ')',
+      dbExpression({
+        pg: [
+          `EXISTS (SELECT 1 FROM card_embeddings AS ce_n JOIN card_embeddings AS ce_ref ON ce_ref.realm_url =`,
+          param(ref.realmUrl),
+          'AND ce_ref.url =',
+          param(ref.url),
+          "AND ce_ref.type = 'instance' AND ce_ref.field_path =",
+          param(ref.fieldPath),
+          'AND ce_ref.model =',
+          param(model),
+          'AND ce_ref.vec_pg IS NOT NULL WHERE ce_n.realm_url = i.realm_url AND ce_n.url = i.url AND ce_n.type = i.type AND ce_n.field_path =',
+          param(fieldPath),
+          'AND ce_n.model =',
+          param(model),
+          'AND ce_n.dims = ce_ref.dims AND ce_n.vec_pg IS NOT NULL AND cosine_distance(ce_n.vec_pg, ce_ref.vec_pg) <=',
+          param(maxDistance),
+          ')',
+        ],
+        sqlite: [
+          `EXISTS (SELECT 1 FROM card_embeddings AS ce_n JOIN card_embeddings AS ce_ref ON ce_ref.realm_url =`,
+          param(ref.realmUrl),
+          'AND ce_ref.url =',
+          param(ref.url),
+          "AND ce_ref.type = 'instance' AND ce_ref.field_path =",
+          param(ref.fieldPath),
+          'AND ce_ref.model =',
+          param(model),
+          'AND ce_ref.vec IS NOT NULL WHERE ce_n.realm_url = i.realm_url AND ce_n.url = i.url AND ce_n.type = i.type AND ce_n.field_path =',
+          param(fieldPath),
+          'AND ce_n.model =',
+          param(model),
+          'AND ce_n.dims = ce_ref.dims AND ce_n.vec IS NOT NULL AND boxel_cosine_distance(ce_n.vec, ce_ref.vec) <=',
+          param(maxDistance),
+          ')',
+        ],
+      }),
     ];
   }
 
@@ -311,15 +416,30 @@ export function compileNearCondition(filter: NearFilter): CardExpression {
   let dims = spec.vector.length;
 
   return [
-    `EXISTS (SELECT 1 FROM card_embeddings AS ce_n WHERE ce_n.realm_url = i.realm_url AND ce_n.url = i.url AND ce_n.type = i.type AND ce_n.field_path =`,
-    param(fieldPath),
-    'AND ce_n.model =',
-    param(model),
-    `AND ce_n.dims = ${dims} AND ce_n.vec_pg IS NOT NULL AND cosine_distance(ce_n.vec_pg, boxel_query_vector(`,
-    param(vecLiteral),
-    '::text)) <=',
-    param(maxDistance),
-    ')',
+    dbExpression({
+      pg: [
+        `EXISTS (SELECT 1 FROM card_embeddings AS ce_n WHERE ce_n.realm_url = i.realm_url AND ce_n.url = i.url AND ce_n.type = i.type AND ce_n.field_path =`,
+        param(fieldPath),
+        'AND ce_n.model =',
+        param(model),
+        `AND ce_n.dims = ${dims} AND ce_n.vec_pg IS NOT NULL AND cosine_distance(ce_n.vec_pg, boxel_query_vector(`,
+        param(vecLiteral),
+        '::text)) <=',
+        param(maxDistance),
+        ')',
+      ],
+      sqlite: [
+        `EXISTS (SELECT 1 FROM card_embeddings AS ce_n WHERE ce_n.realm_url = i.realm_url AND ce_n.url = i.url AND ce_n.type = i.type AND ce_n.field_path =`,
+        param(fieldPath),
+        'AND ce_n.model =',
+        param(model),
+        `AND ce_n.dims = ${dims} AND ce_n.vec IS NOT NULL AND boxel_cosine_distance(ce_n.vec,`,
+        param(vecLiteral),
+        ') <=',
+        param(maxDistance),
+        ')',
+      ],
+    }),
   ];
 }
 
@@ -327,7 +447,10 @@ export function compileLogLinesCondition(
   filter: LogLinesFilter,
 ): CardExpression {
   let spec = filter.logLines;
-  let expr: CardExpression = [
+  let pgExpr: Expression = [
+    `EXISTS (SELECT 1 FROM card_passages AS cp_l WHERE cp_l.realm_url = i.realm_url AND cp_l.url = i.url AND cp_l.type = i.type AND cp_l.heading = 'log'`,
+  ];
+  let sqliteExpr: Expression = [
     `EXISTS (SELECT 1 FROM card_passages AS cp_l WHERE cp_l.realm_url = i.realm_url AND cp_l.url = i.url AND cp_l.type = i.type AND cp_l.heading = 'log'`,
   ];
   if (spec.level !== undefined) {
@@ -335,22 +458,35 @@ export function compileLogLinesCondition(
       throw new InvalidQueryError('logLines.level must be a non-empty string');
     }
     let levelToken = `[${escapeIlikeLiteral(spec.level.toUpperCase())}]`;
-    expr.push('AND cp_l.body ILIKE', param(`%${levelToken}%`), "ESCAPE '\\'");
+    pgExpr.push('AND cp_l.body ILIKE', param(`%${levelToken}%`), "ESCAPE '\\'");
+    sqliteExpr.push(
+      'AND LOWER(cp_l.body) LIKE LOWER(',
+      param(`%${levelToken}%`),
+      ") ESCAPE '\\'",
+    );
   }
   if (spec.contains !== undefined) {
     if (typeof spec.contains !== 'string') {
       throw new InvalidQueryError('logLines.contains must be a string');
     }
-    expr.push(
-      'AND cp_l.body ILIKE',
-      param(`%${escapeIlikeLiteral(spec.contains)}%`),
-      "ESCAPE '\\'",
+    let pat = `%${escapeIlikeLiteral(spec.contains)}%`;
+    pgExpr.push('AND cp_l.body ILIKE', param(pat), "ESCAPE '\\'");
+    sqliteExpr.push(
+      'AND LOWER(cp_l.body) LIKE LOWER(',
+      param(pat),
+      ") ESCAPE '\\'",
     );
   }
   if (spec.pattern) {
     assertSafeRegex(spec.pattern, 'logLines.pattern');
-    expr.push('AND cp_l.body ~*', param(spec.pattern));
+    pgExpr.push('AND cp_l.body ~*', param(spec.pattern));
+    sqliteExpr.push(
+      'AND boxel_regexp(',
+      param(spec.pattern),
+      ', cp_l.body, 1) = 1',
+    );
   }
-  expr.push(')');
-  return expr;
+  pgExpr.push(')');
+  sqliteExpr.push(')');
+  return [dbExpression({ pg: pgExpr, sqlite: sqliteExpr })];
 }

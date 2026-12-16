@@ -22,6 +22,8 @@ The following are important concepts:
 - [Realm](realm.md): Realms are storage for cards that have their own underlying permissions and indexer.
 - [Realm Resource Identifiers](realm-resource-identifiers.md): How cards, modules, and files are named — including the portable `@cardstack/base/` prefix form and how the VirtualNetwork resolves it.
 - [Search](search.md): Every Card is searchable within and across realms.
+- [Query 2.2 Object Navigation](query-2.2-object-navigation.md): Pure-jq BXL object queries (`is`, `exact`, `extends`, `fields($T)[] | select(...)`, multi-field streams, `bxl\`...\`` filters, and semver type expansion).
+- [Query 2.2 Language Reference](query-2.2-language-reference.md): Self-validating executable specification of the 2-layer Query 2.2 compiler (`wire-desugar.ts` → Canonical Algebraic IR), covering all 17 wire members, 18 filter operators, log queries, vector `near` sorting, facets/stats/ranges, and the 4-pillar formal audit suite.
 - [Spec](spec.md): A Spec card documents an exported definition through its code ref, with examples, so the definition is searchable and can be packaged in a listing.
 - [Commands in headless Chrome](commands-in-headless-chrome.md): how a bot trigger becomes a `run-command` job that the prerenderer runs in a headless host tab through the `command-runner` route.
 
