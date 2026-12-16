@@ -28,6 +28,14 @@ type declares, copied from the whole submission, so the type declares
 `device_id` beside `token`, and Synapse then creates the device the
 submission names.
 
+A hand-off token signs in, and does nothing else. Synapse also offers every
+login type a module registers as a way to re-authenticate in user-interactive
+auth (changing the password, deactivating the account, deleting devices,
+adding a 3PID), and asks the same auth checker without saying which it is.
+So the module refuses unless the request it runs under is a login, before it
+redeems anything: card code that holds the app's access token and a hand-off
+token must not be able to set the account's password (ADR 005 §1.3).
+
 Configuration, under `modules:` in homeserver.yaml:
 
     - module: boxel_handoff.BoxelHandoff
@@ -44,6 +52,7 @@ import logging
 from dataclasses import dataclass
 from typing import Any, Awaitable, Callable, Optional, Tuple
 
+from synapse.logging.context import current_context
 from synapse.module_api import ModuleApi
 from synapse.module_api.errors import ConfigError
 
@@ -51,6 +60,21 @@ logger = logging.getLogger(__name__)
 
 LOGIN_TYPE = "ai.boxel.login.handoff"
 LOGIN_FIELDS = ("token", "device_id")
+
+
+
+def is_login_request() -> bool:
+    """Whether the request this runs under is a Matrix login, as opposed to a
+    user-interactive auth re-authentication, which the auth checker can't tell
+    apart from its fields alone. The logging context carries the request's
+    path; without one, nothing is a login."""
+    request = getattr(current_context(), "request", None)
+    url = getattr(request, "url", None)
+    if not isinstance(url, str):
+        return False
+    path = url.split("?", 1)[0]
+    return path.startswith("/_matrix/client/") and path.endswith("/login")
+
 
 AuthResult = Optional[Tuple[str, Optional[Callable[[Any], Awaitable[None]]]]]
 
@@ -89,6 +113,12 @@ class BoxelHandoff:
     async def check_auth(
         self, username: str, login_type: str, login_dict: dict
     ) -> AuthResult:
+        if not is_login_request():
+            logger.warning(
+                "boxel_handoff: refusing a hand-off token outside a login, "
+                "such as a re-authentication; it signs in and does nothing else"
+            )
+            return None
         token = login_dict.get("token")
         device_id = login_dict.get("device_id")
         if not isinstance(token, str) or not token:
