@@ -147,6 +147,9 @@ export interface MaintenanceResult {
   consolidated: boolean;
   // The loose objects HEAD doesn't reach that the pass removed.
   pruned: number;
+  // Whether the pass kept captures or temporary files younger than the
+  // prune expiry, so a pass once they pass it removes them.
+  pruneRerun: boolean;
   // How long each step took, in milliseconds.
   durations: {
     repack: number;
@@ -222,9 +225,7 @@ export function maintenanceKinds({
             result,
           }),
         );
-        return result.after.looseObjects > 0
-          ? { againAfterMs: pruneExpiryMs }
-          : undefined;
+        return result.pruneRerun ? { againAfterMs: pruneExpiryMs } : undefined;
       },
     },
     {
@@ -380,12 +381,13 @@ export async function maintainRepo(
   // before `info/refs`, which marks the pass done.
   let after = await countObjects(gitDir, signal);
   let pruneAfter = join(gitDir, PRUNE_AFTER_FILE);
-  if (
+  let pruneRerun =
     after.looseObjects > 0 ||
-    (await ifPresent(readdir(join(gitDir, 'objects', 'pack')), [])).some(
-      (name) => name.startsWith('tmp_'),
-    )
-  ) {
+    (await youngTemporaryFiles(
+      join(gitDir, 'objects', 'pack'),
+      Date.now() - pruneExpiryMs,
+    ));
+  if (pruneRerun) {
     await writeFile(pruneAfter, `${Date.now() + pruneExpiryMs}\n`);
   } else {
     await ifPresent(unlink(pruneAfter), undefined);
@@ -400,6 +402,7 @@ export async function maintainRepo(
     after,
     consolidated,
     pruned,
+    pruneRerun,
     durations: {
       repack,
       commitGraph,
@@ -540,6 +543,25 @@ async function graphBloomFilterVersion(
   } finally {
     await file.close();
   }
+}
+
+// Whether `packDir` holds a stopped `pack-objects`' temporary files
+// written after `since`: older ones the prune just ran would have removed,
+// and a rerun can't remove one it couldn't.
+async function youngTemporaryFiles(
+  packDir: string,
+  since: number,
+): Promise<boolean> {
+  for (let name of await ifPresent(readdir(packDir), [])) {
+    if (!name.startsWith('tmp_')) {
+      continue;
+    }
+    let stats = await ifPresent(stat(join(packDir, name)), undefined);
+    if (stats && stats.mtimeMs > since) {
+      return true;
+    }
+  }
+  return false;
 }
 
 // Whether the repo needs a pass: HEAD has moved since the last complete

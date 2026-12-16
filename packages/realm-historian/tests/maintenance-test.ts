@@ -715,8 +715,13 @@ module('maintenance', (hooks) => {
         return execFileSync('pgrep', ['-f', gitDir], { encoding: 'utf8' })
           .trim()
           .split('\n');
-      } catch {
-        return [];
+      } catch (error: any) {
+        // pgrep exits 1 when nothing matches; anything else, such as pgrep
+        // missing, would pass the check without checking.
+        if (error?.status === 1) {
+          return [];
+        }
+        throw error;
       }
     };
 
@@ -791,6 +796,22 @@ module('maintenance', (hooks) => {
       await pruneRerunAt(gitDir),
       undefined,
       'a rerun is due for the file the expiry kept',
+    );
+    let [maintain] = maintenanceKinds({
+      historyRoot: root,
+      pruneExpiryMs: 60_000,
+    });
+    assert.deepEqual(
+      await maintain.run(
+        { id: 'realm', url: 'http://localhost:4201/test-user/realm/' } as any,
+        {
+          gitDir,
+          head: undefined,
+          signal: new AbortController().signal,
+        } as any,
+      ),
+      { againAfterMs: 60_000 },
+      'the pass asks the scheduler to run again at the expiry',
     );
 
     let twoMinutesAgo = new Date(Date.now() - 2 * 60_000);

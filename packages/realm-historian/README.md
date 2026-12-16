@@ -356,10 +356,10 @@ replaced by the next pass once it is an hour old.
 A pass stops as soon as it is aborted, as when its realm's events fill the
 recorder queue or the task shuts down. Each git it runs has a process group
 of its own, and the abort sends the group SIGTERM, so `git repack` stops
-together with the `git pack-objects` it runs. A stopped `pack-objects` leaves
-its `tmp_pack_*` and `tmp_idx_*` files behind. The next pass's prune removes
-them once they pass the prune expiry, and a pass that finds younger ones
-runs again once they have. A task killed outright, by SIGKILL, can't stop
+together with the `git pack-objects` it runs, and SIGKILL five seconds later
+if any of it still runs. A stopped `pack-objects` leaves its `tmp_pack_*`
+file behind. The next pass's prune removes it once it passes the prune
+expiry, and a pass that finds a younger one runs again once it has. A task killed outright, by SIGKILL, can't stop
 its git. In the container that can't happen: the task is the container's
 first process, and when it dies every process in the container dies with
 it. Run on a host, an orphaned git runs to its end, and leaves at most the

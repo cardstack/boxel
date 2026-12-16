@@ -31,14 +31,21 @@ export function repoPath(historyRoot: string, realmId: string): string {
 // allowed size (50 MB for video), so a blob read whole always fits.
 export const GIT_MAX_BUFFER_BYTES = 256 * 1024 * 1024;
 
+// How long a git that was sent SIGTERM has to exit before it is sent SIGKILL.
+const KILL_AFTER_MS = 5_000;
+
 // Runs a git command against the repo and returns its standard output as
 // bytes, so blob content and NUL-separated listings come back unaltered.
 // Aborting `signal` stops git and every process it started, and rejects
 // with an `AbortError`. With a signal, git runs in a process group of its
-// own, which the abort sends SIGTERM: SIGTERM to `git repack` alone leaves
-// the `git pack-objects` it runs writing. On SIGTERM git removes its lock
-// and temporary files, except `pack-objects`' `tmp_pack_*` and `tmp_idx_*`,
-// which `git prune` removes once they pass its expiry.
+// own, which the abort sends SIGTERM, and SIGKILL `KILL_AFTER_MS` later if
+// any of it is still running, as git blocked on a slow file system can be:
+// SIGTERM to `git repack` alone leaves the `git pack-objects` it runs
+// writing. On SIGTERM git removes its lock files. `pack-objects` leaves its
+// `tmp_pack_*` file, which `git prune` removes once it passes its expiry,
+// and `repack` has no handler of its own, so it can leave a pack under a
+// `.tmp-*` name, which the next maintenance pass replaces once it is an
+// hour old.
 export async function runGit(
   gitDir: string,
   args: string[],
@@ -56,22 +63,31 @@ export async function runGit(
     let stderr: Buffer[] = [];
     let failure: Error | undefined;
     let settled = false;
-    let stop = () => {
+    let killTimer: NodeJS.Timeout | undefined;
+    let send = (killSignal: NodeJS.Signals) => {
       try {
         if (signal) {
-          process.kill(-child.pid!, 'SIGTERM');
+          process.kill(-child.pid!, killSignal);
         } else {
-          child.kill('SIGTERM');
+          child.kill(killSignal);
         }
       } catch {
         // It has already exited.
       }
+    };
+    let stop = () => {
+      send('SIGTERM');
+      killTimer ??= setTimeout(() => send('SIGKILL'), KILL_AFTER_MS);
+      killTimer.unref();
     };
     let settle = (code: number | null, killedBy: NodeJS.Signals | null) => {
       if (settled) {
         return;
       }
       settled = true;
+      // Once git's output closes its group has exited, and its id may be
+      // reused.
+      clearTimeout(killTimer);
       signal?.removeEventListener('abort', stop);
       if (signal?.aborted) {
         reject(
