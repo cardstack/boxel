@@ -66,9 +66,9 @@ const PUBLIC_REALMS = ['public', 'archived-public'];
 const WORDED: Record<string, number> = {
   'authentication-required': 778,
   archived: 103,
-  'token-refused': 140,
+  'token-refused': 136,
   forbidden: 96,
-  'insufficient-scope': 68,
+  'insufficient-scope': 70,
   'shown as sign-in': 20,
 };
 

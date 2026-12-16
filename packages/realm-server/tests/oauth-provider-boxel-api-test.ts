@@ -1851,15 +1851,17 @@ module(basename(import.meta.filename), function (hooks) {
   // card a tab renders reads them too, so a tab token reaches them as well.
   module('the automation views', function () {
     const AUTOMATION = `${REALM_URL}automation-1`;
+    const STATUS = `/_automation-status?automation=${encodeURIComponent(AUTOMATION)}`;
+    const RUNS = `/_automation-runs?automation=${encodeURIComponent(AUTOMATION)}&limit=5`;
     const VIEWS = [
-      `/_automation-status?automation=${encodeURIComponent(AUTOMATION)}`,
-      `/_automation-runs?automation=${encodeURIComponent(AUTOMATION)}&limit=5`,
+      STATUS,
+      RUNS,
       '/_automations',
       '/_automations-reading',
       '/_automation-webhooks',
     ];
 
-    function view(path: string, authorization: string) {
+    function viewWith(path: string, authorization: string) {
       return request()
         .get(path)
         .set('Accept', SupportedMimeType.JSON)
@@ -1877,10 +1879,7 @@ module(basename(import.meta.filename), function (hooks) {
       let { token } = await oauthToken(OWNER, { scope: 'boxel:read' });
       let response: supertest.Response | undefined;
       let lines = await logLinesDuring(['boxel:oauth-provider'], async () => {
-        response = await view(
-          `/_automation-runs?automation=${encodeURIComponent(AUTOMATION)}&limit=5`,
-          `Bearer ${token}`,
-        );
+        response = await viewWith(RUNS, `Bearer ${token}`);
       });
       assert.strictEqual(response!.status, 200, response!.text);
       assert.true(
@@ -1896,6 +1895,19 @@ module(basename(import.meta.filename), function (hooks) {
         oauthEvents(lines).filter(({ event }) => event === 'resource-refused'),
         [],
         'no refusal is recorded',
+      );
+    });
+
+    test('a capture’s tab token shows a direct writer the automation’s status, as the card it renders reads it', async function (assert) {
+      let { token } = await tabToken(OWNER, {
+        scope: 'boxel:read',
+        purpose: 'capture',
+      });
+      let response = await viewWith(STATUS, token);
+      assert.strictEqual(response.status, 200, response.text);
+      assert.true(
+        response.body.meta.directWriter,
+        'the tab token’s user is a direct writer',
       );
     });
 
@@ -1927,7 +1939,7 @@ module(basename(import.meta.filename), function (hooks) {
       ];
       for (let [label, authorization] of credentials) {
         for (let path of VIEWS) {
-          let response = await view(path, authorization);
+          let response = await viewWith(path, authorization);
           assert.strictEqual(
             response.status,
             200,
