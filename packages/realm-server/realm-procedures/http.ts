@@ -74,7 +74,10 @@ export async function answerRefusal(
     );
   }
   switch (reason.code) {
+    // Only a realm admits a connect session; a dead one here is answered as
+    // the credential it can't accept.
     case 'authentication-required':
+    case 'connect-session-dead':
       await sendResponseForUnauthorizedRequest(ctxt, message);
       return;
     case 'forbidden':

@@ -232,6 +232,14 @@ async function decide(
       ) {
         publicToken = undefined;
       }
+      // A connect session is admitted, or refused as dead, by the realm's
+      // connect-session admission, and a route that answers without
+      // credentials never reaches it. Here it is one more credential the
+      // route does not take, so it identifies no one, whichever realm it
+      // names.
+      if (presented.presentsAs === 'connect') {
+        publicToken = undefined;
+      }
       if (publicToken?.diagnostic) {
         return await admitDiagnosticSession(
           entry,

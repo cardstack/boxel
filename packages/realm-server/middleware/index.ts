@@ -1060,6 +1060,20 @@ export const notARun = tagGuard(
   { guard: 'no run token: anonymous or unidentified' },
 );
 
+// Identifies every caller as one who presented no credential, for a route
+// whose answer is the same for anyone: it reads no credential, so a request
+// that carries one is answered as if it didn't, never refused for it.
+export function identifiesAnyone(): (
+  ctxt: Koa.Context,
+  next: Koa.Next,
+) => Promise<void> {
+  let guard = async function (ctxt: Koa.Context, next: Koa.Next) {
+    setRequester(ctxt, anonymousRequester());
+    await next();
+  };
+  return tagGuard(guard, { guard: 'identifiesAnyone' });
+}
+
 // Admits a request whose `Authorization: Bearer <token>` carries `secret`,
 // for the endpoints another service calls with a secret both sides are
 // configured with.
