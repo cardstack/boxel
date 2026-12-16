@@ -43,7 +43,7 @@ export async function executeLogLetBindingSqlite(
   }
 
   let limit = bindingQuery.page?.size ?? 200;
-  let sql = `SELECT cp.url AS url, cp.body AS body FROM card_passages AS cp WHERE ${conds.join(' AND ')} ORDER BY cp.ord ASC LIMIT ${limit}`;
+  let sql = `SELECT cp.url AS url, cp.body AS body FROM card_passages AS cp WHERE ${conds.join(' AND ')} ORDER BY cp.passage_index ASC LIMIT ${limit}`;
   let rows = (await dbAdapter.execute(sql, { bind: binds })) as Array<{
     url: string;
     body: string;

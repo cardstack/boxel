@@ -432,13 +432,13 @@ function seedSyntheticCorpus(db: CorpusSqliteAdapter) {
 
   // Passages + structured log lines
   db.seed(
-    `INSERT INTO card_passages (realm_url, url, type, heading, body, ord)
+    `INSERT INTO card_passages (realm_url, url, type, heading, body, passage_index)
      VALUES (?, ?, 'instance', 'Conservation', 'Store below 55% relative humidity away from UV.', 1)`,
     REALM,
     `${REALM}painting-1`,
   );
   db.seed(
-    `INSERT INTO card_passages (realm_url, url, type, heading, body, ord)
+    `INSERT INTO card_passages (realm_url, url, type, heading, body, passage_index)
      VALUES (?, ?, 'instance', 'log', '[WARN] Climate sensor drift +2.4C in bay-7', 1)`,
     REALM,
     `${REALM}vehicle-1`,

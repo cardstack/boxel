@@ -168,10 +168,11 @@ export function compileTextCondition(filter: TextFilter): CardExpression {
     .split(/\s+/)
     .map((t) => t.replace(/[^A-Za-z0-9_]/g, ''))
     .filter(Boolean);
+  let sqliteTitleExpr = `COALESCE(json_extract(i.search_doc, '$._title'), json_extract(i.search_doc, '$.title'), '')`;
   let sqliteTarget =
     scope === 'title'
-      ? `COALESCE(json_extract(i.search_doc, '$.title'), '')`
-      : `(COALESCE(json_extract(i.search_doc, '$.title'), '') || ' ' || COALESCE(i.search_doc, ''))`;
+      ? sqliteTitleExpr
+      : `(${sqliteTitleExpr} || ' ' || COALESCE(i.search_doc, ''))`;
   let sqlitePred: Expression = [];
   if (sqliteTokens.length > 0) {
     sqlitePred.push('(');
@@ -198,7 +199,7 @@ export function compileTextCondition(filter: TextFilter): CardExpression {
       ...sqlitePred,
       'OR boxel_word_similarity(',
       param(q),
-      `, COALESCE(json_extract(i.search_doc, '$.title'), '')) >=`,
+      `, ${sqliteTitleExpr}) >=`,
       param(minSim),
       ')',
     ];
@@ -240,7 +241,7 @@ export function compilePatternCondition(filter: PatternFilter): CardExpression {
         sqlite: [
           `boxel_regexp(`,
           param(regex),
-          `, COALESCE(json_extract(i.search_doc, '$.title'), ''), ${ciFlag}) = 1`,
+          `, COALESCE(json_extract(i.search_doc, '$._title'), json_extract(i.search_doc, '$.title'), ''), ${ciFlag}) = 1`,
         ],
       }),
     ];

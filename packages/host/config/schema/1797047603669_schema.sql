@@ -368,7 +368,7 @@ CREATE TABLE IF NOT EXISTS card_passages (
   type TEXT NOT NULL,
   heading TEXT,
   body TEXT NOT NULL,
-  ord INTEGER DEFAULT 0 NOT NULL
+  passage_index INTEGER DEFAULT 0 NOT NULL
 );
 
 CREATE TABLE IF NOT EXISTS card_embeddings (

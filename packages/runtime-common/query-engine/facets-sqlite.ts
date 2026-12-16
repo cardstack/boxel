@@ -17,7 +17,9 @@ function facetJsonPath(by: string): string {
 
 function facetValueSql(by: string): string {
   if (by === '_cardType') return `json_extract(i.types, '$[0]')`;
-  if (by === '_title') return `json_extract(i.search_doc, '$.title')`;
+  if (by === '_title') {
+    return `COALESCE(json_extract(i.search_doc, '$._title'), json_extract(i.search_doc, '$.title'))`;
+  }
   if (by === 'lastModified') return `i.last_modified`;
   if (by === 'createdAt') return `i.resource_created_at`;
   return `json_extract(i.search_doc, '${facetJsonPath(by).replace(/'/g, "''")}')`;
@@ -35,8 +37,10 @@ export async function executeFacetsSqlite(
     let valExpr = facetValueSql(facet.by);
     let limit = facet.limit ?? 20;
 
+    let buckets: FacetBucket[] = [];
+    let hasMore = false;
+
     if (facet.ranges && facet.ranges.length > 0) {
-      let buckets: FacetBucket[] = [];
       for (let r of facet.ranges) {
         let rangeConds: string[] = [`${valExpr} IS NOT NULL`];
         let extraBinds: PgPrimitive[] = [];
@@ -69,23 +73,21 @@ export async function executeFacetsSqlite(
           ...(r.label ? { label: r.label } : {}),
         });
       }
-      results.push({ by: facet.by, buckets });
-      continue;
+    } else {
+      let whereExtra = facet.missing ? '' : ` AND ${valExpr} IS NOT NULL`;
+      let sql = `SELECT ${valExpr} AS val, COUNT(DISTINCT i.url) AS cnt ${fromWhereSql}${whereExtra} GROUP BY ${valExpr} ORDER BY cnt DESC, val ASC LIMIT ${limit + 1}`;
+      let rows = (await dbAdapter.execute(sql, { bind: bindValues })) as Array<{
+        val: string | number | boolean | null;
+        cnt: number;
+      }>;
+
+      hasMore = rows.length > limit;
+      let sliced = hasMore ? rows.slice(0, limit) : rows;
+      buckets = sliced.map((r) => ({
+        value: r.val ?? null,
+        count: Number(r.cnt ?? 0),
+      }));
     }
-
-    let whereExtra = facet.missing ? '' : ` AND ${valExpr} IS NOT NULL`;
-    let sql = `SELECT ${valExpr} AS val, COUNT(DISTINCT i.url) AS cnt ${fromWhereSql}${whereExtra} GROUP BY ${valExpr} ORDER BY cnt DESC, val ASC LIMIT ${limit + 1}`;
-    let rows = (await dbAdapter.execute(sql, { bind: bindValues })) as Array<{
-      val: string | number | boolean | null;
-      cnt: number;
-    }>;
-
-    let hasMore = rows.length > limit;
-    let sliced = hasMore ? rows.slice(0, limit) : rows;
-    let buckets: FacetBucket[] = sliced.map((r) => ({
-      value: r.val ?? null,
-      count: Number(r.cnt ?? 0),
-    }));
 
     let stats: FacetStats | undefined;
     if (facet.stats) {

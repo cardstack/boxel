@@ -246,19 +246,19 @@ function seedFixture(db: NodeSqliteDBAdapter) {
 
   // Passages (document section + structured log lines)
   db.seedRaw(
-    `INSERT INTO card_passages (realm_url, url, type, heading, body, ord)
+    `INSERT INTO card_passages (realm_url, url, type, heading, body, passage_index)
      VALUES (?, ?, 'instance', 'Payment Terms', 'Net 30 wire transfer to Silicon Valley Bank.', 1)`,
     REALM_URL.href,
     `${REALM_URL.href}invoice-1`,
   );
   db.seedRaw(
-    `INSERT INTO card_passages (realm_url, url, type, heading, body, ord)
+    `INSERT INTO card_passages (realm_url, url, type, heading, body, passage_index)
      VALUES (?, ?, 'instance', 'log', '[ERROR] Payment gateway timeout after 5000ms (retry=3)', 2)`,
     REALM_URL.href,
     `${REALM_URL.href}invoice-2`,
   );
   db.seedRaw(
-    `INSERT INTO card_passages (realm_url, url, type, heading, body, ord)
+    `INSERT INTO card_passages (realm_url, url, type, heading, body, passage_index)
      VALUES (?, ?, 'instance', 'log', '{"level":"error","service":"billing","code":504}', 3)`,
     REALM_URL.href,
     `${REALM_URL.href}invoice-2`,
