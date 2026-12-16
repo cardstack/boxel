@@ -977,8 +977,10 @@ module(basename(import.meta.filename), function (hooks) {
 
     test('a validator names the withheld formats a request selects, and no others', async function (assert) {
       let withheld = (await cardHtml(BIOLOGY, 'embedded')).get('etag') ?? '';
+      // A validator for a response that carries card data also names the
+      // reader its cross-realm links were assembled for (`~r<hash>`).
       assert.true(
-        withheld.endsWith(':dataonly-embedded"'),
+        /:dataonly-embedded(~r[0-9a-f]{16})?"$/.test(withheld),
         `the validator names the withheld format asked for, got ${withheld}`,
       );
       let shared = (await cardHtml(BIOLOGY, 'isolated')).get('etag') ?? '';

@@ -1,4 +1,5 @@
 import type { LocalPath, RealmPaths } from '../paths.ts';
+import type { CrossRealmReader } from '../realm-index-query-engine.ts';
 import type { RouteDescriptor } from '../router.ts';
 import type { OperationSourceResult } from '../card-operations/types.ts';
 import type {
@@ -145,6 +146,10 @@ export interface RealmProcedureHost {
     linkShape: CardLinkShape,
     reader: CardReader,
   ): Promise<CardHeadersRead>;
+  // Who a call this realm cleared reads another realm as (see
+  // `CrossRealmReader`): undefined for the realm's own read, which reads as
+  // its owner.
+  crossRealmReader(clearance: Clearance): Promise<CrossRealmReader | undefined>;
   // Whether the run has staged a file or a removal in any realm it writes.
   runHasStagedAnywhere(run: AutomationRunCall): Promise<boolean>;
   // A card document's body as a run reads it (ADR 027 §1.3): each linked card

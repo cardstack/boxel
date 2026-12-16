@@ -7,6 +7,7 @@ import { SupportedMimeType } from './router.ts';
 import { isDefinitionNotReadyError } from './search-bounds.ts';
 import type { PrerenderedHtmlFormat } from './prerendered-html-format.ts';
 import type { DefinitionReadScope } from './definition-lookup.ts';
+import type { CrossRealmReader } from './realm-index-query-engine.ts';
 import type { LinkStrategy } from '@cardstack/base/operations';
 
 export type SearchRequestErrorCode =
@@ -225,6 +226,11 @@ export type SearchOpts = {
   // Counts the matches only when the page comes back full (see
   // `QueryOptions.totalFromShortPage`). Read by `Realm.searchEntries` alone.
   totalFromShortPage?: true;
+  // Who the results are served to, and what fires when a result's links or
+  // query fields were read from another realm as them. Read by
+  // `Realm.searchEntries` alone (see `CrossRealmReader`).
+  crossRealmReader?: CrossRealmReader;
+  onCrossRealmRead?: () => void;
 };
 
 // Indirection so a host integration test can deterministically capture

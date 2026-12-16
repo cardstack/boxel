@@ -24,6 +24,7 @@ import type { Requester } from '@cardstack/runtime-common/realm-procedures/reque
 import {
   attributeSearchRequest,
   fetchRequestFromContext,
+  reacquireSearchSlot,
   releaseSearchAdmission,
   requesterOfRequest,
   setContextResponse,
@@ -159,7 +160,10 @@ export default function searchCodec(opts: {
       });
     };
 
-    let jobId = searchCache ? prerenderJobId : null;
+    // Only a render's search is filed in the job-scoped cache: the job and
+    // consuming-realm headers are ones any caller can send.
+    let jobId =
+      searchCache && prepared.request.duringPrerender ? prerenderJobId : null;
     try {
       await respondWithJobScopedSearchCache(ctxt, {
         searchCache,
@@ -175,6 +179,7 @@ export default function searchCodec(opts: {
         },
         liveSearch: {
           cache: liveSearchCache,
+          reader: prepared.reader,
           dbAdapter,
           virtualNetwork,
           typeAnchors: prepared.typeAnchors,
@@ -194,6 +199,11 @@ export default function searchCodec(opts: {
         },
       });
     } catch (e) {
+      // Shed while taking a slot again, which answered the request.
+      if (e instanceof SearchShedWhileReacquiringSlot) {
+        emitTelemetry();
+        return;
+      }
       // The per-request time budget fired inside `compute`. A time-budgeted
       // search is never cacheable (cacheable ⟹ during-prerender ⟹ no budget), so
       // this only surfaces on the fresh-compute path and leaves no cache entry.
@@ -216,6 +226,10 @@ export default function searchCodec(opts: {
     }
   }
 }
+
+// A search the admission gate shed when it took a slot again to compute its
+// own body (see `reacquireSearchSlot`). The gate has already answered it.
+class SearchShedWhileReacquiringSlot extends Error {}
 
 // The job-scoped cache + ETag/304 protocol for the federated search
 // handler. Caching is gated on:
@@ -261,6 +275,8 @@ async function respondWithJobScopedSearchCache(
     recordCacheOutcome?: (outcome: SearchShapeCacheOutcome) => void;
     liveSearch?: {
       cache: LiveSearchCache;
+      // Who the body is for (see `LiveSearchCache.getOrPopulate`).
+      reader: { key: string; readOtherRealm: () => boolean } | undefined;
       dbAdapter: DBAdapter;
       virtualNetwork: VirtualNetwork;
       typeAnchors: CodeRef[] | undefined;
@@ -285,7 +301,19 @@ async function respondWithJobScopedSearchCache(
     let generations = await searchCache!.realmGenerations([
       ...new Set([...realms, consumingRealm!]),
     ]);
-    let keyOpts = { ...(args.opts as Record<string, unknown>), generations };
+    // The reader rides in the key too. A body carries the cards it reaches in
+    // another realm as its reader may read them, and the two headers that make
+    // a request cacheable are ones any caller can send, so a body filed
+    // without its reader could be handed to someone else under the same job
+    // id. A job's own renders all read as one reader, so this splits nothing
+    // the indexer shares.
+    let keyOpts = {
+      ...(args.opts as Record<string, unknown>),
+      generations,
+      ...(args.liveSearch?.reader
+        ? { reader: args.liveSearch.reader.key }
+        : {}),
+    };
     let expectedEtag = searchCache!.computeETag({
       jobId: jobId!,
       realms,
@@ -368,6 +396,12 @@ async function respondWithJobScopedSearchCache(
       query,
       opts: { ...(args.opts as Record<string, unknown>), generations },
       populate: runSearch,
+      ...(args.liveSearch.reader ? { reader: args.liveSearch.reader } : {}),
+      reacquireSlot: async () => {
+        if (!(await reacquireSearchSlot(ctxt))) {
+          throw new SearchShedWhileReacquiringSlot();
+        }
+      },
       // A joiner or a hit holds no result document of its own, so it stops
       // counting toward the search admission ceiling here rather than when
       // its response ends; the ceiling is then a bound on concurrent

@@ -870,7 +870,10 @@ import { AliasCache } from './cache/alias-cache.ts';
 import { DirectoryViewRefresher } from './directory-view-refresher.ts';
 import { fetcher } from './fetcher.ts';
 import { RealmIndexQueryEngine } from './realm-index-query-engine.ts';
-import type { SearchResultDoc } from './realm-index-query-engine.ts';
+import type {
+  CrossRealmReader,
+  SearchResultDoc,
+} from './realm-index-query-engine.ts';
 import type { InstanceOrError } from './index-query-engine.ts';
 import {
   REALM_IGNORE_FILES,
@@ -2677,6 +2680,34 @@ function buildCardJsonEtag(
   return `"${base}:${variant}"`;
 }
 
+// A card+json or card+html validator for the reader it was served to. A body
+// carries the cards it reaches in another realm only where its reader may read
+// that realm (see `CrossRealmReader`), so two readers of one card at one
+// `indexed_at` can be sent different bodies, and a validator naming only the
+// card would answer one reader's conditional request with a 304 to the other
+// reader's body. The reader is folded in as a digest, so the validator names
+// no one. Every reader of a body that reaches no other realm is sent the same
+// bytes under a different validator; the cost is a 200 where a client
+// changed readers. A realm-internal read has no reader and keeps the bare tag.
+const CROSS_REALM_READER_ETAG_MARK = '~r';
+function withCrossRealmReader<T extends string | undefined>(
+  etag: T,
+  reader: CrossRealmReader | undefined,
+): T {
+  if (etag === undefined || reader === undefined || !etag.endsWith('"')) {
+    return etag;
+  }
+  let digest = computeContentHash(JSON.stringify(reader)).slice(0, 16);
+  return `${etag.slice(0, -1)}${CROSS_REALM_READER_ETAG_MARK}${digest}"` as T;
+}
+
+// A conditional header's validators with the reader part taken off, for a
+// question about the card rather than a body: `If-Match` asks whether the
+// card is as the caller last saw it, whoever it was served to.
+function withoutCrossRealmReader(headerValue: string): string {
+  return headerValue.replace(/~r[0-9a-f]{16}"/g, '"');
+}
+
 // The joined `meta.captures` travels on the prerendered_html channel,
 // which publishes after — and independently of — the index row: `indexed_at`
 // does not move when a capture lands, so a validator built from it alone
@@ -3813,6 +3844,10 @@ export type RequestContext = {
     delegated: boolean;
     realm: string;
   };
+  // Set when `#decide` admitted a delegated session, which is bound to this
+  // realm: its `authenticatedUser` is good here and nowhere else, so nothing
+  // carries that identity into another realm (see `#crossRealmReaderOf`).
+  delegatedSession?: true;
   // The realm ACL's verdict on an external request, recorded by
   // `Realm.handle` rather than enforced where it is made, since that runs
   // before routing and cannot tell which route the request is for. `false`
@@ -4698,6 +4733,9 @@ export class Realm {
   // route to ask again (`Clearance.ask`, ADR 056 §1.3), since a route's
   // handler is given the request and its context but not the clearance.
   #clearances = new WeakMap<RequestContext, Clearance>();
+  // The call each clearance was granted to, so a procedure's host can answer
+  // who that call reads other realms as (`crossRealmReader`).
+  #clearedContexts = new WeakMap<Clearance, RequestContext>();
   // The draft of each call Clear is judging, until it has judged it.
   #drafts = new WeakMap<RequestContext, ClearanceDraft>();
   // The route each procedure-served handler stands for (`Realm.serve`),
@@ -5074,6 +5112,13 @@ export class Realm {
       platformLimit: () => ({ ...this.#platformAnonymousRateLimit }),
     });
     let owner: string | undefined;
+    let authorization = authorizationMiddleware(
+      // we run cards under the authority of the realm server so that we can
+      // assume the user that owns this realm (see below). refactor this back
+      // to using the realm's own matrix client after running cards in
+      // headless chrome lands.
+      new RealmAuthDataSource(this.#matrixClient, () => _fetch),
+    );
     let _fetch = fetcher(
       virtualNetwork.fetch,
       [
@@ -5097,16 +5142,38 @@ export class Realm {
           }
           return await this.internalHandle(request, true);
         },
-        authorizationMiddleware(
-          // ditto with above, we run cards under the authority of the realm
-          // server so that we can assume user that owns this realm. refactor this
-          // back to using the realm's own matrix client after running cards in
-          // headless chrome lands.
-          new RealmAuthDataSource(this.#matrixClient, () => _fetch),
-        ),
+        authorization,
       ],
       virtualNetwork,
     );
+    // Another realm read for someone a read is served to, so that realm judges
+    // what they may have (see `CrossRealmReader`). A signed-in reader is
+    // assumed through the realm server's session, as the owner is above, and
+    // a caller who isn't signed in sends no credential. The realm server's own
+    // account is the realm's own reads, a render among them, so it reads as
+    // the owner does.
+    let fetchFor = (reader?: CrossRealmReader): typeof globalThis.fetch => {
+      if (!reader) {
+        return _fetch;
+      }
+      if ('anonymous' in reader) {
+        return virtualNetwork.fetch;
+      }
+      if (reader.user === this.#matrixClientUserId) {
+        return _fetch;
+      }
+      return fetcher(
+        virtualNetwork.fetch,
+        [
+          async (req, next) => {
+            req.headers.set('X-Boxel-Assume-User', reader.user);
+            return next(req);
+          },
+          authorization,
+        ],
+        virtualNetwork,
+      );
+    };
 
     // Wrap to retain realm context for definition lookups
     this.#definitionLookup = definitionLookup.forRealm(this);
@@ -5128,7 +5195,7 @@ export class Realm {
     this.#realmIndexQueryEngine = new RealmIndexQueryEngine({
       realm: this,
       dbAdapter,
-      fetch: _fetch,
+      fetchFor,
       definitionLookup: this.#definitionLookup,
     });
     this.#policyCache = this.#makePolicyCache();
@@ -10118,6 +10185,7 @@ export class Realm {
             },
             {
               gated: { definition, decision },
+              crossRealmReader: await this.#crossRealmReaderOf(requestContext),
               ...this.#anonymousReadOptions(requestContext),
               ...(definition.base === 'callApi' &&
               this.#duringRender(request, requestContext)
@@ -11682,6 +11750,30 @@ export class Realm {
     return address ? { callApiAnonymous: { address } } : {};
   }
 
+  // Who this request's read is served to, which a card it reaches in another
+  // realm is read as (see `CrossRealmReader`): the user the request
+  // authenticated, or no one where it authenticated nobody or could not be
+  // identified. Another realm takes that user on this realm's word, so the
+  // user has to be one this realm vouches for beyond itself: a token the
+  // public path took unchecked counts only once `#sessionPrincipal` passes it,
+  // and a delegated session, bound to this realm, reads other realms as no
+  // one. A realm-internal dispatch is the realm's own read, which reads as its
+  // owner.
+  async #crossRealmReaderOf(
+    requestContext: RequestContext,
+  ): Promise<CrossRealmReader | undefined> {
+    if (requestContext.realmInternal) {
+      return undefined;
+    }
+    if (requestContext.delegatedSession) {
+      return { anonymous: true };
+    }
+    let user = requestContext.unvouchedSession
+      ? await this.#sessionPrincipal(requestContext)
+      : requestContext.authenticatedUser;
+    return user ? { user } : { anonymous: true };
+  }
+
   // Who an operation dispatched from an HTTP request is running for. The actor
   // is the identity the realm authenticated, which is empty for an anonymous
   // caller — an operation that reads it has to treat "nobody" as a value
@@ -12580,6 +12672,7 @@ export class Realm {
       ask: (requestContext, level) => this.#ask(requestContext, level),
       grant: (requestContext, clearance) => {
         this.#clearances.set(requestContext, clearance);
+        this.#clearedContexts.set(clearance, requestContext);
       },
       warn: (message) => this.#log.warn(message),
     };
@@ -21764,8 +21857,9 @@ export class Realm {
           ),
         ),
       );
+      let asked = withoutCrossRealmReader(ifMatch);
       if (
-        ![...issued].some((etag) => etag && ifNoneMatchMatches(ifMatch, etag))
+        ![...issued].some((etag) => etag && ifNoneMatchMatches(asked, etag))
       ) {
         refuse();
       }
@@ -23735,7 +23829,10 @@ export class Realm {
       head.lastModified != null
         ? { 'last-modified': formatRFC7231(head.lastModified * 1000) }
         : {};
-    let etag = head.validator;
+    let etag = withCrossRealmReader(
+      head.validator,
+      await this.#crossRealmReaderOf(requestContext),
+    );
     let ifNoneMatch = request.headers.get('if-none-match');
     if (
       !head.projected &&
@@ -24100,7 +24197,12 @@ export class Realm {
                 ? PROJECTED_CARD_JSON_CACHE_CONTROL
                 : cacheControl,
           ...(assembly.etag && runBody === undefined
-            ? { etag: assembly.etag }
+            ? {
+                etag: withCrossRealmReader(
+                  assembly.etag,
+                  await this.#crossRealmReaderOf(requestContext),
+                ),
+              }
             : {}),
           ...etagSuppressedHeader(assembly.etagSuppressed),
           ...(assembly.lastModified != null
@@ -24202,19 +24304,22 @@ export class Realm {
     return {
       conditional: Boolean(conditional),
       cached: Boolean(cache),
-      answer: async ({ card, peek, read, may }) => {
+      answer: async ({ card, peek, read, may, crossRealmReader }) => {
         let { validator } = peek;
         if (!validator || peek.assembles) {
           return { kind: 'read', assembly: await read() };
         }
+        // The validator this reader is sent (see `withCrossRealmReader`). The
+        // response cache keys on the card's own, `validator`.
+        let sent = withCrossRealmReader(validator, crossRealmReader);
         if (
           may.conditional &&
           conditional &&
-          ifNoneMatchMatches(conditional, validator)
+          ifNoneMatchMatches(conditional, sent)
         ) {
           return {
             kind: 'not-modified',
-            validator,
+            validator: sent,
             lastModified: peek.lastModified,
           };
         }
@@ -24225,6 +24330,15 @@ export class Realm {
             skipQueryBackedExpansion: card.linkShape.skipQueryBackedExpansion,
             populate: read,
           });
+          // Joined to an assembly made for another reader, which holds what
+          // another realm let that reader have: this reader gets their own.
+          if (
+            outcome === 'join' &&
+            assembly.kind === 'document' &&
+            assembly.readOtherRealm
+          ) {
+            return { kind: 'read', assembly: await read() };
+          }
           return { kind: 'read', assembly, cacheOutcome: outcome };
         }
         return { kind: 'read', assembly: await read() };
@@ -24432,7 +24546,7 @@ export class Realm {
       clientRequestId: string;
       coarseDeclined?: true;
       seal?: ArchivedRealmError;
-    } & Pick<RunOperationOptions, 'anonymousRequest'>,
+    } & Pick<RunOperationOptions, 'anonymousRequest' | 'crossRealmReader'>,
   ): Promise<CardJsonAssembly> {
     // The document itself is the `read` operation's — link expansion, the
     // `links.self` and prefix-form ids, the freshly joined `meta.generation`
@@ -24448,6 +24562,7 @@ export class Realm {
     // here, since the cache's sharing rests on a plain read being the same
     // document for everyone permitted to ask for it.
     let result: OperationResult;
+    let readOtherRealm = false;
     try {
       // The read runs `attachRealmInfo()`, which (re)populates the realm-info
       // cache, so the hash the ETag below folds in reflects the post-assembly
@@ -24470,6 +24585,12 @@ export class Realm {
           ...(caller.anonymousRequest
             ? { anonymousRequest: caller.anonymousRequest }
             : {}),
+          ...(caller.crossRealmReader
+            ? { crossRealmReader: caller.crossRealmReader }
+            : {}),
+          onCrossRealmRead: () => {
+            readOtherRealm = true;
+          },
         },
       );
     } catch (e) {
@@ -24543,6 +24664,7 @@ export class Realm {
       etagSuppressed: foreignDeps,
       queryBacked,
       projected,
+      readOtherRealm,
       keyEtag: keyEtag ?? '',
       // Off the row for a projected body: an `output` decides what the
       // document holds, so a projection that drops `meta` would otherwise take
@@ -24903,11 +25025,13 @@ export class Realm {
       undefined,
       this.#readPlanByURL,
     );
+    let crossRealmReader = await this.#crossRealmReaderOf(requestContext);
     let doc = await this.#realmIndexQueryEngine.searchEntry(
       dbUrl,
       { htmlQuery, fieldset, kind },
       {
         loadLinks: true,
+        crossRealmReader,
         ...(duringPrerender
           ? { cacheOnlyDefinitions: true, skipLinkAssemblyBudget: true }
           : {}),
@@ -24936,6 +25060,12 @@ export class Realm {
           })
         : [],
     );
+    // An item carries the cards it reaches in another realm as this reader may
+    // read them. A pure-html body carries none, and keeps the validator a
+    // client rebuilds.
+    if (doc.data.relationships.item) {
+      etag = withCrossRealmReader(etag, crossRealmReader);
+    }
     let ifNoneMatch = request.headers.get('if-none-match');
     if (ifNoneMatch && ifNoneMatchMatches(ifNoneMatch, etag)) {
       return createResponse({
@@ -25605,6 +25735,14 @@ export class Realm {
         ),
       readCardHeaders: (url, linkShape, reader) =>
         this.#readCardHeaders(url, linkShape, reader),
+      // A clearance this realm granted names the call it was granted to. One
+      // it can't place reads other realms as no one.
+      crossRealmReader: async (clearance) => {
+        let context = this.#clearedContexts.get(clearance);
+        return context
+          ? await this.#crossRealmReaderOf(context)
+          : { anonymous: true };
+      },
       runHasStagedAnywhere: (run) => this.#runHasStagedAnywhere(run),
       withStagedCards: async (run, body) =>
         JSON.stringify(
@@ -25722,6 +25860,12 @@ export class Realm {
         : {}),
       ...(opts?.totalFromShortPage
         ? { totalFromShortPage: true as const }
+        : {}),
+      ...(opts?.crossRealmReader
+        ? { crossRealmReader: opts.crossRealmReader }
+        : {}),
+      ...(opts?.onCrossRealmRead
+        ? { onCrossRealmRead: opts.onCrossRealmRead }
         : {}),
     };
     return await this.#realmIndexQueryEngine.searchEntries(
@@ -26013,8 +26157,10 @@ export class Realm {
         declaredLinks,
         this.#decideLinkShape(request, rowClass)?.mode === 'links-only',
       );
+      let crossRealmReader = await this.#crossRealmReaderOf(requestContext);
       let runSearch = (signal?: AbortSignal) =>
         this.searchEntries(searchEntryQuery, {
+          ...(crossRealmReader ? { crossRealmReader } : {}),
           cacheOnlyDefinitions: duringPrerender,
           // Inside a prerender the search skips the `loadLinks`
           // relationship-assembly pass entirely: the host re-resolves every
