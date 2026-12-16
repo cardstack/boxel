@@ -2394,8 +2394,9 @@ export async function runTestRealmServerWithRealms({
   // `secureOriginURL` and `clientAddress` too.
   oauthProvider?: ConstructorParameters<typeof RealmServer>[0]['oauthProvider'];
   googleSignIn?: ConstructorParameters<typeof RealmServer>[0]['googleSignIn'];
-  // The secret the homeserver's invite check signs with. Omit and
-  // `/_invite-check` answers that it isn't configured.
+  // The secret every Boxel Synapse module presents to the realm server. Omit
+  // and the module endpoints, such as `/_invite-check`, answer that they
+  // aren't configured.
   matrixModuleSecret?: string;
 }) {
   stripTlsEnvVars();
