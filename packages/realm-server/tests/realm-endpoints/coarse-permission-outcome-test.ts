@@ -653,12 +653,13 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function () {
         routeFlagsOf(INDEXING_ERRORS.posture),
         "the options are the procedure's posture",
       );
+      let chosen = testRealm.descriptorFor(
+        new Request(`${testRealm.url}_indexing-errors`, {
+          headers: { Accept: SupportedMimeType.JSONAPI },
+        }),
+      );
       assert.deepEqual(
-        testRealm.descriptorFor(
-          new Request(`${testRealm.url}_indexing-errors`, {
-            headers: { Accept: SupportedMimeType.JSONAPI },
-          }),
-        ),
+        { name: chosen.name, level: chosen.level },
         { name: INDEXING_ERRORS.name, level: INDEXING_ERRORS.level },
         "the pipeline asks for the procedure's level",
       );
