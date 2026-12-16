@@ -160,7 +160,10 @@ export default function searchCodec(opts: {
       });
     };
 
-    let jobId = searchCache ? prerenderJobId : null;
+    // Only a render's search is filed in the job-scoped cache: the job and
+    // consuming-realm headers are ones any caller can send.
+    let jobId =
+      searchCache && prepared.request.duringPrerender ? prerenderJobId : null;
     try {
       await respondWithJobScopedSearchCache(ctxt, {
         searchCache,

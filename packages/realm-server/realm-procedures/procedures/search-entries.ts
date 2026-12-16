@@ -162,7 +162,10 @@ export interface PreparedSearch {
   // telemetry read.
   request: Pick<
     SearchRequestFacts,
-    'loggingCorrelationId' | 'prerenderJobId' | 'consumingRealm'
+    | 'loggingCorrelationId'
+    | 'prerenderJobId'
+    | 'consumingRealm'
+    | 'duringPrerender'
   >;
   // Filled in by `compute`, on the path that computes a body.
   counts: {
@@ -1174,6 +1177,7 @@ async function prepare(
       loggingCorrelationId: input.loggingCorrelationId,
       prerenderJobId: input.prerenderJobId,
       consumingRealm: input.consumingRealm,
+      duringPrerender: input.duringPrerender,
     },
     counts,
     // Cut an over-budget live search off (408) rather than run it to
