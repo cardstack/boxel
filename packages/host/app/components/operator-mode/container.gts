@@ -37,6 +37,7 @@ import SecureSignIn from '@cardstack/host/components/matrix/secure-sign-in';
 import CodeSubmode from '@cardstack/host/components/operator-mode/code-submode';
 import HostSubmode from '@cardstack/host/components/operator-mode/host-submode';
 import InteractSubmode from '@cardstack/host/components/operator-mode/interact-submode';
+import config from '@cardstack/host/config/environment';
 import { getCardCollection } from '@cardstack/host/resources/card-collection';
 import { getCard } from '@cardstack/host/resources/card-resource';
 
@@ -211,6 +212,7 @@ export default class OperatorModeContainer extends Component<Signature> {
       markdownEmbedChooser: this.markdownEmbedChooser,
       mode: 'operator',
       submode: this.operatorModeStateService.state?.submode,
+      hostModeV2: Boolean(config.featureFlags?.hostModeV2),
     };
   }
 
