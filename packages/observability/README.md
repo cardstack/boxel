@@ -619,28 +619,34 @@ does not appear on a rule's resolved notice.
 
 The `Techops` email tells a `DatasourceError` apart from a rule's own alert:
 
-- Its subject starts with `[<env>] Monitoring problem, not an incident:` and
-  names the rule that could not run its query and the data source (Loki,
-  CloudWatch or the Boxel database). When the rule's notification group holds
-  more than one rule, it gives their number instead of a name.
+- Its subject starts with `[<env>] Monitoring problem, not an incident:`
+  (after `[RESOLVED]` on a recovery) and names the rule that could not run its
+  query and the data source (Loki, CloudWatch or the Boxel database). When
+  more than one rule in the email still fails, it gives their number instead
+  of a name.
 - Its body opens with `MONITORING PROBLEM, NOT AN INCIDENT`, then
   `Grafana's error:` with the alert's `Error` annotation, the reason the query
-  failed (for example `dial tcp <Loki's address>:3100: i/o timeout`). The query
-  string is cut out of the URL in it, because it holds the whole query and
-  buries the reason. The rule's own `description` follows.
+  failed (for example `dial tcp <Loki's address>:3100: i/o timeout`). The
+  template cuts everything from a `?` to the next `"` out of it, which removes
+  a URL's query string: that holds the whole query and buries the reason. The
+  rule's own `description` follows, and one "How urgent" paragraph ends the
+  email.
 - When the rule's query runs again, a `[RESOLVED]` email says
-  `the rule "<rule>" runs its query again`.
+  `The rule "<rule>" runs its query again`. It comes with the next update of
+  the email's group, about 5 minutes after the first email at the earliest.
 
-Grafana groups notifications by each rule's own grouping, so a data source
-outage sends one email for each group of `Techops` rules that ran during it
-(about eight for Loki), plus one from every other contact point whose rules
-read that data source. How urgent it is:
+Grafana groups notifications by each rule's own grouping
+(`notification_settings.group_by`), so a data source outage sends one email
+for each group of `Techops` rules that ran during it, several at once, plus
+the notifications of every other contact point whose rules read that data
+source. So judge by when the `[RESOLVED]` email comes, not by how many emails
+arrive:
 
-| What arrives                                                               | What it means                                                                                 | What to do                                                                |
-| -------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------- |
-| One email, with a `[RESOLVED]` email within a few minutes                  | The data source missed a query or two, such as Loki freezing for a minute under a heavy query | Nothing                                                                   |
-| Emails from many rules at once, or no `[RESOLVED]` email within 10 minutes | The data source is down, and every alert rule that reads it is blind until it recovers        | Look at the data source: for Loki, the `loki-<env>` ECS task and its logs |
-| One rule failing again and again while the others run                      | That rule's query is broken, or too heavy for the data source                                 | Fix the rule's query                                                      |
+| What arrives                                                   | What it means                                                                                 | What to do                                                                                          |
+| -------------------------------------------------------------- | --------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------- |
+| `[RESOLVED]` comes with the next update, about 5 minutes later | The data source missed a query or two, such as Loki freezing for a minute under a heavy query | Nothing                                                                                             |
+| No `[RESOLVED]` within 10 minutes                              | The data source is down, and every alert rule that reads it is blind until it recovers        | Look at the data source: for Loki, the `loki-<env>` ECS service and its log group `/ecs/loki-<env>` |
+| One rule keeps failing while the others recover                | That rule's query is broken, or too heavy for the data source                                 | Fix the rule's query                                                                                |
 
 The `Techops` subject and message templates are written out in each
 environment's contact point (`alerting-hosted/<env>/contact-points/techops.json`
