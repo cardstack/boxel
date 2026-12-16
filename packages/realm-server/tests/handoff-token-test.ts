@@ -154,6 +154,22 @@ module(basename(import.meta.filename), function () {
       assert.strictEqual(right.status, 200, 'the token is still good');
     });
 
+    test("a window's later hand-off refuses its earlier one", async function (assert) {
+      let auth = await secureSessionAuth(dbAdapter, JAMIE);
+      let earlier = await minted(auth);
+      let later = await minted(auth);
+      assert.strictEqual(
+        (await redeem(earlier.handoffToken)).status,
+        403,
+        'the window is no longer bound to the earlier device',
+      );
+      assert.strictEqual(
+        (await redeem(later.handoffToken)).status,
+        200,
+        'the latest hand-off signs in',
+      );
+    });
+
     test('an expired or unknown token is refused', async function (assert) {
       let { handoffToken } = await minted(
         await secureSessionAuth(dbAdapter, JAMIE),

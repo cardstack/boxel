@@ -122,8 +122,10 @@ export async function mintHandoffToken(
 // Redeems a hand-off token for the homeserver's module, for the user and
 // device the login names: marks it used in the same statement that finds it,
 // and answers its user and device. Undefined, spending nothing, for a token
-// that is unknown, used, expired, minted for another user or device, or
-// minted under a secure session that has since ended.
+// that is unknown, used, expired, minted for another user or device, minted
+// under a secure session that has since ended, or older than the window's
+// latest hand-off: the session must still be bound to the token's device
+// (`bindAppDevice`), so only the latest hand-off signs in.
 export async function redeemHandoffToken(
   dbAdapter: DBAdapter,
   handoffToken: string,
@@ -135,6 +137,7 @@ export async function redeemHandoffToken(
       WHERE t.token_hash = $1 AND t.used_at IS NULL AND t.expires_at > NOW()
         AND t.user_id = $2 AND t.device_id = $3
         AND s.id = t.secure_session_id AND s.user_id = t.user_id
+        AND s.app_device_id = t.device_id
         AND ${UNENDED_SESSION}
       RETURNING t.user_id, t.device_id`,
     { bind: [hashOf(handoffToken), login.userId, login.deviceId] },
