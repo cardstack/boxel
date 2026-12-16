@@ -66,6 +66,9 @@ import {
   CAPPED_TOTAL_LIMIT,
   executeFacetsPostgres,
 } from './query-engine/facets-card-meta.ts';
+import { executeFacetsSqlite } from './query-engine/facets-sqlite.ts';
+import { executeLogLetBindingSqlite } from './query-engine/log-query-sqlite.ts';
+import { compileScoreExpressionSql } from './query-engine/score-expression-sql.ts';
 import {
   executeAlgebraicPlanPostgres,
   executeLogLetBindingPostgres,
@@ -1292,7 +1295,7 @@ export class IndexQueryEngine {
       // in-SQL `LetVectorRef` without bouncing floats through Node.
       let nearLetFieldPathsByBinding = new Map<string, Set<string>>();
       let nonNearLetFieldPathsByBinding = new Map<string, Set<string>>();
-      if (rawQuery.let && this.#dbAdapter.kind === 'pg') {
+      if (rawQuery.let) {
         let scanLetRefs = (node: unknown, inNear = false): void => {
           if (typeof node === 'string' && node.startsWith('$')) {
             let dot = node.indexOf('.');
@@ -1374,7 +1377,11 @@ export class IndexQueryEngine {
               };
               if (bq.log !== undefined || bq.logs !== undefined) {
                 if (this.#dbAdapter.kind !== 'pg') {
-                  return [];
+                  return await executeLogLetBindingSqlite(
+                    this.#dbAdapter,
+                    realmURL,
+                    bq,
+                  );
                 }
                 return await executeLogLetBindingPostgres(
                   this.#dbAdapter,
@@ -1399,11 +1406,7 @@ export class IndexQueryEngine {
               let isOneBinding = Boolean(
                 bindingName && rawQuery.let?.[bindingName]?.one === true,
               );
-              if (
-                this.#dbAdapter.kind === 'pg' &&
-                rows.length === 1 &&
-                isOneBinding
-              ) {
+              if (rows.length === 1 && isOneBinding) {
                 let first = rows[0];
                 let nearPaths = bindingName
                   ? nearLetFieldPathsByBinding.get(bindingName)
@@ -1574,7 +1577,7 @@ export class IndexQueryEngine {
 
       let isCappedRequest = page?.total === 'capped';
       let runFacets = async (): Promise<FacetResult[] | undefined> => {
-        if (!facets?.length || this.#dbAdapter.kind !== 'pg') {
+        if (!facets?.length) {
           return undefined;
         }
         let fromWhereExpr = await this.makeExpression([
@@ -1584,6 +1587,15 @@ export class IndexQueryEngine {
           'WHERE',
           ...everyCondition,
         ]);
+        if (this.#dbAdapter.kind === 'sqlite') {
+          let sql = await expressionToSql('sqlite', fromWhereExpr);
+          return await executeFacetsSqlite(
+            this.#dbAdapter,
+            facets,
+            sql.text,
+            sql.values,
+          );
+        }
         let sql = await expressionToSql('pg', fromWhereExpr);
         return await executeFacetsPostgres(
           this.#dbAdapter,
@@ -2053,35 +2065,66 @@ export class IndexQueryEngine {
       // (same url, `instance` vs `file`) order deterministically.
       return ['ORDER BY i.url COLLATE "POSIX", i.type'];
     }
+    let exprParts = sort
+      .filter(
+        (
+          s,
+        ): s is Extract<
+          Sort[number],
+          { by: string } | { expression: string }
+        > => 'by' in s || 'expression' in s,
+      )
+      .map((s): CardExpression => {
+        if ('expression' in s) {
+          let vals: unknown[] = [];
+          let rawSql = compileScoreExpressionSql(
+            s.expression,
+            'i',
+            vals,
+            undefined,
+            this.#dbAdapter.kind === 'sqlite' ? 'sqlite' : 'pg',
+          );
+          let exprPartsSql: CardExpression = [];
+          for (let chunk of rawSql.split(/(\$\d+)/g)) {
+            let m = chunk.match(/^\$(\d+)$/);
+            if (m) {
+              exprPartsSql.push(param(vals[Number(m[1]) - 1] as any));
+            } else if (chunk) {
+              exprPartsSql.push(chunk);
+            }
+          }
+          return [
+            dbExpression({ pg: 'ANY_VALUE(', sqlite: '(' }),
+            ...exprPartsSql,
+            ')',
+            sortDirection(s.direction ?? 'desc'),
+            'NULLS LAST',
+          ];
+        }
+        return isMatchRelevanceSort(s)
+          ? [
+              `"${MATCH_RELEVANCE_SORT_KEY}"`,
+              sortDirection(s.direction ?? 'desc'),
+              'NULLS LAST',
+            ]
+          : [
+              // intentionally not using field arity here--not sure what it
+              // means to sort via a plural field
+              'ANY_VALUE(',
+              'on' in s
+                ? fieldQuery(s.by, s.on, false, 'sort')
+                : this.generalFieldSortColumn(s.by),
+              ')',
+              sortDirection(s.direction),
+              (s as { missing?: 'first' | 'last' }).missing === 'first'
+                ? 'NULLS FIRST'
+                : 'NULLS LAST',
+            ];
+      });
     return [
       'ORDER BY',
       ...separatedByCommas([
-        ...sort
-          .filter((s): s is Extract<Sort[number], { by: string }> => 'by' in s)
-          .map((s) =>
-            // `_matchRelevance` is the aggregated relevance column projected by
-            // the SELECT (see `_search`); reference the alias directly and default
-            // to `desc` (best match first). Everything else sorts on a column.
-            isMatchRelevanceSort(s)
-              ? [
-                  `"${MATCH_RELEVANCE_SORT_KEY}"`,
-                  sortDirection(s.direction ?? 'desc'),
-                  'NULLS LAST',
-                ]
-              : [
-                  // intentionally not using field arity here--not sure what it
-                  // means to sort via a plural field
-                  'ANY_VALUE(',
-                  'on' in s
-                    ? fieldQuery(s.by, s.on, false, 'sort')
-                    : this.generalFieldSortColumn(s.by),
-                  ')',
-                  sortDirection(s.direction),
-                  (s as { missing?: 'first' | 'last' }).missing === 'first'
-                    ? 'NULLS FIRST'
-                    : 'NULLS LAST',
-                ],
-          ),
+        ...exprParts,
         // `url` then `type` are the final sort keys for deterministic results
         // (the two rows of a dual-indexed card `.json` share a url).
         ['i.url COLLATE "POSIX"'],
@@ -2111,6 +2154,38 @@ export class IndexQueryEngine {
     let innerSortColumns: CardExpression = [];
     let outerKeys: CardExpression[] = [];
     sort.forEach((s, i) => {
+      if ('expression' in s) {
+        let alias = `_sort_${i}`;
+        let vals: unknown[] = [];
+        let rawSql = compileScoreExpressionSql(
+          s.expression,
+          'i',
+          vals,
+          undefined,
+          this.#dbAdapter.kind === 'sqlite' ? 'sqlite' : 'pg',
+        );
+        let exprPartsSql: CardExpression = [];
+        for (let chunk of rawSql.split(/(\$\d+)/g)) {
+          let m = chunk.match(/^\$(\d+)$/);
+          if (m) {
+            exprPartsSql.push(param(vals[Number(m[1]) - 1] as any));
+          } else if (chunk) {
+            exprPartsSql.push(chunk);
+          }
+        }
+        innerSortColumns.push(
+          ',',
+          dbExpression({ pg: 'ANY_VALUE(', sqlite: '(' }),
+          ...exprPartsSql,
+          `) AS ${alias}`,
+        );
+        outerKeys.push([
+          alias,
+          sortDirection(s.direction ?? 'desc'),
+          'NULLS LAST',
+        ]);
+        return;
+      }
       if (!('by' in s)) {
         return;
       }
@@ -2278,11 +2353,6 @@ export class IndexQueryEngine {
         pathsCondition(filter.paths, realmURL),
       ]);
     } else if ('hasField' in filter) {
-      if (this.#dbAdapter.kind !== 'pg') {
-        throw new InvalidQueryError(
-          'hasField filter requires PostgreSQL adapter',
-        );
-      }
       return every([
         ...(typeConditionRef ? [this.typeCondition(typeConditionRef)] : []),
         compileHasFieldCondition(filter as HasFieldFilter, {
@@ -2290,9 +2360,6 @@ export class IndexQueryEngine {
         }),
       ]);
     } else if ('links' in filter) {
-      if (this.#dbAdapter.kind !== 'pg') {
-        throw new InvalidQueryError('links filter requires PostgreSQL adapter');
-      }
       return every([
         ...(typeConditionRef ? [this.typeCondition(typeConditionRef)] : []),
         compileLinksCondition(filter as LinksFilter, {
@@ -2301,57 +2368,31 @@ export class IndexQueryEngine {
         }),
       ]);
     } else if ('text' in filter) {
-      if (this.#dbAdapter.kind !== 'pg') {
-        throw new InvalidQueryError('text filter requires PostgreSQL adapter');
-      }
       return every([
         ...(typeConditionRef ? [this.typeCondition(typeConditionRef)] : []),
         compileTextCondition(filter as TextFilter),
       ]);
     } else if ('pattern' in filter) {
-      if (this.#dbAdapter.kind !== 'pg') {
-        throw new InvalidQueryError(
-          'pattern filter requires PostgreSQL adapter',
-        );
-      }
       return every([
         ...(typeConditionRef ? [this.typeCondition(typeConditionRef)] : []),
         compilePatternCondition(filter as PatternFilter),
       ]);
     } else if ('within' in filter) {
-      if (this.#dbAdapter.kind !== 'pg') {
-        throw new InvalidQueryError(
-          'within filter requires PostgreSQL adapter',
-        );
-      }
       return every([
         ...(typeConditionRef ? [this.typeCondition(typeConditionRef)] : []),
         compileWithinCondition(filter as WithinFilter),
       ]);
     } else if ('near' in filter) {
-      if (this.#dbAdapter.kind !== 'pg') {
-        throw new InvalidQueryError('near filter requires PostgreSQL adapter');
-      }
       return every([
         ...(typeConditionRef ? [this.typeCondition(typeConditionRef)] : []),
         compileNearCondition(filter as NearFilter),
       ]);
     } else if ('logLines' in filter) {
-      if (this.#dbAdapter.kind !== 'pg') {
-        throw new InvalidQueryError(
-          'logLines filter requires PostgreSQL adapter',
-        );
-      }
       return every([
         ...(typeConditionRef ? [this.typeCondition(typeConditionRef)] : []),
         compileLogLinesCondition(filter as LogLinesFilter),
       ]);
     } else if ('expression' in filter || '$bxl' in filter) {
-      if (this.#dbAdapter.kind !== 'pg') {
-        throw new InvalidQueryError(
-          'BXL expression filter requires PostgreSQL adapter',
-        );
-      }
       let exprFilter = filter as ExpressionFilter;
       let exprSource =
         '$bxl' in exprFilter && exprFilter.$bxl !== undefined
