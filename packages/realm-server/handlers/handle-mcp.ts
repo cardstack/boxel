@@ -36,7 +36,10 @@ import {
   setRequestText,
 } from '../middleware/index.ts';
 import { clientIdForLogs } from '../lib/oauth-provider/client-metadata-document.ts';
-import { logCallerRefused } from '../lib/oauth-provider/events.ts';
+import {
+  logCallerRefused,
+  refusedRoute,
+} from '../lib/oauth-provider/events.ts';
 import {
   mcpTelemetry,
   type RealmServerMcpCaller,
@@ -107,6 +110,7 @@ export function mcpHandler({
         clientIdForLogs(caller.clientId),
         'insufficient-scope',
         resource.id,
+        refusedRoute({ on: 'mcp', tool: result.tool }),
         `token refused: insufficient scope for tool ${result.tool}, resource ${resource.id}, client ${caller.clientId}`,
       );
       ctxt.status = 403;

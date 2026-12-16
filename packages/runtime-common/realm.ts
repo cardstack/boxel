@@ -16538,6 +16538,7 @@ export class Realm {
           },
           reason,
           resource,
+          dispatch.route ?? { method: decisionEntry.method, path: undefined },
         );
       }
     };
@@ -16634,9 +16635,10 @@ export class Realm {
     caller: OAuthCaller,
     reason: OAuthCallerRefusal,
     resource: string,
+    route: { method: string; path: string | undefined },
   ): void {
     try {
-      oauth.refused?.(caller, reason, resource);
+      oauth.refused?.(caller, reason, resource, route);
     } catch (e: unknown) {
       this.#log.error(`OAuth refusal hook failed (${reason})`, e);
     }

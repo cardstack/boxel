@@ -119,7 +119,9 @@ export type OAuthProviderEvent =
   // `revoked`, `wrong-resource`), or a token it accepted on a route no scope
   // maps (`route-not-mapped`) or without the scope the route needs
   // (`insufficient-scope`). `resource` is a resource ID, or `Boxel API` for
-  // the realm server's own routes.
+  // the realm server's own routes. A verified caller's refusal names the
+  // route it was refused at (`refusedRoute`); the lookup's come before any
+  // route is judged, and name none.
   | {
       event: 'resource-refused';
       reason: string;
@@ -127,6 +129,7 @@ export type OAuthProviderEvent =
       client?: string;
       grant?: Pseudonym;
       user?: Pseudonym;
+      route?: string;
     }
   // Traffic past a limit's `alert` mark (`caller-limit.ts`).
   | { event: 'rate-limit-alert' };
@@ -186,14 +189,40 @@ export async function userPseudonym(
   }
 }
 
+// How a refusal names the route it was refused at, so the alerts can tell
+// many routes refused from one route refused many times: the method and the
+// route as its router registered it, never the URL, whose path carries
+// realm names and card IDs. A realm route's path is the realm's own, after
+// `<realm>`; a realm-server route's is the server's; an `/mcp` tool is named
+// `MCP <tool>`. A call that reached no router route is named by its method
+// alone.
+export type RefusedRoute =
+  | { on: 'server'; method: string; path: string | undefined }
+  | { on: 'realm'; method: string; path: string | undefined }
+  | { on: 'mcp'; tool: string };
+
+export function refusedRoute(route: RefusedRoute): string {
+  if (route.on === 'mcp') {
+    return `MCP ${route.tool}`;
+  }
+  if (!route.path) {
+    return `${route.method} (no route)`;
+  }
+  if (route.on === 'realm') {
+    return `${route.method} <realm>${route.path.startsWith('/') ? '' : '/'}${route.path}`;
+  }
+  return `${route.method} ${route.path}`;
+}
+
 // A verified caller refused at a route: the event names its client (as
-// `clientIdForLogs` names it), grant and user, and `message` is the line's
-// own sentence.
+// `clientIdForLogs` names it), grant, user and the route (`refusedRoute`),
+// and `message` is the line's own sentence.
 export function logCallerRefused(
   caller: OAuthCaller,
   client: string,
   reason: OAuthCallerRefusal,
   resource: string,
+  route: string,
   message: string,
 ): void {
   logOAuthEvent(
@@ -205,6 +234,7 @@ export function logCallerRefused(
       client,
       grant: pseudonym(caller.grantId),
       user: pseudonym(caller.userId),
+      route,
     },
     message,
   );

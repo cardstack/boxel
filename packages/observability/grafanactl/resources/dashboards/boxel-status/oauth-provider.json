@@ -936,7 +936,7 @@
           "type": "loki",
           "uid": "loki"
         },
-        "description": "Calls a resource refused (resource-refused): the lookup's unknown, expired, revoked and wrong-resource, and a verified caller's route-not-mapped, insufficient-scope and assume-user.",
+        "description": "Calls a resource refused (resource-refused): the lookup's unknown, expired, revoked and wrong-resource, and a verified caller's route-not-mapped, insufficient-scope and assume-user. Which routes: \"Connections refused most, by route\" and \"Routes refused most\" below.",
         "fieldConfig": {
           "defaults": {
             "color": {
@@ -999,14 +999,14 @@
           "type": "loki",
           "uid": "loki"
         },
-        "description": "The 10 grants with the most route-not-mapped, insufficient-scope and assume-user refusals in the selected range. Alert: 20 for one grant in 15 minutes. Users, grants and networks appear only as pseudonyms: the first 16 hex characters of the SHA-256 of users.id, the grant ID, or the network. The oauth-provider skill's Alerts section has the SQL that finds the row.",
+        "description": "The 10 connections (grant and route) with the most route-not-mapped, insufficient-scope and assume-user refusals in the selected range, one row per route. Alerts: one grant refused on 5 different routes in 15 minutes (probing), and one grant refused 20 times on the same route in 15 minutes (likely a route-map gap or an app bug). A route is its method and pattern as the router registered it: GET /_user on the realm server, GET <realm>/_automation-runs in a realm, MCP <tool> for an /mcp tool. Users, grants and networks appear only as pseudonyms: the first 16 hex characters of the SHA-256 of users.id, the grant ID, or the network. The oauth-provider skill's Alerts section has the SQL that finds the row.",
         "fieldConfig": {
           "defaults": {},
           "overrides": []
         },
         "gridPos": {
           "h": 8,
-          "w": 12,
+          "w": 24,
           "x": 0,
           "y": 39
         },
@@ -1026,13 +1026,13 @@
               "uid": "loki"
             },
             "editorMode": "code",
-            "expr": "topk(10, sum by (client, grant) (count_over_time({service=\"realm-server\", env=\"$env\"} |= \"boxel:oauth-provider\" | json | drop __error__, __error_details__ | line_format `{{ if .log }}{{ regexReplaceAll \"^\\\\[worker [^\\\\]]+\\\\]: \" .log \"\" }}{{ else }}{{ regexReplaceAll \"^\\\\[worker [^\\\\]]+\\\\]: \" __line__ \"\" }}{{ end }}` | json | channel=\"boxel:oauth-provider\" | event=\"resource-refused\" | reason=~\"route-not-mapped|insufficient-scope|assume-user\" [$__range])))",
+            "expr": "topk(10, sum by (client, grant, route) (count_over_time({service=\"realm-server\", env=\"$env\"} |= \"boxel:oauth-provider\" | json | drop __error__, __error_details__ | line_format `{{ if .log }}{{ regexReplaceAll \"^\\\\[worker [^\\\\]]+\\\\]: \" .log \"\" }}{{ else }}{{ regexReplaceAll \"^\\\\[worker [^\\\\]]+\\\\]: \" __line__ \"\" }}{{ end }}` | json | channel=\"boxel:oauth-provider\" | event=\"resource-refused\" | reason=~\"route-not-mapped|insufficient-scope|assume-user\" [$__range])))",
             "legendFormat": "",
             "refId": "A",
             "queryType": "instant"
           }
         ],
-        "title": "Connections refused most at routes",
+        "title": "Connections refused most, by route",
         "type": "table",
         "transformations": [
           {
@@ -1052,7 +1052,82 @@
                 "Time": true
               },
               "renameByName": {
-                "Value": "refusals or consents"
+                "Value": "refusals"
+              },
+              "indexByName": {
+                "client": 0,
+                "grant": 1,
+                "route": 2,
+                "Value": 3
+              }
+            }
+          }
+        ]
+      },
+      {
+        "datasource": {
+          "type": "loki",
+          "uid": "loki"
+        },
+        "description": "The 10 routes with the most route-not-mapped, insufficient-scope and assume-user refusals in the selected range, by reason, whatever the connection. A route refused often by many connections is most likely missing from the route map, or mapped to a scope apps don't ask for.",
+        "fieldConfig": {
+          "defaults": {},
+          "overrides": []
+        },
+        "gridPos": {
+          "h": 8,
+          "w": 12,
+          "x": 0,
+          "y": 47
+        },
+        "id": 23,
+        "options": {
+          "cellHeight": "sm",
+          "showHeader": true,
+          "footer": {
+            "show": false
+          }
+        },
+        "pluginVersion": "12.4.3",
+        "targets": [
+          {
+            "datasource": {
+              "type": "loki",
+              "uid": "loki"
+            },
+            "editorMode": "code",
+            "expr": "topk(10, sum by (route, reason) (count_over_time({service=\"realm-server\", env=\"$env\"} |= \"boxel:oauth-provider\" | json | drop __error__, __error_details__ | line_format `{{ if .log }}{{ regexReplaceAll \"^\\\\[worker [^\\\\]]+\\\\]: \" .log \"\" }}{{ else }}{{ regexReplaceAll \"^\\\\[worker [^\\\\]]+\\\\]: \" __line__ \"\" }}{{ end }}` | json | channel=\"boxel:oauth-provider\" | event=\"resource-refused\" | reason=~\"route-not-mapped|insufficient-scope|assume-user\" [$__range])))",
+            "legendFormat": "",
+            "refId": "A",
+            "queryType": "instant"
+          }
+        ],
+        "title": "Routes refused most",
+        "type": "table",
+        "transformations": [
+          {
+            "id": "labelsToFields",
+            "options": {
+              "mode": "columns"
+            }
+          },
+          {
+            "id": "merge",
+            "options": {}
+          },
+          {
+            "id": "organize",
+            "options": {
+              "excludeByName": {
+                "Time": true
+              },
+              "renameByName": {
+                "Value": "refusals"
+              },
+              "indexByName": {
+                "route": 0,
+                "reason": 1,
+                "Value": 2
               }
             }
           }
@@ -1072,7 +1147,7 @@
           "h": 8,
           "w": 12,
           "x": 12,
-          "y": 39
+          "y": 47
         },
         "id": 18,
         "options": {
@@ -1128,7 +1203,7 @@
           "h": 1,
           "w": 24,
           "x": 0,
-          "y": 47
+          "y": 55
         },
         "id": 19,
         "panels": [],
@@ -1149,7 +1224,7 @@
           "h": 8,
           "w": 12,
           "x": 0,
-          "y": 48
+          "y": 56
         },
         "id": 20,
         "options": {
@@ -1204,7 +1279,7 @@
           "h": 8,
           "w": 12,
           "x": 12,
-          "y": 48
+          "y": 56
         },
         "id": 21,
         "options": {
