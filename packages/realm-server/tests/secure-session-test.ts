@@ -34,6 +34,7 @@ import {
 } from './helpers/index.ts';
 import { logLinesDuring, withLogDefinition } from './helpers/log-capture.ts';
 import { secureSessionAuth } from './helpers/secure-session.ts';
+import { UnavailableStore } from './helpers/unavailable-store.ts';
 import {
   createJWT as createRealmServerJWT,
   createSecureSessionJWT,
@@ -59,6 +60,7 @@ import {
 import {
   ACCOUNT_SETUP_LIMIT,
   AccountSetupAddressUnknown,
+  AccountSetupUnavailable,
   parseAccountSetupLimit,
   takeAccountSetup,
 } from '../lib/session-room.ts';
@@ -957,6 +959,11 @@ module(basename(import.meta.filename), function () {
         takeAccountSetup({ ...limit, clientAddress: undefined }),
         AccountSetupAddressUnknown,
         'no address is refused',
+      );
+      await assert.rejects(
+        takeAccountSetup({ ...limit, store: new UnavailableStore() }),
+        AccountSetupUnavailable,
+        'a store that cannot be read admits no one',
       );
     });
 
