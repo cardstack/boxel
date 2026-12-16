@@ -9,6 +9,7 @@ scope:
   - packages/host/app/lib/realm-runner/run-batching.ts
   - packages/host/app/tools/run-automation.ts
   - packages/realm-server/handlers/handle-request-forward.ts
+  - packages/realm-server/realm-procedures/procedures/request-forward.ts
   - packages/realm-server/lib/allowed-proxy-destinations.ts
   - packages/realm-server/**/*ai-batch*
   - packages/realm-server/**/*openrouter-batch*

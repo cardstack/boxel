@@ -3,6 +3,7 @@ import * as fs from 'fs/promises';
 import { readdirSync, readFileSync } from 'fs';
 import * as path from 'path';
 import { isProtectedFile } from './realm-sync-base.ts';
+import { warnLocalCheckpointsDeprecated } from './local-checkpoints-deprecation.ts';
 
 export interface Checkpoint {
   hash: string;
@@ -371,6 +372,10 @@ export class CheckpointManager {
     // The message goes on stdin: a push of a few thousand files lists every
     // one, which outgrows the 128 KB Linux allows a single argument (E2BIG).
     await this.spawnGit(['commit', '-F', '-'], () => false, fullMessage);
+
+    // Every command that writes a checkpoint, implicitly or not, says once
+    // that local checkpoints are going away.
+    warnLocalCheckpointsDeprecated();
 
     const hash = (await this.git('rev-parse', 'HEAD')).trim();
     const shortHash = hash.substring(0, 7);
