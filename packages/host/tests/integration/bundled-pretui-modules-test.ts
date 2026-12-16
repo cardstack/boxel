@@ -3,6 +3,8 @@ import { getService } from '@universal-ember/test-support';
 
 import { module, test } from 'qunit';
 
+import { identify } from '@cardstack/runtime-common';
+
 import { BUNDLED_BASE_MODULES } from '@cardstack/host/lib/bundled-base';
 import { BUNDLED_PRETUI_MODULES } from '@cardstack/host/lib/bundled-pretui';
 import { scopedCSSRegistry } from '@cardstack/host/lib/bundled-scoped-css';
@@ -105,6 +107,17 @@ module('Integration | bundled Pret UI modules', function (hooks) {
       "the usage page's relative import is host's own Kbd",
     );
     assert.strictEqual(prefixed.Kbd, Kbd, "card code's Kbd is host's too");
+  });
+
+  test('a bundled Pret UI class is named by the module card code imports it from', async function (assert) {
+    let loader = getService('loader-service').loader;
+    let served = await loader.import<{ Kbd: unknown }>(
+      `${PRETUI_PREFIX}components/kbd`,
+    );
+    assert.deepEqual(identify(served.Kbd), {
+      module: `${PRETUI_PREFIX}components/kbd`,
+      name: 'Kbd',
+    });
   });
 
   // The set has to be closed under imports, for the reason the bundled base

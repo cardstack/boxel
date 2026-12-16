@@ -252,15 +252,15 @@ const LOADER_ONLY_ALLOWED = {
   },
   'model-viewer/index': {
     'bare fetch':
-      "the vendored engine's own loading; ModelViewer hands it a blob URL " +
-      'fetched through the loader',
+      "the vendored engine's own loading, which host's build points at " +
+      'internal/engine-fetch (lib/engine-fetch-plugin.cjs)',
     'dynamic import':
       'imports a Lottie loader from the URL a caller sets; Pret UI sets none',
   },
   'wavesurfer/index': {
     'bare fetch':
-      "the vendored engine's own loading; the waveform hands it a blob " +
-      'fetched through the loader, or local bytes',
+      "the vendored engine's own loading, which host's build points at " +
+      'internal/engine-fetch (lib/engine-fetch-plugin.cjs)',
   },
 };
 

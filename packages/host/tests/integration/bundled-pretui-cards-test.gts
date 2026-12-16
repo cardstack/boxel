@@ -49,20 +49,23 @@ const PILOT_CARD = `
   }
 `;
 
-const MEDIA_CARD = `
-  import { CardDef, Component } from '@cardstack/base/card-api';
-  import { ModelViewer } from '@cardstack/pretui/components/model-viewer';
-  import { Waveform } from '@cardstack/pretui/components/waveform';
+// A card showing a model and an audio file, both by their URL in the realm.
+function mediaCard(model: string, audio: string): string {
+  return `
+    import { CardDef, Component } from '@cardstack/base/card-api';
+    import { ModelViewer } from '@cardstack/pretui/components/model-viewer';
+    import { Waveform } from '@cardstack/pretui/components/waveform';
 
-  export class Media extends CardDef {
-    static isolated = class Isolated extends Component<typeof this> {
-      <template>
-        <ModelViewer @src='${testRealmURL}crate.glb' @alt='A crate' />
-        <Waveform @src='${testRealmURL}note.wav' @label='Desk note' />
-      </template>
-    };
-  }
-`;
+    export class Media extends CardDef {
+      static isolated = class Isolated extends Component<typeof this> {
+        <template>
+          <ModelViewer @src='${testRealmURL}${model}' @alt='A model' />
+          <Waveform @src='${testRealmURL}${audio}' @label='Desk note' />
+        </template>
+      };
+    }
+  `;
+}
 
 // Half a second of a 440Hz tone, as 8kHz 16-bit mono PCM.
 function toneWav(): Uint8Array {
@@ -110,6 +113,57 @@ function emptyGlb(): Uint8Array {
   bytes.fill(0x20, 20);
   bytes.set(json, 20);
   return bytes;
+}
+
+// A glTF model in two files: the JSON names its one buffer, a triangle's three
+// vertices, by relative path, so the loader fetches `scene.bin` beside it.
+function triangleGltf(): { gltf: string; bin: Uint8Array } {
+  let bin = new Uint8Array(
+    new Float32Array([0, 0, 0, 1, 0, 0, 0, 1, 0]).buffer,
+  );
+  let gltf = JSON.stringify({
+    asset: { version: '2.0' },
+    scene: 0,
+    scenes: [{ nodes: [0] }],
+    nodes: [{ mesh: 0 }],
+    meshes: [{ primitives: [{ attributes: { POSITION: 0 } }] }],
+    accessors: [
+      {
+        bufferView: 0,
+        componentType: 5126, // FLOAT
+        count: 3,
+        type: 'VEC3',
+        min: [0, 0, 0],
+        max: [1, 1, 0],
+      },
+    ],
+    bufferViews: [{ buffer: 0, byteLength: bin.byteLength }],
+    buffers: [{ uri: 'scene.bin', byteLength: bin.byteLength }],
+    materials: [],
+  });
+  return { gltf, bin };
+}
+
+// The phase a media component settles in once it stops loading.
+async function settledPhase(selector: string): Promise<string | null> {
+  await waitUntil(
+    () =>
+      document.querySelector(selector)?.getAttribute('data-phase') !==
+      'loading',
+    { timeout: 10000 },
+  );
+  return document.querySelector(selector)!.getAttribute('data-phase');
+}
+
+const MODEL = '[data-test-pretui-model-viewer]';
+const WAVEFORM = '[data-test-pretui-waveform]';
+
+// What the model element loads. The element is defined, so the template sets
+// `src` as a property, and model-viewer doesn't reflect it to the attribute.
+function viewerSrc(): string | undefined {
+  return document.querySelector<HTMLElement & { src?: string }>(
+    `${MODEL} model-viewer`,
+  )?.src;
 }
 
 // What decides how an element looks and what a test finds it by: its tag, its
@@ -254,67 +308,146 @@ module('Integration | bundled Pret UI in cards', function (hooks) {
       .exists({ count: 2 }, "Lookup's records are listed");
   });
 
-  test('ModelViewer and Waveform load their files from a private realm', async function (assert) {
-    let glb = emptyGlb();
+  // Records each request that reaches the test realm through the virtual
+  // network while `run` runs, and whether it carried credentials. The page's
+  // own `fetch` never gets that far.
+  async function realmRequests(run: () => Promise<void>) {
+    let network = getService('network');
+    let requests: { path: string; authorized: boolean }[] = [];
+    let spy = async (request: Request) => {
+      if (request.url.startsWith(testRealmURL)) {
+        requests.push({
+          path: request.url.slice(testRealmURL.length),
+          authorized: request.headers.has('Authorization'),
+        });
+      }
+      return null;
+    };
+    network.virtualNetwork.mount(spy, { prepend: true });
+    try {
+      await run();
+    } finally {
+      network.virtualNetwork.unmount(spy);
+    }
+    return requests;
+  }
+
+  async function renderMedia(contents: Record<string, string | Uint8Array>) {
     await setupIntegrationTestRealm({
       mockMatrixUtils,
       enforcePermissions: true,
       permissions: { [TEST_USER]: ['read', 'write'] },
-      contents: {
-        'media.gts': MEDIA_CARD,
-        'crate.glb': glb,
-        'note.wav': toneWav(),
-      },
+      contents,
     });
     let { Media } = await loader.import<{ Media: typeof CardDef }>(
       `${testRealmURL}media`,
     );
     await renderCard(loader, new Media(), 'isolated');
+  }
 
-    await waitUntil(
-      () =>
-        document
-          .querySelector('[data-test-pretui-waveform]')
-          ?.getAttribute('data-phase') !== 'loading',
-      { timeout: 10000 },
+  test('ModelViewer and Waveform load their files from a private realm', async function (assert) {
+    let requests = await realmRequests(async () => {
+      await renderMedia({
+        'media.gts': mediaCard('crate.glb', 'note.wav'),
+        'crate.glb': emptyGlb(),
+        'note.wav': toneWav(),
+      });
+      // Waits for the fetch only. Whether the waveform then plays depends on
+      // the browser playing the content type the realm serves for `.wav`.
+      await settledPhase(WAVEFORM);
+      await click('[data-test-pretui-model-gate]');
+      assert.strictEqual(
+        await settledPhase(MODEL),
+        'ready',
+        'the model loaded',
+      );
+    });
+    assert.strictEqual(
+      viewerSrc(),
+      `${testRealmURL}crate.glb`,
+      'the model element loads the URL it was given',
     );
-    assert
-      .dom('[data-test-pretui-waveform]')
-      .hasAttribute('data-phase', 'ready', 'the waveform decoded the audio');
+    for (let path of ['crate.glb', 'note.wav']) {
+      assert.true(
+        requests.some((r) => r.path === path && r.authorized),
+        `${path} was fetched through the loader, with credentials`,
+      );
+    }
+  });
 
-    await click('[data-test-pretui-model-gate]');
-    // The element is defined, so the template sets `src` as a property, and
-    // model-viewer doesn't reflect it to the attribute.
-    let viewerSrc = () =>
-      document.querySelector<HTMLElement & { src?: string }>(
-        '[data-test-pretui-model-viewer] model-viewer',
-      )?.src;
-    await waitUntil(
-      () =>
-        document
-          .querySelector('[data-test-pretui-model-viewer]')
-          ?.getAttribute('data-phase') !== 'loading',
-      { timeout: 10000 },
-    );
-    assert
-      .dom('[data-test-pretui-model-viewer]')
-      .hasAttribute('data-phase', 'ready', 'the model loaded');
-    let loaded = viewerSrc();
-    assert.true(loaded?.startsWith('blob:'), 'the model element got a blob');
-    let reloaded = await waitUntil(() => viewerSrc() !== loaded, {
-      timeout: 1000,
-    }).then(
-      () => true,
-      () => false,
-    );
-    assert.false(reloaded, 'a loaded model is not fetched again');
-    let served = new Uint8Array(
-      await (await fetch(viewerSrc()!)).arrayBuffer(),
-    );
+  test("a .gltf model's relative files load through the loader", async function (assert) {
+    let { gltf, bin } = triangleGltf();
+    let requests = await realmRequests(async () => {
+      await renderMedia({
+        'media.gts': mediaCard('scene.gltf', 'note.wav'),
+        'scene.gltf': gltf,
+        'scene.bin': bin,
+        'note.wav': toneWav(),
+      });
+      await click('[data-test-pretui-model-gate]');
+      assert.strictEqual(
+        await settledPhase(MODEL),
+        'ready',
+        'the model loaded',
+      );
+    });
+    for (let path of ['scene.gltf', 'scene.bin']) {
+      assert.true(
+        requests.some((r) => r.path === path && r.authorized),
+        `${path} was fetched through the loader, with credentials`,
+      );
+    }
+  });
+
+  // Both engines throw on a failed response without reading its body. An
+  // unread body keeps its connection busy until it is collected, so the
+  // request after it can queue.
+  test("a failed media request's body is cancelled", async function (assert) {
+    let cancelled = new Set<string>();
+    let missing = async (request: Request) => {
+      let path = request.url.slice(testRealmURL.length);
+      if (
+        !request.url.startsWith(testRealmURL) ||
+        !path.startsWith('missing.')
+      ) {
+        return null;
+      }
+      // One chunk, unread: cancelling the body still reaches `cancel`.
+      let body = new ReadableStream({
+        start(controller) {
+          controller.enqueue(new TextEncoder().encode('not found'));
+          controller.close();
+        },
+        cancel() {
+          cancelled.add(path);
+        },
+      });
+      return new Response(body, { status: 404, statusText: 'Not Found' });
+    };
+    let network = getService('network');
+    network.virtualNetwork.mount(missing, { prepend: true });
+    try {
+      await renderMedia({
+        'media.gts': mediaCard('missing.glb', 'missing.wav'),
+      });
+      assert.strictEqual(
+        await settledPhase(WAVEFORM),
+        'error',
+        'the waveform reports the failure',
+      );
+      await click('[data-test-pretui-model-gate]');
+      assert.strictEqual(
+        await settledPhase(MODEL),
+        'error',
+        'the model viewer reports the failure',
+      );
+    } finally {
+      network.virtualNetwork.unmount(missing);
+    }
     assert.deepEqual(
-      [...served],
-      [...glb],
-      'the model element was handed the bytes stored in the realm',
+      [...cancelled].sort(),
+      ['missing.glb', 'missing.wav'],
+      'each failed response had its body cancelled',
     );
   });
 });
