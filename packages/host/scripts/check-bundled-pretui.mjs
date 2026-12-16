@@ -1,4 +1,4 @@
-// Enforces the three rules `BUNDLED_PRETUI_MODULES` rests on, as
+// Enforces the rules `BUNDLED_PRETUI_MODULES` rests on, as
 // check-bundled-base.mjs does for base. Nothing else in the build can see them,
 // and none fails loudly when broken.
 //
@@ -18,6 +18,13 @@
 // check-bundled-base.mjs for why: the bundled copy's `fetch` skips the virtual
 // network, its `import()` belongs to the bundler, and its `import.meta.url` is
 // the chunk's URL. Reach the loader with `import.meta.loader`.
+//
+// A bundled module imports another Pret UI module by relative path, never by
+// its `@cardstack/pretui/…` specifier. The scoped-CSS registry records a
+// module's own-package imports only when they are relative (see
+// packages/host/lib/bundled-scoped-css.mjs), so a module imported by prefix
+// is missing from its importer's declared deps, and a card's prerendered HTML
+// arrives without its styles, with no error.
 import { existsSync, globSync, readdirSync, readFileSync } from 'node:fs';
 import { dirname, join, matchesGlob, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -301,6 +308,7 @@ function main() {
     .map((path) => `${path} — ${realmOnlyReason(path)}`);
 
   let closureViolations = [];
+  let prefixedViolations = [];
   let loaderOnlyViolations = [];
 
   for (let name of bundled) {
@@ -310,6 +318,9 @@ function main() {
     }
     let code = withoutComments(readFileSync(file, 'utf8'));
     for (let specifier of runtimeImports(code)) {
+      if (specifier.startsWith(PREFIX)) {
+        prefixedViolations.push(`${name} imports ${specifier}`);
+      }
       let target = pretuiTargetOf(specifier, file);
       if (target && !bundled.has(target)) {
         closureViolations.push(`${name} imports ${target}`);
@@ -352,18 +363,21 @@ function main() {
   }
 
   let closure = [...new Set(closureViolations)].sort();
+  let prefixed = [...new Set(prefixedViolations)].sort();
   let loaderOnly = loaderOnlyViolations.sort();
 
   if (
     unaccounted.length === 0 &&
     wronglyBundled.length === 0 &&
     closure.length === 0 &&
+    prefixed.length === 0 &&
     loaderOnly.length === 0
   ) {
     console.log(
       `ok: ${bundled.size} Pret UI modules are bundled and ` +
         `${modules.length - globbed.length} are realm-only; the bundle is ` +
-        `closed under imports and uses nothing only the loader provides`,
+        `closed under imports, imports Pret UI by relative path, and uses ` +
+        `nothing only the loader provides`,
     );
     return;
   }
@@ -399,6 +413,20 @@ function main() {
         `Bundle it, or import a library module instead.\n`,
     );
     for (let line of closure) {
+      console.error(`  ${line}`);
+    }
+  }
+
+  if (prefixed.length > 0) {
+    console.error(
+      `\n${prefixed.length} import(s) of a Pret UI module by its ${PREFIX} ` +
+        `specifier, in a bundled module.\n` +
+        `The scoped-CSS registry records only relative imports inside the ` +
+        `package, so the imported module's stylesheet never reaches the ` +
+        `prerendered deps of a card that renders it.\n` +
+        `Import it by relative path.\n`,
+    );
+    for (let line of prefixed) {
       console.error(`  ${line}`);
     }
   }
