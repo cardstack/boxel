@@ -2,8 +2,8 @@
 status: proposed
 date: 2026-12-14
 scope:
-  - packages/matrix/support/synapse/modules/boxel_handoff.py
-  - packages/matrix/support/synapse/modules/test_boxel_handoff.py
+  - packages/matrix/support/synapse/modules/*.py
+  - packages/realm-server/main.ts
   - packages/realm-server/lib/handoff-tokens.ts
   - packages/realm-server/handlers/handle-handoff-token.ts
   - packages/postgres/migrations/*_add-handoff-tokens.js

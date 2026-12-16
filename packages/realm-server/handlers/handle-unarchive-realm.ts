@@ -20,6 +20,7 @@ import {
   notifyRealmsListUpdated,
   resolveAndAuthorizeArchiveTarget,
 } from './archive-realm-utils.ts';
+import { withDisclosure } from '@cardstack/runtime-common/realm-procedures/disclose';
 
 const log = logger('handle-unarchive');
 
@@ -81,10 +82,10 @@ export default function handleUnarchiveRealm({
           status: 200,
           headers: { 'content-type': SupportedMimeType.JSONAPI },
         },
-        requestContext: {
+        requestContext: withDisclosure({
           realm: { url: realmURL } as Realm,
           permissions,
-        },
+        }),
       });
       await setContextResponse(ctxt, response);
 

@@ -51,14 +51,11 @@ import {
 } from '../../lib/oauth-provider/registry.ts';
 import { requesterFromOAuthCaller } from '../../realm-procedures/requester.ts';
 import { setRequester } from '../../middleware/index.ts';
-import { handleFetchWorkspaceList } from '../../handlers/handle-workspace-list.ts';
+import { workspaceListCodec } from '../../handlers/handle-workspace-list.ts';
 import { bearerChallenge } from '../../lib/oauth-provider/resource.ts';
-import {
-  listWorkspaces,
-  listWorkspacesDescriptor,
-} from '../../realm-procedures/procedures/list-workspaces.ts';
-import { clear } from '../../realm-procedures/clear.ts';
-import { callerTarget, cleared } from '../../middleware/cleared.ts';
+import { listWorkspaces } from '../../realm-procedures/procedures/list-workspaces.ts';
+import { serve } from '../../realm-procedures/http.ts';
+import { execute } from '../../realm-procedures/server.ts';
 import type { RealmHttpServer as Server } from '../../server.ts';
 import { testRealmURL } from './helpers.ts';
 import { logLinesDuring } from '../helpers/log-capture.ts';
@@ -448,22 +445,25 @@ module(`server-endpoints/${basename(import.meta.filename)}`, function () {
         },
         resource,
       );
-      let clearance = await clear(
-        requester,
-        listWorkspacesDescriptor,
-        { kind: 'caller' },
-        clearedDepsFor(context.dbAdapter, testRealmURL.origin),
+      let executed = await execute(
+        {
+          ...clearedDepsFor(context.dbAdapter, testRealmURL.origin),
+          ...listWorkspacesHost(context.dbAdapter),
+        },
+        listWorkspaces,
+        {
+          requester,
+          target: { kind: 'caller' },
+          input: async () => ({}),
+          transport: 'mcp',
+        },
       );
-      if (isRefusal(clearance)) {
-        throw new Error(`refused in process: ${clearance.message}`);
+      if (isRefusal(executed)) {
+        throw new Error(`refused in process: ${executed.message}`);
       }
-      let list = await listWorkspaces(
-        {},
-        clearance,
-        listWorkspacesHost(context.dbAdapter),
-      );
-      if (list === undefined || isRefusal(list)) {
-        throw new Error(`no list in process: ${JSON.stringify(list)}`);
+      let list = executed.result;
+      if (list === undefined) {
+        throw new Error('no list in process');
       }
       assert.deepEqual(response.body.data.attributes.realms, list.realms);
       assert.deepEqual(
@@ -479,7 +479,7 @@ module(`server-endpoints/${basename(import.meta.filename)}`, function () {
     test('the route’s Clear answers a ceiling refusal as the Boxel API’s own 403 insufficient_scope', async function (assert) {
       // No request reaches this through the route: `jwtMiddleware` admits an
       // OAuth token only on a route its scope maps, which gives it a ceiling.
-      // So the route's `cleared` middleware and adapter are mounted alone,
+      // So the route's `serve` adapter is mounted alone,
       // behind a stand-in for the middleware that identifies a caller whose
       // scopes read no realm.
       let user = await registerListUser('list-no-scope');
@@ -505,8 +505,13 @@ module(`server-endpoints/${basename(import.meta.filename)}`, function () {
         await next();
       });
       let deps = clearedDepsFor(context.dbAdapter, testRealmURL.origin);
-      app.use(cleared(listWorkspacesDescriptor, deps, callerTarget));
-      app.use(handleFetchWorkspaceList(listWorkspacesHost(context.dbAdapter)));
+      app.use(
+        serve(
+          listWorkspaces,
+          { ...deps, ...listWorkspacesHost(context.dbAdapter) },
+          workspaceListCodec,
+        ),
+      );
 
       let response = await supertest(app.callback()).get('/_user-realms');
       assert.strictEqual(response.status, 403, response.text);

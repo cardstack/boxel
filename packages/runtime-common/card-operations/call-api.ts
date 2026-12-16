@@ -1170,12 +1170,16 @@ export interface CallApiSender {
 
 // How an automation run's call is sent. `responseByteBudget` is the most of
 // the response the call may read, besides the path's own size cap: what is
-// left of the run's `responseBytes` cap. `onResponseBytes` is told how many
-// bytes of the response were read, once, whether the call answered or its
-// response was refused for its size, and whether it was the budget that
-// refused it.
+// left of the run's `responseBytes` cap when the call was admitted.
+// `claimResponseBytes` adds each part of the response to the run's total as
+// it is read, and answers false once the total is past the cap, so calls the
+// run has out at once share the cap; a response it refuses is refused by the
+// budget. `onResponseBytes` is told how many bytes of the response were read,
+// once, whether the call answered or its response was refused for its size,
+// and whether it was the budget that refused it.
 export interface CallApiSendOptions {
   responseByteBudget?: number;
+  claimResponseBytes?: (bytes: number) => Promise<boolean>;
   onResponseBytes?: (bytes: number, budgetReached: boolean) => void;
 }
 
@@ -1190,7 +1194,10 @@ export interface CallApiRunAdmission {
 // resolved). `admitCall` counts the call against the run's `callApiCalls`
 // cap just before it is sent, and answers what is left of its
 // `responseBytes` cap; a call past either cap ends the run and is refused.
-// `recordResponse` adds the bytes the call read to the run, and when the
+// `claimResponseBytes` adds bytes the call has read to the run as they are
+// read, and answers whether the run is still within its `responseBytes` cap.
+// `recordResponse` adds the bytes the call read and didn't claim to the run,
+// and when the
 // budget refused the response, ends the run and answers the refusal to raise
 // in place of the size refusal. Each refusal is thrown as an
 // `OperationFailure`.
@@ -1200,6 +1207,7 @@ export interface CallApiRunMeter {
     operation: string,
   ): Promise<void>;
   admitCall(): Promise<CallApiRunAdmission>;
+  claimResponseBytes(bytes: number): Promise<boolean>;
   recordResponse(
     bytes: number,
     budgetReached: boolean,
@@ -1929,6 +1937,9 @@ export async function callApiOperation(
   // a retry included, and is admitted only while the run is still running.
   let sendOptions: CallApiSendOptions | undefined;
   let responseBytes: { bytes: number; budgetReached: boolean } | undefined;
+  // The bytes of this call's response already added to the run as they were
+  // read, so `recordResponse` adds only the rest.
+  let claimedBytes = 0;
   let admit = async (): Promise<void> => {
     if (!runMeter) {
       return;
@@ -1942,8 +1953,13 @@ export async function callApiOperation(
       }
       throw error;
     }
+    let meter = runMeter;
     sendOptions = {
       responseByteBudget: admission.responseByteBudget,
+      claimResponseBytes: async (bytes) => {
+        claimedBytes += bytes;
+        return await meter.claimResponseBytes(bytes);
+      },
       onResponseBytes: (bytes, budgetReached) => {
         responseBytes = { bytes, budgetReached };
         bytesRead = bytes;
@@ -1955,7 +1971,7 @@ export async function callApiOperation(
   let recordResponseBytes = async () =>
     runMeter && responseBytes
       ? await runMeter.recordResponse(
-          responseBytes.bytes,
+          Math.max(0, responseBytes.bytes - claimedBytes),
           responseBytes.budgetReached,
         )
       : undefined;
