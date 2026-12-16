@@ -1612,14 +1612,16 @@ module(`server-endpoints/${basename(import.meta.filename)}`, function () {
           errorRows[0].last_known_good_deps,
           'last_known_good_deps is preserved',
         );
-        assert.ok(
+        // The stylesheets live on the HTML row, which serves them below.
+        assert.false(
           errorRows[0].last_known_good_deps!.some((dep: string) =>
             dep.includes('.glimmer-scoped.css'),
           ),
-          'last_known_good_deps contains scoped CSS URL',
+          'the index row keeps no scoped CSS URL in last_known_good_deps',
         );
 
-        // Now request the HTML again - it should still include scoped CSS from last_known_good_deps
+        // The HTML is still served with the last good render's scoped CSS, from
+        // the prerendered_html row.
         let errorStateResponse = await request
           .get('/test/scoped-css-test')
           .set('Accept', 'text/html');
@@ -1631,11 +1633,11 @@ module(`server-endpoints/${basename(import.meta.filename)}`, function () {
         );
         assert.ok(
           errorStateResponse.text.includes('data-boxel-scoped-css'),
-          'scoped CSS style tag is still present after error (from last_known_good_deps)',
+          'scoped CSS style tag is still present after error',
         );
         assert.ok(
           errorStateResponse.text.includes('--scoped-css-marker: 1'),
-          'scoped CSS content is preserved from last_known_good_deps after card enters error state',
+          'scoped CSS content is preserved after card enters error state',
         );
       });
 

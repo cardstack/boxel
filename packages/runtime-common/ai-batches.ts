@@ -528,8 +528,9 @@ export async function dropFinishedAIBatchRequests(
 export const AI_BATCH_UNREADABLE_BACKOFF_SECONDS = [60, 300, 900, 3600];
 
 // Records that a run's pass couldn't read the results of its batch, which
-// completed, and when the tick may start the run's next pass again
-// (`retry_at`), each time later than the last.
+// completed, or couldn't reach the realm server for the run's journal at
+// all, and when the tick may start the run's next pass again (`retry_at`),
+// each time later than the last.
 export async function recordAIBatchUnreadable(
   dbAdapter: DBAdapter,
   batchId: string,

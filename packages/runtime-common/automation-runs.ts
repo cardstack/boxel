@@ -1583,6 +1583,29 @@ export async function addAutomationRunCounts(
   ]);
 }
 
+// Adds bytes a run's `callApi` responses read to its total, and answers the
+// total after the add. Responses read at once each add their own bytes to the
+// one row, so the total each sees counts all of them.
+export async function addAutomationRunResponseBytes(
+  dbAdapter: DBAdapter,
+  id: string,
+  bytes: number,
+): Promise<number | undefined> {
+  if (!Number.isSafeInteger(bytes) || bytes < 0) {
+    throw new Error(
+      `a run's callApiResponseBytes count can only grow by a whole number, not ${bytes}`,
+    );
+  }
+  let [row] = await query(dbAdapter, [
+    `UPDATE automation_runs SET ${COUNT_COLUMNS.callApiResponseBytes} = ${COUNT_COLUMNS.callApiResponseBytes} +`,
+    param(bytes),
+    'WHERE id =',
+    param(id),
+    `RETURNING ${COUNT_COLUMNS.callApiResponseBytes} AS total`,
+  ]);
+  return row ? Number(row.total) : undefined;
+}
+
 // The counts a run's caps bound one call at a time: each `callApi` and each
 // `resolve` is one call against its cap.
 export type AutomationRunCallCounter = 'callApiCalls' | 'resolveCalls';

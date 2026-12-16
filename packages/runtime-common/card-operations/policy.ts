@@ -19,6 +19,7 @@ import {
 } from '../path-specifier.ts';
 import { RealmPaths } from '../paths.ts';
 import { PRERENDERED_HTML_FORMATS } from '../prerendered-html-format.ts';
+import { filterNestsDeeperThan, MAX_FILTER_DEPTH } from '../query.ts';
 import { rri } from '../realm-identifiers.ts';
 import { chainType } from './adoption-chain.ts';
 import { carriesBuiltIn } from './dispatch.ts';
@@ -1485,6 +1486,17 @@ async function compileDocument(
                 : ' for a signed-in caller'
               : ''
           }, and it can't.\n\n${asSentence(outcome.problem)}`,
+        );
+        continue;
+      }
+      // A search refuses a filter nested deeper than `MAX_FILTER_DEPTH`, and
+      // would refuse every search this grant scopes, so the grant is left out
+      // here, where its author sees why.
+      if (filterNestsDeeperThan(outcome.filter, MAX_FILTER_DEPTH)) {
+        issue(
+          'policy-not-filterable',
+          `${grant.path}.where`,
+          `this grant is for a search, so its \`where\` condition has to work as a search filter, and it compiles to one nested more than ${MAX_FILTER_DEPTH} levels deep, deeper than a search accepts.\n\nNest fewer \`and\`, \`or\` and \`not\` inside one another.`,
         );
         continue;
       }

@@ -14,6 +14,19 @@
   },
   {
     "method": "DELETE",
+    "mimeType": "application/json",
+    "path": "/_connect-session",
+    "consumesCoarseOutcome": false,
+    "coarseReadOnly": false,
+    "appliesArchivedSeal": false,
+    "admitsVerifiedNonReaders": false,
+    "grantableBytes": false,
+    "operationalEndpoint": true,
+    "aclOnly": false,
+    "takesRunWrites": false
+  },
+  {
+    "method": "DELETE",
     "mimeType": "application/vnd.card+json",
     "path": "/|/.+(?<!.json)",
     "consumesCoarseOutcome": true,
@@ -670,7 +683,13 @@
     "grantableBytes": false,
     "operationalEndpoint": false,
     "aclOnly": false,
-    "takesRunWrites": false
+    "takesRunWrites": false,
+    "headAsksRead": {
+      "anonymous": {
+        "operations": ["read"],
+        "counted": "once-served"
+      }
+    }
   },
   {
     "method": "HEAD",
@@ -848,6 +867,32 @@
       "operations": "any",
       "counted": "by-handler"
     }
+  },
+  {
+    "method": "POST",
+    "mimeType": "application/json",
+    "path": "/_connect-session",
+    "consumesCoarseOutcome": false,
+    "coarseReadOnly": false,
+    "appliesArchivedSeal": false,
+    "admitsVerifiedNonReaders": false,
+    "grantableBytes": false,
+    "operationalEndpoint": true,
+    "aclOnly": false,
+    "takesRunWrites": false
+  },
+  {
+    "method": "POST",
+    "mimeType": "application/json",
+    "path": "/_connect-session/renew",
+    "consumesCoarseOutcome": false,
+    "coarseReadOnly": false,
+    "appliesArchivedSeal": false,
+    "admitsVerifiedNonReaders": false,
+    "grantableBytes": false,
+    "operationalEndpoint": true,
+    "aclOnly": false,
+    "takesRunWrites": false
   },
   {
     "method": "POST",
