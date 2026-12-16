@@ -37,11 +37,13 @@ many tokens a user mints, and SHOULD allow about 20 a minute.
 
 The app MUST redeem a hand-off token only by a Matrix login of type
 `ai.boxel.login.handoff`, naming the user, the token and the device id. The
-module MUST send the token to the realm server, which MUST mark it used in
-the same statement that finds it, and answer its user and device id. The
-module MUST accept the login only when both match the login's, and MUST
-refuse it on any other answer, including an unreachable realm server. A
-token MUST sign in at most once.
+module MUST send the token to the realm server with the login's user and
+device id. The realm server MUST mark the token used in the same statement
+that finds it, and only when it was minted for that user and device, so a
+login that names another one spends nothing. It MUST answer the token's user
+and device id. The module MUST accept the login only when both match the
+login's, and MUST refuse it on any other answer, including an unreachable
+realm server. A token MUST sign in at most once.
 
 ### 1.3. Ending
 
