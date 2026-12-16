@@ -64,7 +64,7 @@
       ]
     },
     "account-list.js": {
-      "bytes": 4374,
+      "bytes": 4379,
       "modules": [
         {
           "package": "@cardstack/secure-origin",
@@ -96,7 +96,7 @@
       "bytes": 1851
     },
     "accounts.js": {
-      "bytes": 3384,
+      "bytes": 3391,
       "modules": [
         {
           "package": "@cardstack/secure-origin",
@@ -1829,7 +1829,7 @@
       ]
     },
     "shell.css": {
-      "bytes": 134175,
+      "bytes": 134541,
       "sources": [
         {
           "package": "@cardstack/boxel-ui@0.0.0",
@@ -2237,7 +2237,7 @@
         },
         {
           "package": "@cardstack/secure-origin",
-          "module": "src/shell/sign-in/a2de595f17.css"
+          "module": "src/shell/sign-in/967f4780e4.css"
         },
         {
           "package": "@cardstack/secure-origin",
@@ -2250,7 +2250,7 @@
       ]
     },
     "shell.js": {
-      "bytes": 660930,
+      "bytes": 664429,
       "modules": [
         {
           "package": "@cardstack/boxel-icons@0.0.0",
@@ -3062,7 +3062,7 @@
         {
           "package": "@cardstack/secure-origin",
           "module": "src/shell/sign-in/account-switch.gts",
-          "size": 9421
+          "size": 11482
         },
         {
           "package": "@cardstack/secure-origin",
@@ -3107,12 +3107,12 @@
         {
           "package": "@cardstack/secure-origin",
           "module": "src/shell/sign-in/sign-in-page.gts",
-          "size": 3758
+          "size": 5763
         },
         {
           "package": "@cardstack/secure-origin",
           "module": "src/shell/sign-in/sign-out-page.gts",
-          "size": 993
+          "size": 1094
         },
         {
           "package": "@cardstack/secure-origin",
