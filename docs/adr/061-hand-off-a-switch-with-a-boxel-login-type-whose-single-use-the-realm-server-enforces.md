@@ -43,7 +43,11 @@ that finds it, and only when it was minted for that user and device, so a
 login that names another one spends nothing. It MUST answer the token's user
 and device id. The module MUST accept the login only when both match the
 login's, and MUST refuse it on any other answer, including an unreachable
-realm server. A token MUST sign in at most once.
+realm server. A token MUST sign in at most once. Synapse also offers a
+module's login type as a user-interactive auth re-authentication, and asks the
+same checker, so the module MUST refuse, before it redeems anything, unless
+the request is a login: a hand-off token MUST NOT change the password,
+deactivate the account, delete devices or add a 3PID.
 
 ### 1.3. Ending
 
