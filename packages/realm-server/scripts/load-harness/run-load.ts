@@ -540,9 +540,10 @@ async function writeCard(
 // cost tokens and minutes per run.
 //
 // HOW FAR THIS ACTUALLY GETS, which bounds what it can show. A 400 is the
-// expected shape: `handleRequestForward` verifies the JWT, parses the body, and
-// looks the destination up in `AllowedProxyDestinations` — a `proxy_endpoints`
-// read, cached for five seconds per replica — and rejects there. That lookup
+// expected shape: the route verifies the JWT, `requestForward` parses the
+// body and looks the destination up in `AllowedProxyDestinations` — a
+// `proxy_endpoints` read, cached for five seconds per replica — and rejects
+// there. That lookup
 // precedes admission, so a refused destination never takes the per-user cost
 // lock or an in-flight slot, and this flag does NOT reproduce a user's calls
 // contending for either. Reaching them takes an allowlisted destination, which

@@ -75,6 +75,13 @@ function canSubscribe(
   return typeof (dbAdapter as Partial<Subscribable>).subscribe === 'function';
 }
 
+// The lock key that serializes changes to one realm's host URLs, and whatever
+// must not interleave with them, such as issuing a Connect connection while
+// the switch is turned off.
+export function hostURLsLockKey(realmId: string): string {
+  return `host-urls:${realmId}`;
+}
+
 // The key a host is cached and stored under: its lowercased host, without a
 // trailing dot, with the port when it isn't the default one (ADR 033 §1.1).
 export function hostKey(url: URL): string {

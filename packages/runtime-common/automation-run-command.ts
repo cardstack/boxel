@@ -236,12 +236,15 @@ export type AutomationScriptOutcome = (
   // answers of a batch that completed (`batchUnreadable`), on that batch
   // still. Nothing the pass staged is committed (ADR 030 §1.2).
   // A pass whose batch is still being answered and isn't due yet
-  // (`batchNotDue`) waits on it again too.
+  // (`batchNotDue`) waits on it again too, as does a pass whose read of the
+  // run's journal never got the realm server's answer
+  // (`journalUnreachable`).
   | {
       state: 'waiting';
       batchId?: string;
       batchUnreadable?: boolean;
       batchNotDue?: boolean;
+      journalUnreachable?: boolean;
     }
   | {
       state: 'error';
@@ -325,7 +328,8 @@ export function isAutomationScriptOutcome(
     return (
       (typeof outcome.batchId === 'string' && outcome.batchId.length > 0) ||
       outcome.batchUnreadable === true ||
-      outcome.batchNotDue === true
+      outcome.batchNotDue === true ||
+      outcome.journalUnreachable === true
     );
   }
   return (

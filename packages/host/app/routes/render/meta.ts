@@ -13,6 +13,7 @@ import {
   beginRuntimeDependencyTrackingSession,
   identifyCard,
   internalKeyFor,
+  isScopedCSSRequest,
   logger,
   maybeRelativeReference,
   relationshipEntries,
@@ -203,6 +204,13 @@ export default class RenderMetaRoute extends Route<Model> {
     // pull in a given render tab — a warm tab would omit it. Building the search
     // doc always consumes it, so record it unconditionally, independent of that
     // load-hook timing.
+    //
+    // Scoped-CSS deps are left out. Each one base64-embeds a whole stylesheet
+    // in its URL, so a card importing many styled components carries hundreds
+    // of KB of them, and the index row has no use for them: invalidation
+    // matches a row's deps against the URL of a changed file, which is never
+    // a stylesheet's, and the stylesheets HTML serving needs come from
+    // `prerendered_html.deps`, which the HTML renders capture.
     let depsUnionStart = performance.now();
     let deps = [
       ...new Set([
@@ -211,7 +219,7 @@ export default class RenderMetaRoute extends Route<Model> {
         ...snapshotRuntimeDependencies({ excludeQueryOnly: true }).deps,
         ...searchableDeps,
       ]),
-    ];
+    ].filter((dep) => !isScopedCSSRequest(dep));
     let depsUnionMs = performance.now() - depsUnionStart;
 
     // Open a synchronous compute-memo pass over serializeCard. Computed fields

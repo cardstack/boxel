@@ -20,7 +20,12 @@
 
 import type { CodeRef, ResolvedCodeRef } from './code-ref.ts';
 import type { Definition, FieldDefinition } from './definitions.ts';
-import { assertQuery, type Filter } from './query.ts';
+import {
+  assertQuery,
+  filterNestsDeeperThan,
+  MAX_FILTER_DEPTH,
+  type Filter,
+} from './query.ts';
 import { isClientEvaluable } from './instance-filter-matcher.ts';
 import { RealmPaths } from './paths.ts';
 import { rri } from './realm-identifiers.ts';
@@ -1734,6 +1739,11 @@ function checkWhere(where: unknown): string | undefined {
     assertQuery({ filter: where });
   } catch (e: unknown) {
     return `where is not a valid filter: ${e instanceof Error ? e.message : String(e)}`;
+  }
+  // A lookup nests `where` one level deeper, under the route's type anchor,
+  // and its search holds the result to `MAX_FILTER_DEPTH`.
+  if (filterNestsDeeperThan(where, MAX_FILTER_DEPTH - 1)) {
+    return `where may nest at most ${MAX_FILTER_DEPTH - 1} levels deep, since a lookup nests it one level deeper`;
   }
   try {
     if (!isClientEvaluable(where as Filter)) {

@@ -1,4 +1,6 @@
 import { isCodeRef } from '../card-document-shape.ts';
+import { jsonNestsDeeperThan } from '../json-validation.ts';
+import { MAX_SEARCH_PAYLOAD_DEPTH } from '../search-utils.ts';
 import type { CodeRef, ResolvedCodeRef } from '../code-ref.ts';
 import { ensureTrailingSlash, type LocalPath } from '../paths.ts';
 import { runWithSearchTimeBudget, SearchBoundError } from '../search-bounds.ts';
@@ -1926,6 +1928,13 @@ function searchQuestionIn(
     if (!isPlainRecord(filter) || on !== undefined || params !== undefined) {
       throw invalid(
         `an ad-hoc search runs as \`query\` on the types its filter anchors to, so \`search\` carries its \`filter\` and nothing else`,
+      );
+    }
+    // Explaining the search walks the filter by recursion before it is
+    // validated, so its depth is bounded here, as a search body's is.
+    if (jsonNestsDeeperThan(filter, MAX_SEARCH_PAYLOAD_DEPTH)) {
+      throw invalid(
+        `\`search.filter\` may nest at most ${MAX_SEARCH_PAYLOAD_DEPTH} levels deep`,
       );
     }
     return { filter: filter as SearchEntryWireFilter };

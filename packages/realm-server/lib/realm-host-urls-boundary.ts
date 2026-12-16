@@ -5,8 +5,10 @@ import {
   ensureTrailingSlash,
   HtmlResourceType,
   MAX_REALMS_PER_SEARCH_REQUEST,
+  MAX_SEARCH_PAYLOAD_DEPTH,
   RealmPaths,
 } from '@cardstack/runtime-common';
+import { jsonNestsDeeperThan } from '@cardstack/runtime-common/json-validation';
 import {
   fullRequestURL,
   readRequestText,
@@ -872,6 +874,11 @@ export function translateFederatedSearchAtHostURLs(
       payload = JSON.parse(await readRequestText(ctxt));
     } catch {
       // The search refuses a body that isn't JSON itself.
+    }
+    // Writing the body back out recurses through it, so a body nested too
+    // deep is left untranslated for the search to refuse.
+    if (jsonNestsDeeperThan(payload, MAX_SEARCH_PAYLOAD_DEPTH)) {
+      payload = undefined;
     }
     let realms = Array.isArray(payload?.realms) ? payload.realms : [];
     // Each entry as the URL it names, in the form a host URL is written in.

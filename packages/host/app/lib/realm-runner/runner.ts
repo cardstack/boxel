@@ -356,6 +356,9 @@ export default function runRealmCode(
           window.clearTimeout(timer);
         }
         let askedAt = Date.now();
+        let recordAnswer = journaled
+          ? journal!.reserve(method, argsJSON)
+          : undefined;
         let done = () => {
           if (asksPerson) {
             waitingOnPerson--;
@@ -373,9 +376,7 @@ export default function runRealmCode(
             let text = JSON.stringify(
               (extension ? extension.value : value) ?? null,
             );
-            if (journaled) {
-              journal!.record({ method, args: argsJSON, value: text });
-            }
+            recordAnswer?.({ value: text });
             answer({
               type: 'callResult',
               id,
@@ -386,9 +387,7 @@ export default function runRealmCode(
           (error: unknown) => {
             done();
             let text = realmCallFailureText(method, args, error);
-            if (journaled) {
-              journal!.record({ method, args: argsJSON, error: text });
-            }
+            recordAnswer?.({ error: text });
             answer({
               type: 'callResult',
               id,

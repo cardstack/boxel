@@ -122,7 +122,8 @@ export function isPath(val: any): val is Path {
         case 'string':
           return true;
         case 'number':
-          return Number.isInteger(item);
+          // A fractional index names the element its integer part does.
+          return Number.isFinite(item);
         case 'object':
           return isSliceAccessor(item);
         default:
@@ -152,15 +153,18 @@ export function repeatString(str: string, num: number): string | null {
   return out;
 }
 
-export function* recursiveDescent(val: any): IterableIterator<any> {
-  yield val;
-  if (typeOf(val) === 'object') {
-    for (const child of Object.values(val)) {
-      yield* recursiveDescent(child);
+// `..`: the value and everything inside it, each with its path, so that
+// `path(..)` and `.. |= f` see where each value sits.
+export function* recursiveDescent(item: Item): ItemIterator {
+  yield item;
+  const { value, path } = item;
+  if (typeOf(value) === 'object') {
+    for (const [key, child] of Object.entries(value)) {
+      yield* recursiveDescent(createItem(child, [...path, key]));
     }
-  } else if (typeOf(val) === 'array') {
-    for (const child of val) {
-      yield* recursiveDescent(child);
+  } else if (typeOf(value) === 'array') {
+    for (let i = 0; i < value.length; i++) {
+      yield* recursiveDescent(createItem(value[i], [...path, i]));
     }
   }
 }
@@ -220,7 +224,7 @@ export function setOwn(obj: any, key: string | number, value: any): void {
 
 export function access(val: any, index: PathItem | any[]) {
   if (typesMatch(index, val, Type.number, Type.array)) {
-    return val[normalizeArrayIndex(val.length, index as number)] ?? null;
+    return val[elementIndex(val.length, index as number)] ?? null;
   } else if (typesMatch(index, val, Type.string, Type.object)) {
     return ownValue(val, index as string);
   } else if (typesMatch(index, val, Type.array, Type.array)) {
@@ -245,6 +249,12 @@ export function access(val: any, index: PathItem | any[]) {
 
 export function normalizeArrayIndex(arrayLength: number, index: number) {
   return index < 0 ? arrayLength + index : index;
+}
+
+// The array element an index names. jq drops an index's fraction (`.[1.7]`
+// is `.[1]`, `.[-1.7]` is `.[-1]`) and counts a negative one from the end.
+export function elementIndex(arrayLength: number, index: number) {
+  return normalizeArrayIndex(arrayLength, Math.trunc(index));
 }
 
 export function normalizeSliceAccessor(
@@ -407,44 +417,61 @@ export function getChildPaths(paths: Path[]): Record<string, Path[]> {
 
 export function delPaths(value: any, paths: Path[]) {
   if (paths.length === 0) return value;
+  // Deleting the empty path deletes the whole value.
+  if (paths.some((path) => path.length === 0)) return null;
+  if (value === null) return null;
   const type = typeOf(value);
-  if (typeIsOneOf(value, Type.array, Type.object)) {
-    let clone = shallowClone(value);
-    const normalizedPaths = paths.map((path) =>
-      normalizeLeadingSliceAccessors(
-        typeOf(value) === Type.array ? value.length : 0,
-        path,
-      ),
-    );
-    for (const path of normalizedPaths) {
-      if (path.length !== 1) continue;
-      const accessor = path[0];
-      access(clone, accessor);
-      if (isSliceAccessor(accessor)) {
-        const normalizedAccessor = normalizeSliceAccessor(
-          value.length,
-          accessor,
-        );
-        for (const key of resolveNormalizedSliceAccessor(normalizedAccessor)) {
-          delete clone[key];
-        }
-      } else {
-        delete clone[accessor];
-      }
-    }
-    if (type === Type.array)
-      clone = clone.filter((item: any) => item !== undefined);
-
-    for (const [key, childPaths] of Object.entries(
-      getChildPaths(normalizedPaths),
-    )) {
-      if (Array.isArray(clone) ? key in clone : Object.hasOwn(clone, key))
-        setOwn(clone, key, delPaths(clone[key], childPaths));
-    }
-    return clone;
-  } else {
+  if (!typeIsOneOf(value, Type.array, Type.object)) {
     throw new JqEvaluateError(`Cannot delete fields from ${type}`);
   }
+  const isArray = type === Type.array;
+  // A path naming an element outside the array deletes nothing.
+  const normalizedPaths = paths.flatMap((path): Path[] => {
+    const normalized: Path = normalizeLeadingSliceAccessors(
+      isArray ? value.length : 0,
+      path,
+    );
+    const accessor = normalized[0];
+    if (isArray && typeof accessor === 'number') {
+      const index = elementIndex(value.length, accessor);
+      if (index < 0 || index >= value.length) return [];
+      return [[index, ...normalized.slice(1)]];
+    }
+    return [normalized];
+  });
+  // The keys this level deletes, so that paths inside them are skipped.
+  const deletedKeys = new Set<string | number>();
+  for (const path of normalizedPaths) {
+    if (path.length !== 1) continue;
+    const accessor = path[0];
+    access(value, accessor);
+    if (isSliceAccessor(accessor)) {
+      const normalizedAccessor = normalizeSliceAccessor(value.length, accessor);
+      for (const key of resolveNormalizedSliceAccessor(normalizedAccessor)) {
+        deletedKeys.add(key);
+      }
+    } else {
+      deletedKeys.add(accessor as string | number);
+    }
+  }
+  let clone = shallowClone(value);
+  // Deeper paths go before this level's deletions, which shift the indexes
+  // after them that the deeper paths still name.
+  for (const [key, childPaths] of Object.entries(
+    getChildPaths(normalizedPaths),
+  )) {
+    if (deletedKeys.has(isArray ? Number(key) : key)) continue;
+    if (isArray ? key in clone : Object.hasOwn(clone, key))
+      setOwn(clone, key, delPaths(clone[key], childPaths));
+  }
+  if (isArray) {
+    if (deletedKeys.size > 0) {
+      clone = clone.filter((_item: unknown, i: number) => !deletedKeys.has(i));
+    }
+  } else {
+    for (const key of deletedKeys) delete clone[key as string];
+  }
+  return clone;
 }
 
 export function range(upto: number): IterableIterator<number>;
@@ -518,9 +545,12 @@ export function has(value: any[] | Record<string, any>, key: string | number) {
       `Cannot check whether ${typeOf(value)} has a ${typeOf(key)} key`,
     );
   }
-  return typeOf(value) === Type.object
-    ? Object.hasOwn(value, key as string)
-    : key in value;
+  if (typeOf(value) === Type.object) {
+    return Object.hasOwn(value, key as string);
+  }
+  // A negative index is no key of an array, and a fraction is dropped.
+  const index = Math.trunc(key as number);
+  return index >= 0 && index < (value as any[]).length;
 }
 
 export function sort(values: any[]) {
