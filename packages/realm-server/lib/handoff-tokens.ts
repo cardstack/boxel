@@ -1,5 +1,11 @@
 import { createHash, randomBytes } from 'crypto';
-import type { DBAdapter } from '@cardstack/runtime-common';
+import {
+  counterKey,
+  DBRateLimitStore,
+  isRateLimitUnavailable,
+  type DBAdapter,
+  type RateLimitStore,
+} from '@cardstack/runtime-common';
 import type { RealmServerTokenClaim } from '../utils/jwt.ts';
 import {
   bindAppDevice,
@@ -19,6 +25,22 @@ import {
 export const HANDOFF_TOKEN_TTL_MS = 2 * 60 * 1000;
 // About how many tokens a user may mint a minute (ADR 061 §1.1).
 export const HANDOFF_TOKENS_PER_MINUTE = 20;
+
+const MINT_LIMIT = {
+  burst: HANDOFF_TOKENS_PER_MINUTE,
+  refillPerMinute: HANDOFF_TOKENS_PER_MINUTE,
+};
+
+// One store per database, so its sweep counter spans every mint.
+const stores = new WeakMap<DBAdapter, RateLimitStore>();
+function storeOf(dbAdapter: DBAdapter): RateLimitStore {
+  let store = stores.get(dbAdapter);
+  if (!store) {
+    store = new DBRateLimitStore(dbAdapter);
+    stores.set(dbAdapter, store);
+  }
+  return store;
+}
 
 const UNENDED_SESSION = `(s.expires_at > NOW() OR s.app_device_id IS NOT NULL)`;
 
@@ -46,27 +68,39 @@ export async function mintHandoffToken(
       'this session is signed out',
     );
   }
-  let [{ count }] = (await dbAdapter.execute(
-    `SELECT COUNT(*)::int AS count FROM handoff_tokens
-      WHERE user_id = $1 AND created_at > NOW() - INTERVAL '1 minute'`,
-    { bind: [token.user] },
-  )) as { count: number }[];
-  if (Number(count) >= HANDOFF_TOKENS_PER_MINUTE) {
+  // One upsert takes from the user's bucket, so simultaneous mints can't
+  // overrun it between them.
+  let rateKey = counterKey('handoff-token', token.user);
+  let taken = await storeOf(dbAdapter).take(rateKey, MINT_LIMIT);
+  if (!taken.admitted) {
+    if (isRateLimitUnavailable(taken)) {
+      throw new SecureSessionError(
+        503,
+        'rate-limit-unavailable',
+        'switching is unavailable just now; try again shortly',
+      );
+    }
     throw new SecureSessionError(
       429,
       'rate-limited',
       'too many switches in a minute; try again shortly',
-      { retryAfterMs: 60_000 },
+      { retryAfterMs: taken.retryAfterSeconds * 1000 },
     );
   }
   let deviceId = await bindAppDevice(dbAdapter, token);
   if (!deviceId) {
+    await storeOf(dbAdapter).refund(rateKey, MINT_LIMIT);
     throw new SecureSessionError(
       401,
       'signed-out',
       'this session is signed out',
     );
   }
+  // Rows a redeem can no longer use, swept here rather than by a job. A day
+  // past expiry leaves nothing a redeem reads.
+  await dbAdapter.execute(
+    `DELETE FROM handoff_tokens WHERE expires_at < NOW() - INTERVAL '1 day'`,
+  );
   let handoffToken = randomBytes(32).toString('base64url');
   await dbAdapter.execute(
     `INSERT INTO handoff_tokens
@@ -85,22 +119,25 @@ export async function mintHandoffToken(
   return { handoffToken, deviceId, expiresInMs: HANDOFF_TOKEN_TTL_MS };
 }
 
-// Redeems a hand-off token for the homeserver's module: marks it used in the
-// same statement that finds it, and answers its user and device. Undefined
-// for a token that is unknown, used, expired, or minted under a secure
-// session that has since ended.
+// Redeems a hand-off token for the homeserver's module, for the user and
+// device the login names: marks it used in the same statement that finds it,
+// and answers its user and device. Undefined, spending nothing, for a token
+// that is unknown, used, expired, minted for another user or device, or
+// minted under a secure session that has since ended.
 export async function redeemHandoffToken(
   dbAdapter: DBAdapter,
   handoffToken: string,
+  login: { userId: string; deviceId: string },
 ): Promise<{ userId: string; deviceId: string } | undefined> {
   let rows = (await dbAdapter.execute(
     `UPDATE handoff_tokens t SET used_at = NOW()
        FROM secure_sessions s
       WHERE t.token_hash = $1 AND t.used_at IS NULL AND t.expires_at > NOW()
+        AND t.user_id = $2 AND t.device_id = $3
         AND s.id = t.secure_session_id AND s.user_id = t.user_id
         AND ${UNENDED_SESSION}
       RETURNING t.user_id, t.device_id`,
-    { bind: [hashOf(handoffToken)] },
+    { bind: [hashOf(handoffToken), login.userId, login.deviceId] },
   )) as { user_id: string; device_id: string }[];
   let [row] = rows;
   return row ? { userId: row.user_id, deviceId: row.device_id } : undefined;
