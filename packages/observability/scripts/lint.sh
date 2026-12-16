@@ -7,7 +7,10 @@
 #      no JS/TS to ESLint here).
 #   2. jq empty   — every .json under grafanactl/resources/ and provisioning/
 #      parses as JSON. Cheap and catches malformed dashboard / datasource /
-#      alert manifests.
+#      alert manifests. Then two copy checks: a hosted rule file in both
+#      environments differs only in the environment name, and the Techops
+#      email's subject and message are the same in every environment's
+#      contact point apart from the environment name.
 #   3. Manifest shape — each grafanactl/resources/{dashboards,folders}/...json
 #      has top-level apiVersion + kind + metadata.name. A self-contained
 #      schema sanity check (doesn't need a live Grafana, unlike `grafanactl
@@ -102,6 +105,32 @@ for staging_rule in provisioning/alerting-hosted/staging/rules/*.json; do
   fi
 done
 ok "$pair_count rule files match their copy in the other environment"
+
+# 2c. The Techops email has one subject and one message template, written
+#     out in each environment's contact point: staging, production, and the
+#     local stand-in that docker-compose provisions. Only the environment
+#     name in the subject may differ, so a change to one copy that misses
+#     another fails here.
+section "Techops email templates match in every environment"
+techops_production="provisioning/alerting-hosted/production/contact-points/techops.json"
+techops_templates() {
+  jq -r '.contactPoints[].receivers[] | select(.uid == "techops-email") | .settings | .subject, .message' "$1"
+}
+techops_count=0
+for techops_copy in \
+  provisioning/alerting-hosted/staging/contact-points/techops.json:staging \
+  provisioning/alerting/local-techops-contact-point.json:local; do
+  techops_file="${techops_copy%%:*}"
+  techops_env="${techops_copy##*:}"
+  techops_count=$((techops_count + 1))
+  if ! diff -q <(techops_templates "$techops_file" | sed "s/\[${techops_env}\]/[production]/g") \
+    <(techops_templates "$techops_production") >/dev/null; then
+    err "$techops_file's Techops subject or message differs from $techops_production apart from [${techops_env}]"
+    diff <(techops_templates "$techops_file" | sed "s/\[${techops_env}\]/[production]/g") \
+      <(techops_templates "$techops_production") | sed 's/^/    /' >&2 || true
+  fi
+done
+ok "$techops_count Techops contact points match production's templates"
 
 # 3. Manifest shape — every dashboards/**/*.json and folders/*.json has
 #    apiVersion + kind + metadata.name (App Platform required fields).

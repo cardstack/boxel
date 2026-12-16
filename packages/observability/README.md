@@ -601,7 +601,8 @@ as true when the query failed:
   `DatasourceError` shows: say the query failed and what to check, naming
   the rule's own data source (Loki or CloudWatch). Do the
   same for every other annotation the rule's contact point shows: the
-  `Techops` email uses `title` as its subject and `description` as its body.
+  `Techops` email uses `title` as the subject of the rule's own alert, and
+  shows `description` under its opening line for a `DatasourceError` too.
 - With `noDataState: Alerting`, a rule that found no data has no values
   either, so the `else` text cannot tell the two apart: give both cases there,
   keyed on the alert name (`DatasourceError` or the rule's title). When the
@@ -613,6 +614,40 @@ A resolved notification keeps the text from the last evaluation that had
 values. When a rule moves to Normal through no data, Grafana copies the
 alert's state and does not expand its annotations again, so the `else` text
 does not appear on a rule's resolved notice.
+
+### Reading a DatasourceError email
+
+The `Techops` email tells a `DatasourceError` apart from a rule's own alert:
+
+- Its subject starts with `[<env>] Monitoring problem, not an incident:` and
+  names the rule that could not run its query and the data source (Loki,
+  CloudWatch or the Boxel database). When the rule's notification group holds
+  more than one rule, it gives their number instead of a name.
+- Its body opens with `MONITORING PROBLEM, NOT AN INCIDENT`, then
+  `Grafana's error:` with the alert's `Error` annotation, the reason the query
+  failed (for example `dial tcp <Loki's address>:3100: i/o timeout`). The query
+  string is cut out of the URL in it, because it holds the whole query and
+  buries the reason. The rule's own `description` follows.
+- When the rule's query runs again, a `[RESOLVED]` email says
+  `the rule "<rule>" runs its query again`.
+
+Grafana groups notifications by each rule's own grouping, so a data source
+outage sends one email for each group of `Techops` rules that ran during it
+(about eight for Loki), plus one from every other contact point whose rules
+read that data source. How urgent it is:
+
+| What arrives                                                               | What it means                                                                                 | What to do                                                                |
+| -------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------- |
+| One email, with a `[RESOLVED]` email within a few minutes                  | The data source missed a query or two, such as Loki freezing for a minute under a heavy query | Nothing                                                                   |
+| Emails from many rules at once, or no `[RESOLVED]` email within 10 minutes | The data source is down, and every alert rule that reads it is blind until it recovers        | Look at the data source: for Loki, the `loki-<env>` ECS task and its logs |
+| One rule failing again and again while the others run                      | That rule's query is broken, or too heavy for the data source                                 | Fix the rule's query                                                      |
+
+The `Techops` subject and message templates are written out in each
+environment's contact point (`alerting-hosted/<env>/contact-points/techops.json`
+and the local stand-in `alerting/local-techops-contact-point.json`).
+`scripts/lint.sh` fails when they differ in more than the `[<env>]` in the
+subject. They contain no `$` sign: local Grafana's file provisioning expands
+`$`-variables in them.
 
 ## Hosted alert rules
 
