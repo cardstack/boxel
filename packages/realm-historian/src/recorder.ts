@@ -1681,6 +1681,12 @@ export class Recorder implements ManagedRecorder {
   // its group, and otherwise by `boxel-system`. Moves the cursor to `cursor`
   // and records `last_swept_at`, whether or not anything differed.
   // `regrouped` when another writer moved HEAD first.
+  //
+  // With a gap pending, what differs holds what the realm wrote while
+  // recording was off, so the revision carries `Boxel-Gap: true`. The flag
+  // stays set: the walk may have begun before recording was turned off and
+  // turned on again, and missed a change made meanwhile, so the gap pass
+  // still runs, and records what is left or clears the flag.
   async #recordSweep(
     walk: Walk,
     { scan, cursor }: { scan?: Group; cursor: ReadPosition },
@@ -1729,6 +1735,7 @@ export class Recorder implements ManagedRecorder {
       return 'committed';
     }
 
+    let gap = await this.#gapPending();
     let includes = this.#includesSuperseded(net.map(({ path }) => path));
     let event = scan?.events[0].event;
     let intent = event?.intent?.kind === 'scan' ? event.intent : undefined;
@@ -1743,13 +1750,16 @@ export class Recorder implements ManagedRecorder {
               commit: intent.commit.slice(0, 7),
             }
           : { kind: 'changes', changes: net };
-    let trailers: Trailers = scan
-      ? revisionTrailers(scan, [], includes)
-      : {
-          channel: ['system'],
-          writeCount: ['0'],
-          ...(includes.length > 0 ? { includesSuperseded: includes } : {}),
-        };
+    let trailers: Trailers = {
+      ...(scan
+        ? revisionTrailers(scan, [], includes)
+        : {
+            channel: ['system'],
+            writeCount: ['0'],
+            ...(includes.length > 0 ? { includesSuperseded: includes } : {}),
+          }),
+      ...(gap ? { gap: ['true'] } : {}),
+    };
     let author = scan
       ? authorIdentity(event!.author, new Date(scan.state.latestAt))
       : authorIdentity(SYSTEM_AUTHOR, new Date(walk.endedAt));
@@ -1780,8 +1790,8 @@ export class Recorder implements ManagedRecorder {
       this.#sweepEpoch++;
     }
     this.#settleSuperseded(net.map(({ path }) => path));
-    let summary = `recorded ${commit} for ${realm.url}: ${revisionMessage({ subject })}, ${net.length} path(s) changed${kept}`;
-    if (subject.kind === 'unattributed-external') {
+    let summary = `recorded ${commit} for ${realm.url}: ${revisionMessage({ subject })}, ${net.length} path(s) changed${kept}${gap ? ', a gap revision' : ''}`;
+    if (subject.kind === 'unattributed-external' && !gap) {
       // Alerts match this line's start.
       log.warn(
         `unattributed external changes in ${realm.url}: ${net.length} path(s) changed on disk with no event; ${summary}`,
@@ -1965,11 +1975,7 @@ export class Recorder implements ManagedRecorder {
     if (this.#sweep) {
       return undefined;
     }
-    let [state] = await this.#query(
-      `SELECT gap_pending FROM realm_history_state WHERE realm_id = $1`,
-      [realm.id],
-    );
-    if (!state?.gap_pending) {
+    if (!(await this.#gapPending())) {
       return undefined;
     }
     try {
@@ -1999,6 +2005,15 @@ export class Recorder implements ManagedRecorder {
       );
       return undefined;
     }
+  }
+
+  // Whether the realm has a gap in its history to record (`gap_pending`).
+  async #gapPending(): Promise<boolean> {
+    let [state] = await this.#query(
+      `SELECT gap_pending FROM realm_history_state WHERE realm_id = $1`,
+      [this.#options.realm.id],
+    );
+    return Boolean(state?.gap_pending);
   }
 
   // Records what a job in the queue found on disk with no event behind it

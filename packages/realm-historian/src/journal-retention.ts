@@ -16,14 +16,18 @@
 // revisions whose events are gone (`recorder.ts`).
 //
 // One task runs retention, the holder of shard 0. Each batch's transaction
-// checks that lease, so a task that has lost it deletes nothing more.
+// checks that lease, so a task that has lost it deletes nothing more. A
+// batch reads only the events below the first unexpired one, which the
+// primary key finds by reading the expired ones, so a batch that comes up
+// short, as every run's last does, doesn't read the rest of the journal. An
+// expired event above that one waits for a later run.
 
 import { logger, param, type DBAdapter } from '@cardstack/runtime-common';
 import { checkLease } from './lease.ts';
 
 const log = logger('realm-historian:journal-retention');
 
-// Until Gate 2 sets the period.
+// Provisional, pending production measurements of journal growth.
 export const DEFAULT_JOURNAL_RETENTION_MS = 7 * 24 * 60 * 60_000;
 export const DEFAULT_RETENTION_EVERY_MS = 60 * 60_000;
 const DEFAULT_BATCH_SIZE = 1000;
@@ -58,15 +62,25 @@ export async function expireJournal({
     let count = await db.withTransaction(async (query) => {
       await checkLease(query, RETENTION_SHARD, holder);
       let rows = await query([
-        `WITH expired AS (
+        `WITH cutoff AS (
+           SELECT now() -`,
+        param(retentionMs),
+        `::float8 * interval '1 millisecond' AS at
+         ), bound AS (
+           SELECT COALESCE(
+             (SELECT seq FROM realm_change_events, cutoff
+              WHERE occurred_at >= cutoff.at ORDER BY seq LIMIT 1),
+             9223372036854775807) AS seq
+         ), expired AS (
            SELECT events.seq
            FROM realm_change_events events
+           CROSS JOIN cutoff
+           CROSS JOIN bound
            LEFT JOIN realm_history_state state
              ON state.realm_id = events.realm_id
            LEFT JOIN realm_registry registry ON registry.id = events.realm_id
-           WHERE events.occurred_at < now() -`,
-        param(retentionMs),
-        `::float8 * interval '1 millisecond'
+           WHERE events.seq < bound.seq
+             AND events.occurred_at < cutoff.at
              AND (state.realm_id IS NULL
                   OR NOT state.enabled
                   OR registry.id IS NULL

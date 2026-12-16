@@ -207,14 +207,17 @@ revision with a `Boxel-Gap: true` trailer, which `readHistory` reports as
 differs. The recorder runs that pass before it commits the realm's next
 revision, so no revision is built on the HEAD from before recording was turned
 off, and the trigger notifies the task, so a realm with no writes since gets a
-pass at once.
+pass at once. A sweep or scan revision recorded while the flag is set holds
+the gap's changes, so it carries `Boxel-Gap: true` too, and leaves the flag for
+the gap pass, since its walk may have begun before recording was turned off.
 
 The task that holds shard 0 deletes expired journal events and their path
 rows every hour, in batches of 1000 (`src/journal-retention.ts`).
-`--journalRetentionHours` sets the period, 168 (7 days) by default until Gate 2
-sets it. An event is deleted once it is older than that and its realm's cursor
-has passed it, or its realm doesn't record: recording off, published, or gone
-from the registry. An enabled realm's unrecorded events are never deleted,
+`--journalRetentionHours` sets the period, 168 (7 days) by default, which is
+provisional, pending production measurements of journal growth. An event is
+deleted once it is older than that and its realm's cursor has passed it, or
+its realm doesn't record: recording off, published, or gone from the
+registry. An enabled realm's unrecorded events are never deleted,
 a stalled realm's included, and neither is a `delete-realm` event while its
 realm still has history to remove.
 
