@@ -36,7 +36,7 @@ const log = logger('realm-server');
 export default function handleInviteCheck({
   dbAdapter,
   matrixClient,
-  matrixInviteCheckSecret,
+  matrixModuleSecret,
 }: CreateRoutesArgs): (ctxt: Koa.Context, next: Koa.Next) => Promise<void> {
   // This server's own account is named by its full id: the same localpart on
   // another homeserver is someone else's account.
@@ -85,7 +85,7 @@ export default function handleInviteCheck({
   }
 
   return async function (ctxt: Koa.Context, _next: Koa.Next) {
-    if (!matrixInviteCheckSecret) {
+    if (!matrixModuleSecret) {
       // Without the shared secret nothing can authenticate as the homeserver,
       // so the endpoint is off. The module reads this as a denial.
       await sendResponseForError(
@@ -96,7 +96,7 @@ export default function handleInviteCheck({
       );
       return;
     }
-    await sharedSecretAuthorization(matrixInviteCheckSecret)(ctxt, () =>
+    await sharedSecretAuthorization(matrixModuleSecret)(ctxt, () =>
       answer(ctxt),
     );
   };

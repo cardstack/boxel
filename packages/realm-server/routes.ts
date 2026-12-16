@@ -343,11 +343,12 @@ export type CreateRoutesArgs = {
   // than minting tokens, so the feature stays inert until a secret is
   // provisioned.
   aiBotDelegationSecret?: string;
-  // Shared secret the homeserver's invite module presents to `/_invite-check`
-  // (ADR 011 §1.6). Optional: when unset the endpoint responds 503, which the
-  // module treats as a denial, so an unconfigured homeserver admits no invite
+  // Shared secret every Boxel Synapse module presents when it calls the realm
+  // server, such as the invite module calling `/_invite-check` (ADR 011 §1.6,
+  // ADR 061 §1.4). Optional: when unset those endpoints respond 503, which the
+  // modules treat as a denial, so an unconfigured homeserver admits no invite
   // between end users rather than every one.
-  matrixInviteCheckSecret?: string;
+  matrixModuleSecret?: string;
   virtualNetwork: VirtualNetwork;
   queue: QueuePublisher;
   realms: Realm[];

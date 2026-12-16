@@ -252,7 +252,7 @@ export function setupMatrixServer(
       secureOriginURL: testOAuthSecureOriginURL,
       clientAddress: { trustedProxyHops: 0, infraAddresses: [] },
       oauthProvider: testOAuthProviderConfig(),
-      matrixInviteCheckSecret: INVITE_CHECK_SECRET,
+      matrixModuleSecret: INVITE_CHECK_SECRET,
     });
     let realms = Object.fromEntries(
       REALM_KINDS.map((kind) => [

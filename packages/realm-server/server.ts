@@ -728,7 +728,7 @@ export class RealmServer {
   private grafanaSecret: string;
   private grafanaIdentity: GrafanaIdentityVerifier | undefined;
   private aiBotDelegationSecret: string | undefined;
-  private matrixInviteCheckSecret: string | undefined;
+  private matrixModuleSecret: string | undefined;
 
   private realmsRootPath: string;
   private dbAdapter: DBAdapter;
@@ -789,7 +789,7 @@ export class RealmServer {
     grafanaSecret,
     grafanaURL,
     aiBotDelegationSecret,
-    matrixInviteCheckSecret,
+    matrixModuleSecret,
     realmsRootPath,
     dbAdapter,
     queue,
@@ -813,6 +813,7 @@ export class RealmServer {
     clientAddress: clientAddressSettings,
     secureOriginURL,
     secureOriginAppOrigins = [],
+    accountSwitcherEnabled = false,
     googleSignIn,
     connectEnabled = false,
     oauthProvider,
@@ -837,7 +838,7 @@ export class RealmServer {
     // The Grafana whose ID tokens operator actions are checked against.
     grafanaURL?: string;
     aiBotDelegationSecret?: string;
-    matrixInviteCheckSecret?: string;
+    matrixModuleSecret?: string;
     realmsRootPath: string;
     dbAdapter: DBAdapter;
     queue: QueuePublisher;
@@ -896,6 +897,10 @@ export class RealmServer {
     // Origins of app pages, besides `serverURL`'s, that may frame the secure
     // origin's credential fields (the host's own dev server, in development).
     secureOriginAppOrigins?: string[];
+    // Keeps other accounts on the secure origin and switches between them
+    // (`ACCOUNT_SWITCHER_ENABLED`). Off, hand-off tokens aren't minted and
+    // the secure origin keeps one account.
+    accountSwitcherEnabled?: boolean;
     // The Google client the secure window signs in with (see
     // `lib/google-sign-in.ts`). Unset, it offers only a password.
     googleSignIn?: GoogleSignInConfig;
@@ -962,7 +967,7 @@ export class RealmServer {
 
     this.realmSecretSeed = realmSecretSeed;
     this.aiBotDelegationSecret = aiBotDelegationSecret;
-    this.matrixInviteCheckSecret = matrixInviteCheckSecret;
+    this.matrixModuleSecret = matrixModuleSecret;
     this.realmServerSecretSeed = realmServerSecretSeed;
     this.grafanaSecret = grafanaSecret;
     this.grafanaIdentity = grafanaURL
@@ -1027,7 +1032,11 @@ export class RealmServer {
               ]),
             ],
           },
-          { realmServerURL: serverURL, matrixURL: matrixClient.matrixURL },
+          {
+            realmServerURL: serverURL,
+            matrixURL: matrixClient.matrixURL,
+            accountSwitcher: accountSwitcherEnabled,
+          },
         )
       : undefined;
     if (oauthProvider) {
@@ -1227,7 +1236,7 @@ export class RealmServer {
           grafanaSecret: this.grafanaSecret,
           grafanaIdentity: this.grafanaIdentity,
           aiBotDelegationSecret: this.aiBotDelegationSecret,
-          matrixInviteCheckSecret: this.matrixInviteCheckSecret,
+          matrixModuleSecret: this.matrixModuleSecret,
           virtualNetwork: this.virtualNetwork,
           serveHostApp,
           serveIndex,
