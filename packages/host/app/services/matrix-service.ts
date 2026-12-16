@@ -976,7 +976,11 @@ export default class MatrixService extends Service {
   // A framed app is never navigated (the secure origin refuses to be framed):
   // it signs out of its own session only, and its signed-out page offers
   // sign-in in a tab of its own.
-  async signOut() {
+  //
+  // `allAccounts` also signs out of every other account this browser keeps;
+  // without it they stay, for the secure origin's sign-in to offer (ADR 005
+  // §1.6).
+  async signOut({ allAccounts = false }: { allAccounts?: boolean } = {}) {
     if (framing.isFramed()) {
       await this.logout();
       return;
@@ -984,7 +988,7 @@ export default class MatrixService extends Service {
     this.isSigningOutToSecureOrigin = true;
     clearRedirectGuard();
     await this.logout();
-    window.location.replace(secureSignOutURL(appRootURL()));
+    window.location.replace(secureSignOutURL(appRootURL(), { allAccounts }));
   }
 
   // Sends the user to the secure origin to switch to `user`, one of the

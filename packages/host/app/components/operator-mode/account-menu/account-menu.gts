@@ -29,8 +29,9 @@ import PlanAndCredit from './plan-and-credit';
 // (ADR 060): the signed-in account with its plan and credit, the other
 // accounts this browser keeps with Add another account, then the rows for
 // settings, keys, connected apps and signing out. A framed app is never
-// navigated, so it offers no switch. Signing out signs out of every account
-// the browser keeps, and says so while it keeps any. It replaces the profile
+// navigated, so it offers no switch. While the browser keeps other accounts,
+// Sign out signs out of this one only, and Sign out of all accounts of every
+// one (ADR 005 §1.6). It replaces the profile
 // popover (`profile-info-popover.gts`), which the app shows while the flag is
 // off.
 
@@ -168,8 +169,20 @@ export default class AccountMenu extends Component<Signature> {
           data-test-signout-button
         >
           <LogOut class='icon' aria-hidden='true' />
-          {{if this.hasKept 'Sign out of all accounts' 'Sign out'}}
+          Sign out
         </Button>
+        {{#if this.hasKept}}
+          <Button
+            class='row'
+            @tone='danger'
+            @appearance='plain'
+            {{on 'click' this.logoutAll}}
+            data-test-signout-all-button
+          >
+            <LogOut class='icon' aria-hidden='true' />
+            Sign out of all accounts
+          </Button>
+        {{/if}}
       </div>
     </div>
   </template>
@@ -206,5 +219,9 @@ export default class AccountMenu extends Component<Signature> {
 
   @action private logout() {
     this.matrixService.signOut();
+  }
+
+  @action private logoutAll() {
+    this.matrixService.signOut({ allAccounts: true });
   }
 }

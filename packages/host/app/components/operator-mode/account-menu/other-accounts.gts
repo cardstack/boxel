@@ -23,7 +23,7 @@ import AccountListFrame from './account-list-frame';
 interface Signature {
   Args: {
     // Called with whether the browser keeps any other account, so the menu
-    // can say what its Sign out signs out of.
+    // can offer to sign out of all of them.
     onKeptChange: (hasKept: boolean) => void;
   };
 }

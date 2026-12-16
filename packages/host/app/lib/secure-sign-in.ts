@@ -179,9 +179,16 @@ export function secureAddAccountURL(returnTo = currentAppPage()): string {
 
 // Where the app sends the user once it has signed out of its own session, so
 // the secure origin ends its session too and goes on to its sign-in page,
-// whose next sign-in hands back to `returnTo`.
-export function secureSignOutURL(returnTo: string): string {
-  return withFragment(pageURL('sign-out'), { return: returnTo });
+// whose next sign-in hands back to `returnTo`. `allAccounts` also signs out
+// of every other account the browser keeps (ADR 005 §1.6).
+export function secureSignOutURL(
+  returnTo: string,
+  { allAccounts = false }: { allAccounts?: boolean } = {},
+): string {
+  return withFragment(pageURL('sign-out'), {
+    return: returnTo,
+    ...(allAccounts ? { all: '1' } : {}),
+  });
 }
 
 // Where a `boxel` CLI that sends the browser to the app's `/cli-auth` signs

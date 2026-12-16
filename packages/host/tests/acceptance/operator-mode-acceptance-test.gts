@@ -1839,7 +1839,7 @@ module('Acceptance | operator mode tests', function (hooks) {
         assert.strictEqual(fragment.get('return'), page.href);
       });
 
-      test('a tab another tab switched to another account blocks itself and offers to reload', async function (assert) {
+      test('a tab another tab switched to another account holds still, keeps its text, and offers to reload', async function (assert) {
         await visitOperatorMode({
           stacks: [
             [{ id: `${testRealmURL}Person/fadhlan`, format: 'isolated' }],
@@ -1868,7 +1868,40 @@ module('Acceptance | operator mode tests', function (hooks) {
         assert
           .dom('[data-test-other-tab-account]')
           .hasText('@someone-else:localhost');
-        assert.dom('[data-test-other-tab-reload]').exists();
+        assert.dom('[data-test-other-tab-reload]').isFocused();
+        assert
+          .dom('[data-test-stack-card]')
+          .exists('the page stays on screen behind the alert');
+
+        let clicked = false;
+        let button = document.createElement('button');
+        button.addEventListener('click', () => (clicked = true));
+        document.querySelector('[data-test-stack-card]')!.append(button);
+        await click(button);
+        assert.false(clicked, 'nothing on the page acts any more');
+
+        let input = document.createElement('input');
+        input.value = 'typed before the switch';
+        document.querySelector('[data-test-stack-card]')!.append(input);
+        let typed = new InputEvent('beforeinput', {
+          inputType: 'insertText',
+          data: 'x',
+          bubbles: true,
+          cancelable: true,
+        });
+        input.dispatchEvent(typed);
+        assert.true(typed.defaultPrevented, 'its fields take no typing');
+        let press = new MouseEvent('mousedown', {
+          bubbles: true,
+          cancelable: true,
+        });
+        input.dispatchEvent(press);
+        assert.false(
+          press.defaultPrevented,
+          'pressing on it still selects, so what was typed can be copied',
+        );
+        button.remove();
+        input.remove();
       });
     });
   });
