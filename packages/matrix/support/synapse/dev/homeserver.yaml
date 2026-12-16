@@ -59,7 +59,13 @@ modules:
     config:
       realm_server_url: "{{INVITE_CHECK_REALM_SERVER_URL}}"
       shared_secret: "shhh! it's a secret"
-# The realm server the module calls terminates TLS with a locally issued
+  # Adds the `ai.boxel.login.handoff` login type an account switch signs in
+  # with (ADR 061), redeeming its token with the same realm server and secret.
+  - module: boxel_handoff.BoxelHandoff
+    config:
+      realm_server_url: "{{INVITE_CHECK_REALM_SERVER_URL}}"
+      shared_secret: "shhh! it's a secret"
+# The realm server the modules call terminates TLS with a locally issued
 # development certificate this container doesn't trust, so Synapse's outbound
 # HTTP client skips certificate verification. Development and test only: a
 # deployed homeserver reaches a realm server with a public certificate and
