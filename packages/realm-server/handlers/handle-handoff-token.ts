@@ -15,9 +15,10 @@ const log = logger('realm:handoff');
 const MAX_BODY_LENGTH = 1024;
 
 // POST /_handoff-redeem: the homeserver's `boxel_handoff` module redeems a
-// hand-off token an app logs in with (ADR 061 §1.2). Only the module calls it,
-// with the module secret. It answers the token's user and device, having
-// marked it used, or 403 for a token that can't sign in. The body carries a
+// hand-off token an app logs in with (ADR 061 §1.2), naming the login's user
+// and device. Only the module calls it, with the module secret. It answers
+// the token's user and device, having marked it used, or 403 for a token that
+// can't sign in as them. The body carries a
 // credential, so nothing here logs it.
 export default function handleHandoffRedeem({
   dbAdapter,
@@ -35,19 +36,35 @@ export default function handleHandoffRedeem({
       }
       chunks.push(buffer);
     }
-    let token: unknown;
+    let body: { token?: unknown; user_id?: unknown; device_id?: unknown } = {};
     try {
-      token = JSON.parse(Buffer.concat(chunks).toString('utf8'))?.token;
+      body = JSON.parse(Buffer.concat(chunks).toString('utf8')) ?? {};
     } catch {
       // Answered below.
     }
-    if (typeof token !== 'string' || !token) {
-      await sendResponseForBadRequest(ctxt, 'token is required');
+    let { token, user_id: userId, device_id: deviceId } = body;
+    if (
+      typeof token !== 'string' ||
+      !token ||
+      typeof userId !== 'string' ||
+      !userId ||
+      typeof deviceId !== 'string' ||
+      !deviceId
+    ) {
+      await sendResponseForBadRequest(
+        ctxt,
+        'token, user_id and device_id are required',
+      );
       return;
     }
-    let redeemed = await redeemHandoffToken(dbAdapter, token);
+    let redeemed = await redeemHandoffToken(dbAdapter, token, {
+      userId,
+      deviceId,
+    });
     if (!redeemed) {
-      log.info('a hand-off token was refused: unknown, used or expired');
+      log.info(
+        'a hand-off token was refused: unknown, used, expired, or for another user or device',
+      );
       await sendResponseForError(
         ctxt,
         403,

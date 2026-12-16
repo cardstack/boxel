@@ -57,24 +57,37 @@ module(basename(import.meta.filename), function () {
       return origin === null ? req : req.set('Origin', origin);
     }
 
-    function redeem(token: string, secret = MODULE_SECRET) {
+    // The module names the login's user and device beside the token.
+    function redeem(
+      token: string,
+      login: { userId?: string; deviceId?: string; secret?: string } = {},
+    ) {
       return request
         .post('/_handoff-redeem')
-        .set('Authorization', `Bearer ${secret}`)
+        .set('Authorization', `Bearer ${login.secret ?? MODULE_SECRET}`)
         .set('Content-Type', 'application/json')
-        .send({ token });
+        .send({
+          token,
+          user_id: login.userId ?? JAMIE,
+          device_id: login.deviceId ?? deviceIds.get(token) ?? 'NODEVICE',
+        });
     }
+
+    // The device each minted token signs in as, so `redeem` can name it.
+    let deviceIds = new Map<string, string>();
 
     async function minted(authorization: string) {
       let response = await mint(authorization);
       if (response.status !== 201) {
         throw new Error(`mint failed: ${response.status} ${response.text}`);
       }
-      return response.body.data.attributes as {
+      let attributes = response.body.data.attributes as {
         handoffToken: string;
         deviceId: string;
         expiresInMs: number;
       };
+      deviceIds.set(attributes.handoffToken, attributes.deviceId);
+      return attributes;
     }
 
     test('a secure session mints a token the module redeems once, for its user and device', async function (assert) {
@@ -99,11 +112,11 @@ module(basename(import.meta.filename), function () {
       )) as { app_device_id: string }[];
       assert.strictEqual(app_device_id, deviceId, 'the window is bound');
 
-      let first = await redeem(handoffToken);
+      let first = await redeem(handoffToken, { deviceId });
       assert.strictEqual(first.status, 200, first.text);
       assert.deepEqual(first.body, { user_id: JAMIE, device_id: deviceId });
 
-      let second = await redeem(handoffToken);
+      let second = await redeem(handoffToken, { deviceId });
       assert.strictEqual(second.status, 403, 'a token signs in once');
     });
 
@@ -111,10 +124,34 @@ module(basename(import.meta.filename), function () {
       let { handoffToken } = await minted(
         await secureSessionAuth(dbAdapter, JAMIE),
       );
-      let wrong = await redeem(handoffToken, 'not the secret');
+      let wrong = await redeem(handoffToken, { secret: 'not the secret' });
       assert.strictEqual(wrong.status, 401);
       let right = await redeem(handoffToken);
       assert.strictEqual(right.status, 200, 'a refused call spends nothing');
+    });
+
+    test('a login naming another user or device is refused and spends nothing', async function (assert) {
+      let { handoffToken, deviceId } = await minted(
+        await secureSessionAuth(dbAdapter, JAMIE),
+      );
+      assert.strictEqual(
+        (await redeem(handoffToken, { userId: AVERY })).status,
+        403,
+        'another user',
+      );
+      assert.strictEqual(
+        (await redeem(handoffToken, { deviceId: 'OTHERDEVICE' })).status,
+        403,
+        'another device',
+      );
+      let missing = await request
+        .post('/_handoff-redeem')
+        .set('Authorization', `Bearer ${MODULE_SECRET}`)
+        .set('Content-Type', 'application/json')
+        .send({ token: handoffToken });
+      assert.strictEqual(missing.status, 400, 'the login must be named');
+      let right = await redeem(handoffToken, { deviceId });
+      assert.strictEqual(right.status, 200, 'the token is still good');
     });
 
     test('an expired or unknown token is refused', async function (assert) {
@@ -152,6 +189,73 @@ module(basename(import.meta.filename), function () {
       assert.strictEqual(limited.body.errors[0].code, 'rate-limited');
       let other = await mint(await secureSessionAuth(dbAdapter, AVERY));
       assert.strictEqual(other.status, 201, 'another user is not limited');
+    });
+
+    test('simultaneous mints stay within the limit', async function (assert) {
+      let auth = await secureSessionAuth(dbAdapter, JAMIE);
+      let responses = await Promise.all(
+        Array.from({ length: HANDOFF_TOKENS_PER_MINUTE + 10 }, () =>
+          mint(auth),
+        ),
+      );
+      let admitted = responses.filter((r) => r.status === 201).length;
+      assert.strictEqual(admitted, HANDOFF_TOKENS_PER_MINUTE);
+      assert.ok(
+        responses.every((r) => r.status === 201 || r.status === 429),
+        'the rest are rate-limited',
+      );
+    });
+
+    test('minting sweeps tokens that expired more than a day ago', async function (assert) {
+      let auth = await secureSessionAuth(dbAdapter, JAMIE);
+      let { handoffToken: old } = await minted(auth);
+      let { handoffToken: recent } = await minted(auth);
+      await dbAdapter.execute(
+        `UPDATE handoff_tokens SET expires_at = NOW() - interval '2 days'
+          WHERE token_hash = encode(sha256($1::bytea), 'hex')`,
+        { bind: [old] },
+      );
+      await dbAdapter.execute(
+        `UPDATE handoff_tokens SET expires_at = NOW() - interval '1 hour'
+          WHERE token_hash = encode(sha256($1::bytea), 'hex')`,
+        { bind: [recent] },
+      );
+      await minted(auth);
+      let [{ count }] = (await dbAdapter.execute(
+        `SELECT COUNT(*)::int AS count FROM handoff_tokens WHERE user_id = $1`,
+        { bind: [JAMIE] },
+      )) as { count: number }[];
+      assert.strictEqual(
+        Number(count),
+        2,
+        'the day-old token is gone; the recent one and the new one stay',
+      );
+    });
+
+    test('ending the window session bound to an app device deletes its tokens', async function (assert) {
+      let auth = await secureSessionAuth(dbAdapter, JAMIE);
+      let { handoffToken, deviceId } = await minted(auth);
+      let { handoffToken: avery } = await minted(
+        await secureSessionAuth(dbAdapter, AVERY),
+      );
+      await endWindowSessions(dbAdapter, JAMIE, deviceId);
+      let rows = (await dbAdapter.execute(
+        `SELECT user_id FROM handoff_tokens`,
+      )) as { user_id: string }[];
+      assert.deepEqual(
+        rows.map((r) => r.user_id),
+        [AVERY],
+        "only that session's tokens are deleted",
+      );
+      assert.strictEqual(
+        (await redeem(handoffToken, { deviceId })).status,
+        403,
+      );
+      assert.strictEqual(
+        (await redeem(avery, { userId: AVERY })).status,
+        200,
+        "another user's token still signs in",
+      );
     });
 
     test('ending the secure session deletes the tokens minted under it', async function (assert) {
