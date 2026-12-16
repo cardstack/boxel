@@ -1,4 +1,5 @@
 import Service, { service } from '@ember/service';
+import { tracked } from '@glimmer/tracking';
 
 import { v4 as uuidv4 } from 'uuid';
 
@@ -117,6 +118,14 @@ export interface ReadHistoryOptions {
 export default class RealmHistoryService extends Service {
   @service declare private operations: OperationsService;
 
+  @tracked private revertsInFlight = 0;
+
+  // A revert lands whether or not anything is left to report it, so views
+  // that would tear down the one waiting on it hold off while this is true.
+  get isReverting(): boolean {
+    return this.revertsInFlight > 0;
+  }
+
   async readHistory(
     realmURL: string,
     path: string,
@@ -151,6 +160,20 @@ export default class RealmHistoryService extends Service {
   // status 409 when anything under the path changed after the preview; the
   // caller previews again.
   async revertHistory(
+    realmURL: string,
+    path: string,
+    revision: string,
+    previewToken: string,
+  ): Promise<RevertOutcome> {
+    this.revertsInFlight++;
+    try {
+      return await this.revert(realmURL, path, revision, previewToken);
+    } finally {
+      this.revertsInFlight--;
+    }
+  }
+
+  private async revert(
     realmURL: string,
     path: string,
     revision: string,

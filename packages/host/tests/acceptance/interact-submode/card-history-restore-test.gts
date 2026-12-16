@@ -146,6 +146,9 @@ module(
         'the realm holds the restored content',
       );
       assert.dom('[data-test-restore-dialog]').doesNotExist();
+      assert
+        .dom(`[data-test-history-view="${history.idOf(0)}"]`)
+        .isFocused('focus returns to the restored version in the timeline');
     });
 
     test('a change after the preview refuses the restore, and the dialog plans again', async function (assert) {

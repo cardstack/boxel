@@ -38,7 +38,8 @@ function petJSON(name: string) {
 
 // A realm that judges the host's requests by its ACL and its policy, as a
 // deployed realm does. The test user may only read it, and the policy grants
-// them reading a card's history and its versions, but not restoring one.
+// them some of the history operations; each test sets up the realm with the
+// ones it needs.
 module('Integration | card history | policy grant', function (hooks) {
   let noop = () => {};
   let history: HistoryFixture;
@@ -54,7 +55,7 @@ module('Integration | card history | policy grant', function (hooks) {
     autostart: true,
   });
 
-  hooks.beforeEach(async function () {
+  async function setupRealm(operations: string[]) {
     history = new HistoryFixture();
     history.commit({
       author: REALM_ADMIN,
@@ -115,10 +116,7 @@ module('Integration | card history | policy grant', function (hooks) {
                     module: rri('@cardstack/base/realm-path'),
                     name: 'RealmPath',
                   },
-                  grants: [
-                    { operation: 'readHistory' },
-                    { operation: 'readAtRevision' },
-                  ],
+                  grants: operations.map((operation) => ({ operation })),
                 },
               ],
             },
@@ -133,9 +131,9 @@ module('Integration | card history | policy grant', function (hooks) {
       },
     });
     await getService('realm').login(testRealmURL);
-  });
+  }
 
-  test('a grant to read history offers each version, and restore only with a grant to restore', async function (assert) {
+  async function openHistory() {
     getService('operator-mode-state-service').restore({
       stacks: [[{ type: 'card', id: MANGO, format: 'isolated' }]],
     });
@@ -150,6 +148,11 @@ module('Integration | card history | policy grant', function (hooks) {
     );
     await waitFor('[data-test-boxel-menu-item-text="History"]');
     await click('[data-test-boxel-menu-item-text="History"]');
+  }
+
+  test('a grant to read history offers each version, and restore only with a grant to restore', async function (assert) {
+    await setupRealm(['readHistory', 'readAtRevision']);
+    await openHistory();
 
     await waitFor(`[data-test-history-view="${history.idOf(0)}"]`);
     await click(`[data-test-history-view="${history.idOf(0)}"]`);
@@ -160,5 +163,18 @@ module('Integration | card history | policy grant', function (hooks) {
     assert
       .dom('[data-test-card-history-restore]')
       .doesNotExist('no grant to restore, so no Restore');
+  });
+
+  test('a grant to read history alone lists the versions without offering to view one', async function (assert) {
+    await setupRealm(['readHistory']);
+    await openHistory();
+
+    await waitFor(`[data-test-history-entry="${history.idOf(0)}"]`);
+    assert
+      .dom('[data-test-history-entry]')
+      .exists({ count: 2 }, 'the readHistory grant lists the versions');
+    assert
+      .dom('[data-test-history-view]')
+      .doesNotExist('no grant to read a version, so no View');
   });
 });

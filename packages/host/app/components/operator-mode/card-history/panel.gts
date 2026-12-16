@@ -8,6 +8,7 @@ import { Button } from '@cardstack/pretui/components/button';
 import { EmptyState } from '@cardstack/pretui/components/empty-state';
 import { LoadingState } from '@cardstack/pretui/components/loading-state';
 import { dropTask, rawTimeout, restartableTask } from 'ember-concurrency';
+import { modifier } from 'ember-modifier';
 
 import {
   isCardInstance,
@@ -123,6 +124,9 @@ export default class CardHistoryPanel extends Component<Signature> {
   // they became to the top of the list, leaving older pages already loaded
   // where they are.
   private load = restartableTask(async () => {
+    // An older page read against the list this replaces would append to the
+    // wrong place.
+    this.loadOlder.cancelAll();
     this.loadError = undefined;
     this.pollProblem = undefined;
     this.realmURL ??= await this.realm.findRealmURLOf(this.args.cardId);
@@ -177,6 +181,7 @@ export default class CardHistoryPanel extends Component<Signature> {
       if (added.length === page.revisions.length && page.hasMore) {
         // More was recorded than one page holds, so the new page doesn't
         // reach the list loaded before: start the list again from it.
+        this.loadOlder.cancelAll();
         this.showPage(page);
       } else if (added.length > 0) {
         this.revisions = [...added, ...this.revisions];
@@ -273,11 +278,49 @@ export default class CardHistoryPanel extends Component<Signature> {
   };
 
   private closePreview = () => {
+    let revisionId = this.selected?.id;
     this.preview.cancelAll();
     this.selected = undefined;
     this.snapshot = undefined;
     this.previewProblem = undefined;
+    this.focusViewButton = revisionId;
   };
+
+  // The revision whose View button takes focus once the preview that hid
+  // the focused control is gone.
+  private focusViewButton: string | undefined;
+
+  private returnFocus = modifier((element: HTMLElement) => {
+    // Read first so the modifier runs again when the preview closes.
+    let selected = this.selected;
+    let id = this.focusViewButton;
+    if (selected || !id) {
+      return;
+    }
+    this.focusViewButton = undefined;
+    element
+      .querySelector<HTMLElement>(`[data-history-view="${CSS.escape(id)}"]`)
+      ?.focus();
+  });
+
+  // The preview renders above the timeline, possibly off-screen, so it takes
+  // focus when it opens.
+  private focusOnInsert = modifier((element: HTMLElement) => {
+    element.focus();
+  });
+
+  // Shown, not used: a click in the earlier version neither follows a link
+  // nor reaches the operator-mode overlays, which would open the live card
+  // an embedded card's click lands on. Its content stays readable to
+  // assistive technology.
+  private blockClicks = modifier((element: HTMLElement) => {
+    let block = (event: Event) => {
+      event.preventDefault();
+      event.stopPropagation();
+    };
+    element.addEventListener('click', block, { capture: true });
+    return () => element.removeEventListener('click', block, { capture: true });
+  });
 
   private openRestore = () => {
     this.restoring = true;
@@ -302,7 +345,11 @@ export default class CardHistoryPanel extends Component<Signature> {
   }
 
   <template>
-    <div class='card-history-panel' data-test-card-history-panel>
+    <div
+      class='card-history-panel'
+      data-test-card-history-panel
+      {{this.returnFocus}}
+    >
       {{#if this.cardTitle}}
         <h3 class='subject' data-test-card-history-title>{{this.cardTitle}}</h3>
       {{/if}}
@@ -317,7 +364,9 @@ export default class CardHistoryPanel extends Component<Signature> {
         <section
           class='preview'
           aria-label='Earlier version'
+          tabindex='-1'
           data-test-card-history-preview={{this.selected.id}}
+          {{this.focusOnInsert}}
         >
           <div class='preview-head'>
             <span class='preview-name'>Version {{this.revisionLabel}}</span>
@@ -351,12 +400,12 @@ export default class CardHistoryPanel extends Component<Signature> {
               {{this.previewProblem}}
             </Alert>
           {{else if this.snapshot}}
-            {{! Shown, not used: inert keeps its controls and links from
-                acting, so nothing typed or clicked here reaches a card. }}
-            <div class='snapshot' data-test-card-history-snapshot>
-              <div inert>
-                <CardRenderer @card={{this.snapshot}} @format='isolated' />
-              </div>
+            <div
+              class='snapshot'
+              data-test-card-history-snapshot
+              {{this.blockClicks}}
+            >
+              <CardRenderer @card={{this.snapshot}} @format='isolated' />
             </div>
           {{/if}}
         </section>
@@ -368,8 +417,8 @@ export default class CardHistoryPanel extends Component<Signature> {
         </Alert>
       {{else if this.unavailable}}
         <EmptyState
-          @title='No history yet'
-          @message="This workspace hasn't recorded any history for this card."
+          @title='History not available'
+          @message="This card's workspace doesn't have its history available."
           @size='s'
           data-test-card-history-unavailable
         />
@@ -447,6 +496,7 @@ export default class CardHistoryPanel extends Component<Signature> {
         font-weight: 600;
       }
       .preview {
+        outline-offset: 2px;
         display: flex;
         flex-direction: column;
         gap: var(--boxel-sp-xs);

@@ -1,6 +1,7 @@
 import { fn } from '@ember/helper';
 import { on } from '@ember/modifier';
 import Component from '@glimmer/component';
+import { cached } from '@glimmer/tracking';
 
 import { Button } from '@cardstack/pretui/components/button';
 import { Chip } from '@cardstack/pretui/components/chip';
@@ -83,6 +84,7 @@ export function isContentNotKept(revision: RevisionSummary): boolean {
 }
 
 export default class RevisionTimeline extends Component<Signature> {
+  @cached
   get entries(): Entry[] {
     let byId = new Map(this.args.revisions.map((r) => [r.id, r]));
     // The journal lists pending writes oldest first; the timeline is newest
@@ -144,8 +146,13 @@ export default class RevisionTimeline extends Component<Signature> {
     return this.entries.map(({ event }) => event);
   }
 
+  @cached
+  private get entriesById(): Map<string, Entry> {
+    return new Map(this.entries.map((entry) => [entry.event.id, entry]));
+  }
+
   entryFor = (event: TimelineEvent): Entry | undefined =>
-    this.entries.find((entry) => entry.event.id === event.id);
+    this.entriesById.get(event.id);
 
   channelLabel = (channel: string | undefined): string | undefined =>
     channel ? CHANNEL_LABELS[channel as WriteChannel] : undefined;
@@ -257,6 +264,7 @@ export default class RevisionTimeline extends Component<Signature> {
                       }}
                       class='view'
                       aria-label={{this.viewLabel entry}}
+                      data-history-view={{entry.revision.id}}
                       data-test-history-view={{entry.revision.id}}
                       {{on 'click' (fn @onSelect entry.revision)}}
                     >View this version</Button>
@@ -297,7 +305,8 @@ export default class RevisionTimeline extends Component<Signature> {
       }
       .note {
         margin: 0;
-        overflow-wrap: anywhere;
+        max-width: 100%;
+        overflow-wrap: break-word;
         color: var(--muted-foreground);
         font-size: var(--boxel-font-size-xs);
       }

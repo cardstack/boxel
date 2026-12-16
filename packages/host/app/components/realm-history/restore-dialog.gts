@@ -101,7 +101,14 @@ export default class RestoreDialog extends Component<Signature> {
         this.args.revision,
         plan.previewToken,
       );
-      this.args.onRestored(outcome);
+      if (outcome.kind === 'reverted') {
+        this.args.onRestored(outcome);
+      } else {
+        this.error =
+          outcome.kind === 'revision-not-found'
+            ? "Nothing was restored: history doesn't have this version."
+            : "Nothing was restored: this workspace's history isn't available right now.";
+      }
     } catch (e: unknown) {
       if (e instanceof OperationsError && e.status === 409) {
         this.conflict = true;
@@ -284,10 +291,13 @@ export default class RestoreDialog extends Component<Signature> {
       .path {
         font-family: var(--boxel-monospace-font-family);
         font-size: var(--boxel-font-size-sm);
-        overflow-wrap: anywhere;
+        overflow-wrap: break-word;
+      }
+      .plan > li {
+        min-width: 0;
       }
       .wrap {
-        overflow-wrap: anywhere;
+        overflow-wrap: break-word;
       }
       .omitted {
         margin: var(--boxel-sp-4xs) 0 0;

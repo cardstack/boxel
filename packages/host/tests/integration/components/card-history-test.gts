@@ -30,10 +30,11 @@ const MANGO = `${testRealmURL}Pet/mango`;
 const AGENT = '@aibot:localhost';
 const ROOM = '!room:localhost';
 
-function petJSON(name: string, friend?: string) {
+function petJSON(name: string, friend?: string, id?: string) {
   return JSON.stringify(
     {
       data: {
+        ...(id ? { id } : {}),
         type: 'card',
         attributes: { name },
         relationships: {
@@ -59,7 +60,7 @@ function mangoHistory() {
     author: ALICE,
     timestamp: '2026-12-01T10:00:00.000Z',
     message: 'Add Pet/mango.json',
-    files: { 'Pet/mango.json': petJSON('Mango the First', './jackie') },
+    files: { 'Pet/mango.json': petJSON('Mango the First', './jackie', MANGO) },
     trailers: { 'Boxel-Channel': ['host'] },
   });
   fixture.commit({
@@ -330,6 +331,18 @@ module('Integration | card history', function (hooks) {
       .dom('[data-test-card-history-snapshot] [data-test-pet-name]')
       .hasText('Mango the Gap');
     assert.dom('[data-test-card-history-preview-problem]').doesNotExist();
+  });
+
+  test('focus moves to a version when it opens and back to its View button when it closes', async function (assert) {
+    await openHistory();
+    let first = history.idOf(0);
+    await click(`[data-test-history-view="${first}"]`);
+    await waitFor('[data-test-card-history-snapshot] [data-test-pet-name]');
+    assert.dom(`[data-test-card-history-preview="${first}"]`).isFocused();
+
+    await click('[data-test-card-history-close-preview]');
+    assert.dom('[data-test-card-history-preview]').doesNotExist();
+    assert.dom(`[data-test-history-view="${first}"]`).isFocused();
   });
 });
 

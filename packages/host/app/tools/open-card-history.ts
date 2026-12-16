@@ -24,6 +24,12 @@ export default class OpenCardHistoryTool extends HostBaseTool<
   protected async run(
     input: BaseToolModule.OpenCardHistoryInput,
   ): Promise<undefined> {
-    this.operatorModeStateService.showCardHistory({ cardId: input.cardId });
+    if (
+      !this.operatorModeStateService.showCardHistory({ cardId: input.cardId })
+    ) {
+      throw new Error(
+        'A restore is running in the history panel; open the history again when it finishes.',
+      );
+    }
   }
 }

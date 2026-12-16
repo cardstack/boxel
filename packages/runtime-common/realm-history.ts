@@ -709,7 +709,7 @@ export const unavailableHistoryReader: RealmHistoryReader = {
 //
 // A realm with a reader and no journal records nothing, and answers from the
 // history it is handed: the in-browser realm in host tests, whose fixture is a
-// canned reader and journal (spec §4.7). Its database has no change journal,
+// canned reader with no journal (spec §4.7). Its database has no change journal,
 // so the fixture says how far recording has got (`recording`) and names the
 // authors (`displayNames`) in place of the journal and Matrix profiles the
 // realm server reads them from.

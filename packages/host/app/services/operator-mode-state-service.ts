@@ -68,6 +68,7 @@ import type MonacoService from '@cardstack/host/services/monaco-service';
 import type PlaygroundPanelService from '@cardstack/host/services/playground-panel-service';
 import type { PlaygroundSelection } from '@cardstack/host/services/playground-panel-service';
 import type Realm from '@cardstack/host/services/realm';
+import type RealmHistoryService from '@cardstack/host/services/realm-history';
 import type RealmServer from '@cardstack/host/services/realm-server';
 import type RecentCardsService from '@cardstack/host/services/recent-cards-service';
 import type RecentFilesService from '@cardstack/host/services/recent-files-service';
@@ -371,6 +372,7 @@ export default class OperatorModeStateService extends Service {
   @service declare private monacoService: MonacoService;
   @service declare private realm: Realm;
   @service declare private realmServer: RealmServer;
+  @service declare private realmHistory: RealmHistoryService;
   @service declare private recentCardsService: RecentCardsService;
   @service declare private recentFilesService: RecentFilesService;
   @service declare private router: RouterService;
@@ -470,12 +472,20 @@ export default class OperatorModeStateService extends Service {
     this.createListingModalPayload = undefined;
   };
 
-  showCardHistory = (payload: CardHistoryPayload) => {
+  // Neither switches nor closes the history while a restore runs: that would
+  // tear down the dialog waiting to report it.
+  showCardHistory = (payload: CardHistoryPayload): boolean => {
+    if (this.realmHistory.isReverting) {
+      return false;
+    }
     this.cardHistoryPayload = payload;
+    return true;
   };
 
   dismissCardHistory = () => {
-    this.cardHistoryPayload = undefined;
+    if (!this.realmHistory.isReverting) {
+      this.cardHistoryPayload = undefined;
+    }
   };
 
   setNewFileDropdownOpen = () => {

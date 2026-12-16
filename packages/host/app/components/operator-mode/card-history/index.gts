@@ -1,4 +1,3 @@
-import { on } from '@ember/modifier';
 import { service } from '@ember/service';
 import Component from '@glimmer/component';
 
@@ -27,13 +26,6 @@ export default class CardHistory extends Component {
     this.operatorModeStateService.dismissCardHistory();
   };
 
-  // A click in the panel stays in the panel: the operator-mode overlays open
-  // any card an embedded card's click lands on, and a historical version's
-  // linked cards are embedded cards.
-  private stopPropagation = (event: Event) => {
-    event.stopPropagation();
-  };
-
   <template>
     {{#if this.payload}}
       <SlideOver
@@ -42,7 +34,6 @@ export default class CardHistory extends Component {
         @label='Version history'
         class='card-history'
         data-test-card-history
-        {{on 'click' this.stopPropagation}}
       >
         <:title>Version history</:title>
         <:default>
