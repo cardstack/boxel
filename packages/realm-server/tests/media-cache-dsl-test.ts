@@ -1755,7 +1755,7 @@ module(basename(import.meta.filename), function () {
     });
 
     test('HEAD never reaches the capture route, even for a captured spec', async function (assert) {
-      // checkPermission exempts HEAD from auth realm-wide; the GET-only
+      // The permission decision exempts HEAD from auth realm-wide; the GET-only
       // dispatch is what keeps HEAD from becoming an unauthenticated
       // existence/size/content-hash oracle. Even a spec with a live capture
       // answers a HEAD from the generic handlers, not this route.

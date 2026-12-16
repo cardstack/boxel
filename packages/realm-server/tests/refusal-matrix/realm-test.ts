@@ -258,6 +258,9 @@ function postureOf(description: DispatchDescription): string {
   if (description.anonymous) {
     flags.push(`anonymous ${JSON.stringify(description.anonymous)}`);
   }
+  if (description.headAsksRead) {
+    flags.push(`headAsksRead ${JSON.stringify(description.headAsksRead)}`);
+  }
   return `${level}: ${flags.join(', ') || 'no options'}`;
 }
 
