@@ -15,6 +15,11 @@
 //
 // `switch=1` with no account shows the kept accounts to pick from.
 //
+// A kept account named in the address is switched to only once the user
+// confirms it here: card code can open this page naming any kept account, and
+// only a click on this page, which nothing can frame, is the user's own
+// choice (ADR 005 §1.7). A pick from the list here is that choice already.
+//
 // Going back, by Cancel, returns the window to the account it had when the
 // switch began and the user to the app with nothing handed over. A reload
 // carries on from where the switch was: what it began from is kept in this
@@ -30,6 +35,7 @@ import {
   adoptSession,
   atLimit,
   beginSwitch,
+  displayNameOf,
   forgetSwitchRequest,
   noteAlreadyHere,
   otherAccounts,
@@ -68,6 +74,7 @@ import SignInForm from './sign-in-form.gts';
 type State =
   | { name: 'starting' }
   | { name: 'handing-off'; note?: string }
+  | { name: 'confirm'; user: string; displayName?: string }
   | { name: 'sign-in-again'; user: string }
   | { name: 'other-account'; signedInAs: string; wanted: string }
   | { name: 'add' }
@@ -78,6 +85,33 @@ export default class AccountSwitch extends Component {
   <template>
     {{#if this.handingOff}}
       <SignedIn @switching={{true}} @switchNote={{this.handingOff.note}} />
+    {{else if this.confirming}}
+      <MessagePage @heading='Switch accounts?' @focus={{true}}>
+        <p class='info' data-test-secure-switch-confirm>
+          Switch to
+          {{#if this.confirming.displayName}}
+            {{this.confirming.displayName}}
+            (<span class='user-id'>{{this.confirming.user}}</span>)?
+          {{else}}
+            <span class='user-id'>{{this.confirming.user}}</span>?
+          {{/if}}
+          Continue only if you chose this account.
+        </p>
+        <div class='button-wrapper'>
+          <AuthButton
+            type='button'
+            @variant='primary'
+            data-test-secure-switch-confirm-continue
+            {{on 'click' this.confirmSwitch}}
+          >Switch</AuthButton>
+          <AuthButton
+            type='button'
+            @variant='secondary'
+            data-test-secure-switch-cancel
+            {{on 'click' this.goBack}}
+          >Cancel</AuthButton>
+        </div>
+      </MessagePage>
     {{else if this.signInAgain}}
       <AuthContainer>
         <SignInForm
@@ -235,6 +269,14 @@ export default class AccountSwitch extends Component {
     return this.page.state.name === 'handing-off' ? this.page.state : undefined;
   }
 
+  private get confirming() {
+    return this.page.state.name === 'confirm' ? this.page.state : undefined;
+  }
+
+  // The account the user chose on this page, by a pick from its list or by
+  // confirming the one the address named.
+  private chosen: string | undefined;
+
   private get signInAgain() {
     return this.page.state.name === 'sign-in-again'
       ? this.page.state
@@ -273,6 +315,18 @@ export default class AccountSwitch extends Component {
     let current = await liveSession(this.config);
     if (current?.user === wanted) {
       this.handOff();
+      return;
+    }
+    let keptLive = otherAccounts().some(
+      (account) => account.user === wanted && !account.needsSignIn,
+    );
+    // An account that needs signing in again is chosen by signing in as it.
+    if (keptLive && this.chosen !== wanted) {
+      this.page.state = {
+        name: 'confirm',
+        user: wanted,
+        displayName: displayNameOf(wanted),
+      };
       return;
     }
     if (await switchToKept(this.config, wanted)) {
@@ -354,7 +408,14 @@ export default class AccountSwitch extends Component {
     }
   };
 
+  private confirmSwitch = () => {
+    this.chosen = this.confirming?.user;
+    this.page.state = { name: 'starting' };
+    void this.start();
+  };
+
   private choose = (user: string) => {
+    this.chosen = user;
     keepReturn(pendingReturn(appOrigins(this.config)), user);
     this.page.state = { name: 'starting' };
     void this.start();

@@ -51,7 +51,7 @@ import { configureOutbound, resetOutbound } from '../lib/outbound/client.ts';
 import {
   resolveLogLine,
   tokensOf,
-} from '../handlers/handle-request-forward.ts';
+} from '../realm-procedures/procedures/request-forward.ts';
 
 // An automation run's log: the script's lines its tab sends to the realm's
 // `_run-log` with the run's token, and the platform's own lines for each

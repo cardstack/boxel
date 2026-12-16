@@ -44,8 +44,10 @@ limit sign-out uses.
 
 A tab that sees the stored session change to another account MUST stop
 acting as the old account: it MUST make no further request as that account,
-and MUST block its UI with a notice that names the new account and offers to
-reload. It MUST NOT reload on its own, so nothing typed there is lost without
+and MUST show an alert that names the new account and offers to reload. The
+alert MUST NOT be modal: the page stays visible, with its text selectable and
+its fields read-only, so whatever was typed there can be copied out first.
+The tab MUST NOT reload on its own, so nothing typed there is lost without
 warning.
 
 ## 2. Rationale

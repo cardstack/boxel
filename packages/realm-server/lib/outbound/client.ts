@@ -544,6 +544,11 @@ export interface OutboundRequest {
   // the budget refuses throws `OutboundResponseTooLargeError` with
   // `byBudget` set.
   responseByteBudget?: number;
+  // Adds each part of the response to a total the call shares with others,
+  // such as an automation run's response bytes, before it is handed on, and
+  // answers false once that total is past its cap. The response is then
+  // refused as by its budget.
+  claimResponseBytes?: (bytes: number) => Promise<boolean>;
   // Who chose the destination: the platform (a `proxy_endpoints` row, a
   // platform OAuth client, a vendor's fixed token endpoint) or a user (a
   // card's declared request, a user's own OAuth client). A guard refusal of a
@@ -871,6 +876,8 @@ async function send(
         sizePath: request.sizePath,
         cap: byBudget ? request.responseByteBudget! : sizeCap,
         byBudget,
+        claimResponseBytes: request.claimResponseBytes,
+        budget: request.responseByteBudget,
         timeout,
         hostname,
         callerSignal: request.signal,
@@ -955,6 +962,8 @@ async function capResponseSize(
     sizePath,
     cap,
     byBudget,
+    claimResponseBytes,
+    budget,
     timeout,
     hostname,
     callerSignal,
@@ -966,6 +975,8 @@ async function capResponseSize(
     cap: number;
     // The cap is the call's byte budget rather than its size cap.
     byBudget: boolean;
+    claimResponseBytes: ((bytes: number) => Promise<boolean>) | undefined;
+    budget: number | undefined;
     timeout: AbortSignal;
     hostname: string;
     callerSignal: AbortSignal | undefined;
@@ -1034,6 +1045,38 @@ async function capResponseSize(
         return;
       }
       bytes += result.value.byteLength;
+      let claimed = true;
+      if (claimResponseBytes) {
+        try {
+          claimed = await claimResponseBytes(result.value.byteLength);
+        } catch (error) {
+          finish('error');
+          reader.cancel().catch(() => undefined);
+          controller.error(error);
+          return;
+        }
+      }
+      if (!claimed) {
+        log.warn(
+          `outbound response over shared byte budget: ${describe} bytesRead=${bytes} refused=stream-reached-cap ${key}`,
+        );
+        finish('too-large');
+        reader.cancel().catch(() => undefined);
+        controller.error(
+          finalizeError(
+            new OutboundResponseTooLargeError(
+              hostname,
+              budget ?? cap,
+              'stream-reached-cap',
+              { byBudget: true, bytesRead: bytes },
+            ),
+            scrubber,
+            context,
+            callerSignal,
+          ),
+        );
+        return;
+      }
       if (bytes > cap) {
         log.warn(
           `outbound response over size cap: ${describe} bytesRead=${bytes} refused=stream-reached-cap ${key}`,

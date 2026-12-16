@@ -5,7 +5,9 @@
 // for the user to confirm it. A page that named the account it needs is
 // handed a sign-in only by that account: signed in as another, the window
 // says so and hands nothing over, and Cancel goes back to that page with no
-// login token. Otherwise the window says it is signed in, and
+// login token. When a site started this tab's sign-in to connect its
+// visitor, the window asks for consent instead (`connect-consent.gts`).
+// Otherwise the window says it is signed in, and
 // offers a link to the key page: the app asks the realm server whether the
 // window has a session, rather than hearing it from the window.
 //
@@ -35,6 +37,7 @@ import {
   readConfig,
   storedSession,
 } from '../../security/session.js';
+import { pendingConnect } from '../../security/connect.js';
 import AuthButton from '../../components/auth-button.gts';
 import AuthContainer from '../../components/auth-container.gts';
 import BusyMessage from '../../components/busy-message.gts';
@@ -42,6 +45,7 @@ import { navigation } from '../navigation.js';
 import { asSentence } from '../sign-in-copy.js';
 import { pageURL } from '../urls.js';
 
+import ConnectConsent from './connect-consent.gts';
 import MessagePage from './message-page.gts';
 
 type State =
@@ -62,7 +66,9 @@ interface Signature {
 
 export default class SignedIn extends Component<Signature> {
   <template>
-    {{#if this.confirming}}
+    {{#if this.connect}}
+      <ConnectConsent @connect={{this.connect}} />
+    {{else if this.confirming}}
       <MessagePage @heading='Continue to {{this.confirming.origin}}?'>
         <p class='info' data-test-secure-loopback-confirm>
           A program on this computer at
@@ -194,13 +200,15 @@ export default class SignedIn extends Component<Signature> {
   private signInPage = pageURL('sign-in');
   private target = pendingReturn(appOrigins(this.config));
   private wanted = this.target ? pendingReturnUser() : undefined;
+  // A connect replaces any `return` when it is kept, so the two never meet.
+  private connect = pendingConnect();
   private page = trackedObject<{ state: State }>({
     state: { name: 'signed-in' },
   });
 
   constructor(owner: Owner, args: Signature['Args']) {
     super(owner, args);
-    if (!this.target) {
+    if (this.connect || !this.target) {
       return;
     }
     if (this.isWrongAccount()) {

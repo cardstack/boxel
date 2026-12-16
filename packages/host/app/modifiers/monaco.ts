@@ -147,6 +147,16 @@ export default class Monaco extends Modifier<Signature> {
         enabled: false,
       },
       theme: 'boxel-monaco-dark-theme',
+      // Monaco skips invisible characters in comments and strings in a trusted
+      // workspace, but lint flags them in comments and template literals. The
+      // flags also box ambiguous characters there, so allow common typography.
+      unicodeHighlight: {
+        includeComments: true,
+        includeStrings: true,
+        allowedCharacters: Object.fromEntries(
+          [...'’‘“”–—×…'].map((char) => [char, true]),
+        ),
+      },
       ...editorDisplayOptions,
     };
 

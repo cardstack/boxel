@@ -19,7 +19,10 @@ import { baseRealm, baseRealmRRI } from '@cardstack/runtime-common';
 
 import type ScrollPositionService from '@cardstack/host/services/scroll-position-service';
 import WriteTextFileTool from '@cardstack/host/tools/write-text-file';
-import { ScrollPositions } from '@cardstack/host/utils/local-storage-keys';
+import {
+  CodeModePanelWidths,
+  ScrollPositions,
+} from '@cardstack/host/utils/local-storage-keys';
 
 import {
   elementIsVisible,
@@ -1066,6 +1069,54 @@ module('Acceptance | code submode | file-tree tests', function (hooks) {
       newScrollTop,
       'expected scroll position not to have changed when choosing a neighbouring file',
     );
+  });
+
+  async function reloadCollapsedFileTreeAndDoubleClickHandle(assert: Assert) {
+    window.localStorage.setItem(
+      CodeModePanelWidths,
+      JSON.stringify({
+        leftPanel: 0,
+        codeEditorPanel: 50,
+        rightPanel: 50,
+        emptyCodeModePanel: 100,
+      }),
+    );
+
+    await visitOperatorMode({
+      stacks: [[{ id: `${testRealmURL}Person/1`, format: 'isolated' }]],
+      submode: 'code',
+      fileView: 'browser',
+      codePath: `${testRealmURL}Person/1.json`,
+    });
+    await waitFor('[data-test-togglable-left-panel]');
+
+    let handle = find('[data-test-file-tree-resize-handle]') as HTMLElement;
+    let leftPanel = handle.previousElementSibling as HTMLElement;
+    let group = leftPanel.parentElement as HTMLElement;
+    assert.strictEqual(leftPanel.offsetWidth, 0, 'file tree loads collapsed');
+
+    await triggerEvent(handle, 'dblclick');
+    return leftPanel.offsetWidth / group.offsetWidth;
+  }
+
+  test('after a reload with the file tree collapsed, double-clicking its handle opens it at its default width', async function (assert) {
+    let share = await reloadCollapsedFileTreeAndDoubleClickHandle(assert);
+    // Without the minimum, the tree reopens at half the group.
+    assert.ok(share > 0, `file tree reopens (${share})`);
+    assert.ok(share < 0.4, `file tree reopens below half the group (${share})`);
+  });
+
+  test('after a reload with the file tree collapsed in a narrow window, double-clicking its handle still opens it', async function (assert) {
+    // A rem a tenth of the window wide makes 14rem wider than the window.
+    let root = document.documentElement;
+    let originalFontSize = root.style.fontSize;
+    root.style.fontSize = `${root.clientWidth / 10}px`;
+    try {
+      let share = await reloadCollapsedFileTreeAndDoubleClickHandle(assert);
+      assert.ok(share > 0.4, `file tree reopens (${share})`);
+    } finally {
+      root.style.fontSize = originalFontSize;
+    }
   });
 
   test('persisted scroll position is restored on refresh', async function (assert) {

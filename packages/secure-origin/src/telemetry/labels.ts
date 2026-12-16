@@ -38,6 +38,8 @@ const REALM_SERVER_ENDPOINTS = [
   '_oauth-provider/connections/:id',
   '_oauth-provider/device/lookup',
   '_oauth-provider/device/decision',
+  '_connect-preview',
+  '_connect-code',
   '_secure-window/context',
   '_secure-window/realms',
   '_secure-window/cards',

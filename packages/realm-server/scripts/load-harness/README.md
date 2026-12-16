@@ -454,8 +454,8 @@ node run-load.ts --csv ./accounts.csv \
 card that generates before saving occupies. The destination is one the realm
 server refuses, so it costs no tokens.
 
-**Know how far it gets.** `handleRequestForward` verifies the JWT, parses the
-body, and looks the destination up in `AllowedProxyDestinations` — a
+**Know how far it gets.** The route verifies the JWT, and `requestForward`
+parses the body and looks the destination up in `AllowedProxyDestinations` — a
 `proxy_endpoints` read cached for five seconds per replica — and rejects there.
 That lookup sits in front of `withUserCostLock`, so a refused destination never
 takes the per-user cost lock, and this flag does **not** reproduce the
