@@ -771,6 +771,7 @@ export class RealmServer {
   private linkShapePolicy: LinkShapePolicy | undefined;
   private clientAddress: ReturnType<typeof clientAddressSettingsFromEnv>;
   private secureOrigin: SecureOrigin | undefined;
+  private accountSwitcherEnabled: boolean;
   private googleSignIn: GoogleSignInConfig | undefined;
   private connectEnabled: boolean;
   private oauthProvider: OAuthProviderService | undefined;
@@ -1018,6 +1019,7 @@ export class RealmServer {
     this.clientAddress =
       clientAddressSettings ?? clientAddressSettingsFromEnv(process.env);
     this.googleSignIn = googleSignIn;
+    this.accountSwitcherEnabled = accountSwitcherEnabled;
     this.connectEnabled = connectEnabled;
     this.secureOrigin = secureOriginURL
       ? createSecureOrigin(
@@ -1237,6 +1239,7 @@ export class RealmServer {
           grafanaIdentity: this.grafanaIdentity,
           aiBotDelegationSecret: this.aiBotDelegationSecret,
           matrixModuleSecret: this.matrixModuleSecret,
+          accountSwitcherEnabled: this.accountSwitcherEnabled,
           virtualNetwork: this.virtualNetwork,
           serveHostApp,
           serveIndex,

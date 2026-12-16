@@ -2051,6 +2051,8 @@ export async function runTestRealmServer({
   oauthDeviceCodeLimit,
   oauthLoopbackNetworkCheck,
   secureOriginAppOrigins,
+  accountSwitcherEnabled,
+  matrixModuleSecret,
   clientAddress,
   cardDocumentCache,
   published,
@@ -2133,6 +2135,8 @@ export async function runTestRealmServer({
   >[0]['oauthLoopbackNetworkCheck'];
   // App origins listed for the secure origin, as `--secureOriginAppOrigin`.
   secureOriginAppOrigins?: string[];
+  accountSwitcherEnabled?: boolean;
+  matrixModuleSecret?: string;
   // How the server works out a caller's address. Omit for none in front of
   // it, which makes every supertest request the same loopback caller.
   clientAddress?: ConstructorParameters<typeof RealmServer>[0]['clientAddress'];
@@ -2291,6 +2295,8 @@ export async function runTestRealmServer({
     ...(oauthDeviceCodeLimit ? { oauthDeviceCodeLimit } : {}),
     ...(oauthLoopbackNetworkCheck ? { oauthLoopbackNetworkCheck } : {}),
     ...(secureOriginAppOrigins ? { secureOriginAppOrigins } : {}),
+    ...(accountSwitcherEnabled ? { accountSwitcherEnabled } : {}),
+    ...(matrixModuleSecret ? { matrixModuleSecret } : {}),
     ...(clientAddress ? { clientAddress } : {}),
     ...(matrixAdmin
       ? {
@@ -4184,6 +4190,8 @@ export async function startSimpleRealmServer({
   domainsForPublishedRealms,
   secureOriginURL,
   googleSignIn,
+  accountSwitcherEnabled,
+  matrixModuleSecret,
 }: {
   dbAdapter: PgAdapter;
   publisher: QueuePublisher;
@@ -4195,6 +4203,8 @@ export async function startSimpleRealmServer({
   >[0]['domainsForPublishedRealms'];
   secureOriginURL?: URL;
   googleSignIn?: Parameters<typeof runTestRealmServer>[0]['googleSignIn'];
+  accountSwitcherEnabled?: boolean;
+  matrixModuleSecret?: string;
 }): Promise<Server> {
   let realmsRootPath = join(dirSync().name, 'realm_server_simple');
   let testRealmDir = join(realmsRootPath, 'test');
@@ -4212,6 +4222,8 @@ export async function startSimpleRealmServer({
     domainsForPublishedRealms,
     secureOriginURL,
     googleSignIn,
+    accountSwitcherEnabled,
+    matrixModuleSecret,
   });
   return testRealmHttpServer;
 }
