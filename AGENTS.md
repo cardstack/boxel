@@ -57,7 +57,7 @@
 
 ### packages/boxel-icons
 
-- No tests
+- The icons have no tests. The build scripts in `bin/` have unit tests that need no stack: `pnpm test:unit`
 
 ### packages/boxel-ui, packages/boxel-ui/docs-app
 
@@ -112,6 +112,8 @@ mise trust                    # a fresh worktree's .mise.toml is untrusted; mise
 mise exec -- pnpm install     # links workspace packages added since the last install (e.g. @cardstack/bxl) into packages/*/node_modules
 mise exec -- pnpm build-common-deps   # builds @cardstack/boxel-icons `dist` (consumed via its exports map, so needed even though boxel-ui is read from source)
 ```
+
+`build-common-deps` builds boxel-icons through a cache that every checkout on the machine shares, in `~/.cache/boxel/boxel-icons/`. When another worktree has already built the same icons sources and lockfile, it copies that build instead of building again, and when two worktrees build together, one waits for the other. It doesn't use the cache when `packages/boxel-icons` has uncommitted changes, in CI, or with `BOXEL_ICONS_CACHE=off`. To clear the cache, delete its directory. `packages/boxel-icons/bin/build-cached.mjs` has the details.
 
 Diagnosing a stuck test page fast (do this FIRST, before assuming it's a slow build):
 
