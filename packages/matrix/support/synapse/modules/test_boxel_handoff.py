@@ -8,7 +8,8 @@ image (see scripts/test-synapse-modules.sh).
 """
 
 import unittest
-from unittest.mock import AsyncMock, Mock
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, Mock, patch
 
 from boxel_handoff import LOGIN_FIELDS, LOGIN_TYPE, BoxelHandoff, HandoffConfig
 from synapse.module_api.errors import ConfigError
@@ -41,13 +42,23 @@ def make_module(answer=None, error=None, users=(USER,)):
     return BoxelHandoff(CONFIG, module_api), module_api
 
 
-async def check(module, username=USER, token="tok", device_id=DEVICE):
+LOGIN_URL = "/_matrix/client/v3/login"
+
+
+def context_for(url):
+    # The logging context Synapse runs a request under, carrying its path.
+    request = None if url is None else SimpleNamespace(url=url)
+    return SimpleNamespace(request=request)
+
+
+async def check(module, username=USER, token="tok", device_id=DEVICE, url=LOGIN_URL):
     login_dict = {}
     if token is not None:
         login_dict["token"] = token
     if device_id is not None:
         login_dict["device_id"] = device_id
-    return await module.check_auth(username, LOGIN_TYPE, login_dict)
+    with patch("boxel_handoff.current_context", return_value=context_for(url)):
+        return await module.check_auth(username, LOGIN_TYPE, login_dict)
 
 
 class RegistrationTest(unittest.TestCase):
@@ -93,6 +104,27 @@ class CheckAuthTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(
             call.kwargs["headers"], {"Authorization": ["Bearer the shared secret"]}
         )
+
+    async def test_accepts_a_login_on_the_r0_path(self):
+        module, _ = make_module({"user_id": USER, "device_id": DEVICE})
+        self.assertEqual(
+            await check(module, url="/_matrix/client/r0/login?foo=1"), (USER, None)
+        )
+
+    async def test_refuses_without_redeeming_outside_a_login(self):
+        # User-interactive auth offers the login type as a re-authentication
+        # for these, and asks the same checker.
+        for url in (
+            "/_matrix/client/v3/account/password",
+            "/_matrix/client/v3/account/deactivate",
+            "/_matrix/client/v3/delete_devices",
+            "/_matrix/client/v3/account/3pid/add",
+            "/_matrix/client/v3/login/sso/redirect",
+            None,
+        ):
+            module, module_api = make_module({"user_id": USER, "device_id": DEVICE})
+            self.assertIsNone(await check(module, url=url), repr(url))
+            module_api.http_client.post_json_get_json.assert_not_awaited()
 
     async def test_qualifies_a_bare_localpart(self):
         module, _ = make_module({"user_id": USER, "device_id": DEVICE})
