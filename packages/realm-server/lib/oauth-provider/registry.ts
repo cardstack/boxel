@@ -113,6 +113,18 @@ const TAB_READ_ROUTES: readonly OAuthRoute[] = [
   realm('POST', '/_capabilities', SupportedMimeType.JSON),
   realm('QUERY', '/_operations', SupportedMimeType.BoxelOperations),
   realm('QUERY', '/_operations', SupportedMimeType.JSONAPI),
+  // The automation views: what an Automation card's view, its editor and the
+  // realm config read while they render. Each only reads, and shows what it
+  // serves only to a direct writer of the realm, telling anyone else they
+  // aren't one, so a token sees there no more than its user does. A refusal
+  // would fail the card's render.
+  ...[
+    '/_automation-status',
+    '/_automation-runs',
+    '/_automations',
+    '/_automations-reading',
+    '/_automation-webhooks',
+  ].map((path) => realm('GET', path, SupportedMimeType.JSON)),
   ...[
     SupportedMimeType.CardJson,
     SupportedMimeType.CardHtml,

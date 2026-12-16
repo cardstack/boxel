@@ -10,12 +10,15 @@ import supertest from 'supertest';
 import type { PgAdapter } from '@cardstack/postgres';
 import {
   fetchSessionRoom,
+  ri,
+  rri,
   SupportedMimeType,
   type QueuePublisher,
   type QueueRunner,
   type Realm,
 } from '@cardstack/runtime-common';
 import { revokeUserSessions } from '@cardstack/runtime-common/db-queries/user-queries';
+import { createAutomationRun } from '@cardstack/runtime-common/automation-runs';
 import sinon from 'sinon';
 import {
   closeServer,
@@ -1839,6 +1842,107 @@ module(basename(import.meta.filename), function (hooks) {
               `${scope.name}: realm route ${named(route)} is registered`,
             );
           }
+        }
+      }
+    });
+  });
+
+  // What an Automation card's view, its editor and the realm config read. A
+  // card a tab renders reads them too, so a tab token reaches them as well.
+  module('the automation views', function () {
+    const AUTOMATION = `${REALM_URL}automation-1`;
+    const VIEWS = [
+      `/_automation-status?automation=${encodeURIComponent(AUTOMATION)}`,
+      `/_automation-runs?automation=${encodeURIComponent(AUTOMATION)}&limit=5`,
+      '/_automations',
+      '/_automations-reading',
+      '/_automation-webhooks',
+    ];
+
+    function view(path: string, authorization: string) {
+      return request()
+        .get(path)
+        .set('Accept', SupportedMimeType.JSON)
+        .set('Authorization', authorization);
+    }
+
+    test('a boxel:read token lists a direct writer the automation’s runs, and nothing is refused', async function (assert) {
+      let run = await createAutomationRun(dbAdapter, {
+        automationId: rri(AUTOMATION),
+        realm: ri(REALM_URL),
+        trigger: 'nightly',
+        slot: 'slot-1',
+        actsAs: OWNER,
+      });
+      let { token } = await oauthToken(OWNER, { scope: 'boxel:read' });
+      let response: supertest.Response | undefined;
+      let lines = await logLinesDuring(['boxel:oauth-provider'], async () => {
+        response = await view(
+          `/_automation-runs?automation=${encodeURIComponent(AUTOMATION)}&limit=5`,
+          `Bearer ${token}`,
+        );
+      });
+      assert.strictEqual(response!.status, 200, response!.text);
+      assert.true(
+        response!.body.meta.directWriter,
+        'the owner is a direct writer',
+      );
+      assert.deepEqual(
+        response!.body.data.map(({ id }: { id: string }) => id),
+        [run.id],
+        'the run is listed',
+      );
+      assert.deepEqual(
+        oauthEvents(lines).filter(({ event }) => event === 'resource-refused'),
+        [],
+        'no refusal is recorded',
+      );
+    });
+
+    test('a token or tab token of a user who isn’t a direct writer is told so on each view, never refused', async function (assert) {
+      let credentials: [string, string][] = [
+        [
+          'a boxel:read token',
+          `Bearer ${(await oauthToken(READER, { scope: 'boxel:read' })).token}`,
+        ],
+        [
+          'a capture’s tab token',
+          (
+            await tabToken(READER, {
+              scope: 'boxel:read',
+              purpose: 'capture',
+            })
+          ).token,
+        ],
+        [
+          'an /mcp grant’s capture tab token',
+          (
+            await tabToken(READER, {
+              resource: OAUTH_TEST_MCP,
+              scope: 'boxel:read',
+              purpose: 'capture',
+            })
+          ).token,
+        ],
+      ];
+      for (let [label, authorization] of credentials) {
+        for (let path of VIEWS) {
+          let response = await view(path, authorization);
+          assert.strictEqual(
+            response.status,
+            200,
+            `${label} on ${path}: ${response.text}`,
+          );
+          assert.false(
+            response.body.meta?.directWriter,
+            `${label} on ${path}: told it isn’t a direct writer`,
+          );
+          let shown = response.body.data ?? [];
+          assert.strictEqual(
+            shown.length,
+            0,
+            `${label} on ${path}: shown nothing`,
+          );
         }
       }
     });
