@@ -21,11 +21,18 @@ USER = "@jamie:localhost"
 DEVICE = "BOXELSWITCH1"
 
 
-def make_module(answer=None, error=None):
+def make_module(answer=None, error=None, users=(USER,)):
     module_api = Mock()
     module_api.server_name = "localhost"
     module_api.get_qualified_user_id = Mock(
         side_effect=lambda name: name if name.startswith("@") else f"@{name}:localhost"
+    )
+    # Like Synapse's own lookup: case-insensitive, answering the registered
+    # spelling, and None for anyone not registered on this homeserver.
+    module_api.check_user_exists = AsyncMock(
+        side_effect=lambda user_id: next(
+            (u for u in users if u.lower() == user_id.lower()), None
+        )
     )
     if error is not None:
         module_api.http_client.post_json_get_json = AsyncMock(side_effect=error)
@@ -88,6 +95,16 @@ class CheckAuthTest(unittest.IsolatedAsyncioTestCase):
     async def test_qualifies_a_bare_localpart(self):
         module, _ = make_module({"user_id": USER, "device_id": DEVICE})
         self.assertEqual(await check(module, username="jamie"), (USER, None))
+
+    async def test_refuses_without_redeeming_a_user_not_registered_here(self):
+        for username in ("@jamie:other.example", "@nobody:localhost"):
+            module, module_api = make_module({"user_id": username, "device_id": DEVICE})
+            self.assertIsNone(await check(module, username=username), username)
+            module_api.http_client.post_json_get_json.assert_not_awaited()
+
+    async def test_signs_in_the_registered_spelling_of_the_user(self):
+        module, _ = make_module({"user_id": USER, "device_id": DEVICE})
+        self.assertEqual(await check(module, username="@Jamie:localhost"), (USER, None))
 
     async def test_refuses_a_token_minted_for_another_user(self):
         module, _ = make_module({"user_id": "@avery:localhost", "device_id": DEVICE})

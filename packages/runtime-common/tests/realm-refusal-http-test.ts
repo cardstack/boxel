@@ -1,8 +1,16 @@
 import type { SharedTests } from '../helpers/index.ts';
 import type { RealmPermissions } from '../index.ts';
 import type { Realm, RequestContext } from '../realm.ts';
+import {
+  CardError,
+  badRequest,
+  notAcceptable,
+  notFound,
+  responseWithError,
+  systemError,
+} from '../error.ts';
 import { rri } from '../realm-identifiers.ts';
-import { refusalOf } from '../realm-procedures/clearance.ts';
+import { refusalOf, refusalOfThrown } from '../realm-procedures/clearance.ts';
 import {
   httpResponseFor,
   refusalFromHttpResponse,
@@ -10,20 +18,21 @@ import {
 } from '../realm-procedures/http.ts';
 import {
   REFUSAL_REASON_CODES,
+  declined,
   reasonOfThrown,
   type Refusal,
   type RefusalReason,
   type RefusalReasonCode,
+  type ShownAs,
 } from '../realm-procedures/refusal.ts';
+import { disclose } from '../realm-procedures/disclose.ts';
 import {
   ArchivedRealmError,
   AuthenticationError,
   AuthorizationError,
-  CoarseAuthenticationRequired,
-  CoarsePermissionInsufficient,
-  RunActsAsNoDirectWriter,
   SupportedMimeType,
 } from '../router.ts';
+import { withDisclosure } from '../realm-procedures/disclose.ts';
 
 const WRITER = '@writer-user:example.test';
 const READER = '@reader-user:example.test';
@@ -37,11 +46,11 @@ const METADATA = 'http://realm.test/.well-known/oauth-protected-resource';
 // A request context as the realm's pipeline leaves it. The mapper reads the
 // realm's URL and whether it is published; a stand-in is enough.
 function context(fields: Partial<RequestContext> = {}): RequestContext {
-  return {
+  return withDisclosure({
     realm: { url: REALM, isPublished: false } as Realm,
     permissions: { ...ROWS },
     ...fields,
-  };
+  });
 }
 
 // The resource's challenge, as the realm server words it (RFC 6750 §3).
@@ -82,11 +91,63 @@ const SAMPLES: { [code in RefusalReasonCode]: RefusalReason } = {
   },
   'ceiling-exceeded': { code: 'ceiling-exceeded', scope: ['boxel:write'] },
   'assume-user': { code: 'assume-user' },
-  http: {
-    code: 'http',
-    response: new Response('nothing here', { status: 404 }),
+  'invalid-input': { code: 'invalid-input' },
+  'not-found': { code: 'not-found', id: `${REALM}missing/` },
+  conflict: { code: 'conflict' },
+  unprocessable: { code: 'unprocessable' },
+  'too-early': { code: 'too-early' },
+  'run-staged': { code: 'run-staged', id: `${REALM}_indexing-errors` },
+  'index-unavailable': { code: 'index-unavailable' },
+  'rate-limited': { code: 'rate-limited', retryAfterSeconds: 7 },
+  'count-unavailable': { code: 'count-unavailable' },
+  'operation-refused': {
+    code: 'operation-refused',
+    error: {
+      status: 404,
+      code: 'unknown-operation',
+      title: 'Unknown operation',
+      detail: 'the type declares no operation "missing"',
+    },
+  },
+  'invalid-query': { code: 'invalid-query' },
+  'connect-session-dead': {
+    code: 'connect-session-dead',
+    connectStatus: 'sign-in-again',
   },
 };
+
+// No refusal carries a response: no reason, mask or field of a refusal holds
+// one, so whatever answers a refusal words it from the value. A field added
+// that holds a response fails to compile here.
+type FieldsHoldingAResponse<T> = T extends unknown
+  ? { [K in keyof T]-?: T[K] extends Response ? K : never }[keyof T]
+  : never;
+const noRefusalCarriesAResponse: [
+  | FieldsHoldingAResponse<RefusalReason>
+  | FieldsHoldingAResponse<ShownAs>
+  | FieldsHoldingAResponse<Refusal>,
+] extends [never]
+  ? true
+  : never = true;
+void noRefusalCarriesAResponse;
+
+// The reasons the inverse never reads: a malformed or missing target, worded
+// as the route words its own 400 and 404, what a procedure's work refuses of
+// the call, worded as the route words its own 409, 422 and 425, a run
+// refused a report for what it staged, worded as the route's own 406, and the
+// index being unavailable, worded as any failure's 500, which the inverse
+// cannot tell from a route's answer.
+const NOT_READ_BACK = new Set<RefusalReasonCode>([
+  'invalid-input',
+  'not-found',
+  'conflict',
+  'unprocessable',
+  'too-early',
+  'run-staged',
+  'index-unavailable',
+  'operation-refused',
+  'invalid-query',
+]);
 
 // The reasons whose response carries the refusal's message: as its text
 // body, or as the JSON:API error's `detail`. An OAuth refusal's body is only
@@ -124,7 +185,36 @@ async function bytesOf(response: Response) {
   };
 }
 
+// As `bytesOf`, with each error's stack left out of the body: an error
+// response carries the stack of the call that built it, which differs between
+// any two call sites however alike their answers are.
+async function bytesWithoutStacksOf(response: Response) {
+  let bytes = await bytesOf(response);
+  let body = JSON.parse(bytes.body) as { errors?: { stack?: unknown }[] };
+  for (let error of body.errors ?? []) {
+    delete error.stack;
+  }
+  return { ...bytes, body: JSON.stringify(body) };
+}
+
 const tests = Object.freeze({
+  'a dead connect session is a 401 JSON:API error that tells the site its status':
+    async (assert) => {
+      let response = httpResponseFor(
+        refusal(
+          { code: 'connect-session-dead', connectStatus: 'signed-out' },
+          'connect session is dead: its connection has ended',
+        ),
+        { requestContext: context() },
+      );
+      assert.strictEqual(response.status, 401);
+      let body = (await response.json()) as {
+        errors: { code: string; meta: { connectStatus: string } }[];
+      };
+      assert.strictEqual(body.errors[0]!.code, 'connect-session-dead');
+      assert.strictEqual(body.errors[0]!.meta.connectStatus, 'signed-out');
+    },
+
   'a refusal of authentication is a 401 with its message and the realm headers':
     async (assert) => {
       let response = httpResponseFor(
@@ -225,7 +315,18 @@ const tests = Object.freeze({
         | 'forbidden'
         | 'archived'
         | 'not-a-direct-writer'
-        | 'http'
+        | 'invalid-input'
+        | 'not-found'
+        | 'conflict'
+        | 'unprocessable'
+        | 'too-early'
+        | 'run-staged'
+        | 'index-unavailable'
+        | 'rate-limited'
+        | 'count-unavailable'
+        | 'operation-refused'
+        | 'invalid-query'
+        | 'connect-session-dead'
       >]: { status: number; error: string; challenge: string | null };
     } = {
       'token-not-in-header': {
@@ -306,13 +407,235 @@ const tests = Object.freeze({
     );
   },
 
-  'the escape hatch answers with the response it carries': async (assert) => {
-    let carried = new Response('nothing here', { status: 404 });
+  'a malformed target is the route’s own 400, and a missing one its 404':
+    async (assert) => {
+      let requestContext = context();
+      assert.deepEqual(
+        await bytesWithoutStacksOf(
+          httpResponseFor(
+            refusal({ code: 'invalid-input' }, 'that is not a URL'),
+            { requestContext },
+          ),
+        ),
+        await bytesWithoutStacksOf(
+          badRequest({ message: 'that is not a URL', requestContext }),
+        ),
+      );
+      let url = `${REALM}missing/`;
+      assert.deepEqual(
+        await bytesWithoutStacksOf(
+          httpResponseFor(
+            refusal({ code: 'not-found', id: url }, `Could not find ${url}`),
+            { requestContext },
+          ),
+        ),
+        await bytesWithoutStacksOf(notFound(new Request(url), requestContext)),
+      );
+    },
+
+  'what the work refuses of the call is the realm’s own error, at its status':
+    async (assert) => {
+      let requestContext = context();
+      for (let [code, status, title] of [
+        ['conflict', 409, 'Conflict'],
+        ['unprocessable', 422, 'Unprocessable Entity'],
+        ['too-early', 425, 'Too Early'],
+      ] as const) {
+        let response = httpResponseFor(refusal({ code }, `refused: ${code}`), {
+          requestContext,
+        });
+        assert.strictEqual(response.status, status, `${code}: status`);
+        assert.deepEqual(
+          await bytesWithoutStacksOf(response),
+          await bytesWithoutStacksOf(
+            responseWithError(
+              new CardError(`refused: ${code}`, { status, title }),
+              requestContext,
+            ),
+          ),
+          `${code}: worded as the realm words an error`,
+        );
+      }
+    },
+
+  'a run refused a report for what it staged is the route’s own 406': async (
+    assert,
+  ) => {
+    let requestContext = context();
+    let url = `${REALM}_indexing-errors?x=1`;
+    let message = 'indexing errors unavailable: this run has staged files';
     let response = httpResponseFor(
-      refusal({ code: 'http', response: carried }),
+      refusal({ code: 'run-staged', id: url }, message),
+      { requestContext },
+    );
+    assert.strictEqual(response.status, 406);
+    assert.deepEqual(
+      await bytesWithoutStacksOf(response),
+      await bytesWithoutStacksOf(
+        notAcceptable(new Request(url), requestContext, message),
+      ),
+    );
+  },
+
+  'the index being unavailable is the realm’s 500 with the message': async (
+    assert,
+  ) => {
+    let requestContext = context();
+    assert.deepEqual(
+      await bytesWithoutStacksOf(
+        httpResponseFor(
+          refusal(
+            { code: 'index-unavailable' },
+            'search index is not available',
+          ),
+          { requestContext },
+        ),
+      ),
+      await bytesWithoutStacksOf(
+        systemError({
+          requestContext,
+          message: 'search index is not available',
+        }),
+      ),
+    );
+  },
+
+  'a turned-away anonymous caller is told when to try again': async (
+    assert,
+  ) => {
+    let limited = httpResponseFor(
+      refusal({ code: 'rate-limited', retryAfterSeconds: 7 }),
       { requestContext: context() },
     );
-    assert.strictEqual(response, carried);
+    assert.strictEqual(limited.status, 429);
+    assert.strictEqual(limited.headers.get('retry-after'), '7');
+    assert.strictEqual(
+      limited.headers.get('content-type'),
+      SupportedMimeType.JSONAPI,
+    );
+    assert.strictEqual(limited.headers.get('x-boxel-realm-url'), REALM);
+    let limitedBody = (await limited.json()) as {
+      errors: { code: string; meta: unknown }[];
+    };
+    assert.strictEqual(limitedBody.errors[0].code, 'rate-limited');
+    assert.deepEqual(limitedBody.errors[0].meta, { retryAfterSeconds: 7 });
+
+    let uncounted = httpResponseFor(refusal({ code: 'count-unavailable' }), {
+      requestContext: context(),
+    });
+    assert.strictEqual(uncounted.status, 503);
+    assert.ok(uncounted.headers.get('retry-after'));
+    let uncountedBody = (await uncounted.json()) as {
+      errors: { code: string }[];
+    };
+    assert.strictEqual(uncountedBody.errors[0].code, 'rate-limit-unavailable');
+  },
+
+  'a search’s own refusals are its error bodies, at their status': async (
+    assert,
+  ) => {
+    let refused = httpResponseFor(refusal(SAMPLES['operation-refused']), {
+      requestContext: context(),
+    });
+    assert.strictEqual(refused.status, 404);
+    assert.strictEqual(
+      refused.headers.get('content-type'),
+      SupportedMimeType.CardJson,
+    );
+    assert.strictEqual(refused.headers.get('x-boxel-realm-url'), REALM);
+    assert.deepEqual(
+      await refused.json(),
+      {
+        errors: [(SAMPLES['operation-refused'] as { error: unknown }).error],
+      },
+      'the operation’s error, whole, so a client reads its code',
+    );
+
+    let malformed = httpResponseFor(
+      refusal({ code: 'invalid-query' }, 'filter must be an object'),
+      { requestContext: context() },
+    );
+    assert.strictEqual(malformed.status, 400);
+    assert.strictEqual(
+      malformed.headers.get('content-type'),
+      SupportedMimeType.CardJson,
+    );
+    assert.deepEqual(await malformed.json(), {
+      errors: [
+        {
+          status: '400',
+          title: 'Invalid Query',
+          message: 'filter must be an object',
+        },
+      ],
+    });
+  },
+
+  'a refusal Disclose masks is worded by its mask, whatever its reason': async (
+    assert,
+  ) => {
+    let requestContext = context();
+    let url = `${REALM}hidden/`;
+    for (let reason of [
+      SAMPLES.forbidden,
+      SAMPLES['authentication-required'],
+    ]) {
+      let notThere = httpResponseFor(
+        disclose(refusal(reason, 'the ACL refused'), {
+          as: 'not-found',
+          id: url,
+        }),
+        { requestContext },
+      );
+      assert.deepEqual(
+        await bytesWithoutStacksOf(notThere),
+        await bytesWithoutStacksOf(notFound(new Request(url), requestContext)),
+        `${reason.code} shown as not-found: the realm's own 404`,
+      );
+      assert.notOk(
+        (await notThere.clone().text()).includes('the ACL refused'),
+        "the masked refusal's own message is not shown",
+      );
+
+      let signIn = httpResponseFor(
+        disclose(refusal(reason, 'the ACL refused'), { as: 'sign-in' }),
+        { requestContext },
+      );
+      assert.strictEqual(signIn.status, 401);
+      assert.strictEqual(
+        signIn.headers.get('content-type'),
+        SupportedMimeType.JSONAPI,
+      );
+      assert.strictEqual(signIn.headers.get('x-boxel-realm-url'), REALM);
+      assert.deepEqual(await signIn.json(), {
+        errors: [
+          {
+            status: 401,
+            code: 'actor-required',
+            title: 'Authentication required',
+            detail: 'Missing Authorization header',
+          },
+        ],
+      });
+
+      let discovery = httpResponseFor(
+        disclose(refusal(reason, 'the ACL refused'), { as: 'discovery' }),
+        { requestContext },
+      );
+      assert.strictEqual(discovery.status, 200);
+      assert.strictEqual(await discovery.text(), '');
+      assert.strictEqual(discovery.headers.get('x-boxel-realm-url'), REALM);
+    }
+  },
+
+  'Disclose keeps the decision it masks': async (assert) => {
+    let decided = refusal({ code: 'forbidden' }, 'the ACL refused');
+    let masked = disclose(decided, { as: 'not-found', id: `${REALM}x` });
+    assert.deepEqual(masked.reason, decided.reason);
+    assert.strictEqual(masked.kind, decided.kind);
+    assert.strictEqual(masked.message, decided.message);
+    assert.deepEqual(masked.shown, { as: 'not-found', id: `${REALM}x` });
+    assert.notOk(decided.shown, 'the refusal it was given is left as it was');
   },
 
   'the mapper and its inverse round-trip every reason': async (assert) => {
@@ -323,11 +646,11 @@ const tests = Object.freeze({
         challenge,
       });
       let worded = await refusalFromHttpResponse(forward);
-      if (code === 'http') {
+      if (NOT_READ_BACK.has(code)) {
         assert.strictEqual(
           worded,
           undefined,
-          'the escape hatch has no wording of its own',
+          `${code}: the inverse reads nothing into it`,
         );
         continue;
       }
@@ -351,6 +674,25 @@ const tests = Object.freeze({
     }
   },
 
+  'the mapper and its inverse round-trip the sign-in mask': async (assert) => {
+    let forward = httpResponseFor(
+      disclose(refusal({ code: 'authentication-required' }), {
+        as: 'sign-in',
+      }),
+      { requestContext: context() },
+    );
+    let worded = await refusalFromHttpResponse(forward);
+    assert.deepEqual(worded, {
+      reason: { code: 'authentication-required' },
+      shown: { as: 'sign-in' },
+    });
+    let again = httpResponseFor(
+      disclose(refusal(worded!.reason), worded!.shown!),
+      { requestContext: context() },
+    );
+    assert.deepEqual(await bytesOf(again), await bytesOf(forward));
+  },
+
   'the inverse reads nothing into a response that is no refusal of the mapper':
     async (assert) => {
       let requestContext = context();
@@ -369,9 +711,17 @@ const tests = Object.freeze({
           status: 403,
           headers: { 'content-type': SupportedMimeType.JSON },
         }),
-        httpResponseFor(refusal({ code: 'http', response: new Response() }), {
-          requestContext,
-        }),
+        httpResponseFor(
+          disclose(refusal({ code: 'forbidden' }), { as: 'discovery' }),
+          { requestContext },
+        ),
+        httpResponseFor(
+          disclose(refusal({ code: 'forbidden' }), {
+            as: 'not-found',
+            id: `${REALM}x`,
+          }),
+          { requestContext },
+        ),
       ]) {
         assert.strictEqual(
           await refusalFromHttpResponse(response),
@@ -381,37 +731,26 @@ const tests = Object.freeze({
       }
     },
 
-  'a thrown refusal class has its reason, the subclass before its parent':
-    async (assert) => {
-      assert.deepEqual(reasonOfThrown(new AuthenticationError('no')), {
-        code: 'authentication-required',
-      });
-      assert.deepEqual(reasonOfThrown(new CoarseAuthenticationRequired('no')), {
-        code: 'authentication-required',
-      });
-      assert.deepEqual(reasonOfThrown(new AuthorizationError('no')), {
-        code: 'forbidden',
-      });
-      assert.deepEqual(reasonOfThrown(new CoarsePermissionInsufficient('no')), {
-        code: 'forbidden',
-      });
-      assert.deepEqual(reasonOfThrown(new RunActsAsNoDirectWriter('no')), {
-        code: 'not-a-direct-writer',
-      });
-      assert.deepEqual(reasonOfThrown(new ArchivedRealmError('no')), {
-        code: 'archived',
-      });
-      assert.strictEqual(reasonOfThrown(new Error('no')), undefined);
-      assert.strictEqual(reasonOfThrown('no'), undefined);
-    },
+  'a thrown refusal class has its reason': async (assert) => {
+    assert.deepEqual(reasonOfThrown(new AuthenticationError('no')), {
+      code: 'authentication-required',
+    });
+    assert.deepEqual(reasonOfThrown(new AuthorizationError('no')), {
+      code: 'forbidden',
+    });
+    assert.deepEqual(reasonOfThrown(new ArchivedRealmError('no')), {
+      code: 'archived',
+    });
+    assert.strictEqual(reasonOfThrown(new Error('no')), undefined);
+    assert.strictEqual(reasonOfThrown('no'), undefined);
+  },
 
-  'a thrown refusal becomes the value the context describes': async (
-    assert,
-  ) => {
+  'an ACL decline becomes the value the context describes': async (assert) => {
     let refused = refusalOf(
       context({ authenticatedUser: READER }),
       'write',
-      new CoarsePermissionInsufficient(
+      declined(
+        'acl-insufficient',
         'Insufficient permissions to perform this action',
       ),
     );
@@ -423,17 +762,10 @@ const tests = Object.freeze({
       effectiveUser: READER,
       message: 'Insufficient permissions to perform this action',
     });
-    let sealed = refusalOf(
-      context({ authenticatedUser: WRITER }),
-      'read',
-      new ArchivedRealmError(`Realm ${REALM} is archived`),
-    );
-    assert.strictEqual(sealed?.kind, 'final');
-    assert.deepEqual(sealed?.reason, { code: 'archived' });
     let nobody = refusalOf(
       context({ anonymous: true }),
       'read',
-      new CoarseAuthenticationRequired('Missing Authorization header'),
+      declined('acl-unauthenticated', 'Missing Authorization header'),
     );
     assert.deepEqual(nobody, {
       refusal: true,
@@ -442,8 +774,20 @@ const tests = Object.freeze({
       requester: { kind: 'anonymous' },
       message: 'Missing Authorization header',
     });
+  },
+
+  'a thrown refusal class becomes the value the context describes': async (
+    assert,
+  ) => {
+    let sealed = refusalOfThrown(
+      context({ authenticatedUser: WRITER }),
+      'read',
+      new ArchivedRealmError(`Realm ${REALM} is archived`),
+    );
+    assert.strictEqual(sealed?.kind, 'final');
+    assert.deepEqual(sealed?.reason, { code: 'archived' });
     assert.strictEqual(
-      refusalOf(context(), 'read', new Error('boom')),
+      refusalOfThrown(context(), 'read', new Error('boom')),
       undefined,
       'an error that is no refusal is not one',
     );
@@ -454,7 +798,7 @@ const tests = Object.freeze({
       let expired = refusalOf(
         context(),
         'read',
-        new AuthenticationError('Token expired'),
+        declined('authentication', 'Token expired'),
       );
       assert.deepEqual(expired, {
         refusal: true,
@@ -466,7 +810,7 @@ const tests = Object.freeze({
       let readOnly = refusalOf(
         context({ authenticatedUser: READER }),
         'write',
-        new AuthorizationError('Delegated sessions are read-only'),
+        declined('authorization', 'Delegated sessions are read-only'),
       );
       assert.deepEqual(readOnly, {
         refusal: true,
@@ -488,7 +832,8 @@ const tests = Object.freeze({
       let refused = refusalOf(
         context({ authenticatedUser: WRITER }),
         'administer',
-        new CoarsePermissionInsufficient(
+        declined(
+          'acl-insufficient',
           'Insufficient permissions to perform this action',
         ),
       );
@@ -503,7 +848,7 @@ const tests = Object.freeze({
     let refused = refusalOf(
       context(),
       'write',
-      new RunActsAsNoDirectWriter('the run may not continue'),
+      declined('not-a-direct-writer', 'the run may not continue'),
     );
     assert.strictEqual(refused?.kind, 'final');
     assert.deepEqual(refused?.reason, { code: 'not-a-direct-writer' });
@@ -514,7 +859,7 @@ const tests = Object.freeze({
     assert,
   ) => {
     // The pipeline records a run on the context only once it is admitted, so
-    // a refusal thrown while admitting it carries the run itself.
+    // a refusal made while admitting it carries the run itself.
     let run = {
       kind: 'run' as const,
       bearer: WRITER,
@@ -527,7 +872,7 @@ const tests = Object.freeze({
     let ended = refusalOf(
       context(),
       'write',
-      new RunActsAsNoDirectWriter('the run may not continue', {
+      declined('not-a-direct-writer', 'the run may not continue', {
         requester: run,
         effectiveUser: WRITER,
       }),
@@ -546,7 +891,7 @@ const tests = Object.freeze({
     let notRunning = refusalOf(
       context(),
       'read',
-      new AuthenticationError('The automation run is not running', {
+      declined('authentication', 'The automation run is not running', {
         requester: { ...run, run: fromToken },
         effectiveUser: WRITER,
       }),
@@ -558,7 +903,7 @@ const tests = Object.freeze({
     let elsewhere = refusalOf(
       context({ authenticatedUser: READER }),
       'write',
-      new AuthorizationError('An automation run may only read this realm', {
+      declined('authorization', 'An automation run may only read this realm', {
         requester: run,
         effectiveUser: WRITER,
       }),

@@ -449,6 +449,25 @@ module(`server-endpoints/${basename(import.meta.filename)}`, function (_hooks) {
       );
     });
 
+    test('a body nested too deep to read safely is refused with a 400', async function (assert) {
+      // Written as text: serializing a value this deep overflows the stack.
+      let depth = 50000;
+      let body = `{"realms":${JSON.stringify([testRealm.url])},"filter":${'{"not":'.repeat(depth)}{"eq":{"item.firstName":"Mango"}}${'}'.repeat(depth)}}`;
+      let searchURL = new URL('/_federated-search', testRealm.url);
+      let response = await request
+        .post(searchURL.pathname)
+        .set('Accept', 'application/vnd.card+json')
+        .set('Content-Type', 'application/json')
+        .set('X-HTTP-Method-Override', 'QUERY')
+        .set('Authorization', `Bearer ${ownerToken()}`)
+        .send(body);
+      assert.strictEqual(response.status, 400, 'HTTP 400 status');
+      assert.true(
+        response.text.includes('Request body may nest at most 64 levels deep'),
+        `the reason is given: ${response.text}`,
+      );
+    });
+
     test('a realm named by a registered prefix answers as its URL does', async function (assert) {
       // The prefix is registered after the realms indexed, so only the
       // request is in a different form: the rows the realm answers with are

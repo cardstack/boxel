@@ -231,6 +231,10 @@ module.exports = function (environment) {
       // Keeps other accounts in this browser and switches between them from
       // the avatar menu. Needs the realm server's ACCOUNT_SWITCHER_ENABLED.
       ACCOUNT_SWITCHER: process.env.ACCOUNT_SWITCHER === 'true',
+      // Boxel Connect: a site's visitor connects their Boxel account to the
+      // site's realm. On in the staging build only (`config/staging.env`).
+      // Set BOXEL_CONNECT=true to turn it on in a local build.
+      boxelConnect: process.env.BOXEL_CONNECT === 'true',
     },
   };
 
