@@ -21,7 +21,11 @@ import type { NativeFilter } from './lib/nativeFilter.ts';
 import { wrapBareNativeFilters } from './lib/nativeFilter.ts';
 import { notImplementedError } from '../evaluateErrors.ts';
 import { compare } from '../compare.ts';
-import { JqArgumentError, JqEvaluateError } from '../../errors.ts';
+import {
+  JqArgumentError,
+  JqEvaluateError,
+  JqValueError,
+} from '../../errors.ts';
 import { getPath } from '../utils/getPath.ts';
 import { setPath } from '../utils/setPath.ts';
 import { applyNamedFormat } from '../applyFormat.ts';
@@ -551,7 +555,9 @@ export const builtinNativeFilters: Record<string, NativeFilter> = {
       returnOnlyBoolean: boolean,
     ) {
       const str = assertString(input);
-      const r = new RegExp(regex, (flags ?? '') + 'd');
+      // jq accepts a repeated flag, and `gsub/3` adds `g` to the caller's
+      // flags, so drop repeats that the RegExp constructor would refuse.
+      const r = new RegExp(regex, [...new Set(`${flags ?? ''}d`)].join(''));
       const names = captureGroupNames(regex);
 
       if (flags && flags.includes('g')) {
@@ -712,7 +718,7 @@ export const builtinNativeFilters: Record<string, NativeFilter> = {
       yield 1 - erfApprox(assertNumber(input));
     },
     *'error/0'(input: unknown) {
-      throw new JqEvaluateError(toString(input));
+      throw new JqValueError(input, toString(input));
     },
     *'exp/0'(input: unknown) {
       yield applyUnaryMath(input, Math.exp);
@@ -985,6 +991,12 @@ export const builtinNativeFilters: Record<string, NativeFilter> = {
       yield logb(assertNumber(input));
     },
     *'ltrimstr/1'(input: unknown, left: unknown) {
+      // Blank stays blank, so a following `// "default"` still applies. jq
+      // 1.8 raises an error here.
+      if (input === null || input === undefined) {
+        yield null;
+        return;
+      }
       const str = assertString(input);
       const prefix = assertString(left);
       yield str.startsWith(prefix) ? str.slice(prefix.length) : str;
@@ -1083,6 +1095,12 @@ export const builtinNativeFilters: Record<string, NativeFilter> = {
       yield roundHalfAwayFromZero(assertNumber(input));
     },
     *'rtrimstr/1'(input: unknown, right: unknown) {
+      // Blank stays blank, so a following `// "default"` still applies. jq
+      // 1.8 raises an error here.
+      if (input === null || input === undefined) {
+        yield null;
+        return;
+      }
       const str = assertString(input);
       const suffix = assertString(right);
       yield str.endsWith(suffix)

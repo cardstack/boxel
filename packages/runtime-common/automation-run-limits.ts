@@ -33,6 +33,7 @@ import {
 } from './automations.ts';
 import {
   addAutomationRunCounts,
+  addAutomationRunResponseBytes,
   countAutomationRunCall,
   CREDENTIAL_REJECTED_REASON,
   endAutomationRunAtCap,
@@ -426,6 +427,15 @@ export function automationRunCallApiMeter({
           caps.responseBytes - (current?.callApiResponseBytes ?? 0),
         ),
       };
+    },
+    async claimResponseBytes(bytes) {
+      let { caps } = await declared();
+      let total = await addAutomationRunResponseBytes(
+        dbAdapter,
+        run.runId,
+        bytes,
+      );
+      return total !== undefined && total <= caps.responseBytes;
     },
     async recordResponse(bytes, budgetReached) {
       if (bytes > 0) {

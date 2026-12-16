@@ -847,6 +847,7 @@ export function makeIncrementalArgsWithCallerMetadata(
     realmURL: args.realmURL,
     realmUsername: args.realmUsername,
     changes: args.changes,
+    dependents: [],
     ignoreData: args.ignoreData,
     coalescedCallers,
     deferPrerenderHtml: args.deferPrerenderHtml === true,

@@ -2,7 +2,9 @@
 // or hands the sign-in over to the app page that sent the user here (the
 // `return` in the address's fragment); otherwise it shows the sign-in form.
 // A page that names the account it needs (`user`, beside `return`) gets that
-// account's form, filled in, when the window is signed in as another.
+// account's form, filled in, when the window is signed in as another. A site
+// connecting its visitor (`site`, `nonceHash` and `device` in the fragment)
+// gets the same sign-in, then the connect consent (`security/connect.js`).
 import type Owner from '@ember/owner';
 import Component from '@glimmer/component';
 import { trackedObject } from '@ember/reactive/collections';
@@ -23,6 +25,7 @@ import {
   rememberReturn,
   withoutHandOff,
 } from '../../security/app-handoff.js';
+import { rememberConnect } from '../../security/connect.js';
 import AuthContainer from '../../components/auth-container.gts';
 import { navigation } from '../navigation.js';
 
@@ -99,6 +102,12 @@ export default class SignInPage extends Component {
 
   constructor(owner: Owner, args: object) {
     super(owner, args);
+    // Each helper reads the fragment and takes it out of the address bar, and
+    // each clears what the other kept when its own half is named. The connect
+    // goes first: an address naming `return` leaves its fragment for
+    // `rememberReturn` after forgetting any connect kept before, so an
+    // abandoned site's connect never outlives a later sign-in the app started.
+    rememberConnect();
     rememberReturn(appOrigins(this.config));
     // The window has no sign-out control; this ends its session from the
     // browser's console. Signed out here, the window shows its sign-in again.

@@ -58,7 +58,11 @@ module(`realm-procedures/${basename(import.meta.filename)}`, function () {
         bearer: USER,
         via: 'oauth',
         issuedAt: GRANT_CREATED_AT,
-        oauth: { clientId: 'boxel-cli', scopes: ['boxel:read'] },
+        oauth: {
+          clientId: 'boxel-cli',
+          scopes: ['boxel:read'],
+          resourceScopes: RESOURCE.scopes,
+        },
         limits: { ceiling: 'read' },
       });
     });
