@@ -1,12 +1,19 @@
 import type { LocalPath, RealmPaths } from '../paths.ts';
 import type { RouteDescriptor } from '../router.ts';
-import type { AutomationRunCall, Kind, RequestContext } from '../realm.ts';
+import type { OperationSourceResult } from '../card-operations/types.ts';
+import type {
+  AutomationRunCall,
+  FileRef,
+  Kind,
+  RequestContext,
+} from '../realm.ts';
 import type { ConnectSessionClaims } from '../connect-session.ts';
 import type {
   ConnectionState,
   RenewalOutcome,
   SpentConnectCode,
 } from '../db-queries/connect-session-queries.ts';
+import type { RunOverlayEntry } from '../run-overlay.ts';
 import type { Clearance } from './clearance.ts';
 import type { Procedure, ProcedureCall } from './contract.ts';
 import type {
@@ -22,6 +29,7 @@ import type {
   IndexingErrorRow,
   StaleRenderingRow,
 } from './procedures/indexing-errors.ts';
+import type { SourceReader } from './procedures/read-file.ts';
 import type { Refusal } from './refusal.ts';
 
 // What a realm procedure declares about itself, beside its code: its name,
@@ -156,6 +164,30 @@ export interface RealmProcedureHost {
   // ordered by type and URL.
   indexingErrorRows(): Promise<IndexingErrorRow[]>;
   staleRenderingRows(): Promise<StaleRenderingRow[]>;
+  // What a run staged at a path in this realm (ADR 027 §1.3): the file's
+  // bytes, its removal, or undefined where it staged nothing there and for a
+  // run that may only read the realm.
+  stagedFile(
+    run: AutomationRunCall,
+    path: LocalPath,
+  ): Promise<RunOverlayEntry | undefined>;
+  // Whether a run sees a file at a path: one it staged, or one the realm holds
+  // that it hasn't staged the removal of.
+  runSees(run: AutomationRunCall, path: LocalPath): Promise<boolean>;
+  // Whether the realm names a policy that did not compile.
+  policyUncompilable(): Promise<boolean>;
+  // The file a name resolves to, trying each of `fallbacks` appended to it in
+  // turn where the name itself holds nothing, or undefined.
+  findFile(name: LocalPath, fallbacks: string[]): Promise<FileRef | undefined>;
+  // A file's stored bytes and what describes them, read through the
+  // `readSource` operation for `reader`, or undefined where the read finds
+  // nothing it may serve them.
+  readStoredSource(
+    path: LocalPath,
+    reader: SourceReader,
+  ): Promise<OperationSourceResult | undefined>;
+  // The stylesheet with a content hash among this realm's own, or undefined.
+  scopedCSS(hash: string): Promise<string | undefined>;
 }
 
 // What the wait before a report on the realm's index is scoped by: `user` is
