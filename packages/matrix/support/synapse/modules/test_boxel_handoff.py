@@ -87,7 +87,9 @@ class CheckAuthTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await check(module), (USER, None))
         call = module_api.http_client.post_json_get_json.await_args
         self.assertEqual(call.args[0], "https://realm-server.example/_handoff-redeem")
-        self.assertEqual(call.args[1], {"token": "tok"})
+        self.assertEqual(
+            call.args[1], {"token": "tok", "user_id": USER, "device_id": DEVICE}
+        )
         self.assertEqual(
             call.kwargs["headers"], {"Authorization": ["Bearer the shared secret"]}
         )
@@ -103,8 +105,10 @@ class CheckAuthTest(unittest.IsolatedAsyncioTestCase):
             module_api.http_client.post_json_get_json.assert_not_awaited()
 
     async def test_signs_in_the_registered_spelling_of_the_user(self):
-        module, _ = make_module({"user_id": USER, "device_id": DEVICE})
+        module, module_api = make_module({"user_id": USER, "device_id": DEVICE})
         self.assertEqual(await check(module, username="@Jamie:localhost"), (USER, None))
+        call = module_api.http_client.post_json_get_json.await_args
+        self.assertEqual(call.args[1]["user_id"], USER, "redeemed for the registered spelling")
 
     async def test_refuses_a_token_minted_for_another_user(self):
         module, _ = make_module({"user_id": "@avery:localhost", "device_id": DEVICE})

@@ -10,11 +10,14 @@ the Matrix device it signs in as. This module redeems it:
 
     POST <realm_server_url>/_handoff-redeem
     Authorization: Bearer <shared_secret>
-    {"token": "<the hand-off token>"}
+    {"token": "<the hand-off token>", "user_id": "<the login's user>",
+     "device_id": "<the login's device>"}
 
 The realm server marks the token used in the same step that finds it, and
-answers `200` with `{"user_id": ..., "device_id": ...}`. The module accepts
-the login only when both match the login's own user and `device_id`. Anything
+only when the token was minted for that user and device, so a login that
+names another one spends nothing. It answers `200` with
+`{"user_id": ..., "device_id": ...}`, and the module accepts the login only
+when both match the login's own user and `device_id`. Anything
 else, including an unreachable realm server, a non-200 answer and a body of
 another shape, refuses the login: the module fails closed, since a homeserver
 that can't check a token must not sign anyone in with it.
@@ -108,7 +111,7 @@ class BoxelHandoff:
         try:
             body = await self._api.http_client.post_json_get_json(
                 f"{self._config.realm_server_url}/_handoff-redeem",
-                {"token": token},
+                {"token": token, "user_id": user_id, "device_id": device_id},
                 headers={"Authorization": [f"Bearer {self._config.shared_secret}"]},
             )
         except Exception as e:  # noqa: BLE001 - every failure refuses the login
