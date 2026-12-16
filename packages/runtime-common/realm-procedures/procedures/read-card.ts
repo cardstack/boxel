@@ -27,6 +27,7 @@ import type {
 export type { CardJsonAssembly };
 import type { AnonymousRequest } from '../../card-operations/anonymous-request.ts';
 import type { LocalPath } from '../../paths.ts';
+import type { CrossRealmReader } from '../../realm-index-query-engine.ts';
 import type { ArchivedRealmError } from '../../router.ts';
 import { refusalOfWork, type Clearance } from '../clearance.ts';
 import { defineProcedure } from '../contract.ts';
@@ -123,6 +124,8 @@ export interface CardReadShortcut {
     peek: Extract<CardPeek, { kind: 'row' }>;
     read: () => Promise<CardJsonAssembly>;
     may: { conditional: boolean; cached: boolean };
+    // Who the read reads other realms as (`CardReader.crossRealmReader`).
+    crossRealmReader: CrossRealmReader | undefined;
   }): Promise<ShortcutAnswer>;
 }
 
@@ -161,6 +164,10 @@ export interface CardReader {
   coarseDeclined?: true;
   seal?: ArchivedRealmError;
   anonymousRequest?: AnonymousRequest;
+  // Who a card the document reaches in another realm is read as (see
+  // `CrossRealmReader`). Unset for the realm's own read, which reads as its
+  // owner.
+  crossRealmReader?: CrossRealmReader;
 }
 
 // What the headers-only read answers: nothing a caller the ACL declined may
@@ -226,6 +233,7 @@ type Reads = Pick<
   | 'runHasStagedAnywhere'
   | 'withStagedCards'
   | 'createdAt'
+  | 'crossRealmReader'
 >;
 
 export const readCard: RealmProcedure<ReadCardInput, CardRead, Reads> =
@@ -264,7 +272,11 @@ async function read(
     }
   }
   let linkShape = input.linkShape();
-  let reader = readerOf(input, clearance, { sealed: true });
+  let crossRealmReader = await host.crossRealmReader(clearance);
+  let reader: CardReader = {
+    ...readerOf(input, clearance, { sealed: true }),
+    ...(crossRealmReader ? { crossRealmReader } : {}),
+  };
   // A run that has staged anything is sent its own document, which no
   // validator describes, so it is not answered from one: a validator it read
   // before it staged would otherwise answer with the document it has since
@@ -295,6 +307,7 @@ async function read(
         peek,
         read: () => assemble(peek.validator),
         may,
+        crossRealmReader,
       });
       if (answer.kind === 'not-modified') {
         return answer;

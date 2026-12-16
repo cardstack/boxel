@@ -1494,6 +1494,8 @@ export default class StoreService extends Service implements StoreInterface {
       // too. Bypassing the autosave queue would otherwise leave `lastSaved` and
       // `lastSaveError` reporting only whatever the queue last did.
       let stateKey = instance.id ?? instance[localIdSymbol];
+      // Nothing waits before this save, so it is saving from here.
+      this.initOrGetAutoSaveState(instance).isSaving = true;
       return (await this.trackingSaveState(instance, stateKey, () =>
         this.persistAndUpdate(instance, {
           realm: opts?.realm,
@@ -6212,7 +6214,8 @@ export default class StoreService extends Service implements StoreInterface {
   // factored out, only the queue updated the indicator.
   //
   // `isSaving` is set by the caller: the autosave path sets it as its save
-  // starts, after any wait for typing to pause.
+  // starts, after any wait for typing to pause, and `add()` just before it
+  // persists.
   private async trackingSaveState(
     instance: CardDef,
     stateKey: string,

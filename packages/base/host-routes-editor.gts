@@ -1388,25 +1388,29 @@ export class HostRoutesEditor extends GlimmerComponent<HostRoutesEditorSignature
         @createRule={{@createRule}}
         @addLabel='Add route'
       />
-      <section
-        class='status-pages'
-        aria-labelledby='{{this.guid}}-status-pages'
-        data-test-status-pages
-      >
-        <h3 class='status-pages-title' id='{{this.guid}}-status-pages'>Status
-          pages</h3>
-        {{#each STATUS_PAGES as |page|}}
-          <StatusPageField
-            @page={{page}}
-            @rule={{this.state.statusPageRule page.status}}
-            @warnings={{this.state.statusPageWarnings page.status}}
-            @realmURL={{@realmURL}}
-            @hasPolicy={{this.hasPolicy}}
-            @context={{@context}}
-            @onChange={{fn this.setStatusPage page.status}}
-          />
-        {{/each}}
-      </section>
+      {{! Status pages are part of Host Mode v2. Without it the section is
+        hidden; its rules stay out of the routes and are kept on save. }}
+      {{#if @context.hostModeV2}}
+        <section
+          class='status-pages'
+          aria-labelledby='{{this.guid}}-status-pages'
+          data-test-status-pages
+        >
+          <h3 class='status-pages-title' id='{{this.guid}}-status-pages'>Status
+            pages</h3>
+          {{#each STATUS_PAGES as |page|}}
+            <StatusPageField
+              @page={{page}}
+              @rule={{this.state.statusPageRule page.status}}
+              @warnings={{this.state.statusPageWarnings page.status}}
+              @realmURL={{@realmURL}}
+              @hasPolicy={{this.hasPolicy}}
+              @context={{@context}}
+              @onChange={{fn this.setStatusPage page.status}}
+            />
+          {{/each}}
+        </section>
+      {{/if}}
     </div>
     <style scoped>
       .status-pages {

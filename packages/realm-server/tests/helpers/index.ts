@@ -2350,7 +2350,7 @@ export async function runTestRealmServerWithRealms({
   secureOriginURL,
   googleSignIn,
   oauthProvider,
-  matrixInviteCheckSecret,
+  matrixModuleSecret,
 }: {
   realmsRootPath: string;
   realms: {
@@ -2358,6 +2358,9 @@ export async function runTestRealmServerWithRealms({
     fileSystem?: Record<string, string | LooseSingleCardDocument>;
     permissions?: RealmPermissions;
     matrixConfig?: MatrixConfig;
+    // The change journal and history reader the realm's writes and history
+    // operations use; absent, the realm records no history.
+    history?: RealmHistory;
   }[];
   virtualNetwork: VirtualNetwork;
   publisher: QueuePublisher;
@@ -2391,9 +2394,10 @@ export async function runTestRealmServerWithRealms({
   // `secureOriginURL` and `clientAddress` too.
   oauthProvider?: ConstructorParameters<typeof RealmServer>[0]['oauthProvider'];
   googleSignIn?: ConstructorParameters<typeof RealmServer>[0]['googleSignIn'];
-  // The secret the homeserver's invite check signs with. Omit and
-  // `/_invite-check` answers that it isn't configured.
-  matrixInviteCheckSecret?: string;
+  // The secret every Boxel Synapse module presents to the realm server. Omit
+  // and the module endpoints, such as `/_invite-check`, answer that they
+  // aren't configured.
+  matrixModuleSecret?: string;
 }) {
   stripTlsEnvVars();
   ensureDirSync(realmsRootPath);
@@ -2449,6 +2453,7 @@ export async function runTestRealmServerWithRealms({
       enableFileWatcher,
       definitionLookup,
       mediaCacheAdapter,
+      ...(realmConfig.history ? { history: realmConfig.history } : {}),
       // Each realm is one of the Boxel API's controllers whenever the server
       // runs the OAuth provider, as in production.
       ...(oauthProvider
@@ -2532,7 +2537,7 @@ export async function runTestRealmServerWithRealms({
     ...(secureOriginURL ? { secureOriginURL } : {}),
     ...(googleSignIn ? { googleSignIn } : {}),
     ...(oauthProvider ? { oauthProvider } : {}),
-    ...(matrixInviteCheckSecret ? { matrixInviteCheckSecret } : {}),
+    ...(matrixModuleSecret ? { matrixModuleSecret } : {}),
   });
   let testRealmHttpServer = await awaitListening(
     testRealmServer.listen(parseInt(serverURL.port)),

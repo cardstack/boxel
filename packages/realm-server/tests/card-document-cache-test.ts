@@ -20,6 +20,7 @@ function documentAssembly(
     etagSuppressed: false,
     queryBacked: false,
     projected: false,
+    readOtherRealm: false,
     keyEtag: etag,
     lastModified: 1,
     created: 1,
@@ -221,6 +222,7 @@ module(basename(import.meta.filename), function () {
           etagSuppressed: true,
           queryBacked: false,
           projected: false,
+          readOtherRealm: false,
           keyEtag: '"100:card-rri"',
           lastModified: 1,
           created: 1,
@@ -242,34 +244,38 @@ module(basename(import.meta.filename), function () {
     // read time, and a write to a card that enters or leaves that query
     // deliberately does not touch the owner's deps or `indexed_at`. The
     // validator this cache keys on therefore would not move, so the document
-    // is shared with joiners and then dropped.
-    test('a query-backed document is never retained', async function (assert) {
-      let cache = new CardDocumentCache({ telemetryIntervalMs: 0 });
-      let assembled = 0;
-      let args = {
-        url: card,
-        etag: '"100:card-rri"',
-        skipQueryBackedExpansion: false,
-        populate: async (): Promise<CardJsonAssembly> => {
-          assembled++;
-          return {
-            ...documentAssembly('body'),
-            queryBacked: true,
-          } as CardJsonAssembly;
-        },
-      };
+    // is shared with joiners and then dropped. A document that read a card
+    // from another realm as its reader holds what that realm let that reader
+    // have, so it is dropped too.
+    for (let flag of ['queryBacked', 'readOtherRealm'] as const) {
+      test(`a document with ${flag} set is never retained`, async function (assert) {
+        let cache = new CardDocumentCache({ telemetryIntervalMs: 0 });
+        let assembled = 0;
+        let args = {
+          url: card,
+          etag: '"100:card-rri"',
+          skipQueryBackedExpansion: false,
+          populate: async (): Promise<CardJsonAssembly> => {
+            assembled++;
+            return {
+              ...documentAssembly('body'),
+              [flag]: true,
+            } as CardJsonAssembly;
+          },
+        };
 
-      await cache.getOrPopulate(args);
-      let second = await cache.getOrPopulate(args);
+        await cache.getOrPopulate(args);
+        let second = await cache.getOrPopulate(args);
 
-      assert.strictEqual(
-        second.outcome,
-        'miss',
-        'the second read re-runs the query rather than reading a remembered answer',
-      );
-      assert.strictEqual(assembled, 2, 'both reads assembled');
-      assert.strictEqual(cache.stats.entryCount, 0, 'nothing was retained');
-    });
+        assert.strictEqual(
+          second.outcome,
+          'miss',
+          'the second read assembles again rather than reading a remembered answer',
+        );
+        assert.strictEqual(assembled, 2, 'both reads assembled');
+        assert.strictEqual(cache.stats.entryCount, 0, 'nothing was retained');
+      });
+    }
 
     test('concurrent reads of a query-backed card still share one assembly', async function (assert) {
       let cache = new CardDocumentCache({ telemetryIntervalMs: 0 });

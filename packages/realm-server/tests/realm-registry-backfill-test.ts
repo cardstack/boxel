@@ -7,6 +7,7 @@ const { ensureDirSync, writeFileSync } = fsExtra;
 import type { PgAdapter } from '@cardstack/postgres';
 import {
   asExpressions,
+  fetchCatalogRealms,
   insert,
   insertPermissions,
   query,
@@ -50,6 +51,44 @@ async function userPermissionsAt(
     write: r.write as boolean,
     realm_owner: r.realm_owner as boolean,
   }));
+}
+
+interface RealmMetadataRow {
+  show_as_catalog: boolean | null;
+  publishable: boolean | null;
+}
+
+async function realmMetadataAt(
+  dbAdapter: PgAdapter,
+  realmURL: string,
+): Promise<RealmMetadataRow | undefined> {
+  let rows = (await query(dbAdapter, [
+    `SELECT show_as_catalog, publishable FROM realm_metadata WHERE url =`,
+    param(realmURL),
+  ])) as Array<Record<string, unknown>>;
+  if (rows.length === 0) {
+    return undefined;
+  }
+  return {
+    show_as_catalog: (rows[0].show_as_catalog as boolean | null) ?? null,
+    publishable: (rows[0].publishable as boolean | null) ?? null,
+  };
+}
+
+async function insertRealmMetadata(
+  dbAdapter: PgAdapter,
+  realmURL: string,
+  row: RealmMetadataRow,
+) {
+  await query(dbAdapter, [
+    `INSERT INTO realm_metadata (url, show_as_catalog, publishable) VALUES (`,
+    param(realmURL),
+    `,`,
+    param(row.show_as_catalog),
+    `,`,
+    param(row.publishable),
+    `)`,
+  ]);
 }
 
 interface RegistryRow {
@@ -470,6 +509,133 @@ module(basename(import.meta.filename), function () {
             realm_owner: false,
           },
         ]);
+      });
+
+      module('catalog flag', function () {
+        async function backfillProbeRealm() {
+          const bootstrapPath = join(dir.name, 'probe-realm');
+          seedRealmJson(bootstrapPath, { name: 'probe-realm' });
+          await runRegistryBackfill({
+            dbAdapter,
+            realmsRootPath,
+            serverURL,
+            bootstrapRealms: [{ diskPath: bootstrapPath, url: envProbeURL }],
+          });
+        }
+
+        test('flags the env-mode URL of a realm flagged at its standard-mode URL', async function (assert) {
+          await insertRealmMetadata(dbAdapter, stdProbeURL, {
+            show_as_catalog: true,
+            publishable: null,
+          });
+
+          await backfillProbeRealm();
+
+          assert.deepEqual(await realmMetadataAt(dbAdapter, envProbeURL), {
+            show_as_catalog: true,
+            publishable: null,
+          });
+        });
+
+        test('lists the env-mode URL of a public catalog realm in the catalog realms', async function (assert) {
+          await insertPermissions(dbAdapter, new URL(stdProbeURL), {
+            '*': ['read'],
+          });
+          await insertRealmMetadata(dbAdapter, stdProbeURL, {
+            show_as_catalog: true,
+            publishable: null,
+          });
+
+          await backfillProbeRealm();
+
+          let catalogRealmURLs = (await fetchCatalogRealms(dbAdapter)).map(
+            ({ realm_url }) => realm_url,
+          );
+          assert.true(
+            catalogRealmURLs.includes(envProbeURL),
+            `catalog realms include ${envProbeURL}`,
+          );
+        });
+
+        test('flags an env-mode row that has no catalog decision yet, keeping its other columns', async function (assert) {
+          await insertRealmMetadata(dbAdapter, stdProbeURL, {
+            show_as_catalog: true,
+            publishable: null,
+          });
+          await insertRealmMetadata(dbAdapter, envProbeURL, {
+            show_as_catalog: null,
+            publishable: true,
+          });
+
+          await backfillProbeRealm();
+
+          assert.deepEqual(await realmMetadataAt(dbAdapter, envProbeURL), {
+            show_as_catalog: true,
+            publishable: true,
+          });
+        });
+
+        test('keeps a catalog decision already made at the env-mode URL', async function (assert) {
+          await insertRealmMetadata(dbAdapter, stdProbeURL, {
+            show_as_catalog: true,
+            publishable: null,
+          });
+          await insertRealmMetadata(dbAdapter, envProbeURL, {
+            show_as_catalog: false,
+            publishable: null,
+          });
+
+          await backfillProbeRealm();
+
+          assert.false(
+            (await realmMetadataAt(dbAdapter, envProbeURL))?.show_as_catalog,
+            'an opt-out at the env-mode URL survives the backfill',
+          );
+        });
+
+        test('does not flag a realm that is not flagged at its standard-mode URL', async function (assert) {
+          await insertRealmMetadata(dbAdapter, stdProbeURL, {
+            show_as_catalog: null,
+            publishable: true,
+          });
+
+          await backfillProbeRealm();
+
+          assert.strictEqual(
+            await realmMetadataAt(dbAdapter, envProbeURL),
+            undefined,
+          );
+        });
+
+        test('does not flag a realm that is archived at its standard-mode URL', async function (assert) {
+          await query(dbAdapter, [
+            `INSERT INTO realm_metadata (url, show_as_catalog, archived_at) VALUES (`,
+            param(stdProbeURL),
+            `, true, now())`,
+          ]);
+
+          await backfillProbeRealm();
+
+          assert.strictEqual(
+            await realmMetadataAt(dbAdapter, envProbeURL),
+            undefined,
+          );
+        });
+
+        test('does not copy the flag when BOXEL_ENVIRONMENT is unset', async function (assert) {
+          delete process.env.BOXEL_ENVIRONMENT;
+          await insertRealmMetadata(dbAdapter, stdProbeURL, {
+            show_as_catalog: true,
+            publishable: null,
+          });
+
+          await backfillProbeRealm();
+
+          assert.strictEqual(
+            await realmMetadataAt(dbAdapter, envProbeURL),
+            undefined,
+          );
+        });
       });
     });
 

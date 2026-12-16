@@ -20,6 +20,12 @@ import {
   realmServerTestMatrix,
   realmSecretSeed,
 } from '../helpers/index.ts';
+import { ANONYMOUS_BYTES_READ } from '@cardstack/runtime-common/anonymous-admission';
+import {
+  headFile,
+  readFile,
+  readFileFor,
+} from '@cardstack/runtime-common/realm-procedures/procedures/read-file';
 
 // The realm ACL's decision is recorded on the request and answered after
 // routing, so every route — those that consume the recorded outcome and those
@@ -551,7 +557,6 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function () {
             coarseReadOnly,
             appliesArchivedSeal,
             admitsVerifiedNonReaders,
-            grantableBytes,
             operationalEndpoint,
             aclOnly,
             takesRunWrites,
@@ -565,7 +570,6 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function () {
             coarseReadOnly,
             appliesArchivedSeal,
             admitsVerifiedNonReaders,
-            grantableBytes,
             operationalEndpoint,
             aclOnly,
             takesRunWrites,
@@ -649,12 +653,13 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function () {
         routeFlagsOf(INDEXING_ERRORS.posture),
         "the options are the procedure's posture",
       );
+      let chosen = testRealm.descriptorFor(
+        new Request(`${testRealm.url}_indexing-errors`, {
+          headers: { Accept: SupportedMimeType.JSONAPI },
+        }),
+      );
       assert.deepEqual(
-        testRealm.descriptorFor(
-          new Request(`${testRealm.url}_indexing-errors`, {
-            headers: { Accept: SupportedMimeType.JSONAPI },
-          }),
-        ),
+        { name: chosen.name, level: chosen.level },
         { name: INDEXING_ERRORS.name, level: INDEXING_ERRORS.level },
         "the pipeline asks for the procedure's level",
       );
@@ -783,7 +788,75 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function () {
         ],
       ];
       for (let [actual, name, level, label] of cases) {
-        assert.deepEqual(actual, { name, level }, label);
+        assert.deepEqual(
+          { name: actual.name, level: actual.level },
+          { name, level },
+          label,
+        );
+      }
+    });
+
+    // A source read's posture and level depend on the path it names, and
+    // each is a procedure value's own descriptor (ADR 055 §1.2). Route choice
+    // judges the HTTP read under the very descriptor `readFileFor` picks for
+    // `/mcp`, so the route's options are the procedure's exported posture and
+    // the level the pipeline derives is the procedure's level.
+    test('a source read is judged under the descriptor of the procedure that serves its path', async function (assert) {
+      let stylesheet =
+        '_scoped-css/person.gts.md5-0123456789abcdef0123456789abcdef.glimmer-scoped.css';
+      let paths: [string, string][] = [
+        ['person.gts', 'a module'],
+        ['person-1.json', "a card's document"],
+        ['person-1', 'a name with no extension'],
+        ['sample.md', 'a data file'],
+        ['images/logo.png', 'a binary file'],
+        ['', "the realm's root"],
+        ['_permissions', 'the permissions path'],
+        ['x.json.boxel-partial', 'a partial write'],
+        [stylesheet, 'a hashed stylesheet'],
+        ['_capture/x.png', 'a capture'],
+      ];
+      // A capture and a stylesheet are served for a `GET` only, so a `HEAD` of
+      // either is the source read's of the file the path names.
+      for (let method of ['GET', 'HEAD'] as const) {
+        for (let [path, label] of paths) {
+          let chosen = testRealm.descriptorFor(
+            new Request(`${testRealm.url}${path}`, {
+              method,
+              headers: { Accept: SupportedMimeType.CardSource },
+            }),
+          );
+          let procedure = readFileFor(path, method);
+          assert.strictEqual(
+            chosen,
+            procedure.descriptor,
+            `${method} ${label}: ${procedure.descriptor.name}`,
+          );
+        }
+      }
+      assert.deepEqual(
+        readFile.descriptor.posture,
+        { consumesCoarseOutcome: true, anonymous: ANONYMOUS_BYTES_READ },
+        "a file's bytes are what a readSource grant reaches",
+      );
+      assert.deepEqual(
+        headFile.descriptor.posture,
+        {
+          consumesCoarseOutcome: true,
+          anonymous: ANONYMOUS_BYTES_READ,
+          headAsksRead: {
+            anonymous: ANONYMOUS_BYTES_READ,
+            skipsRealmInternal: true,
+          },
+        },
+        "a file's HEAD asks the read question in Clear",
+      );
+      for (let method of ['GET', 'HEAD'] as const) {
+        assert.deepEqual(
+          readFileFor('', method).descriptor.posture,
+          { coarseReadOnly: true },
+          `${method} the realm's root names no file, so no grant reaches it`,
+        );
       }
     });
 
@@ -798,6 +871,10 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function () {
         [
           `GET ${SupportedMimeType.CardJson} /.*`,
           `HEAD ${SupportedMimeType.CardJson} /.*`,
+          `GET ${SupportedMimeType.CardSource} /.*`,
+          `HEAD ${SupportedMimeType.CardSource} /.*`,
+          'GET * *',
+          'HEAD * *',
           `POST ${SupportedMimeType.CardJson} (/|/.+/)`,
           `PATCH ${SupportedMimeType.CardJson} /.+(?<!.json)`,
           `DELETE ${SupportedMimeType.CardJson} /|/.+(?<!.json)`,
@@ -821,7 +898,7 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function () {
           `POST ${SupportedMimeType.JSONAPI} /_atomic`,
           'GET * /_scoped-css/*',
         ].sort(),
-        'the consumer set is the card+json read and writes, the verbatim writes, the search, the operations envelope, the capability check, the realm info, the automation routes and the hashed stylesheet serve',
+        "the consumer set is the card+json read and writes, the card+source read and the fallback file serve of a file's bytes, the verbatim writes, the search, the operations envelope, the capability check, the realm info, the automation routes and the hashed stylesheet serve",
       );
       let nonConsumers = testRealm
         .routeDescriptions()
@@ -835,8 +912,8 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function () {
           .filter((route) => route.path === '*')
           .map((route) => route.method)
           .sort(),
-        ['DELETE', 'GET', 'HEAD', 'PATCH', 'POST', 'QUERY'],
-        'the fallback file and module serve does not consume it for any method',
+        ['DELETE', 'PATCH', 'POST', 'QUERY'],
+        'the fallback serve consumes it only for a read of a file’s bytes',
       );
     });
 
@@ -994,24 +1071,40 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function () {
           .filter((route) => route.coarseReadOnly)
           .map((route) => `${route.method} ${route.mimeType} ${route.path}`)
           .sort(),
-        [
-          `GET ${SupportedMimeType.CardSource} /.*`,
-          `HEAD ${SupportedMimeType.CardSource} /.*`,
-          `GET ${SupportedMimeType.DirectoryListing} .*/`,
-          'GET * *',
-          'HEAD * *',
-        ].sort(),
-        'the card+source read, the directory listing and the fallback file and module serve',
+        [`GET ${SupportedMimeType.DirectoryListing} .*/`],
+        'the directory listing',
       );
+      // The card+source read and the fallback file and module serve are
+      // coarse-read-only where they read the realm's root, which names no
+      // file, under descriptors of their own.
+      for (let [method, accept] of [
+        ['GET', SupportedMimeType.CardSource],
+        ['HEAD', SupportedMimeType.CardSource],
+        ['GET', 'text/plain'],
+        ['HEAD', 'text/plain'],
+      ]) {
+        let { posture } = testRealm.descriptorFor(
+          new Request(testRealm.url, { method, headers: { Accept: accept } }),
+        );
+        assert.true(
+          posture.coarseReadOnly,
+          `${method} ${accept} of the realm's root is coarse-read-only`,
+        );
+      }
     });
 
     test('exactly the routes that serve stored bytes hand a data file’s read to the gate', async function (assert) {
+      let bytesReads = testRealm
+        .routeDescriptions()
+        .filter(
+          (route) =>
+            route.consumesCoarseOutcome &&
+            route.anonymous?.operations.includes('readSource'),
+        )
+        .map((route) => `${route.method} ${route.mimeType} ${route.path}`)
+        .sort();
       assert.deepEqual(
-        testRealm
-          .routeDescriptions()
-          .filter((route) => route.grantableBytes)
-          .map((route) => `${route.method} ${route.mimeType} ${route.path}`)
-          .sort(),
+        bytesReads,
         [
           `GET ${SupportedMimeType.CardSource} /.*`,
           `HEAD ${SupportedMimeType.CardSource} /.*`,
@@ -1479,7 +1572,15 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function () {
       // the info (below). The automation routes resolve none either, and tell
       // them they aren't a direct writer (below). The hashed stylesheet serve
       // hands them nothing to judge and serves the stylesheet (the
-      // capture-authority module).
+      // capture-authority module). The byte reads, the card+source read and
+      // the fallback file serve, hand them to the gate for a file only, which
+      // is pinned on its own (below).
+      let byteReads = [
+        `GET ${SupportedMimeType.CardSource}`,
+        `HEAD ${SupportedMimeType.CardSource}`,
+        'GET *',
+        'HEAD *',
+      ];
       let consumers = testRealm
         .routeDescriptions()
         .filter((route) => route.consumesCoarseOutcome)
@@ -1493,6 +1594,7 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function () {
         )
         .map((route) => `${route.method} ${route.mimeType}`)
         .filter((route) => route !== `HEAD ${SupportedMimeType.CardJson}`)
+        .filter((route) => !byteReads.includes(route))
         .sort();
       assert.deepEqual(
         gatedProbes.map((probe) => probe.route).sort(),

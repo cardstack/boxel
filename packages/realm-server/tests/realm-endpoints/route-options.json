@@ -7,7 +7,6 @@
     "coarseReadOnly": false,
     "appliesArchivedSeal": false,
     "admitsVerifiedNonReaders": false,
-    "grantableBytes": false,
     "operationalEndpoint": false,
     "aclOnly": false,
     "takesRunWrites": false
@@ -20,7 +19,6 @@
     "coarseReadOnly": false,
     "appliesArchivedSeal": false,
     "admitsVerifiedNonReaders": false,
-    "grantableBytes": false,
     "operationalEndpoint": true,
     "aclOnly": false,
     "takesRunWrites": false
@@ -33,7 +31,6 @@
     "coarseReadOnly": false,
     "appliesArchivedSeal": true,
     "admitsVerifiedNonReaders": false,
-    "grantableBytes": false,
     "operationalEndpoint": false,
     "aclOnly": false,
     "takesRunWrites": true,
@@ -50,7 +47,6 @@
     "coarseReadOnly": false,
     "appliesArchivedSeal": true,
     "admitsVerifiedNonReaders": false,
-    "grantableBytes": false,
     "operationalEndpoint": false,
     "aclOnly": false,
     "takesRunWrites": true
@@ -59,14 +55,17 @@
     "method": "GET",
     "mimeType": "*",
     "path": "*",
-    "consumesCoarseOutcome": false,
-    "coarseReadOnly": true,
+    "consumesCoarseOutcome": true,
+    "coarseReadOnly": false,
     "appliesArchivedSeal": false,
     "admitsVerifiedNonReaders": false,
-    "grantableBytes": true,
     "operationalEndpoint": false,
     "aclOnly": false,
-    "takesRunWrites": false
+    "takesRunWrites": false,
+    "anonymous": {
+      "operations": ["readSource"],
+      "counted": "once-served"
+    }
   },
   {
     "method": "GET",
@@ -76,7 +75,6 @@
     "coarseReadOnly": false,
     "appliesArchivedSeal": true,
     "admitsVerifiedNonReaders": false,
-    "grantableBytes": false,
     "operationalEndpoint": false,
     "aclOnly": false,
     "takesRunWrites": false,
@@ -93,7 +91,6 @@
     "coarseReadOnly": false,
     "appliesArchivedSeal": true,
     "admitsVerifiedNonReaders": false,
-    "grantableBytes": false,
     "operationalEndpoint": false,
     "aclOnly": false,
     "takesRunWrites": false,
@@ -110,7 +107,6 @@
     "coarseReadOnly": false,
     "appliesArchivedSeal": true,
     "admitsVerifiedNonReaders": false,
-    "grantableBytes": false,
     "operationalEndpoint": false,
     "aclOnly": false,
     "takesRunWrites": false,
@@ -127,7 +123,6 @@
     "coarseReadOnly": false,
     "appliesArchivedSeal": true,
     "admitsVerifiedNonReaders": false,
-    "grantableBytes": false,
     "operationalEndpoint": false,
     "aclOnly": false,
     "takesRunWrites": false,
@@ -144,7 +139,6 @@
     "coarseReadOnly": false,
     "appliesArchivedSeal": true,
     "admitsVerifiedNonReaders": false,
-    "grantableBytes": false,
     "operationalEndpoint": false,
     "aclOnly": false,
     "takesRunWrites": false,
@@ -161,7 +155,6 @@
     "coarseReadOnly": false,
     "appliesArchivedSeal": true,
     "admitsVerifiedNonReaders": false,
-    "grantableBytes": false,
     "operationalEndpoint": false,
     "aclOnly": false,
     "takesRunWrites": false,
@@ -178,7 +171,6 @@
     "coarseReadOnly": false,
     "appliesArchivedSeal": false,
     "admitsVerifiedNonReaders": false,
-    "grantableBytes": false,
     "operationalEndpoint": false,
     "aclOnly": true,
     "takesRunWrites": false
@@ -191,7 +183,6 @@
     "coarseReadOnly": false,
     "appliesArchivedSeal": false,
     "admitsVerifiedNonReaders": false,
-    "grantableBytes": false,
     "operationalEndpoint": false,
     "aclOnly": true,
     "takesRunWrites": false
@@ -204,7 +195,6 @@
     "coarseReadOnly": false,
     "appliesArchivedSeal": false,
     "admitsVerifiedNonReaders": false,
-    "grantableBytes": false,
     "operationalEndpoint": false,
     "aclOnly": true,
     "takesRunWrites": false
@@ -217,7 +207,6 @@
     "coarseReadOnly": true,
     "appliesArchivedSeal": false,
     "admitsVerifiedNonReaders": false,
-    "grantableBytes": false,
     "operationalEndpoint": false,
     "aclOnly": false,
     "takesRunWrites": false
@@ -230,7 +219,6 @@
     "coarseReadOnly": false,
     "appliesArchivedSeal": false,
     "admitsVerifiedNonReaders": false,
-    "grantableBytes": false,
     "operationalEndpoint": false,
     "aclOnly": true,
     "takesRunWrites": false
@@ -269,7 +257,6 @@
     "coarseReadOnly": false,
     "appliesArchivedSeal": false,
     "admitsVerifiedNonReaders": false,
-    "grantableBytes": false,
     "operationalEndpoint": false,
     "aclOnly": true,
     "takesRunWrites": false
@@ -282,7 +269,6 @@
     "coarseReadOnly": false,
     "appliesArchivedSeal": true,
     "admitsVerifiedNonReaders": false,
-    "grantableBytes": false,
     "operationalEndpoint": false,
     "aclOnly": false,
     "takesRunWrites": false
@@ -295,7 +281,6 @@
     "coarseReadOnly": false,
     "appliesArchivedSeal": false,
     "admitsVerifiedNonReaders": false,
-    "grantableBytes": false,
     "operationalEndpoint": false,
     "aclOnly": true,
     "takesRunWrites": false
@@ -308,7 +293,6 @@
     "coarseReadOnly": false,
     "appliesArchivedSeal": false,
     "admitsVerifiedNonReaders": false,
-    "grantableBytes": false,
     "operationalEndpoint": false,
     "aclOnly": true,
     "takesRunWrites": false
@@ -321,7 +305,6 @@
     "coarseReadOnly": false,
     "appliesArchivedSeal": false,
     "admitsVerifiedNonReaders": false,
-    "grantableBytes": false,
     "operationalEndpoint": false,
     "aclOnly": true,
     "takesRunWrites": false
@@ -334,7 +317,6 @@
     "coarseReadOnly": false,
     "appliesArchivedSeal": false,
     "admitsVerifiedNonReaders": false,
-    "grantableBytes": false,
     "operationalEndpoint": true,
     "aclOnly": false,
     "takesRunWrites": false
@@ -347,7 +329,6 @@
     "coarseReadOnly": false,
     "appliesArchivedSeal": false,
     "admitsVerifiedNonReaders": false,
-    "grantableBytes": false,
     "operationalEndpoint": false,
     "aclOnly": true,
     "takesRunWrites": false
@@ -360,7 +341,6 @@
     "coarseReadOnly": false,
     "appliesArchivedSeal": false,
     "admitsVerifiedNonReaders": false,
-    "grantableBytes": false,
     "operationalEndpoint": false,
     "aclOnly": true,
     "takesRunWrites": false
@@ -373,7 +353,6 @@
     "coarseReadOnly": false,
     "appliesArchivedSeal": false,
     "admitsVerifiedNonReaders": false,
-    "grantableBytes": false,
     "operationalEndpoint": false,
     "aclOnly": true,
     "takesRunWrites": false
@@ -386,7 +365,6 @@
     "coarseReadOnly": false,
     "appliesArchivedSeal": false,
     "admitsVerifiedNonReaders": false,
-    "grantableBytes": false,
     "operationalEndpoint": false,
     "aclOnly": true,
     "takesRunWrites": false
@@ -399,7 +377,6 @@
     "coarseReadOnly": false,
     "appliesArchivedSeal": false,
     "admitsVerifiedNonReaders": false,
-    "grantableBytes": false,
     "operationalEndpoint": false,
     "aclOnly": true,
     "takesRunWrites": false
@@ -412,7 +389,6 @@
     "coarseReadOnly": false,
     "appliesArchivedSeal": true,
     "admitsVerifiedNonReaders": true,
-    "grantableBytes": false,
     "operationalEndpoint": false,
     "aclOnly": false,
     "takesRunWrites": false,
@@ -429,7 +405,6 @@
     "coarseReadOnly": false,
     "appliesArchivedSeal": true,
     "admitsVerifiedNonReaders": false,
-    "grantableBytes": false,
     "operationalEndpoint": false,
     "aclOnly": false,
     "takesRunWrites": false,
@@ -442,14 +417,17 @@
     "method": "GET",
     "mimeType": "application/vnd.card+source",
     "path": "/.*",
-    "consumesCoarseOutcome": false,
-    "coarseReadOnly": true,
+    "consumesCoarseOutcome": true,
+    "coarseReadOnly": false,
     "appliesArchivedSeal": false,
     "admitsVerifiedNonReaders": false,
-    "grantableBytes": true,
     "operationalEndpoint": false,
     "aclOnly": false,
-    "takesRunWrites": false
+    "takesRunWrites": false,
+    "anonymous": {
+      "operations": ["readSource"],
+      "counted": "once-served"
+    }
   },
   {
     "method": "GET",
@@ -459,7 +437,6 @@
     "coarseReadOnly": false,
     "appliesArchivedSeal": false,
     "admitsVerifiedNonReaders": false,
-    "grantableBytes": false,
     "operationalEndpoint": false,
     "aclOnly": true,
     "takesRunWrites": false
@@ -468,14 +445,24 @@
     "method": "HEAD",
     "mimeType": "*",
     "path": "*",
-    "consumesCoarseOutcome": false,
-    "coarseReadOnly": true,
+    "consumesCoarseOutcome": true,
+    "coarseReadOnly": false,
     "appliesArchivedSeal": false,
     "admitsVerifiedNonReaders": false,
-    "grantableBytes": true,
     "operationalEndpoint": false,
     "aclOnly": false,
-    "takesRunWrites": false
+    "takesRunWrites": false,
+    "anonymous": {
+      "operations": ["readSource"],
+      "counted": "once-served"
+    },
+    "headAsksRead": {
+      "anonymous": {
+        "operations": ["readSource"],
+        "counted": "once-served"
+      },
+      "skipsRealmInternal": true
+    }
   },
   {
     "method": "HEAD",
@@ -485,7 +472,6 @@
     "coarseReadOnly": false,
     "appliesArchivedSeal": false,
     "admitsVerifiedNonReaders": false,
-    "grantableBytes": false,
     "operationalEndpoint": true,
     "aclOnly": false,
     "takesRunWrites": false
@@ -498,7 +484,6 @@
     "coarseReadOnly": false,
     "appliesArchivedSeal": false,
     "admitsVerifiedNonReaders": false,
-    "grantableBytes": false,
     "operationalEndpoint": false,
     "aclOnly": false,
     "takesRunWrites": false
@@ -511,7 +496,6 @@
     "coarseReadOnly": false,
     "appliesArchivedSeal": false,
     "admitsVerifiedNonReaders": false,
-    "grantableBytes": false,
     "operationalEndpoint": true,
     "aclOnly": false,
     "takesRunWrites": false
@@ -524,7 +508,6 @@
     "coarseReadOnly": false,
     "appliesArchivedSeal": false,
     "admitsVerifiedNonReaders": false,
-    "grantableBytes": false,
     "operationalEndpoint": false,
     "aclOnly": false,
     "takesRunWrites": false
@@ -537,7 +520,6 @@
     "coarseReadOnly": false,
     "appliesArchivedSeal": false,
     "admitsVerifiedNonReaders": false,
-    "grantableBytes": false,
     "operationalEndpoint": true,
     "aclOnly": false,
     "takesRunWrites": false
@@ -550,7 +532,6 @@
     "coarseReadOnly": false,
     "appliesArchivedSeal": false,
     "admitsVerifiedNonReaders": false,
-    "grantableBytes": false,
     "operationalEndpoint": false,
     "aclOnly": false,
     "takesRunWrites": false
@@ -563,7 +544,6 @@
     "coarseReadOnly": false,
     "appliesArchivedSeal": false,
     "admitsVerifiedNonReaders": false,
-    "grantableBytes": false,
     "operationalEndpoint": true,
     "aclOnly": false,
     "takesRunWrites": false
@@ -576,7 +556,6 @@
     "coarseReadOnly": false,
     "appliesArchivedSeal": false,
     "admitsVerifiedNonReaders": false,
-    "grantableBytes": false,
     "operationalEndpoint": false,
     "aclOnly": false,
     "takesRunWrites": false
@@ -589,7 +568,6 @@
     "coarseReadOnly": false,
     "appliesArchivedSeal": false,
     "admitsVerifiedNonReaders": false,
-    "grantableBytes": false,
     "operationalEndpoint": true,
     "aclOnly": false,
     "takesRunWrites": false
@@ -602,7 +580,6 @@
     "coarseReadOnly": false,
     "appliesArchivedSeal": false,
     "admitsVerifiedNonReaders": false,
-    "grantableBytes": false,
     "operationalEndpoint": false,
     "aclOnly": false,
     "takesRunWrites": false
@@ -615,7 +592,6 @@
     "coarseReadOnly": false,
     "appliesArchivedSeal": false,
     "admitsVerifiedNonReaders": false,
-    "grantableBytes": false,
     "operationalEndpoint": true,
     "aclOnly": false,
     "takesRunWrites": false
@@ -628,7 +604,6 @@
     "coarseReadOnly": false,
     "appliesArchivedSeal": false,
     "admitsVerifiedNonReaders": false,
-    "grantableBytes": false,
     "operationalEndpoint": false,
     "aclOnly": false,
     "takesRunWrites": false
@@ -641,7 +616,6 @@
     "coarseReadOnly": false,
     "appliesArchivedSeal": false,
     "admitsVerifiedNonReaders": false,
-    "grantableBytes": false,
     "operationalEndpoint": true,
     "aclOnly": false,
     "takesRunWrites": false
@@ -654,7 +628,6 @@
     "coarseReadOnly": false,
     "appliesArchivedSeal": false,
     "admitsVerifiedNonReaders": false,
-    "grantableBytes": false,
     "operationalEndpoint": false,
     "aclOnly": false,
     "takesRunWrites": false
@@ -667,7 +640,6 @@
     "coarseReadOnly": false,
     "appliesArchivedSeal": false,
     "admitsVerifiedNonReaders": false,
-    "grantableBytes": false,
     "operationalEndpoint": true,
     "aclOnly": false,
     "takesRunWrites": false
@@ -680,7 +652,6 @@
     "coarseReadOnly": false,
     "appliesArchivedSeal": false,
     "admitsVerifiedNonReaders": false,
-    "grantableBytes": false,
     "operationalEndpoint": false,
     "aclOnly": false,
     "takesRunWrites": false
@@ -693,7 +664,6 @@
     "coarseReadOnly": false,
     "appliesArchivedSeal": false,
     "admitsVerifiedNonReaders": false,
-    "grantableBytes": false,
     "operationalEndpoint": false,
     "aclOnly": false,
     "takesRunWrites": false
@@ -706,7 +676,6 @@
     "coarseReadOnly": false,
     "appliesArchivedSeal": false,
     "admitsVerifiedNonReaders": false,
-    "grantableBytes": false,
     "operationalEndpoint": false,
     "aclOnly": false,
     "takesRunWrites": false,
@@ -721,14 +690,24 @@
     "method": "HEAD",
     "mimeType": "application/vnd.card+source",
     "path": "/.*",
-    "consumesCoarseOutcome": false,
-    "coarseReadOnly": true,
+    "consumesCoarseOutcome": true,
+    "coarseReadOnly": false,
     "appliesArchivedSeal": false,
     "admitsVerifiedNonReaders": false,
-    "grantableBytes": true,
     "operationalEndpoint": false,
     "aclOnly": false,
-    "takesRunWrites": false
+    "takesRunWrites": false,
+    "anonymous": {
+      "operations": ["readSource"],
+      "counted": "once-served"
+    },
+    "headAsksRead": {
+      "anonymous": {
+        "operations": ["readSource"],
+        "counted": "once-served"
+      },
+      "skipsRealmInternal": true
+    }
   },
   {
     "method": "HEAD",
@@ -738,7 +717,6 @@
     "coarseReadOnly": false,
     "appliesArchivedSeal": false,
     "admitsVerifiedNonReaders": false,
-    "grantableBytes": false,
     "operationalEndpoint": true,
     "aclOnly": false,
     "takesRunWrites": false
@@ -751,7 +729,6 @@
     "coarseReadOnly": false,
     "appliesArchivedSeal": false,
     "admitsVerifiedNonReaders": false,
-    "grantableBytes": false,
     "operationalEndpoint": false,
     "aclOnly": false,
     "takesRunWrites": false
@@ -764,7 +741,6 @@
     "coarseReadOnly": false,
     "appliesArchivedSeal": false,
     "admitsVerifiedNonReaders": false,
-    "grantableBytes": false,
     "operationalEndpoint": true,
     "aclOnly": false,
     "takesRunWrites": false
@@ -777,7 +753,6 @@
     "coarseReadOnly": false,
     "appliesArchivedSeal": false,
     "admitsVerifiedNonReaders": false,
-    "grantableBytes": false,
     "operationalEndpoint": false,
     "aclOnly": false,
     "takesRunWrites": false
@@ -790,7 +765,6 @@
     "coarseReadOnly": false,
     "appliesArchivedSeal": false,
     "admitsVerifiedNonReaders": false,
-    "grantableBytes": false,
     "operationalEndpoint": true,
     "aclOnly": false,
     "takesRunWrites": false
@@ -803,7 +777,6 @@
     "coarseReadOnly": false,
     "appliesArchivedSeal": false,
     "admitsVerifiedNonReaders": false,
-    "grantableBytes": false,
     "operationalEndpoint": false,
     "aclOnly": false,
     "takesRunWrites": false
@@ -816,7 +789,6 @@
     "coarseReadOnly": false,
     "appliesArchivedSeal": false,
     "admitsVerifiedNonReaders": false,
-    "grantableBytes": false,
     "operationalEndpoint": false,
     "aclOnly": false,
     "takesRunWrites": false
@@ -829,7 +801,6 @@
     "coarseReadOnly": false,
     "appliesArchivedSeal": false,
     "admitsVerifiedNonReaders": false,
-    "grantableBytes": false,
     "operationalEndpoint": false,
     "aclOnly": true,
     "takesRunWrites": false
@@ -842,7 +813,6 @@
     "coarseReadOnly": false,
     "appliesArchivedSeal": true,
     "admitsVerifiedNonReaders": false,
-    "grantableBytes": false,
     "operationalEndpoint": false,
     "aclOnly": false,
     "takesRunWrites": true,
@@ -859,7 +829,6 @@
     "coarseReadOnly": false,
     "appliesArchivedSeal": false,
     "admitsVerifiedNonReaders": false,
-    "grantableBytes": false,
     "operationalEndpoint": false,
     "aclOnly": false,
     "takesRunWrites": false
@@ -872,7 +841,6 @@
     "coarseReadOnly": false,
     "appliesArchivedSeal": false,
     "admitsVerifiedNonReaders": false,
-    "grantableBytes": false,
     "operationalEndpoint": false,
     "aclOnly": true,
     "takesRunWrites": false
@@ -885,7 +853,6 @@
     "coarseReadOnly": false,
     "appliesArchivedSeal": true,
     "admitsVerifiedNonReaders": false,
-    "grantableBytes": false,
     "operationalEndpoint": false,
     "aclOnly": false,
     "takesRunWrites": false,
@@ -902,7 +869,6 @@
     "coarseReadOnly": false,
     "appliesArchivedSeal": false,
     "admitsVerifiedNonReaders": false,
-    "grantableBytes": false,
     "operationalEndpoint": true,
     "aclOnly": false,
     "takesRunWrites": false
@@ -915,7 +881,6 @@
     "coarseReadOnly": false,
     "appliesArchivedSeal": false,
     "admitsVerifiedNonReaders": false,
-    "grantableBytes": false,
     "operationalEndpoint": true,
     "aclOnly": false,
     "takesRunWrites": false
@@ -928,7 +893,6 @@
     "coarseReadOnly": false,
     "appliesArchivedSeal": false,
     "admitsVerifiedNonReaders": false,
-    "grantableBytes": false,
     "operationalEndpoint": false,
     "aclOnly": true,
     "takesRunWrites": false
@@ -941,7 +905,6 @@
     "coarseReadOnly": false,
     "appliesArchivedSeal": false,
     "admitsVerifiedNonReaders": false,
-    "grantableBytes": false,
     "operationalEndpoint": false,
     "aclOnly": true,
     "takesRunWrites": false
@@ -954,7 +917,6 @@
     "coarseReadOnly": false,
     "appliesArchivedSeal": false,
     "admitsVerifiedNonReaders": false,
-    "grantableBytes": false,
     "operationalEndpoint": true,
     "aclOnly": false,
     "takesRunWrites": false
@@ -967,7 +929,6 @@
     "coarseReadOnly": false,
     "appliesArchivedSeal": true,
     "admitsVerifiedNonReaders": false,
-    "grantableBytes": false,
     "operationalEndpoint": false,
     "aclOnly": false,
     "takesRunWrites": true
@@ -980,7 +941,6 @@
     "coarseReadOnly": false,
     "appliesArchivedSeal": true,
     "admitsVerifiedNonReaders": false,
-    "grantableBytes": false,
     "operationalEndpoint": false,
     "aclOnly": false,
     "takesRunWrites": true
@@ -993,7 +953,6 @@
     "coarseReadOnly": false,
     "appliesArchivedSeal": false,
     "admitsVerifiedNonReaders": false,
-    "grantableBytes": false,
     "operationalEndpoint": false,
     "aclOnly": true,
     "takesRunWrites": false
@@ -1006,7 +965,6 @@
     "coarseReadOnly": false,
     "appliesArchivedSeal": false,
     "admitsVerifiedNonReaders": false,
-    "grantableBytes": false,
     "operationalEndpoint": false,
     "aclOnly": true,
     "takesRunWrites": false
@@ -1019,7 +977,6 @@
     "coarseReadOnly": false,
     "appliesArchivedSeal": true,
     "admitsVerifiedNonReaders": false,
-    "grantableBytes": false,
     "operationalEndpoint": false,
     "aclOnly": false,
     "takesRunWrites": true,
@@ -1036,7 +993,6 @@
     "coarseReadOnly": false,
     "appliesArchivedSeal": false,
     "admitsVerifiedNonReaders": false,
-    "grantableBytes": false,
     "operationalEndpoint": false,
     "aclOnly": true,
     "takesRunWrites": true
@@ -1049,7 +1005,6 @@
     "coarseReadOnly": false,
     "appliesArchivedSeal": false,
     "admitsVerifiedNonReaders": false,
-    "grantableBytes": false,
     "operationalEndpoint": false,
     "aclOnly": true,
     "takesRunWrites": true
@@ -1062,7 +1017,6 @@
     "coarseReadOnly": false,
     "appliesArchivedSeal": false,
     "admitsVerifiedNonReaders": false,
-    "grantableBytes": false,
     "operationalEndpoint": false,
     "aclOnly": true,
     "takesRunWrites": true
@@ -1075,7 +1029,6 @@
     "coarseReadOnly": false,
     "appliesArchivedSeal": true,
     "admitsVerifiedNonReaders": false,
-    "grantableBytes": false,
     "operationalEndpoint": false,
     "aclOnly": false,
     "takesRunWrites": true,
@@ -1092,7 +1045,6 @@
     "coarseReadOnly": false,
     "appliesArchivedSeal": true,
     "admitsVerifiedNonReaders": false,
-    "grantableBytes": false,
     "operationalEndpoint": false,
     "aclOnly": false,
     "takesRunWrites": true,
@@ -1109,7 +1061,6 @@
     "coarseReadOnly": false,
     "appliesArchivedSeal": true,
     "admitsVerifiedNonReaders": false,
-    "grantableBytes": false,
     "operationalEndpoint": false,
     "aclOnly": false,
     "takesRunWrites": true
@@ -1122,7 +1073,6 @@
     "coarseReadOnly": false,
     "appliesArchivedSeal": false,
     "admitsVerifiedNonReaders": false,
-    "grantableBytes": false,
     "operationalEndpoint": false,
     "aclOnly": false,
     "takesRunWrites": false
@@ -1135,7 +1085,6 @@
     "coarseReadOnly": false,
     "appliesArchivedSeal": false,
     "admitsVerifiedNonReaders": false,
-    "grantableBytes": false,
     "operationalEndpoint": false,
     "aclOnly": true,
     "takesRunWrites": false
@@ -1161,7 +1110,6 @@
     "coarseReadOnly": false,
     "appliesArchivedSeal": false,
     "admitsVerifiedNonReaders": false,
-    "grantableBytes": false,
     "operationalEndpoint": false,
     "aclOnly": true,
     "takesRunWrites": false
@@ -1174,7 +1122,6 @@
     "coarseReadOnly": false,
     "appliesArchivedSeal": true,
     "admitsVerifiedNonReaders": false,
-    "grantableBytes": false,
     "operationalEndpoint": false,
     "aclOnly": false,
     "takesRunWrites": false
@@ -1187,7 +1134,6 @@
     "coarseReadOnly": false,
     "appliesArchivedSeal": true,
     "admitsVerifiedNonReaders": false,
-    "grantableBytes": false,
     "operationalEndpoint": false,
     "aclOnly": false,
     "takesRunWrites": false,
@@ -1204,7 +1150,6 @@
     "coarseReadOnly": false,
     "appliesArchivedSeal": true,
     "admitsVerifiedNonReaders": false,
-    "grantableBytes": false,
     "operationalEndpoint": false,
     "aclOnly": false,
     "takesRunWrites": false,
@@ -1221,7 +1166,6 @@
     "coarseReadOnly": false,
     "appliesArchivedSeal": true,
     "admitsVerifiedNonReaders": true,
-    "grantableBytes": false,
     "operationalEndpoint": false,
     "aclOnly": false,
     "takesRunWrites": false,

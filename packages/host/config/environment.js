@@ -247,6 +247,9 @@ module.exports = function (environment) {
       // Holds a tab's requests to one origin to a fixed number in flight, and
       // sends writes and auth ahead of reads (lib/request-limiter.ts).
       LIMIT_REQUESTS_IN_FLIGHT: process.env.LIMIT_REQUESTS_IN_FLIGHT === 'true',
+      // Keeps other accounts in this browser and switches between them from
+      // the avatar menu. Needs the realm server's ACCOUNT_SWITCHER_ENABLED.
+      ACCOUNT_SWITCHER: process.env.ACCOUNT_SWITCHER === 'true',
       // Boxel Connect: a site's visitor connects their Boxel account to the
       // site's realm. On in the staging build only (`config/staging.env`).
       // Set BOXEL_CONNECT=true to turn it on in a local build.

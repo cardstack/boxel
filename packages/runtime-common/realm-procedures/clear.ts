@@ -328,7 +328,11 @@ export async function clearRealmCall(
     // A `HEAD` the route answers with a read's headers passed the ACL
     // whoever sent it, so the read question is asked here, before the budget
     // of a caller its anonymous admission admits is checked.
-    if (label.method === 'HEAD' && dispatch.headAsksRead) {
+    if (
+      label.method === 'HEAD' &&
+      dispatch.headAsksRead &&
+      !(isLocal && dispatch.headAsksRead.skipsRealmInternal)
+    ) {
       let answer = await host.headAsksRead(
         context,
         dispatch.headAsksRead.anonymous,
