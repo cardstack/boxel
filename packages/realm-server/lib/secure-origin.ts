@@ -322,15 +322,29 @@ export function createSecureOrigin(
     ...boxelUIAssets(),
   ]);
   if (credentialFields) {
-    addCredentialFieldRoutes(routes, shellBase, build, credentialFields);
+    let { matrixURL, realmServerURL, appOrigins } = credentialFields;
+    addFramedPageRoutes(routes, shellBase, build, {
+      name: 'the credential fields',
+      document: CREDENTIALS_DOCUMENT,
+      path: CREDENTIALS_PATH,
+      appOrigins,
+      connectSrc: [matrixURL.origin, realmServerURL.origin],
+      replacements: [
+        [MATRIX_URL_PLACEHOLDER, matrixURL.href],
+        [REALM_SERVER_URL_PLACEHOLDER, realmServerURL.href],
+      ],
+    });
     if (shellOptions?.accountSwitcher) {
-      addAccountListRoutes(
-        routes,
-        shellBase,
-        build,
-        credentialFields.appOrigins,
-        shellOptions.realmServerURL,
-      );
+      addFramedPageRoutes(routes, shellBase, build, {
+        name: 'the account list',
+        document: ACCOUNTS_DOCUMENT,
+        path: ACCOUNTS_PATH,
+        appOrigins,
+        connectSrc: [shellOptions.realmServerURL.origin],
+        replacements: [
+          [REALM_SERVER_URL_PLACEHOLDER, shellOptions.realmServerURL.href],
+        ],
+      });
     }
   }
   function keySharePage(path: string) {
@@ -406,81 +420,64 @@ export function createSecureOrigin(
   };
 }
 
-// The credential fields are the one document the app frames, so their page
-// alone names the app's origins in `frame-ancestors`, and names the Matrix
-// server and the realm server in `connect-src`. Their script, stylesheet and
-// font are loaded by that page, never framed, and keep the locked-down
-// defaults.
-function addCredentialFieldRoutes(
+// A page the app frames: the credential fields, and the account list in the
+// app's account menu. Only such a page names the app's origins in
+// `frame-ancestors`, and each names in `connect-src` only the servers it talks
+// to. The files it loads are loaded, never framed, and keep the locked-down
+// defaults. The account list never takes a password and never carries a token
+// to the app (ADR 005 §1.4): picking an account only asks the app to navigate
+// to the shell's sign-in page.
+function addFramedPageRoutes(
   routes: Map<string, SecureOriginRoute>,
   shellBase: string,
   build: ReturnType<typeof readSecureOriginBuild>,
-  { matrixURL, realmServerURL, appOrigins }: CredentialFieldsOptions,
+  {
+    name,
+    document,
+    path,
+    appOrigins,
+    connectSrc,
+    replacements,
+  }: {
+    name: string;
+    document: string;
+    path: string;
+    appOrigins: string[];
+    connectSrc: string[];
+    replacements: [RegExp, string][];
+  },
 ) {
   let origins = appOrigins.map(appOrigin);
   if (origins.length === 0) {
-    throw new Error(`secure origin: credential fields need an app origin`);
+    throw new Error(`secure origin: no app origin may frame ${name}`);
   }
-  let html = String(build.files.get(CREDENTIALS_DOCUMENT)!.body)
-    .replace(MATRIX_URL_PLACEHOLDER, escapeAttribute(matrixURL.href))
-    .replace(REALM_SERVER_URL_PLACEHOLDER, escapeAttribute(realmServerURL.href))
-    .replace(APP_ORIGINS_PLACEHOLDER, escapeAttribute(origins.join(' ')));
-  routes.set(`${shellBase}/${CREDENTIALS_PATH}`, {
+  let html = String(build.files.get(document)!.body);
+  for (let [placeholder, value] of [
+    ...replacements,
+    [APP_ORIGINS_PLACEHOLDER, origins.join(' ')] as [RegExp, string],
+  ]) {
+    html = html.replace(placeholder, escapeAttribute(value));
+  }
+  routes.set(`${shellBase}/${path}`, {
     body: html,
     contentType: 'text/html; charset=utf-8',
-    headers: {
-      frameAncestors: origins,
-      connectSrc: [matrixURL.origin, realmServerURL.origin],
-    },
+    headers: { frameAncestors: origins, connectSrc },
   });
   addFileRoutes(
     routes,
     shellBase,
-    build.entries[CREDENTIALS_DOCUMENT].filter(
-      (name) => name !== CREDENTIALS_DOCUMENT,
-    ).map((name) => [name, build.files.get(name)!]),
-  );
-}
-
-// The account list is framed by the app's account menu, so its page, like
-// the credential fields', names the app's origins in `frame-ancestors`. It
-// talks to the realm server alone, to check a kept session. It never takes a
-// password and never carries a token to the app (ADR 005 §1.4): picking an
-// account only asks the app to navigate to the shell's sign-in page.
-function addAccountListRoutes(
-  routes: Map<string, SecureOriginRoute>,
-  shellBase: string,
-  build: ReturnType<typeof readSecureOriginBuild>,
-  appOrigins: string[],
-  realmServerURL: URL,
-) {
-  let origins = appOrigins.map(appOrigin);
-  if (origins.length === 0) {
-    throw new Error(`secure origin: the account list needs an app origin`);
-  }
-  let html = String(build.files.get(ACCOUNTS_DOCUMENT)!.body)
-    .replace(REALM_SERVER_URL_PLACEHOLDER, escapeAttribute(realmServerURL.href))
-    .replace(APP_ORIGINS_PLACEHOLDER, escapeAttribute(origins.join(' ')));
-  routes.set(`${shellBase}/${ACCOUNTS_PATH}`, {
-    body: html,
-    contentType: 'text/html; charset=utf-8',
-    headers: {
-      frameAncestors: origins,
-      connectSrc: [realmServerURL.origin],
-    },
-  });
-  addFileRoutes(
-    routes,
-    shellBase,
-    build.entries[ACCOUNTS_DOCUMENT].filter(
-      (name) => name !== ACCOUNTS_DOCUMENT,
-    ).map((name): [string, SecureOriginFile] => [name, build.files.get(name)!]),
+    build.entries[document]
+      .filter((file) => file !== document)
+      .map((file): [string, SecureOriginFile] => [
+        file,
+        build.files.get(file)!,
+      ]),
   );
 }
 
 // The files a page loads, each at its name beneath the shell, with the
-// locked-down default headers: they are loaded, never framed. A file the
-// shell and the credential fields share is served once.
+// locked-down default headers: they are loaded, never framed. A file several
+// pages share is served once.
 function addFileRoutes(
   routes: Map<string, SecureOriginRoute>,
   shellBase: string,
