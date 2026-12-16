@@ -5,6 +5,11 @@
 // account's form, filled in, when the window is signed in as another.
 // While the account switcher is on, a page opened to switch accounts or add
 // one (`switch`, beside `return`) is the switch's (`account-switch.gts`).
+// Signed out while the browser keeps other accounts, as signing out of only
+// the account in use leaves it, the page offers those accounts first; a pick
+// here is the user's own choice (ADR 005 §1.6, §1.7).
+import { fn } from '@ember/helper';
+import { on } from '@ember/modifier';
 import type Owner from '@ember/owner';
 import Component from '@glimmer/component';
 import { trackedObject } from '@ember/reactive/collections';
@@ -19,8 +24,10 @@ import {
 import type { Session } from '../../security/session.js';
 import {
   accountSwitcherOn,
+  otherAccounts,
   rememberSwitchRequest,
   switchRequest,
+  switchToKept,
 } from '../../security/accounts.js';
 import {
   appOrigins,
@@ -30,6 +37,8 @@ import {
   rememberReturn,
   withoutHandOff,
 } from '../../security/app-handoff.js';
+import AccountRow from '../../components/account-row.gts';
+import AuthButton from '../../components/auth-button.gts';
 import AuthContainer from '../../components/auth-container.gts';
 import { navigation } from '../navigation.js';
 
@@ -46,7 +55,9 @@ type State =
   // Signed in as an account other than the one the page to go back to needs.
   | 'other-account'
   // Switching accounts, or adding one.
-  | 'switching';
+  | 'switching'
+  // Signed out, with other accounts kept in this browser to pick from.
+  | 'choose-kept';
 
 declare global {
   interface Window {
@@ -65,10 +76,37 @@ export default class SignInPage extends Component {
         <SignInForm
           @config={{this.config}}
           @client='window'
-          @username={{this.wantedUser}}
+          @username={{this.formUsername}}
           @onSignedIn={{this.signedIn}}
         />
       </AuthContainer>
+    {{else if (this.is 'choose-kept')}}
+      <MessagePage @heading='Choose an account'>
+        <ul
+          class='accounts'
+          aria-label='Accounts'
+          data-test-secure-kept-chooser
+        >
+          {{#each this.keptAccounts key='user' as |account|}}
+            <li>
+              <AccountRow
+                @user={{account.user}}
+                @displayName={{account.displayName}}
+                @state={{if account.needsSignIn 'needs-sign-in' 'kept'}}
+                @onPick={{fn this.pickKept account.user}}
+              />
+            </li>
+          {{/each}}
+        </ul>
+        <div class='button-wrapper'>
+          <AuthButton
+            type='button'
+            @variant='secondary'
+            data-test-secure-kept-another
+            {{on 'click' this.useAnother}}
+          >Sign in to another account</AuthButton>
+        </div>
+      </MessagePage>
     {{else if (this.is 'other-account')}}
       <AuthContainer>
         <SignInForm
@@ -101,11 +139,33 @@ export default class SignInPage extends Component {
         font-weight: 600;
         overflow-wrap: anywhere;
       }
+      .accounts {
+        list-style: none;
+        margin: 0;
+        padding: 0;
+        display: flex;
+        flex-direction: column;
+        gap: var(--boxel-sp-5xs);
+        border: 1px solid var(--border);
+        border-radius: var(--boxel-border-radius-lg);
+      }
+      .button-wrapper {
+        width: 100%;
+        margin-top: var(--boxel-sp-xl);
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+      }
     </style>
   </template>
 
   private config = readConfig();
-  private page = trackedObject<{ state: State; signedInAs?: string }>({
+  private page = trackedObject<{
+    state: State;
+    signedInAs?: string;
+    // A kept account picked here whose session has ended, to sign in as.
+    signInAs?: string;
+  }>({
     state: 'starting',
   });
 
@@ -149,8 +209,39 @@ export default class SignInPage extends Component {
       this.page.state = 'other-account';
       return;
     }
+    if (
+      !session &&
+      !wanted &&
+      accountSwitcherOn() &&
+      this.keptAccounts.length > 0
+    ) {
+      this.page.state = 'choose-kept';
+      return;
+    }
     this.page.state = session ? 'signed-in' : 'signed-out';
   }
+
+  private get keptAccounts() {
+    return otherAccounts();
+  }
+
+  private get formUsername() {
+    return this.page.signInAs ?? this.wantedUser;
+  }
+
+  private pickKept = async (user: string) => {
+    if (await switchToKept(this.config, user)) {
+      this.page.state = 'signed-in';
+      return;
+    }
+    this.page.signInAs = user;
+    this.page.state = 'signed-out';
+  };
+
+  private useAnother = () => {
+    this.page.signInAs = undefined;
+    this.page.state = 'signed-out';
+  };
 
   // Staying signed in as the window's account hands nothing over, since the
   // page that sent the user here needs another account: the user goes back to

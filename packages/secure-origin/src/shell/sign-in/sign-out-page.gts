@@ -6,9 +6,10 @@
 // the page never goes back to it first. A `return` that isn't on one of the
 // app's origins is dropped: the sign-in then hands over to nothing.
 //
-// While the account switcher is on, it signs out of every account the
-// browser keeps too: signing out of Boxel signs out of all of them (ADR 005
-// §1.6).
+// While the account switcher is on, `all=1` beside `return` signs out of
+// every account the browser keeps too ("Sign out of all accounts"). Without
+// it only the window's own account is signed out, and the sign-in page then
+// offers the kept ones (ADR 005 §1.6).
 //
 // It says what it is doing as the app's own signing-out page does, with the
 // same busy message in the same place, so the move from the app to this
@@ -51,10 +52,15 @@ export default class SignOutPage extends Component {
       window.location.hash,
       appOrigins(this.config),
     );
+    let all =
+      new URLSearchParams(window.location.hash.replace(/^#/, '')).get('all') ===
+      '1';
     history.replaceState(null, '', window.location.pathname);
     if (accountSwitcherOn()) {
       forgetSwitchRequest();
-      await removeAllAccounts(this.config);
+      if (all) {
+        await removeAllAccounts(this.config);
+      }
     }
     try {
       await signOut(this.config);
