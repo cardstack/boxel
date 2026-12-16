@@ -15,6 +15,7 @@ import {
   isRealmRefusal,
   type RealmAccess,
   type RealmAccessCall,
+  type SourceFile,
   type Workspace,
 } from './realm-access.ts';
 
@@ -48,6 +49,33 @@ export interface RealmAccessHarness<C extends McpCaller> {
   // The calls the implementation serves beyond `listWorkspaces`, which the
   // suite doesn't expect to be refused `not-implemented`.
   served?: readonly RealmAccessCall[];
+  // The workspace the read cases read, holding what `READ_WORKSPACE`
+  // describes, with a caller who may read it and one who may not. Where an
+  // implementation serves `readCard`, `readFile` or `listDirectory`, it
+  // supplies one.
+  readWorkspace?(): Promise<ReadWorkspace<C>>;
+}
+
+// What the read workspace holds, which the harness seeds however its
+// implementation stores a realm's files: one card, stored as
+// `<card>.json` and adopting from a definition whose field `firstName` it
+// sets, and one directory holding one Markdown file, which holds
+// `fileContent`.
+export const READ_WORKSPACE = {
+  card: 'person-1',
+  firstName: 'Mango',
+  directory: 'notes',
+  file: 'readme.md',
+  fileContent: '# Notes\n',
+} as const;
+
+export interface ReadWorkspace<C extends McpCaller> {
+  // The workspace's URL, ending in `/`.
+  url: string;
+  // A caller whose user may read the workspace.
+  reader: C;
+  // A caller whose user may not.
+  stranger: C;
 }
 
 export type ContractTests = Record<
@@ -199,6 +227,45 @@ export function realmAccessContract<C extends McpCaller>(
       },
   };
 
+  // A workspace's indexing errors, where the implementation serves them. The
+  // findings are the route's to test; these hold whatever a workspace
+  // stores. The filter to one write's index pass is refused until an
+  // implementation serves it, so a caller is never answered unfiltered when
+  // it asked for one write.
+  if (served.has('indexingErrors')) {
+    tests['indexingErrors: a filter to one write is refused not-implemented'] =
+      async (assert) => {
+        let at = unique();
+        let realm = workspaceURL(at, 'own');
+        let caller = await harness.userWith([
+          { url: realm, permission: 'read' },
+        ]);
+        for (let filter of [{ touchedBy: 'client-request-1' }, { waitMs: 1 }]) {
+          let outcome = await harness
+            .access()
+            .indexingErrors({ realm, ...filter }, caller);
+          assert.ok(isRealmRefusal(outcome), JSON.stringify(outcome));
+          assert.strictEqual(
+            (outcome as { refused: string }).refused,
+            'not-implemented',
+            `${Object.keys(filter)[0]} is refused not-implemented`,
+          );
+        }
+      };
+    tests["indexingErrors: a workspace this server doesn't hold is not found"] =
+      async (assert) => {
+        let caller = await harness.userWith([]);
+        let outcome = await harness
+          .access()
+          .indexingErrors({ realm: `${unique()}nowhere/` }, caller);
+        assert.ok(isRealmRefusal(outcome), JSON.stringify(outcome));
+        assert.strictEqual(
+          (outcome as { refused: string }).refused,
+          'not-found',
+        );
+      };
+  }
+
   // The searches, where the implementation serves them. Each is asked as
   // the connector asks it; the cards a search finds are the route's to
   // test, so these hold only what holds whatever a workspace stores.
@@ -292,6 +359,224 @@ export function realmAccessContract<C extends McpCaller>(
         );
       };
     }
+  }
+
+  // The reads of one workspace's contents, where the implementation serves
+  // them: what a caller who may read it is answered, and each way a read is
+  // refused. A URL that is not one is invalid, and one that no workspace on
+  // the implementation holds is not found, before any permission is asked.
+  let reads = {
+    readCard: (caller: C, url: string) =>
+      harness.access().readCard({ url }, caller),
+    readFile: (caller: C, url: string) =>
+      harness.access().readFile({ url }, caller),
+    listDirectory: (caller: C, url: string) =>
+      harness.access().listDirectory({ url }, caller),
+  };
+  let refusedAs = async (
+    assert: ContractAssert,
+    outcome: Promise<unknown>,
+    code: string,
+  ) => {
+    let answered = await outcome;
+    assert.ok(isRealmRefusal(answered), JSON.stringify(answered));
+    assert.strictEqual((answered as { refused: string }).refused, code);
+  };
+  let readWorkspace = async () => {
+    if (!harness.readWorkspace) {
+      throw new Error('a harness that serves reads supplies readWorkspace');
+    }
+    return await harness.readWorkspace();
+  };
+  let fileIn = (url: string) =>
+    `${url}${READ_WORKSPACE.directory}/${READ_WORKSPACE.file}`;
+  for (let call of ['readCard', 'readFile', 'listDirectory'] as const) {
+    if (!served.has(call)) {
+      continue;
+    }
+    let read = reads[call];
+    tests[`${call}: a URL that is not one is invalid input`] = async (
+      assert,
+    ) => {
+      let { reader } = await readWorkspace();
+      await refusedAs(assert, read(reader, 'not a url'), 'invalid-input');
+    };
+    tests[`${call}: a URL no workspace here holds is not found`] = async (
+      assert,
+    ) => {
+      let { reader } = await readWorkspace();
+      await refusedAs(
+        assert,
+        read(reader, `${unique()}nowhere/${READ_WORKSPACE.card}`),
+        'not-found',
+      );
+    };
+    tests[`${call}: a caller who may not read the workspace is refused`] =
+      async (assert) => {
+        let { url, stranger } = await readWorkspace();
+        let target =
+          call === 'readCard'
+            ? `${url}${READ_WORKSPACE.card}`
+            : call === 'readFile'
+              ? fileIn(url)
+              : url;
+        await refusedAs(assert, read(stranger, target), 'forbidden');
+      };
+  }
+  if (served.has('readCard')) {
+    tests['readCard: a card the caller may read is its document'] = async (
+      assert,
+    ) => {
+      let { url, reader } = await readWorkspace();
+      let card = `${url}${READ_WORKSPACE.card}`;
+      let outcome = await reads.readCard(reader, card);
+      assert.ok(!isRealmRefusal(outcome), JSON.stringify(outcome));
+      let { data } = outcome as {
+        data: { id: string; attributes: Record<string, unknown> };
+      };
+      assert.strictEqual(data.id, card);
+      assert.strictEqual(data.attributes.firstName, READ_WORKSPACE.firstName);
+    };
+    tests['readCard: a card the workspace does not hold is not found'] = async (
+      assert,
+    ) => {
+      let { url, reader } = await readWorkspace();
+      await refusedAs(
+        assert,
+        reads.readCard(reader, `${url}no-such-card`),
+        'not-found',
+      );
+    };
+  }
+  if (served.has('readFile')) {
+    tests[
+      'readFile: a file the caller may read is its text, with its media type and version'
+    ] = async (assert) => {
+      let { url, reader } = await readWorkspace();
+      let file = fileIn(url);
+      let outcome = await reads.readFile(reader, file);
+      assert.ok(!isRealmRefusal(outcome), JSON.stringify(outcome));
+      let read = outcome as SourceFile;
+      assert.strictEqual(read.url, file);
+      assert.strictEqual(read.content, READ_WORKSPACE.fileContent);
+      assert.strictEqual(read.encoding, undefined);
+      assert.ok(read.contentType.startsWith('text/markdown'), read.contentType);
+      assert.ok(
+        typeof read.version === 'string' && read.version !== '',
+        `version: ${read.version}`,
+      );
+    };
+    tests[
+      'readFile: a name with no extension is read as the file it resolves to'
+    ] = async (assert) => {
+      let { url, reader } = await readWorkspace();
+      let outcome = await reads.readFile(
+        reader,
+        `${url}${READ_WORKSPACE.card}`,
+      );
+      assert.ok(!isRealmRefusal(outcome), JSON.stringify(outcome));
+      let read = outcome as SourceFile;
+      assert.strictEqual(read.url, `${url}${READ_WORKSPACE.card}.json`);
+      let { data } = JSON.parse(read.content) as {
+        data: { attributes: Record<string, unknown> };
+      };
+      assert.strictEqual(data.attributes.firstName, READ_WORKSPACE.firstName);
+    };
+    tests[
+      'readFile: a file longer than maxBytes is its first bytes, truncated, with no version'
+    ] = async (assert) => {
+      let { url, reader } = await readWorkspace();
+      let file = fileIn(url);
+      let outcome = await harness
+        .access()
+        .readFile({ url: file, maxBytes: 3 }, reader);
+      assert.ok(!isRealmRefusal(outcome), JSON.stringify(outcome));
+      let read = outcome as SourceFile;
+      assert.strictEqual(read.url, file);
+      assert.strictEqual(read.content, READ_WORKSPACE.fileContent.slice(0, 3));
+      assert.strictEqual(read.truncated, true);
+      assert.strictEqual(read.version, undefined, 'no base for a write');
+      assert.ok(
+        read.size === undefined ||
+          read.size === Buffer.byteLength(READ_WORKSPACE.fileContent),
+        `size, where known, is the whole file's: ${read.size}`,
+      );
+    };
+    tests['readFile: a file within maxBytes is read whole'] = async (
+      assert,
+    ) => {
+      let { url, reader } = await readWorkspace();
+      let outcome = await harness.access().readFile(
+        {
+          url: fileIn(url),
+          maxBytes: Buffer.byteLength(READ_WORKSPACE.fileContent),
+        },
+        reader,
+      );
+      assert.ok(!isRealmRefusal(outcome), JSON.stringify(outcome));
+      let read = outcome as SourceFile;
+      assert.strictEqual(read.content, READ_WORKSPACE.fileContent);
+      assert.strictEqual(read.truncated, undefined);
+      assert.ok(typeof read.version === 'string' && read.version !== '');
+    };
+    tests[
+      'readFile: a maxBytes that is not a positive whole number is invalid input'
+    ] = async (assert) => {
+      let { url, reader } = await readWorkspace();
+      for (let maxBytes of [0, -1, 1.5]) {
+        await refusedAs(
+          assert,
+          harness.access().readFile({ url: fileIn(url), maxBytes }, reader),
+          'invalid-input',
+        );
+      }
+    };
+    tests['readFile: a file the workspace does not hold is not found'] = async (
+      assert,
+    ) => {
+      let { url, reader } = await readWorkspace();
+      await refusedAs(
+        assert,
+        reads.readFile(reader, `${url}no-such-file.md`),
+        'not-found',
+      );
+    };
+  }
+  if (served.has('listDirectory')) {
+    tests[
+      'listDirectory: a directory the caller may read lists its entries, a directory by a trailing slash'
+    ] = async (assert) => {
+      let { url, reader } = await readWorkspace();
+      let entries = async (directory: string) => {
+        let outcome = await reads.listDirectory(reader, directory);
+        assert.ok(!isRealmRefusal(outcome), JSON.stringify(outcome));
+        let { data } = outcome as {
+          data: { id: string; relationships: Record<string, unknown> };
+        };
+        assert.strictEqual(data.id, directory);
+        return Object.keys(data.relationships);
+      };
+      let root = await entries(url);
+      for (let entry of [
+        `${READ_WORKSPACE.card}.json`,
+        `${READ_WORKSPACE.directory}/`,
+      ]) {
+        assert.ok(root.includes(entry), `the workspace lists ${entry}`);
+      }
+      assert.deepEqual(await entries(`${url}${READ_WORKSPACE.directory}/`), [
+        READ_WORKSPACE.file,
+      ]);
+    };
+    tests[
+      'listDirectory: a directory the workspace does not hold is not found'
+    ] = async (assert) => {
+      let { url, reader } = await readWorkspace();
+      await refusedAs(
+        assert,
+        reads.listDirectory(reader, `${url}no-such-directory/`),
+        'not-found',
+      );
+    };
   }
   return tests;
 }

@@ -4,9 +4,10 @@ import { param, query } from './expression.ts';
 // The second set of prerendered HTML: each card a realm with a host URL holds,
 // rendered as a visitor who isn't signed in and stored on the card's
 // `prerendered_html` row beside the set rendered with the realm's own access.
-// Nobody signs in on a host URL (ADR 033), so a page there, and a search by a
-// caller who isn't signed in, is served this set and never the other one (ADR
-// 063).
+// A page on a host URL is requested without a session, even by a visitor
+// connected there (ADR 052), whose app sends theirs only with its own requests.
+// So a page there, and a search by a caller who isn't signed in, is served this
+// set and never the other one (ADR 063).
 //
 // What such a visitor may read depends on the realm's permissions and policy as
 // well as on the card, so each copy records the realm's publicly readable

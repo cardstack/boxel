@@ -94,6 +94,82 @@ const REALM_PROBES: RealmProbe[] = [
     accept: SupportedMimeType.CardSource,
   },
   {
+    // A name with no extension of its own: a reader is redirected to the
+    // file it resolves to, and a caller the policy judges reads it as named.
+    label: 'GET card+source of a name with no extension',
+    lands: `GET ${SupportedMimeType.CardSource} /.*`,
+    method: 'GET',
+    path: '/person-1',
+    accept: SupportedMimeType.CardSource,
+  },
+  {
+    label: 'GET card+source of a file that is not there',
+    lands: `GET ${SupportedMimeType.CardSource} /.*`,
+    method: 'GET',
+    path: '/no-such-file.gts',
+    accept: SupportedMimeType.CardSource,
+  },
+  {
+    // The realm root names no file, so no `readSource` grant reaches it.
+    label: 'GET card+source of the realm root',
+    lands: `GET ${SupportedMimeType.CardSource} /.*`,
+    method: 'GET',
+    path: '/',
+    accept: SupportedMimeType.CardSource,
+  },
+  {
+    label: 'HEAD card+source of the realm root',
+    lands: `HEAD ${SupportedMimeType.CardSource} /.*`,
+    method: 'HEAD',
+    path: '/',
+    accept: SupportedMimeType.CardSource,
+  },
+  {
+    label: 'GET card+source of the permissions path',
+    lands: `GET ${SupportedMimeType.CardSource} /.*`,
+    method: 'GET',
+    path: '/_permissions',
+    accept: SupportedMimeType.CardSource,
+  },
+  {
+    label: 'HEAD card+source of the permissions path',
+    lands: `HEAD ${SupportedMimeType.CardSource} /.*`,
+    method: 'HEAD',
+    path: '/_permissions',
+    accept: SupportedMimeType.CardSource,
+  },
+  {
+    // A source read of a hashed stylesheet's URL is answered by the
+    // stylesheet serve, on its path alone. No stylesheet has this hash.
+    label: 'GET card+source of a hashed stylesheet',
+    lands: 'GET * /_scoped-css/*',
+    method: 'GET',
+    path: `/_scoped-css/person.gts.md5-${'0'.repeat(32)}.glimmer-scoped.css`,
+    accept: SupportedMimeType.CardSource,
+  },
+  {
+    // No route takes it: the realm's fallback file and module serve.
+    label: 'GET a file with no route',
+    lands: 'GET * *',
+    method: 'GET',
+    path: '/sample.md',
+    accept: 'text/plain',
+  },
+  {
+    label: 'HEAD a file with no route',
+    lands: 'HEAD * *',
+    method: 'HEAD',
+    path: '/sample.md',
+    accept: 'text/plain',
+  },
+  {
+    label: 'GET the realm root with no route',
+    lands: 'GET * *',
+    method: 'GET',
+    path: '/',
+    accept: 'text/plain',
+  },
+  {
     label: 'GET /_capture/',
     method: 'GET',
     path: '/_capture/person-1',
@@ -247,7 +323,6 @@ function postureOf(description: DispatchDescription): string {
       'coarseReadOnly',
       'appliesArchivedSeal',
       'admitsVerifiedNonReaders',
-      'grantableBytes',
       'operationalEndpoint',
       'aclOnly',
       'takesRunWrites',
@@ -257,6 +332,9 @@ function postureOf(description: DispatchDescription): string {
   // differ only in that are different postures.
   if (description.anonymous) {
     flags.push(`anonymous ${JSON.stringify(description.anonymous)}`);
+  }
+  if (description.headAsksRead) {
+    flags.push(`headAsksRead ${JSON.stringify(description.headAsksRead)}`);
   }
   return `${level}: ${flags.join(', ') || 'no options'}`;
 }

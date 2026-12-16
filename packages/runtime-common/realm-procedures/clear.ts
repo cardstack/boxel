@@ -6,11 +6,12 @@
 // call names (`RealmTarget`).
 //
 // It runs every check in one fixed order, which the refusal matrix records:
-// run admission as one unit; OAuth admission (lookup, route map, scope,
+// run admission as one unit; connect-session admission; OAuth admission (lookup, route map, scope,
 // ceiling, assume-user); the run-write gate; the capture-URL token or the
 // ACL, whose decision is recorded; the archived seal; policy and anonymous
 // admission for a caller the ACL declined; a non-reader's `HEAD`; the index
-// being available; and the anonymous budget. It answers with the clearance
+// being available; the read question of a `HEAD` answered with a read's
+// headers; and the anonymous budget. It answers with the clearance
 // the call runs under, or with a refusal as a value, never a response (ADR
 // 056 §1.2).
 //
@@ -22,7 +23,7 @@
 // call's draft, which the clearance is minted from.
 
 import type { RequestContext, RouteFacts } from '../realm.ts';
-import { ArchivedRealmError } from '../router.ts';
+import { ArchivedRealmError, type AnonymousRouteOptions } from '../router.ts';
 import type { DecisionEntry } from './access-decision.ts';
 import {
   clearanceFrom,
@@ -66,6 +67,12 @@ export interface RealmClearHost {
   // The facts of the route that answers the call, which depend on whether
   // its run, once admitted, writes here.
   route(context: RequestContext): RouteFacts;
+  // Admits a connect session (ADR 052) as the visitor it names, or refuses it
+  // as dead. A call presenting anything else is left alone.
+  admitConnectSession(
+    requester: Requester,
+    context: RequestContext,
+  ): Promise<Refusal | undefined>;
   admitOAuthCaller(
     requester: Requester,
     context: RequestContext,
@@ -95,6 +102,14 @@ export interface RealmClearHost {
     dispatch: RouteFacts,
     level: Level,
     context: RequestContext,
+  ): Promise<Refusal | undefined>;
+  // The read question a `HEAD` asks (`RouteOptions.headAsksRead`): nothing
+  // for a caller who may read, or whom the realm's policy or its anonymous
+  // admission to `anonymous`'s operations admits, with the ACL's refusal
+  // recorded; the discovery answer, as a refusal, for anyone else.
+  headAsksRead(
+    context: RequestContext,
+    anonymous: AnonymousRouteOptions,
   ): Promise<Refusal | undefined>;
   // The refusal when the realm's index is not available.
   indexUnavailable(context: RequestContext): Refusal | undefined;
@@ -141,7 +156,18 @@ export async function clearRealmCall(
     // The route that answers, which reads the context the run admission
     // filled.
     let dispatch = host.route(context);
-    if (!isLocal && !automation) {
+    // A connect session is admitted, or refused as dead, before the OAuth,
+    // ACL and policy checks judge the call, so a dead one is never answered
+    // as nobody, even where the realm lets anyone read (ADR 052). A route
+    // that answers without credentials is not asked: the exchange admits any
+    // caller, and the disconnect checks its own session (ADR 056 §1.3).
+    if (!isLocal && !automation && !dispatch.answersWithoutCredentials) {
+      let dead = await host.admitConnectSession(requester, context);
+      if (dead) {
+        return dead;
+      }
+    }
+    if (!isLocal && !automation && !context.connectSession) {
       let oauthRefusal = host.admitOAuthCaller(
         requester,
         context,
@@ -298,6 +324,22 @@ export async function clearRealmCall(
     let unavailable = host.indexUnavailable(context);
     if (unavailable) {
       return unavailable;
+    }
+    // A `HEAD` the route answers with a read's headers passed the ACL
+    // whoever sent it, so the read question is asked here, before the budget
+    // of a caller its anonymous admission admits is checked.
+    if (
+      label.method === 'HEAD' &&
+      dispatch.headAsksRead &&
+      !(isLocal && dispatch.headAsksRead.skipsRealmInternal)
+    ) {
+      let answer = await host.headAsksRead(
+        context,
+        dispatch.headAsksRead.anonymous,
+      );
+      if (answer) {
+        return answer;
+      }
     }
     let turnedAway = host.turnedAway(context);
     if (turnedAway) {

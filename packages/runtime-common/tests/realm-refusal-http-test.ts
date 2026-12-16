@@ -4,6 +4,7 @@ import type { Realm, RequestContext } from '../realm.ts';
 import {
   CardError,
   badRequest,
+  notAcceptable,
   notFound,
   responseWithError,
   systemError,
@@ -95,6 +96,7 @@ const SAMPLES: { [code in RefusalReasonCode]: RefusalReason } = {
   conflict: { code: 'conflict' },
   unprocessable: { code: 'unprocessable' },
   'too-early': { code: 'too-early' },
+  'run-staged': { code: 'run-staged', id: `${REALM}_indexing-errors` },
   'index-unavailable': { code: 'index-unavailable' },
   'rate-limited': { code: 'rate-limited', retryAfterSeconds: 7 },
   'count-unavailable': { code: 'count-unavailable' },
@@ -108,6 +110,10 @@ const SAMPLES: { [code in RefusalReasonCode]: RefusalReason } = {
     },
   },
   'invalid-query': { code: 'invalid-query' },
+  'connect-session-dead': {
+    code: 'connect-session-dead',
+    connectStatus: 'sign-in-again',
+  },
 };
 
 // No refusal carries a response: no reason, mask or field of a refusal holds
@@ -127,15 +133,17 @@ void noRefusalCarriesAResponse;
 
 // The reasons the inverse never reads: a malformed or missing target, worded
 // as the route words its own 400 and 404, what a procedure's work refuses of
-// the call, worded as the route words its own 409, 422 and 425, and the index
-// being unavailable, worded as any failure's 500, which the inverse cannot
-// tell from a route's answer.
+// the call, worded as the route words its own 409, 422 and 425, a run
+// refused a report for what it staged, worded as the route's own 406, and the
+// index being unavailable, worded as any failure's 500, which the inverse
+// cannot tell from a route's answer.
 const NOT_READ_BACK = new Set<RefusalReasonCode>([
   'invalid-input',
   'not-found',
   'conflict',
   'unprocessable',
   'too-early',
+  'run-staged',
   'index-unavailable',
   'operation-refused',
   'invalid-query',
@@ -190,6 +198,23 @@ async function bytesWithoutStacksOf(response: Response) {
 }
 
 const tests = Object.freeze({
+  'a dead connect session is a 401 JSON:API error that tells the site its status':
+    async (assert) => {
+      let response = httpResponseFor(
+        refusal(
+          { code: 'connect-session-dead', connectStatus: 'signed-out' },
+          'connect session is dead: its connection has ended',
+        ),
+        { requestContext: context() },
+      );
+      assert.strictEqual(response.status, 401);
+      let body = (await response.json()) as {
+        errors: { code: string; meta: { connectStatus: string } }[];
+      };
+      assert.strictEqual(body.errors[0]!.code, 'connect-session-dead');
+      assert.strictEqual(body.errors[0]!.meta.connectStatus, 'signed-out');
+    },
+
   'a refusal of authentication is a 401 with its message and the realm headers':
     async (assert) => {
       let response = httpResponseFor(
@@ -295,11 +320,13 @@ const tests = Object.freeze({
         | 'conflict'
         | 'unprocessable'
         | 'too-early'
+        | 'run-staged'
         | 'index-unavailable'
         | 'rate-limited'
         | 'count-unavailable'
         | 'operation-refused'
         | 'invalid-query'
+        | 'connect-session-dead'
       >]: { status: number; error: string; challenge: string | null };
     } = {
       'token-not-in-header': {
@@ -430,6 +457,25 @@ const tests = Object.freeze({
         );
       }
     },
+
+  'a run refused a report for what it staged is the route’s own 406': async (
+    assert,
+  ) => {
+    let requestContext = context();
+    let url = `${REALM}_indexing-errors?x=1`;
+    let message = 'indexing errors unavailable: this run has staged files';
+    let response = httpResponseFor(
+      refusal({ code: 'run-staged', id: url }, message),
+      { requestContext },
+    );
+    assert.strictEqual(response.status, 406);
+    assert.deepEqual(
+      await bytesWithoutStacksOf(response),
+      await bytesWithoutStacksOf(
+        notAcceptable(new Request(url), requestContext, message),
+      ),
+    );
+  },
 
   'the index being unavailable is the realm’s 500 with the message': async (
     assert,

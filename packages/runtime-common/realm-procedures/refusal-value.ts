@@ -86,6 +86,11 @@ export type RefusalReason =
   // find it: a batch still being answered before its deadline. Answered
   // 425.
   | { code: 'too-early' }
+  // An automation run asked for a report on the whole realm from the index
+  // after staging files there (ADR 027 §1.3): the index holds only what the
+  // realm made from its committed files, so the report would describe files
+  // the run no longer sees. Answered 406; `id` is the URL the call named.
+  | { code: 'run-staged'; id: string }
   // The realm's index is not available, so nothing it would answer from it
   // can be answered.
   | { code: 'index-unavailable' }
@@ -103,7 +108,13 @@ export type RefusalReason =
   | { code: 'operation-refused'; error: OperationError }
   // A search whose query or rendering is malformed, answered with the search
   // error body and the refusal's message.
-  | { code: 'invalid-query' };
+  | { code: 'invalid-query' }
+  // A connect session (ADR 052) the realm no longer accepts. `connectStatus`
+  // tells the site whether the visitor signs in again or is signed out.
+  | {
+      code: 'connect-session-dead';
+      connectStatus: 'sign-in-again' | 'signed-out';
+    };
 
 export type RefusalReasonCode = RefusalReason['code'];
 
@@ -124,11 +135,13 @@ export const REFUSAL_REASON_CODES = [
   'conflict',
   'unprocessable',
   'too-early',
+  'run-staged',
   'index-unavailable',
   'rate-limited',
   'count-unavailable',
   'operation-refused',
   'invalid-query',
+  'connect-session-dead',
 ] as const satisfies readonly RefusalReasonCode[];
 
 // Every code of the union is listed above: a code added to `RefusalReason`

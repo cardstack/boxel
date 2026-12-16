@@ -47,8 +47,8 @@ export function matchedRead(
 
 // The markup of a page served on a host URL comes from the set its card was
 // rendered in as a visitor who isn't signed in
-// (`usePubliclyReadablePrerender`), since nobody signs in there (see
-// `publicly-readable-prerender.ts`). Only a copy made under the realm's current
+// (`usePubliclyReadablePrerender`), since a page request there carries no
+// session (see `publicly-readable-prerender.ts`). Only a copy made under the realm's current
 // publicly readable prerender epoch is served; without one the page has no
 // stored markup and renders in the browser as the visitor.
 const PUBLICLY_READABLE_PRERENDER_EPOCH_JOIN = `LEFT JOIN realm_publicly_readable_prerender_epoch AS aa ON aa.realm_url = ph.realm_url`;

@@ -193,13 +193,16 @@ module(`realm-procedures/${basename(import.meta.filename)}`, function (hooks) {
 
   async function secureSessionRow(
     user: string,
-    { expired = false } = {},
+    {
+      expired = false,
+      client = 'cli',
+    }: { expired?: boolean; client?: 'cli' | 'window' } = {},
   ): Promise<string> {
     let id = randomUUID();
     await db.execute(
       `INSERT INTO secure_sessions (id, user_id, client, sign_in_proof, expires_at)
-         VALUES ($1, $2, 'cli', $3, NOW() + interval '${expired ? '-1' : '1'} hour')`,
-      { bind: [id, user, `test:${id}`] },
+         VALUES ($1, $2, $3, $4, NOW() + interval '${expired ? '-1' : '1'} hour')`,
+      { bind: [id, user, client, `test:${id}`] },
     );
     return id;
   }
@@ -710,6 +713,27 @@ module(`realm-procedures/${basename(import.meta.filename)}`, function (hooks) {
           label,
         );
       }
+    });
+
+    test('a route that needs the secure window refuses a session signed in for the CLI', async function (assert) {
+      let user = person('a');
+      let d = descriptor('read', 'caller', {
+        requiresSecureSession: true,
+        secureSessionClient: 'window',
+      });
+      let window = await secureSessionRow(user, { client: 'window' });
+      let clearance = await cleared_(
+        session(user, { secureSession: window }),
+        d,
+      );
+      assert.deepEqual(clearance.secureSession, {
+        id: window,
+        client: 'window',
+      });
+      let cli = await secureSessionRow(user, { client: 'cli' });
+      let refusal = await refused(session(user, { secureSession: cli }), d);
+      assert.strictEqual(refusal.kind, 'final');
+      assert.deepEqual(refusal.reason, { code: 'forbidden' });
     });
 
     test('a route that needs none records none', async function (assert) {
@@ -1508,6 +1532,7 @@ module(`realm-procedures/${basename(import.meta.filename)}`, function (hooks) {
           refusalWith({ code: 'index-unavailable' }),
           refusalWith({ code: 'rate-limited', retryAfterSeconds: 5 }),
           refusalWith({ code: 'count-unavailable' }),
+          refusalWith({ code: 'run-staged', id: 'http://127.0.0.1/realm/' }),
           disclose(refusalWith({ code: 'forbidden' }), { as: 'discovery' }),
         ]) {
           try {
@@ -1523,6 +1548,7 @@ module(`realm-procedures/${basename(import.meta.filename)}`, function (hooks) {
         'the realm server has no answer for a refusal of reason index-unavailable',
         'the realm server has no answer for a refusal of reason rate-limited',
         'the realm server has no answer for a refusal of reason count-unavailable',
+        'the realm server has no answer for a refusal of reason run-staged',
         'the realm server has no answer for a refusal shown as discovery',
       ]);
     });

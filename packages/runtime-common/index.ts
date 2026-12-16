@@ -2266,7 +2266,10 @@ export * from './pr-manifest.ts';
 export * from './file-def-code-ref.ts';
 export * from './policy-file-def.ts';
 
-import { executableExtensions, trimExecutableExtension } from './constants.ts';
+import {
+  hasExecutableExtension,
+  trimExecutableExtension,
+} from './constants.ts';
 // Extensions covered by the realm-wide pre-warm sweep that primes the
 // modules cache before the visit loop. This is an optimization, not a
 // correctness gate: a `.ts` / `.js` file CAN host a `CardDef`
@@ -2756,15 +2759,6 @@ export interface CopyCardsWithCodeRef {
 export function passInvalidatesExecutables(urls: Iterable<string>): boolean {
   for (let url of urls) {
     if (hasExecutableExtension(url)) {
-      return true;
-    }
-  }
-  return false;
-}
-
-export function hasExecutableExtension(path: string): boolean {
-  for (let extension of executableExtensions) {
-    if (path.endsWith(extension) && !path.endsWith('.d.ts')) {
       return true;
     }
   }

@@ -4,6 +4,7 @@ import {
 } from '../anonymous-admission.ts';
 import { errorsDocument } from '../card-operations/envelope.ts';
 import { AUTHENTICATION_REQUIRED } from '../card-operations/types.ts';
+import { CONNECT_SESSION_DEAD } from '../connect-session.ts';
 import { createResponse } from '../create-response.ts';
 import {
   CardError,
@@ -163,8 +164,15 @@ export function httpResponseFor(
         new CardError(message, { status: 425, title: 'Too Early' }),
         requestContext,
       );
+    case 'run-staged':
+      return responseWithError(
+        new CardError(message, { status: 406, id: reason.id }),
+        requestContext,
+      );
     case 'index-unavailable':
       return systemError({ requestContext, message });
+    case 'connect-session-dead':
+      return connectSessionDeadResponse(requestContext, reason.connectStatus);
     case 'rate-limited':
       return countRefusalResponse(
         requestContext,
@@ -342,7 +350,7 @@ export async function refusalFromHttpResponse(
           errors?: {
             code?: unknown;
             detail?: unknown;
-            meta?: { retryAfterSeconds?: unknown };
+            meta?: { retryAfterSeconds?: unknown; connectStatus?: unknown };
           }[];
         }
       | undefined;
@@ -370,6 +378,14 @@ export async function refusalFromHttpResponse(
     }
     if (response.status === 503 && error.code === 'rate-limit-unavailable') {
       return { reason: { code: 'count-unavailable' } };
+    }
+    let connectStatus = error.meta?.connectStatus;
+    if (
+      response.status === 401 &&
+      error.code === CONNECT_SESSION_DEAD &&
+      (connectStatus === 'sign-in-again' || connectStatus === 'signed-out')
+    ) {
+      return { reason: { code: 'connect-session-dead', connectStatus } };
     }
     if (response.status !== 403) {
       return undefined;
@@ -409,4 +425,28 @@ function parseJSON(text: string): unknown {
 function scopeOf(challenge: string): string[] {
   let match = /\bscope="([^"]*)"/.exec(challenge);
   return match?.[1] ? match[1].split(' ').filter(Boolean) : [];
+}
+
+// The 401 for a connect session the realm no longer accepts (ADR 052).
+export function connectSessionDeadResponse(
+  requestContext: RequestContext,
+  connectStatus: 'sign-in-again' | 'signed-out',
+): Response {
+  return createResponse({
+    body: JSON.stringify({
+      errors: [
+        {
+          status: '401',
+          code: CONNECT_SESSION_DEAD,
+          title: 'This connect session is no longer valid',
+          meta: { connectStatus },
+        },
+      ],
+    }),
+    init: {
+      status: 401,
+      headers: { 'content-type': SupportedMimeType.JSONAPI },
+    },
+    requestContext,
+  });
 }

@@ -1,3 +1,4 @@
+import { readConnectEnabled } from '../../lib/boxel-connect.ts';
 import fsExtra from 'fs-extra';
 const {
   writeFileSync,
@@ -664,6 +665,7 @@ export function makeTestReconciler(
           ...(dynamicMountDeps.history
             ? { history: dynamicMountDeps.history }
             : {}),
+          connectEnabled: readConnectEnabled,
         },
         // Mounted as the server mounts a realm from its registry row.
         publishedMount.realm,
@@ -1986,6 +1988,7 @@ export async function createRealm({
       mediaCacheAdapter,
       cardDocumentCache,
       ...(history ? { history } : {}),
+      connectEnabled: readConnectEnabled,
       ...(realmFor
         ? {
             realmFor,
@@ -2062,6 +2065,7 @@ export async function runTestRealmServer({
   linkShapePolicy,
   secureOriginURL,
   googleSignIn,
+  connectEnabled,
   oauthProvider,
   oauthTestResources,
   oauthTestDocumentOrigins,
@@ -2111,6 +2115,8 @@ export async function runTestRealmServer({
   // Gives the server a secure origin (see `lib/secure-origin.ts`).
   secureOriginURL?: URL;
   googleSignIn?: ConstructorParameters<typeof RealmServer>[0]['googleSignIn'];
+  // Turns Boxel Connect on (see `lib/boxel-connect.ts`).
+  connectEnabled?: boolean;
   // Turns on the OAuth provider (see `lib/oauth-provider/`); needs
   // `secureOriginURL` too.
   oauthProvider?: ConstructorParameters<typeof RealmServer>[0]['oauthProvider'];
@@ -2295,6 +2301,7 @@ export async function runTestRealmServer({
     ...(linkShapePolicy ? { linkShapePolicy } : {}),
     ...(secureOriginURL ? { secureOriginURL } : {}),
     ...(googleSignIn ? { googleSignIn } : {}),
+    ...(connectEnabled ? { connectEnabled } : {}),
     ...(oauthProvider ? { oauthProvider } : {}),
     ...(oauthTestResources
       ? { __testOnlyOAuthResources: oauthTestResources }
@@ -2377,6 +2384,9 @@ export async function runTestRealmServerWithRealms({
     fileSystem?: Record<string, string | LooseSingleCardDocument>;
     permissions?: RealmPermissions;
     matrixConfig?: MatrixConfig;
+    // The change journal and history reader the realm's writes and history
+    // operations use; absent, the realm records no history.
+    history?: RealmHistory;
   }[];
   virtualNetwork: VirtualNetwork;
   publisher: QueuePublisher;
@@ -2468,6 +2478,7 @@ export async function runTestRealmServerWithRealms({
       enableFileWatcher,
       definitionLookup,
       mediaCacheAdapter,
+      ...(realmConfig.history ? { history: realmConfig.history } : {}),
       // Each realm is one of the Boxel API's controllers whenever the server
       // runs the OAuth provider, as in production.
       ...(oauthProvider
@@ -3121,6 +3132,7 @@ type InternalPermissionedRealmSetupOptions = {
   secureOriginURL?: URL;
   cardDocumentCache?: CardDocumentCache;
   oauthProvider?: ConstructorParameters<typeof RealmServer>[0]['oauthProvider'];
+  connectEnabled?: boolean;
 };
 
 async function startPermissionedRealmFixture(
@@ -3146,6 +3158,7 @@ async function startPermissionedRealmFixture(
     secureOriginURL,
     cardDocumentCache,
     oauthProvider,
+    connectEnabled,
   }: InternalPermissionedRealmSetupOptions,
 ): Promise<{
   testRealmServer: Awaited<ReturnType<typeof runTestRealmServer>>;
@@ -3221,6 +3234,7 @@ async function startPermissionedRealmFixture(
     secureOriginURL,
     cardDocumentCache,
     ...(oauthProvider ? { oauthProvider } : {}),
+    ...(connectEnabled ? { connectEnabled } : {}),
     ...(published ? { published: true as const } : {}),
     ...(history ? { history } : {}),
   });
@@ -3298,6 +3312,7 @@ export function setupPermissionedRealm(
     secureOriginURL,
     cardDocumentCache,
     oauthProvider,
+    connectEnabled,
   }: {
     permissions: RealmPermissions;
     realmURL?: URL;
@@ -3339,6 +3354,8 @@ export function setupPermissionedRealm(
     oauthProvider?: ConstructorParameters<
       typeof RealmServer
     >[0]['oauthProvider'];
+    // Turns Boxel Connect on (see `lib/boxel-connect.ts`).
+    connectEnabled?: boolean;
     // Inject a cache configured for the test (e.g. one that holds its
     // computation open, so a second request is guaranteed to join rather than
     // race). Omit for the production default.
@@ -3381,6 +3398,7 @@ export function setupPermissionedRealm(
         secureOriginURL,
         cardDocumentCache,
         oauthProvider,
+        connectEnabled,
         history,
       });
       testRealmServer = server;
@@ -3436,8 +3454,8 @@ function permissionedRealmTemplateCacheKey(
     fileSizeLimitBytes: options.fileSizeLimitBytes ?? null,
     audioSizeLimitBytes: options.audioSizeLimitBytes ?? null,
     videoSizeLimitBytes: options.videoSizeLimitBytes ?? null,
-    // `readIndexDrainBudgetMs`, `linkShapePolicy` and `secureOriginURL` are
-    // deliberately absent: each tunes request-time behavior on the live realm
+    // `readIndexDrainBudgetMs`, `linkShapePolicy`, `secureOriginURL` and
+    // `connectEnabled` are deliberately absent: each tunes request-time behavior on the live realm
     // or server and leaves no trace in the template database, so keying on
     // any of them would only fragment the template cache.
     prerenderer: prerendererCacheKeyPart(options.prerenderer),

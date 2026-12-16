@@ -79,7 +79,6 @@ function route(flags: Partial<RouteFacts> = {}): RouteFacts {
     coarseReadOnly: false,
     appliesArchivedSeal: false,
     admitsVerifiedNonReaders: false,
-    grantableBytes: false,
     operationalEndpoint: false,
     aclOnly: false,
     takesRunWrites: false,
@@ -121,6 +120,7 @@ function fakeRealm(
     policyRefusal?: Refusal;
     sealed?: boolean;
     headRefusal?: Refusal;
+    headReadRefusal?: Refusal;
     indexUnavailable?: boolean;
     turnedAway?: boolean;
   } = {},
@@ -176,6 +176,7 @@ function fakeRealm(
       steps.push('route');
       return answers.route ?? route();
     },
+    admitConnectSession: async () => undefined,
     admitOAuthCaller: () => {
       steps.push('admitOAuthCaller');
       return answers.oauthRefusal;
@@ -211,6 +212,10 @@ function fakeRealm(
     refusalUnderPolicy: async () => {
       steps.push('refusalUnderPolicy');
       return answers.policyRefusal;
+    },
+    headAsksRead: async () => {
+      steps.push('headAsksRead');
+      return answers.headReadRefusal;
     },
     indexUnavailable: () =>
       answers.indexUnavailable
@@ -564,6 +569,61 @@ module(`realm-procedures/${basename(import.meta.filename)}`, function () {
         realm.host,
       );
       assert.strictEqual(outcome, discovery);
+    });
+
+    test('a HEAD the route answers with a read’s headers asks the read question after the index check and before the budget', async function (assert) {
+      let reads = route({
+        consumesCoarseOutcome: true,
+        headAsksRead: {
+          anonymous: { operations: ['read'], counted: 'once-served' },
+        },
+      });
+      let admitted = fakeRealm({ method: 'HEAD', route: reads });
+      let order: string[] = [];
+      let { host } = admitted;
+      let outcome = await clearRealmCall(ANONYMOUS, READ, target(), 'http', {
+        ...host,
+        indexUnavailable: (ctx) => {
+          order.push('indexUnavailable');
+          return host.indexUnavailable(ctx);
+        },
+        headAsksRead: async (ctx, anonymous) => {
+          order.push('headAsksRead');
+          return await host.headAsksRead(ctx, anonymous);
+        },
+        turnedAway: (ctx) => {
+          order.push('turnedAway');
+          return host.turnedAway(ctx);
+        },
+      });
+      assert.false(isRefusal(outcome), 'a caller it admits is cleared');
+      assert.deepEqual(order, [
+        'indexUnavailable',
+        'headAsksRead',
+        'turnedAway',
+      ]);
+
+      let discovery: Refusal = {
+        ...refusal('authentication-required', 'unauthenticated'),
+        shown: { as: 'discovery' },
+      };
+      let refused = fakeRealm({
+        method: 'HEAD',
+        route: reads,
+        headReadRefusal: discovery,
+      });
+      assert.strictEqual(
+        await clearRealmCall(ANONYMOUS, READ, target(), 'http', refused.host),
+        discovery,
+        'anyone else gets the discovery answer',
+      );
+
+      let get = fakeRealm({ method: 'GET', route: reads });
+      await clearRealmCall(READER, READ, target(), 'http', get.host);
+      assert.false(
+        get.steps.includes('headAsksRead'),
+        'a GET of the same route is not asked again',
+      );
     });
 
     test('a realm with no index refuses, and a caller turned away is refused, after every other check', async function (assert) {

@@ -1,8 +1,35 @@
 import type { LocalPath, RealmPaths } from '../paths.ts';
 import type { RouteDescriptor } from '../router.ts';
-import type { AutomationRunCall, Kind, RequestContext } from '../realm.ts';
+import type { OperationSourceResult } from '../card-operations/types.ts';
+import type {
+  AutomationRunCall,
+  FileRef,
+  Kind,
+  RequestContext,
+} from '../realm.ts';
+import type { ConnectSessionClaims } from '../connect-session.ts';
+import type {
+  ConnectionState,
+  RenewalOutcome,
+  SpentConnectCode,
+} from '../db-queries/connect-session-queries.ts';
+import type { RunOverlayEntry } from '../run-overlay.ts';
 import type { Clearance } from './clearance.ts';
 import type { Procedure, ProcedureCall } from './contract.ts';
+import type {
+  CardHeadersRead,
+  CardJsonAssembly,
+  CardLinkShape,
+  CardPeek,
+  CardReader,
+  MissingCard,
+  StagedCardRead,
+} from './procedures/read-card.ts';
+import type {
+  IndexingErrorRow,
+  StaleRenderingRow,
+} from './procedures/indexing-errors.ts';
+import type { SourceReader } from './procedures/read-file.ts';
 import type { Refusal } from './refusal.ts';
 
 // What a realm procedure declares about itself, beside its code: its name,
@@ -49,6 +76,129 @@ export interface RealmProcedureHost {
   lastModified(path: LocalPath): Promise<number | undefined>;
   createdAt(path: LocalPath): Promise<number | undefined>;
   warn(message: string): void;
+  // The realm's URL.
+  realmURL: string;
+  // Whether Boxel Connect is on for the server (ADR 052 §1.1).
+  connectEnabled(): boolean;
+  // Spends a connect code, by the hash it was issued under, for a live
+  // connection in this realm. A code is spent whatever its caller then makes
+  // of it.
+  spendConnectCode(codeHash: string): Promise<SpentConnectCode | undefined>;
+  // Mints the connect session of a spent code's connection and makes it the
+  // connection's current one, or answers that the connection ended meanwhile.
+  mintConnectSession(
+    spent: SpentConnectCode,
+  ): Promise<{ token: string; expiresAt: string } | undefined>;
+  // The claims of a connect session whose signature verifies under the
+  // connect key and which names this realm, expired or not; undefined
+  // otherwise.
+  connectClaimsOf(token: string): ConnectSessionClaims | undefined;
+  // Ends the connection a connect session names, as disconnected.
+  endConnectSessionConnection(claims: ConnectSessionClaims): Promise<void>;
+  // Signs a connect session for `jti` under the connect key.
+  signConnectSession(session: {
+    user: string;
+    connection: string;
+    jti: string;
+  }): { token: string; expiresAt: string };
+  // Whether the visitor's sessions were revoked after the session was minted.
+  isConnectSessionRevoked(claims: ConnectSessionClaims): Promise<boolean>;
+  // The connection row a connect session names, in this realm.
+  connectionStateOf(
+    claims: ConnectSessionClaims,
+  ): Promise<ConnectionState | undefined>;
+  // Renews the connection a connect session names (see `renewConnection`).
+  renewConnectionOf(claims: ConnectSessionClaims): Promise<RenewalOutcome>;
+  // Waits, scoped to the requester and bounded, on the incremental indexing
+  // their own writes started, so a read sees what they just wrote (see
+  // `Realm.drainRequestersOwnIndexing`). `anonymous` is a caller that
+  // presented no credential, which has no write to wait on.
+  drainOwnIndexing(read: {
+    url: string;
+    user: string | undefined;
+    anonymous: boolean;
+    duringPrerender: boolean;
+  }): Promise<void>;
+  // A run's card+json read of a path it staged, or undefined for a path it
+  // hasn't staged and for a run that may only read the realm.
+  stagedCard(
+    run: AutomationRunCall,
+    path: LocalPath,
+  ): Promise<StagedCardRead | undefined>;
+  // A card's index row, as the validator of its document.
+  peekCard(url: URL, linkShape: CardLinkShape): Promise<CardPeek>;
+  // The realm's answer for a card the index has no row for.
+  missingCard(path: LocalPath): Promise<MissingCard>;
+  // The card's document, read through the `read` operation for `reader`.
+  // `keyEtag` is the validator a response cache keyed the read on.
+  assembleCard(
+    url: URL,
+    path: LocalPath,
+    linkShape: CardLinkShape,
+    keyEtag: string | undefined,
+    reader: CardReader,
+  ): Promise<CardJsonAssembly>;
+  // The headers the card's document would be sent with, from a read that
+  // assembles no document.
+  readCardHeaders(
+    url: URL,
+    linkShape: CardLinkShape,
+    reader: CardReader,
+  ): Promise<CardHeadersRead>;
+  // Whether the run has staged a file or a removal in any realm it writes.
+  runHasStagedAnywhere(run: AutomationRunCall): Promise<boolean>;
+  // A card document's body as a run reads it (ADR 027 §1.3): each linked card
+  // it staged as it staged it, and each it staged the removal of left out.
+  withStagedCards(run: AutomationRunCall, body: string): Promise<string>;
+  // Whether the run has staged a file or a removal in this realm; never for
+  // a run that may only read it.
+  runHasStaged(run: AutomationRunCall): Promise<boolean>;
+  // The wait a report on the realm's index takes before reading it, and
+  // whether indexing was still in flight when it stopped waiting (see
+  // `Realm.#drainForIndexReport`).
+  drainForIndexReport(
+    wait: IndexReportWait,
+  ): Promise<{ indexPending: boolean }>;
+  // The realm's index rows that failed to index or carry a finding, and its
+  // renderings whose transient render failures used up their retries, each
+  // ordered by type and URL.
+  indexingErrorRows(): Promise<IndexingErrorRow[]>;
+  staleRenderingRows(): Promise<StaleRenderingRow[]>;
+  // What a run staged at a path in this realm (ADR 027 §1.3): the file's
+  // bytes, its removal, or undefined where it staged nothing there and for a
+  // run that may only read the realm.
+  stagedFile(
+    run: AutomationRunCall,
+    path: LocalPath,
+  ): Promise<RunOverlayEntry | undefined>;
+  // Whether a run sees a file at a path: one it staged, or one the realm holds
+  // that it hasn't staged the removal of.
+  runSees(run: AutomationRunCall, path: LocalPath): Promise<boolean>;
+  // Whether the realm names a policy that did not compile.
+  policyUncompilable(): Promise<boolean>;
+  // The file a name resolves to, trying each of `fallbacks` appended to it in
+  // turn where the name itself holds nothing, or undefined.
+  findFile(name: LocalPath, fallbacks: string[]): Promise<FileRef | undefined>;
+  // A file's stored bytes and what describes them, read through the
+  // `readSource` operation for `reader`, or undefined where the read finds
+  // nothing it may serve them.
+  readStoredSource(
+    path: LocalPath,
+    reader: SourceReader,
+  ): Promise<OperationSourceResult | undefined>;
+  // The stylesheet with a content hash among this realm's own, or undefined.
+  scopedCSS(hash: string): Promise<string | undefined>;
+}
+
+// What the wait before a report on the realm's index is scoped by: `user` is
+// the user the call acts as; `anonymous` is a caller that presented no
+// credential, which has no pass of its own to wait on. A call with neither, a
+// realm-internal dispatch, waits on every pass. `skipWait` answers from the
+// index as it stands.
+export interface IndexReportWait {
+  user: string | undefined;
+  anonymous: boolean;
+  skipWait: boolean;
 }
 
 // A realm procedure, as `executeProcedure` runs it: its descriptor and its
@@ -69,6 +219,11 @@ export type RealmProcedure<
 export interface RealmCodec<I, O> {
   // What the call is about, read from the request before Clear.
   target(request: Request): RealmTarget;
+  // Where a request is redirected instead of running the work, as the route
+  // answers a spelling of a URL it doesn't serve itself (a card's `.json`):
+  // asked once Clear admits the call, so a caller Clear refuses is refused
+  // rather than redirected. Undefined runs the work.
+  redirect?(request: Request): string | undefined;
   // The rest of the input, decoded only once Clear admits the call. An input
   // that is malformed is a refusal (`invalid-input`), never a throw.
   input(request: Request): Promise<I | Refusal>;
@@ -81,4 +236,9 @@ export interface RealmCodec<I, O> {
       clearance: Clearance;
     },
   ): Response | Promise<Response>;
+  // Called once for every request the route is handed, however it ends: a
+  // result encoded, a refusal, or a throw. It runs before the answer is
+  // charged or a throw is answered, for what the route does at the end of each
+  // request whatever its answer (a card read's serve-time line).
+  finish?(request: Request): void;
 }

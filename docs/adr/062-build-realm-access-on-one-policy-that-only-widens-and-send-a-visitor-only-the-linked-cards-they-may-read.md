@@ -177,8 +177,9 @@ private linked cards, so the visitor was handed content no grant opens to
 them, and the app drew a card whose class it could not load as an error in
 place of the whole card. Leaving those cards and their relationships out
 makes both draws agree: the field is empty in each. It applies only to
-callers who aren't signed in, because nobody signs in on a host URL
-(ADR 033), and changing what signed-in readers receive is separate work.
+callers who aren't signed in, because a page on a host URL is requested
+without a session (ADR 033, ADR 052), and changing what signed-in readers
+receive is separate work.
 
 ## 3. Considered options
 

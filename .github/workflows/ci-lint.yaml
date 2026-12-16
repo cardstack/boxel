@@ -63,7 +63,7 @@ jobs:
 
       - name: Lint Boxel Icons
         if: ${{ !cancelled() }}
-        run: pnpm run lint
+        run: pnpm run lint && pnpm test:unit
         working-directory: packages/boxel-icons
       - name: Restore boxel-icons build cache
         id: icons-cache
@@ -171,6 +171,10 @@ jobs:
         if: ${{ !cancelled() }}
         run: pnpm run lint
         working-directory: packages/eslint-plugin-boxel
+      - name: Test Template Lint Rules
+        if: ${{ !cancelled() }}
+        run: pnpm test
+        working-directory: packages/template-lint
       - name: Lint AI Bot
         if: ${{ !cancelled() }}
         run: pnpm run lint

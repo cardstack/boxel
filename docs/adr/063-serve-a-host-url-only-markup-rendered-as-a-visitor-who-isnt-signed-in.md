@@ -71,8 +71,9 @@ as a realm with no routes.
 
 ## 2. Rationale
 
-Nobody signs in on a host URL (ADR 033), so every reader there is a visitor
-who isn't signed in. The realm's own markup shows what the realm's owner can
+A page on a host URL is requested without a session: a visitor who connects
+there (ADR 052) sends theirs only with the app's own requests. So every page
+there is read as a visitor who isn't signed in. The realm's own markup shows what the realm's owner can
 see, so a public page that links or searches private cards showed them to the
 visitor, and the app then reloaded the card as the visitor and the content
 vanished or turned into an error. Rendering as the visitor makes the stored

@@ -316,7 +316,9 @@ async function actOnVendorAnswer(
 }
 
 // An automation run's call reads at most `options.responseByteBudget` of
-// the response, and reports what it read to `options.onResponseBytes`.
+// the response, adds each part to the run's total with
+// `options.claimResponseBytes` as it is read, and reports what it read to
+// `options.onResponseBytes`.
 export async function sendCallApiRequest(
   request: CallApiRequest,
   credentials: CallApiCredential[],
@@ -346,6 +348,9 @@ export async function sendCallApiRequest(
       sizePath: 'call-api',
       ...(options.responseByteBudget !== undefined
         ? { responseByteBudget: options.responseByteBudget }
+        : {}),
+      ...(options.claimResponseBytes
+        ? { claimResponseBytes: options.claimResponseBytes }
         : {}),
       destinationSetBy: 'user',
       scrubber,

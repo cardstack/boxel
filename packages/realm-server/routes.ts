@@ -29,6 +29,9 @@ import {
 import { serve } from './realm-procedures/http.ts';
 import type { RealmServerDeps } from './realm-procedures/server.ts';
 import { listWorkspaces } from './realm-procedures/procedures/list-workspaces.ts';
+import { connectStatus } from './realm-procedures/procedures/connect-status.ts';
+import { connectPreview } from './realm-procedures/procedures/connect-preview.ts';
+import { connectCode } from './realm-procedures/procedures/connect-code.ts';
 import {
   handleDataKeyReseal,
   handleDataKeyStatus,
@@ -61,6 +64,7 @@ import handleUnarchiveRealm from './handlers/handle-unarchive-realm.ts';
 import handleArchivedRealms from './handlers/handle-archived-realms.ts';
 import {
   healthCheck,
+  identifiesAnyone,
   jwtMiddleware as userTokenMiddleware,
   notARun,
   runTokenMiddleware,
@@ -113,6 +117,10 @@ import handleRealmAuth from './handlers/handle-realm-auth.ts';
 import handleRealmEventRooms from './handlers/handle-realm-event-rooms.ts';
 import handleSetRealmCatalog from './handlers/handle-set-realm-catalog.ts';
 import handleDelegateSession from './handlers/handle-delegate-session.ts';
+import {
+  connectCodeCodec,
+  connectPreviewCodec,
+} from './handlers/handle-connect.ts';
 import handleWorkerRequest from './handlers/handle-worker-request.ts';
 import handleGetBoxelClaimedDomainRequest from './handlers/handle-get-boxel-claimed-domain.ts';
 import handleClaimBoxelDomainRequest from './handlers/handle-claim-boxel-domain.ts';
@@ -121,8 +129,9 @@ import {
   handleHostURLHomePageCheck,
   handleListHostURLs,
   handleMountHostURL,
-  handleSetCanonicalHostURL,
   handleUnmountHostURL,
+  handleUpdateHostURL,
+  connectStatusCodec,
 } from './handlers/handle-host-urls.ts';
 import handleUnlistedRealmPathRequest from './handlers/handle-unlisted-realm-path.ts';
 import handlePrerenderProxy from './handlers/handle-prerender-proxy.ts';
@@ -396,6 +405,9 @@ export type CreateRoutesArgs = {
   // Boxel's OAuth provider (see `lib/oauth-provider/`). Unset, the provider
   // is off and none of its routes are served.
   oauthProvider?: OAuthProviderService;
+  // Boxel Connect (`lib/boxel-connect.ts`). Unset, a host URL's Connect switch
+  // can't be turned on and no site reports Connect as available.
+  connectEnabled?: boolean;
 };
 
 export function createRoutes(args: CreateRoutesArgs) {
@@ -603,6 +615,22 @@ export function createRoutes(args: CreateRoutesArgs) {
       expiredWithinSeconds: Number.POSITIVE_INFINITY,
     }),
     handleEndSecureSession(args),
+  );
+  // Boxel Connect (ADR 052): the secure window's consent for a site, asked
+  // with the window's own session, which the realm server's Clear checks.
+  router.post(
+    '/_connect-preview',
+    jwtMiddleware(args.realmSecretSeed, args.dbAdapter),
+    serve(connectPreview, server, connectPreviewCodec(args)),
+  );
+  router.post(
+    '/_connect-code',
+    jwtMiddleware(args.realmSecretSeed, args.dbAdapter),
+    serve(
+      connectCode,
+      { ...server, rateLimitStore: new DBRateLimitStore(args.dbAdapter) },
+      connectCodeCodec(args),
+    ),
   );
   router.post(
     `${SECURE_SESSION_PATH}/login-token`,
@@ -1314,12 +1342,18 @@ export function createRoutes(args: CreateRoutesArgs) {
   router.patch(
     '/_host-urls/:id',
     jwtMiddleware(args.realmSecretSeed, args.dbAdapter),
-    handleSetCanonicalHostURL(args),
+    handleUpdateHostURL(args),
   );
   router.delete(
     '/_host-urls/:id',
     jwtMiddleware(args.realmSecretSeed, args.dbAdapter),
     handleUnmountHostURL(args),
+  );
+  // Whether Boxel Connect is available on a site (`lib/boxel-connect.ts`).
+  router.get(
+    '/_connect-status',
+    identifiesAnyone(),
+    serve(connectStatus, server, connectStatusCodec),
   );
   router.post(
     '/_unlisted-realm-path',
