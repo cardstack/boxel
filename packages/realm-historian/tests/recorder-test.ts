@@ -26,6 +26,7 @@ import {
 import { Semaphore } from '../src/semaphore.ts';
 import { needsBackfill } from '../src/backfill.ts';
 import { LeaseLostError } from '../src/lease.ts';
+import { expireJournal } from '../src/journal-retention.ts';
 import { DEFAULT_GROUPING_LIMITS } from '../src/grouper.ts';
 import { Historian } from '../src/historian.ts';
 import { Heartbeat } from '../src/health.ts';
@@ -1039,6 +1040,45 @@ module('recorder', (hooks) => {
       secondRevision.trailers.includesSuperseded,
       [`${firstRevision.id} ${PATH}`],
       "the user's edit was settled by Bob's write, so only the AI's first patch is named",
+    );
+  });
+
+  test("a superseded path stays settled across a restart after the journal's retention deleted the events that settled it", async (assert) => {
+    let first = recorder();
+    await recordInitial(first);
+    let edit = await event({
+      author: ALICE,
+      changes: [await put(PATH, '{"v":"alice"}')],
+      occurredAt: at(0),
+    });
+    // Bob puts the first content back before the edit is captured, which
+    // settles it with no revision.
+    let restore = await event({
+      author: BOB,
+      changes: [await put(PATH, '{"v":"initial"}')],
+      occurredAt: at(300),
+    });
+    await feed(first, [edit, restore], T0 + 300 + quietPeriodMs);
+    await first.stop();
+    // T0 is older than the retention period, and the cursor has passed
+    // every event.
+    await holdLease(HOLDER);
+    assert.strictEqual(
+      await expireJournal({ db: database.db, holder: HOLDER }),
+      3,
+      'every event so far is deleted',
+    );
+
+    let restarted = recorder();
+    let patch = await aiPatch('tool-call-1', '{"v":"ai-1"}', 600);
+    await feed(restarted, [patch], T0 + 600 + quietPeriodMs);
+
+    let [, userRevision, patchRevision] = await history();
+    assert.deepEqual(userRevision.trailers.superseded, [PATH]);
+    assert.strictEqual(
+      patchRevision.trailers.includesSuperseded,
+      undefined,
+      "the user's edit was settled before its events expired, so it isn't named",
     );
   });
 
