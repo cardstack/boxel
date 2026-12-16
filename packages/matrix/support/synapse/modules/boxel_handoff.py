@@ -96,6 +96,14 @@ class BoxelHandoff:
             user_id = self._api.get_qualified_user_id(username)
         except Exception:  # noqa: BLE001 - a name that isn't a user signs no one in
             return None
+        # Synapse issues a session for whatever user an auth checker returns,
+        # without checking it is one of its own. So the login must name a
+        # user registered here, and the token is redeemed only then.
+        # `check_user_exists` answers None for a remote or unknown user, and
+        # the canonical capitalisation of a local one.
+        user_id = await self._api.check_user_exists(user_id)
+        if user_id is None:
+            return None
 
         try:
             body = await self._api.http_client.post_json_get_json(

@@ -687,7 +687,7 @@ export const realmFormulaBundles: FormulaBundle[] = [
         expression:
           '([.claims[] | (.paidAmount + .reserveAmount)] as $xs | if ($xs | length) <= 1 then 0 else ($xs | add) / ($xs | length) as $mean | (([$xs[] | (. - $mean) * (. - $mean)] | add) / (($xs | length) - 1) | sqrt) end | . * 100 | round) / 100',
         outputKey: 'claimSeverityStdev',
-        expected: 1.4,
+        expected: 91.92,
         illustrates: 'Sample standard deviation written in jq.',
       },
       {
@@ -709,7 +709,7 @@ export const realmFormulaBundles: FormulaBundle[] = [
         expression:
           'IF(ClaimCount > 1, ROUND(T.INV.2T(0.05, ClaimCount - 1) * ClaimSeverityStdev / SQRT(ClaimCount) * 100) / 100, 0)',
         outputKey: 'severityConfidenceHalfWidth95',
-        expected: 12.58,
+        expected: 825.87,
         illustrates: 'Lazy statistical T.INV.2T confidence interval shape.',
       },
       {

@@ -597,7 +597,7 @@ module(basename(import.meta.filename), function () {
         return { status: response.status, accountLookups };
       }
       let sessions = JSON.parse(renderCalls[0]!.args.auth);
-      // Sorted because the claim is compared as a set — `checkPermission`
+      // Sorted because the claim is compared as a set — `Realm#decide`
       // sorts both sides before matching.
       let permissions = verifyJWT(
         sessions[realm],

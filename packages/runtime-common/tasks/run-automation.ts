@@ -135,6 +135,9 @@ export const BATCH_UNREADABLE_REASON = 'batch-unreadable';
 // Why a run went back to waiting after its pass found its batch still being
 // answered and not yet due.
 export const BATCH_NOT_DUE_REASON = 'batch-not-due';
+// Why a run went back to waiting after its pass's read of the run's journal
+// never got the realm server's answer.
+export const JOURNAL_UNREACHABLE_REASON = 'journal-unreachable';
 // Why a run that waited on a batch ended when its script changed meanwhile.
 export const SCRIPT_CHANGED_REASON = 'script-changed';
 // Why a run ended when its tab answered that its script finished, or that it
@@ -979,6 +982,21 @@ async function attemptRun(
       { atAdmission: false },
     );
   }
+  // Puts the run back to waiting on its latest batch, once that batch's
+  // backoff has passed, which grows with each try. The tick starts only a
+  // waiting run that has a batch, so a run with none ends instead of
+  // waiting with nothing to start it again.
+  let holdOnBatchBackoff = async (reason: string, message: string) => {
+    let [latest] = (await listAIBatchesForRun(dbAdapter, runId)).slice(-1);
+    if (!latest) {
+      return await fail(
+        reason,
+        `The run's pass ended because ${message}, and the run has no batch to wait on, so nothing the run wrote was saved`,
+      );
+    }
+    await recordAIBatchUnreadable(dbAdapter, latest.batchId);
+    return await hold(reason, message, { atAdmission: false });
+  };
   if (outcome.state === 'waiting' && outcome.batchNotDue) {
     // A pass that started before its batch was due, as an attempt that took
     // the pass over right after its submit does: nothing it staged lands,
@@ -994,14 +1012,28 @@ async function attemptRun(
     // results, which the run must use. Nothing the pass staged lands; the
     // tick starts the pass again once the batch's backoff has passed, which
     // grows with each try.
-    let [latest] = (await listAIBatchesForRun(dbAdapter, runId)).slice(-1);
-    if (latest) {
-      await recordAIBatchUnreadable(dbAdapter, latest.batchId);
-    }
-    return await hold(
+    return await holdOnBatchBackoff(
       BATCH_UNREADABLE_REASON,
       "the run's batch completed, and its results couldn't be read from OpenRouter",
-      { atAdmission: false },
+    );
+  }
+  if (outcome.state === 'waiting' && outcome.journalUnreachable) {
+    // The pass's tab couldn't reach the realm server for the run's journal,
+    // as a connection reset leaves it, so its script never ran. A pass that
+    // has sent a `callApi` call or an AI request did run its script, and
+    // isn't held, since its next pass would send it again (ADR 030 §1.6).
+    if (!(await automationRunHoldsOnRefusal(dbAdapter, runId))) {
+      return await fail(
+        JOURNAL_UNREACHABLE_REASON,
+        "The run's tab answered that it couldn't read the run's journal after its pass had sent requests, so nothing the run wrote was saved",
+      );
+    }
+    // Nothing the pass staged lands; the tick starts the pass again on the
+    // same backoff as an unreadable batch, so a failure that persists
+    // doesn't take a tab every minute.
+    return await holdOnBatchBackoff(
+      JOURNAL_UNREACHABLE_REASON,
+      "the run's tab couldn't reach the realm server to read the run's journal",
     );
   }
   if (outcome.state === 'waiting') {

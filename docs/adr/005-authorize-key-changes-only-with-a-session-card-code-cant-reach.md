@@ -109,9 +109,13 @@ session ended. It SHOULD leave the CLI's sessions alone.
 
 Switching accounts is not signing out. The app MUST skip ending the outgoing
 account's window sessions only for a hand-off the secure origin marked as a
-switch, so the outgoing session stays kept (§1.4). Signing out MUST end every
-kept session too, on the server and in the secure origin's storage. A kept
-account MAY be signed out on its own, from the secure origin's page.
+switch, so the outgoing session stays kept (§1.4). While the browser keeps
+other accounts, the app MUST offer two sign-outs. Signing out of the account
+in use MUST end only that account's sessions and MUST leave the kept ones,
+which the secure origin's sign-in page then offers to switch to. Signing out of
+all accounts MUST end every kept session too, on the server and in the secure
+origin's storage. A kept account MAY be signed out on its own, from the secure
+origin's page.
 
 A page that changes a user's password MUST make the change through the realm
 server, which sets it on the Matrix server and then ends every secure session
@@ -182,6 +186,14 @@ that account's. Filling the account into the sign-in form MUST NOT count as
 that check, since the user can sign in as anyone there. The account named is
 not a credential, and the app MUST NOT send the user to sign in as it without
 a link asking it to, or the user picking that account to switch to.
+
+Card code can send the top window to the sign-in page with any kept account
+named, so the secure origin MUST NOT take the account named as the user's
+choice. Before it hands over an account other than the one its session was
+using when the page opened, it MUST have the user confirm that account on the
+sign-in page itself, a top-level secure-origin page no other page can frame.
+A pick in a framed list MUST NOT count as that confirmation, since the page
+that frames it can hide the frame under another control and take the click.
 
 A login token is something card code can get (§1.3), so the session the app
 redeems it for MUST NOT be a secure session. Signing out of the app SHOULD
@@ -496,10 +508,12 @@ beside a device of its own, and `boxel keys sign-in` signs it in again.
   sessions are for one person with several accounts; a computer shared by
   several people is out of scope, since it would need a password or PIN on
   every switch. Each kept session keeps key authority in that browser until
-  it expires or the user signs out, and a link naming a kept account can
-  switch the app into it, but only into the person's own account and only
-  for an app origin the deployment lists. The number kept is bounded, and
-  signing out ends them all (§1.6).
+  it expires or the user signs out of it. A link naming a kept account can
+  start a switch into it, but only into the person's own account, only for an
+  app origin the deployment lists, and only once the person confirms that
+  account on the secure origin's sign-in page (§1.7), since card code can
+  follow such a link too. The number kept is bounded, and signing out of all
+  accounts ends them all (§1.6).
 - **A separate browser profile for each account.** It keeps each account
   apart with no kept sessions, but switching roles takes long enough that
   people stop testing policies on deployed realms.

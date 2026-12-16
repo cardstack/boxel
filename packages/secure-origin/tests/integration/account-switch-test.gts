@@ -180,6 +180,8 @@ module('Integration | account switch', function (hooks) {
     });
     visit({ user: BOB, switch: '1' });
     await render(SignInPage);
+    await waitFor('[data-test-secure-switch-confirm]');
+    await click('[data-test-secure-switch-confirm-continue]');
     await settled();
 
     assert.deepEqual(handOff(), {
@@ -210,11 +212,58 @@ module('Integration | account switch', function (hooks) {
     );
   });
 
+  test('a kept account named in the address is switched to only once the user confirms it here', async function (assert) {
+    keep([{ user: BOB }], ALICE);
+    let { seen } = serve({
+      live: new Set([`token-of-${ALICE}`, `token-of-${BOB}`]),
+    });
+    visit({ user: BOB, switch: '1' });
+    await render(SignInPage);
+    await waitFor('[data-test-secure-switch-confirm]');
+
+    assert.dom('[data-test-secure-switch-confirm]').includesText(BOB);
+    assert.strictEqual(storedSession()?.user, ALICE, 'still Alice');
+    assert.notOk(
+      seen.some((r) => r.path === '_secure-session/handoff-token'),
+      'nothing is minted before the user confirms',
+    );
+    assert.deepEqual(navigations, [], 'nothing is handed over');
+
+    await click('[data-test-secure-switch-cancel]');
+    await settled();
+
+    assert.strictEqual(storedSession()?.user, ALICE, 'Alice kept the window');
+    assert.notOk(
+      seen.some((r) => r.path === '_secure-session/handoff-token'),
+      'cancelling mints nothing',
+    );
+    assert.strictEqual(
+      handOff().fragment['handoffToken'],
+      undefined,
+      'back to the app with no token',
+    );
+  });
+
+  test('picking an account from the list here switches with no second confirmation', async function (assert) {
+    keep([{ user: BOB }], ALICE);
+    serve({ live: new Set([`token-of-${ALICE}`, `token-of-${BOB}`]) });
+    visit({ switch: '1' });
+    await render(SignInPage);
+    await waitFor('[data-test-secure-chooser]');
+    await click(`[data-test-secure-account="${BOB}"]`);
+    await settled();
+
+    assert.dom('[data-test-secure-switch-confirm]').doesNotExist();
+    assert.strictEqual(handOff().fragment['userId'], BOB);
+  });
+
   test('a kept account whose session has ended is signed in again before the switch', async function (assert) {
     keep([{ user: BOB }], ALICE);
     serve({ live: new Set([`token-of-${ALICE}`]), signsInAs: BOB });
     visit({ user: BOB, switch: '1' });
     await render(SignInPage);
+    await waitFor('[data-test-secure-switch-confirm]');
+    await click('[data-test-secure-switch-confirm-continue]');
     await waitFor('[data-test-secure-switch-sign-in-again]');
 
     assert.dom('[data-test-secure-switch-sign-in-again]').includesText(BOB);
@@ -333,7 +382,7 @@ module('Integration | account switch', function (hooks) {
     assert.strictEqual(storedSession()?.user, ALICE, 'nothing set aside');
   });
 
-  test('signing out signs out of every kept account', async function (assert) {
+  test('signing out of the account in use keeps the others, and the sign-in page offers them', async function (assert) {
     keep([{ user: BOB }, { user: CAROL }], ALICE);
     let live = new Set([
       `token-of-${ALICE}`,
@@ -342,6 +391,45 @@ module('Integration | account switch', function (hooks) {
     ]);
     serve({ live });
     history.replaceState(null, '', `/secure/sign-out#return=${RETURN}`);
+    await render(SignOutPage);
+    await settled();
+
+    assert.deepEqual(
+      [...live].sort(),
+      [`token-of-${BOB}`, `token-of-${CAROL}`].sort(),
+      'only Alice’s session ended',
+    );
+    assert.strictEqual(storedSession(), undefined);
+    assert.deepEqual(
+      otherAccounts()
+        .map((a) => a.user)
+        .sort(),
+      [BOB, CAROL],
+    );
+
+    history.replaceState(null, '', '/secure/sign-in');
+    await render(SignInPage);
+    await waitFor('[data-test-secure-kept-chooser]');
+    await click(`[data-test-secure-account="${CAROL}"]`);
+    await settled();
+
+    assert.strictEqual(storedSession()?.user, CAROL, 'signed in as Carol');
+    assert.deepEqual(
+      otherAccounts().map((a) => a.user),
+      [BOB],
+      'Bob is still kept',
+    );
+  });
+
+  test('signing out of all accounts signs out of every kept account', async function (assert) {
+    keep([{ user: BOB }, { user: CAROL }], ALICE);
+    let live = new Set([
+      `token-of-${ALICE}`,
+      `token-of-${BOB}`,
+      `token-of-${CAROL}`,
+    ]);
+    serve({ live });
+    history.replaceState(null, '', `/secure/sign-out#return=${RETURN}&all=1`);
     await render(SignOutPage);
     await settled();
 
