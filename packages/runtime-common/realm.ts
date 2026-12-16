@@ -3892,7 +3892,9 @@ export interface RouteFacts {
   // token's scopes are matched against (ADR 021 §1.3): a router route, or the
   // fallback file and module serve (`path` and `mimeType` `*`). A dispatch on
   // the request's path alone (a capture, a hashed stylesheet, a reserved or
-  // partially written path) has none, and no OAuth token reaches it.
+  // partially written path) has none, so a verified OAuth caller that reaches
+  // one, such as a tab token at a capture, is refused as on a route no scope
+  // maps.
   route?: { method: string; mimeType: string; path: string };
   // The entry of `Realm.routeDescriptions` this dispatch is, where `route`
   // doesn't name it: the hashed stylesheet serve, which dispatches on its path

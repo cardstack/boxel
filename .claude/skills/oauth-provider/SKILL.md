@@ -426,14 +426,16 @@ tab token from another resource's grant (an `/mcp` capture's) is refused under
 that resource's URL instead, in this event and in `token refused: …` lines.
 
 A verified caller's refusal names the route it was refused at in `route`
-(`refusedRoute` in `events.ts`): the method and the route as its router
-registered it, never the URL. A realm-server route is `GET /_user`, a realm
+(`refusedRoute` in `events.ts`): the method and the path pattern its router
+registered, never the URL. A realm-server route is `GET /_user`, a realm
 route is `GET <realm>/_automation-runs` (the realm's own pattern, as
 registered, after `<realm>`: the card routes are regular expressions such as
-`POST <realm>/.*`, and the fallback serve is `<realm>*`), an `/mcp`
-tool is `MCP <tool>`, and a call that reached no router route is
-`<method> (no route)`. The lookup's refusals come before any route is judged
-and carry no `route`.
+`POST <realm>/.*`, and the fallback serve is `<realm>*`), an `/mcp` tool is
+`MCP <tool>`, and a call that reached no router route is `<method> (no
+route)`, or `<method> <realm> (no route)` in a realm (a tab token at a
+capture). A realm route is named without its MIME type, so the realm routes
+that share a pattern count as one route. The lookup's refusals come before
+any route is judged and carry no `route`.
 
 `networkMatch` is how a boxel-cli code exchange's network compares with the
 network of the browser that consented (`network-binding.ts`): `same`,
@@ -491,6 +493,10 @@ routes and its refusals, and the dashboard's "Connections refused most, by
 route" lists them; the repeated-route alert names its route and reason in
 the subject. "Routes refused most" shows which routes every connection is
 refused at, which is where a route-map gap shows first.
+
+The two route alerts tell our own client from others by its client ID,
+`boxel-cli`, written in their text: a client added to
+`pre-registered-clients.ts` is added to both rules' descriptions too.
 
 Device sign-in's decisions are `consent` events too, and a reused device
 code is a `reuse`, so the consent, grant and reuse alerts count them with the
