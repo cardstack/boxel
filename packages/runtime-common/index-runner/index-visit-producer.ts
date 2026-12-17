@@ -15,18 +15,17 @@ import {
 
 // The index visit's seam: what one file's visit produces, independent of how.
 // The pass reads the file before the seam and writes rows after it, for every
-// producer alike, so a producer returns only what differs between producers
-// (see the "Index visit result contract" project document). Today's browser
-// visit, which asks the prerender server to render the file in a tab, is the
-// one producer; the Node indexer is the next.
+// producer alike, so a producer returns only what differs between producers.
+// The browser producer visits a file by asking the prerender server to render
+// it in a tab.
 //
 // A producer never writes to the database, never enqueues jobs, and never
 // reads the visited file other than through its input.
 export interface IndexVisitProducer {
   readonly kind: IndexVisitProducerKind;
-  // A hash of the code that shapes what the producer returns, stamped on the
-  // rows it produces so rows from an older version can be found. Null for
-  // 'browser', whose rows are versioned by `host_shell_generation`.
+  // Identifies the version of the code that shapes what the producer
+  // returns. Null for 'browser', whose rows are versioned by
+  // `host_shell_generation`.
   readonly version: string | null;
   produce(input: IndexVisitInput): Promise<IndexVisitOutput>;
 }
@@ -74,9 +73,10 @@ export interface IndexVisitOutput {
 // a producer may need. A pass makes one producer and visits every file with it.
 export interface IndexVisitPass {
   realmURL: URL;
-  // The batch the pass is writing. A runner makes a new batch for each pass
-  // it runs, so a producer reads it at each visit.
-  batch(): Batch;
+  // The settings of the batch the pass is writing; a producer can't write
+  // through it. A runner makes a new batch for each pass it runs, so a
+  // producer reads it at each visit.
+  batch(): IndexVisitBatch;
   prerenderer: Prerenderer;
   auth: string;
   // The pass's prerender batch id (see `IndexRunner`'s `#batchId`).
@@ -91,6 +91,11 @@ export interface IndexVisitPass {
   logDebug(message: string): void;
   logWarn(message: string): void;
 }
+
+export type IndexVisitBatch = Pick<
+  Batch,
+  'loaderEpoch' | 'splitPrerenderHtml' | 'prerenderDefaultIndex'
+>;
 
 export type CreateIndexVisitProducer = (
   pass: IndexVisitPass,

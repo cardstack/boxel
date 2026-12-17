@@ -35,6 +35,7 @@ import {
 import type { TextFileRef } from '../stream.ts';
 import type { DefinitionLookup } from '../definition-lookup.ts';
 import type {
+  IndexVisitBatch,
   IndexVisitOutput,
   IndexVisitProducer,
 } from './index-visit-producer.ts';
@@ -70,7 +71,7 @@ interface RenderFileForIndexingOptions {
   // Everything from here to the render request is on the pass's critical
   // path; the part of the read before it ran in the shadow of earlier visits.
   claimedAt: number;
-  batch: Batch;
+  batch: IndexVisitBatch;
   jobInfo: JobInfo;
   // Worker-job priority threaded from `IndexRunner`. Forwarded into
   // the `prerenderVisit` request so the prerender server can route by

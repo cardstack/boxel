@@ -408,10 +408,7 @@ import {
   oauthIssuer,
 } from '../../lib/oauth-provider/registry.ts';
 import type { RealmOAuthResource } from '@cardstack/runtime-common/oauth-route-admission';
-import {
-  testIndexVisitProducer,
-  testIndexVisitProducerKind,
-} from './index-visit-producer.ts';
+import { testIndexVisitProducer } from './index-visit-producer.ts';
 export { realmInfoExtraKeys, withoutRealmInfoExtras };
 
 // Asserts the realm-lifecycle timestamps `/_federated-info` adds on top of the
@@ -1406,16 +1403,8 @@ function stableStringify(value: unknown): string {
     .join(',')}}`;
 }
 
-// A template built by one index visit producer never serves a run of another.
-// The browser producer's keys are the payload alone, as they were before there
-// was a choice.
 function hashCacheKeyPayload(payload: unknown): string {
-  let producer = testIndexVisitProducerKind();
-  let keyed =
-    producer === 'browser'
-      ? payload
-      : { payload, indexVisitProducer: producer };
-  return createHash('sha256').update(stableStringify(keyed)).digest('hex');
+  return createHash('sha256').update(stableStringify(payload)).digest('hex');
 }
 
 function templateDatabaseNameForCacheKey(cacheKey: string): string {
