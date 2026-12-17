@@ -186,6 +186,13 @@ export function httpResponseFor(
         requestContext,
         anonymousCountRefusal({ kind: 'unavailable' }),
       );
+    // Only the realm server sheds a search (its Limits step), and a realm
+    // holds its routes to none, so no route of a realm answers this today.
+    case 'overloaded':
+      return responseWithError(
+        new CardError(message, { status: 429 }),
+        requestContext,
+      );
     case 'operation-refused':
       return createResponse({
         body: JSON.stringify(errorsDocument(reason.error)),

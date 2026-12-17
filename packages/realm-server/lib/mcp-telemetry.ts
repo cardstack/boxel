@@ -73,3 +73,66 @@ function message(event: McpToolCallEvent): string {
     : event.outcome;
   return `tool call: ${event.tool ?? 'an unknown tool'} ${outcome}, client ${event.client}, ${event.latencyMs}ms`;
 }
+
+// TL4: a call through `/mcp` its connection's rate bucket refused, or whose
+// bucket couldn't be read, naming the bucket, so a bucket set too tight, or a
+// connection calling too fast, shows on the channel.
+export interface McpRateLimitEvent {
+  event: 'rate-limited';
+  bucket: string;
+  client: string;
+  user: Pseudonym;
+  grant: Pseudonym;
+  retryAfterSeconds?: number;
+  unavailable?: true;
+}
+
+export function logRateLimitRefusal(
+  { oauthCaller }: RealmServerMcpCaller,
+  bucket: string,
+  outcome: { retryAfterSeconds: number } | { unavailable: true },
+): void {
+  let event: McpRateLimitEvent = {
+    event: 'rate-limited',
+    bucket,
+    client: clientIdForLogs(oauthCaller.clientId),
+    user: pseudonym(oauthCaller.userId),
+    grant: pseudonym(oauthCaller.grantId),
+    ...outcome,
+  };
+  let message =
+    'unavailable' in outcome
+      ? `rate limit: ${bucket} could not be counted, client ${event.client}`
+      : `rate limit: ${bucket} refused, client ${event.client}, retry after ${outcome.retryAfterSeconds}s`;
+  log.warn(JSON.stringify({ channel: MCP_CHANNEL, ...event, message }));
+}
+
+// TL4: a call through `/mcp` that took from a bucket for the prerender pool,
+// so the pool's use by `/mcp` can be counted by bucket.
+export interface McpPrerenderPoolUseEvent {
+  event: 'prerender-pool-use';
+  bucket: string;
+  client: string;
+  user: Pseudonym;
+  grant: Pseudonym;
+}
+
+export function logPrerenderPoolUse(
+  { oauthCaller }: RealmServerMcpCaller,
+  bucket: string,
+): void {
+  let event: McpPrerenderPoolUseEvent = {
+    event: 'prerender-pool-use',
+    bucket,
+    client: clientIdForLogs(oauthCaller.clientId),
+    user: pseudonym(oauthCaller.userId),
+    grant: pseudonym(oauthCaller.grantId),
+  };
+  log.info(
+    JSON.stringify({
+      channel: MCP_CHANNEL,
+      ...event,
+      message: `prerender pool: ${bucket}, client ${event.client}`,
+    }),
+  );
+}

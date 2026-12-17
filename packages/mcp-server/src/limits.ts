@@ -1,0 +1,90 @@
+// The limits each tool call is held to (`Limits`): its result's size, its
+// time, and its connection's rate. The handler applies the size and time
+// limits; whoever mounts it applies the rate limits, from the same
+// configuration, where it runs each call's procedures.
+//
+// Results are kept within what MCP clients accept: Claude Code refuses a
+// result over 25k tokens and warns at 10k, and claude.ai cuts one at about
+// 150k characters. Calls finish within Codex's default tool timeout of 60 s,
+// the shortest of the clients'. JSON with URLs runs at about 3 bytes a token,
+// so 60,000 bytes is about 20k tokens, and 55 s leaves room under 60 s for
+// the answer to reach the client.
+
+import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
+import { toolResult } from './tool-results.ts';
+import type { Limits, McpCallReport } from './types.ts';
+
+// The values a server starts with. The rate buckets are conservative: a
+// model working at its usual pace stays well inside `call`, and the buckets
+// for work that reaches the prerender pool are tighter, since every replica's
+// renders share that pool.
+export const DEFAULT_LIMITS: Limits = {
+  resultBytes: 60_000,
+  callTimeoutMs: 55_000,
+  rate: {
+    call: { burst: 60, refillPerMinute: 60 },
+    capture: { burst: 5, refillPerMinute: 10 },
+    'prerender-module': { burst: 5, refillPerMinute: 10 },
+    'definition-miss': { burst: 5, refillPerMinute: 10 },
+  },
+};
+
+// The size of a result as the size limit counts it: the bytes, in UTF-8, of
+// its JSON value, the one copy a client reads. A result with no structured
+// content is counted by its text items.
+export function resultTextBytes(result: CallToolResult): number {
+  if (result.structuredContent !== undefined) {
+    return utf8Bytes(JSON.stringify(result.structuredContent));
+  }
+  let bytes = 0;
+  for (let item of result.content ?? []) {
+    if (item.type === 'text') {
+      bytes += utf8Bytes(item.text);
+    }
+  }
+  return bytes;
+}
+
+// A tool's result with its list (`value[list]`) cut to as many of its first
+// items as keep the result within the size limit, and `truncated` saying
+// whether any were cut, on the result and on the call's report. The rest of
+// the value is kept as it is, so a value too large without any of the list
+// is left for the handler to refuse.
+export function boundedResult<K extends string>(
+  value: Record<string, unknown> & Record<K, readonly unknown[]>,
+  list: K,
+  report: McpCallReport,
+  { resultBytes }: Pick<Limits, 'resultBytes'>,
+): CallToolResult {
+  let items = value[list];
+  let withItems = (count: number) => ({
+    ...value,
+    [list]: items.slice(0, count),
+    truncated: count < items.length,
+  });
+  let fits = (count: number) =>
+    utf8Bytes(JSON.stringify(withItems(count))) <= resultBytes;
+  // The most items that fit, found by halving: every prefix shorter than one
+  // that fits fits too.
+  let count = items.length;
+  if (!fits(count)) {
+    let low = 0;
+    let high = items.length - 1;
+    while (low < high) {
+      let middle = Math.ceil((low + high) / 2);
+      if (fits(middle)) {
+        low = middle;
+      } else {
+        high = middle - 1;
+      }
+    }
+    count = low;
+  }
+  let bounded = withItems(count);
+  report.truncated = bounded.truncated;
+  return toolResult(bounded);
+}
+
+function utf8Bytes(text: string): number {
+  return Buffer.byteLength(text, 'utf8');
+}

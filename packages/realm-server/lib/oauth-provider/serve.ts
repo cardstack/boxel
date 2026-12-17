@@ -2,7 +2,8 @@ import type { IncomingMessage } from 'http';
 import type { Realm } from '@cardstack/runtime-common';
 import type Koa from 'koa';
 import type Router from '@koa/router';
-import { CLIENT_IP_HEADER } from '@cardstack/runtime-common';
+import { CLIENT_IP_HEADER, DBRateLimitStore } from '@cardstack/runtime-common';
+import { DEFAULT_LIMITS } from '@cardstack/mcp-server/src/limits';
 import { fullRequestURL } from '../../middleware/index.ts';
 import { checksItself } from '../route-guards.ts';
 import {
@@ -148,10 +149,15 @@ export function registerOAuthProviderRoutes(
     // The tools' procedures are hosted here, where the `/mcp` resource is
     // known: Clear's ceiling refusal names its step-up scopes from it.
     let resource = mcp;
+    // One configuration for every limit a tool call is held to: the handler
+    // applies its size and time limits, and the in-process access its rate
+    // buckets, counted in the database so every replica shares them.
+    let limits = DEFAULT_LIMITS;
     let handleMCP = mcpHandler({
       issuer,
       resource,
       tools: mcpTools,
+      limits,
       realmAccess: inProcessRealmAccess({
         ...server,
         oauthResource: {
@@ -159,6 +165,10 @@ export function registerOAuthProviderRoutes(
           challenge: (options) => bearerChallenge(issuer, resource, options),
         },
         realmFor,
+        mcpLimits: {
+          rate: limits.rate,
+          store: new DBRateLimitStore(server.dbAdapter),
+        },
       }),
     });
     router.post(

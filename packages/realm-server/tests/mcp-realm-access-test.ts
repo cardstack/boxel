@@ -4,7 +4,13 @@ import { basename, join } from 'path';
 import fsExtra from 'fs-extra';
 const { writeFileSync } = fsExtra;
 import { v4 as uuidv4 } from 'uuid';
-import { getOrCreateUser, param, query } from '@cardstack/runtime-common';
+import {
+  DBRateLimitStore,
+  getOrCreateUser,
+  param,
+  query,
+  type RateLimitStore,
+} from '@cardstack/runtime-common';
 import { MatrixClient } from '@cardstack/runtime-common/matrix-client';
 import {
   REFUSAL_REASON_CODES,
@@ -37,6 +43,12 @@ import {
   inProcessRealmAccess,
   type InProcessRealmAccessHost,
 } from '../lib/mcp-realm-access.ts';
+import { takeMcpBucket, type McpRateLimits } from '../lib/mcp-limits.ts';
+import { DEFAULT_LIMITS } from '@cardstack/mcp-server/src/limits';
+import {
+  mint,
+  type BaseClearance,
+} from '@cardstack/runtime-common/realm-procedures/contract';
 import {
   MCP_CHANNEL,
   type RealmServerMcpCaller,
@@ -113,9 +125,17 @@ const READ_REALM_FILES = {
 
 // The read workspace is the only realm a URL names here: a call that names
 // any other is not found.
-function mcpHost(db: PgAdapter, realm: Realm): InProcessRealmAccessHost {
-  return inProcessHostFor(db, SERVER, async (url) =>
-    String(url).startsWith(realm.url) ? realm : undefined,
+function mcpHost(
+  db: PgAdapter,
+  realm: Realm,
+  mcpLimits?: McpRateLimits,
+): InProcessRealmAccessHost {
+  return inProcessHostFor(
+    db,
+    SERVER,
+    async (url) => (String(url).startsWith(realm.url) ? realm : undefined),
+    undefined,
+    mcpLimits,
   );
 }
 
@@ -123,7 +143,8 @@ function oauthCaller(user: string, scopes: readonly string[]): OAuthCaller {
   return {
     user,
     userId: uuidv4(),
-    grantId: 'unused',
+    // A grant of its own, so no two callers share a rate bucket.
+    grantId: uuidv4(),
     clientId: 'test-client',
     scopes,
     grantCreatedAt: ISSUED_AT,
@@ -523,7 +544,8 @@ module(basename(import.meta.filename), function (hooks) {
       'run-staged': 'invalid-input',
       'index-unavailable': 'unavailable',
       'rate-limited': 'rate-limited',
-      'count-unavailable': 'unavailable',
+      'count-unavailable': 'rate-limit-unavailable',
+      overloaded: 'unavailable',
       'operation-refused': 'not-found',
       'invalid-query': 'invalid-input',
       'connect-session-dead': 'authentication-required',
@@ -532,7 +554,7 @@ module(basename(import.meta.filename), function (hooks) {
       let reason = (
         code === 'insufficient-scope' || code === 'ceiling-exceeded'
           ? { code, scope: ['boxel:write'] }
-          : code === 'rate-limited'
+          : code === 'rate-limited' || code === 'overloaded'
             ? { code, retryAfterSeconds: 5 }
             : code === 'operation-refused'
               ? { code, error: operationError(404, 'unknown-operation') }
@@ -620,6 +642,11 @@ module(basename(import.meta.filename), function (hooks) {
           shed.message.includes('concurrent searches'),
           `${call}'s refusal says why: ${shed.message}`,
         );
+        assert.strictEqual(
+          shed.next,
+          'Wait 1 second, then call this tool again.',
+          `${call}'s refusal says what to do`,
+        );
       }
       held!();
       held = null;
@@ -641,6 +668,191 @@ module(basename(import.meta.filename), function (hooks) {
       held?.();
       resetSearchAdmissionForTests();
     }
+  });
+
+  module('the connection’s rate', function () {
+    // One call, then empty for a minute.
+    const ONE_CALL = { burst: 1, refillPerMinute: 1 };
+
+    function limitsWith(
+      rate: Partial<McpRateLimits['rate']>,
+      store: RateLimitStore = new DBRateLimitStore(db),
+    ): McpRateLimits {
+      return { rate: { ...DEFAULT_LIMITS.rate, ...rate }, store };
+    }
+
+    async function workspaceUser(name: string) {
+      let user = await registerListUser(name);
+      await getOrCreateUser(db, user.userId);
+      let { realm, grant } = realmsOf(db, `${SERVER}rate-${uuidv4()}`);
+      await grant('notes', { [user.userId]: ['read'] });
+      await setWorkspaceListOf(user, [realm('notes')]);
+      return user;
+    }
+
+    function events(lines: { message: string }[]) {
+      return lines.flatMap(({ message }) => {
+        try {
+          let parsed = JSON.parse(message);
+          return parsed.event === 'tool-call' ? [] : [parsed];
+        } catch {
+          return [];
+        }
+      });
+    }
+
+    test('a connection past its call bucket is refused rate-limited, saying when to call again, and another connection is not', async function (assert) {
+      let user = await workspaceUser('mcp-rate');
+      let access = inProcessRealmAccess(
+        mcpHost(db, readRealm, limitsWith({ call: ONE_CALL })),
+      );
+      let caller = callerOf(user.userId, ['boxel:read']);
+      let first = await access.listWorkspaces({}, caller);
+      assert.false(isRealmRefusal(first), JSON.stringify(first));
+
+      let second: unknown;
+      let lines = await logLinesDuring([MCP_CHANNEL], async () => {
+        second = await access.listWorkspaces({}, caller);
+      });
+      let refusal = refusalIn(second);
+      assert.strictEqual(refusal.refused, 'rate-limited');
+      assert.strictEqual(
+        refusal.message,
+        'This connection has made more calls than its limit allows for now.',
+      );
+      let wait = refusal.retryAfterSeconds;
+      let saysWhen = typeof wait === 'number' && wait > 0 && wait <= 60;
+      assert.true(saysWhen, `it says when: ${wait}`);
+      assert.strictEqual(
+        refusal.next,
+        `Wait ${wait} seconds, then call this tool again.`,
+      );
+      assert.deepEqual(events(lines), [
+        {
+          channel: MCP_CHANNEL,
+          event: 'rate-limited',
+          bucket: 'call',
+          client: 'test-client',
+          user: pseudonym(caller.oauthCaller.userId),
+          grant: pseudonym(caller.oauthCaller.grantId),
+          retryAfterSeconds: wait,
+          message: `rate limit: call refused, client test-client, retry after ${wait}s`,
+        },
+      ]);
+      assert.false(
+        lines.some(({ message }) => message.includes(user.userId)),
+        'the line holds no Matrix ID',
+      );
+
+      let otherConnection = await access.listWorkspaces(
+        {},
+        callerOf(user.userId, ['boxel:read']),
+      );
+      assert.false(
+        isRealmRefusal(otherConnection),
+        'the same user through another grant has a bucket of its own',
+      );
+    });
+
+    test('a call whose bucket cannot be read is refused rate-limit-unavailable, and is not made', async function (assert) {
+      let user = await workspaceUser('mcp-rate-unavailable');
+      let unreadable: RateLimitStore = {
+        async take() {
+          return { admitted: false, unavailable: true };
+        },
+        async peek() {
+          throw new Error('not used');
+        },
+        async spend() {
+          throw new Error('not used');
+        },
+        async budget() {
+          throw new Error('not used');
+        },
+        async refund() {
+          return false;
+        },
+        async unspend() {
+          return false;
+        },
+      };
+      // The list would be refused `unavailable` were it read, since this
+      // homeserver doesn't answer.
+      let access = inProcessRealmAccess({
+        ...mcpHost(db, readRealm, limitsWith({}, unreadable)),
+        matrixClient: new MatrixClient({
+          matrixURL: new URL('http://127.0.0.1:1/'),
+          serverName: 'localhost',
+          username: 'unused',
+          seed: realmSecretSeed,
+        }),
+      });
+      let caller = callerOf(user.userId, ['boxel:read']);
+      let answer: unknown;
+      let lines = await logLinesDuring([MCP_CHANNEL], async () => {
+        answer = await access.listWorkspaces({}, caller);
+      });
+      assert.deepEqual(refusalIn(answer), {
+        refused: 'rate-limit-unavailable',
+        message:
+          "This connection's calls could not be counted, so this one was not made.",
+        next: 'Try again in a few seconds.',
+      });
+      assert.deepEqual(
+        events(lines).map(({ event, bucket, unavailable }) => ({
+          event,
+          bucket,
+          unavailable,
+        })),
+        [{ event: 'rate-limited', bucket: 'call', unavailable: true }],
+      );
+    });
+
+    test('a bucket for the prerender pool is counted apart from calls, and its use is logged', async function (assert) {
+      let limits = limitsWith({ call: ONE_CALL, capture: ONE_CALL });
+      let caller = callerOf('@mcp-pool:localhost', [
+        'boxel:read',
+        'boxel:write',
+      ]);
+      let clearance = mint<BaseClearance>({
+        requester: caller.requester,
+        effectiveUser: caller.requester.bearer,
+        level: 'read',
+        transport: 'mcp',
+      });
+      assert.strictEqual(
+        await takeMcpBucket(caller, limits, clearance, 'call'),
+        undefined,
+      );
+      let call = await takeMcpBucket(caller, limits, clearance, 'call');
+      assert.strictEqual(
+        call?.reason.code,
+        'rate-limited',
+        'calls are used up',
+      );
+      let lines = await logLinesDuring([MCP_CHANNEL], async () => {
+        assert.strictEqual(
+          await takeMcpBucket(caller, limits, clearance, 'capture'),
+          undefined,
+          'a render still has its own bucket',
+        );
+      });
+      assert.deepEqual(
+        events(lines).map(({ event, bucket }) => ({ event, bucket })),
+        [{ event: 'prerender-pool-use', bucket: 'capture' }],
+      );
+      let capture = await takeMcpBucket(caller, limits, clearance, 'capture');
+      assert.strictEqual(capture?.reason.code, 'rate-limited');
+      assert.strictEqual(
+        capture?.message,
+        'This connection has made more renders of cards and files than its limit allows for now.',
+      );
+      assert.strictEqual(
+        await takeMcpBucket(caller, limits, clearance, 'definition-miss'),
+        undefined,
+        'and each prerender bucket is apart from the others',
+      );
+    });
   });
 
   test('every /mcp token holding the tool’s scope has a ceiling', function (assert) {

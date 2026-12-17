@@ -14,8 +14,37 @@ import type { RealmAccess } from './realm-access.ts';
 // first attempt's result instead of writing again.
 export type RequestOutcomes = Record<string, never>;
 
-// The result-size, time and rate limits applied to each tool call.
-export type Limits = Record<string, never>;
+// The result-size, time and rate limits applied to each tool call: one
+// configuration, which whoever mounts the handler also reads for the rate
+// limits it applies (the handler applies the size and time limits itself).
+// `DEFAULT_LIMITS` (`limits.ts`) are the values a server starts with.
+export interface Limits {
+  // The largest result a tool may answer with, as the bytes of its JSON
+  // text in UTF-8. A tool keeps within it by paginating or by trimming its
+  // list (`boundedResult`); a result still over it is refused
+  // `result-too-large`.
+  resultBytes: number;
+  // How long a tool call may run before the handler answers it: with what
+  // the tool knows (`McpTool.timedOut`), or as `timed-out`.
+  callTimeoutMs: number;
+  // Each rate bucket's size, per OAuth grant: every call takes from `call`;
+  // a call that reaches the prerender pool takes from its own bucket
+  // instead.
+  rate: Record<RateBucket, TokenBucket>;
+}
+
+// A rate bucket a call takes from (see `Limits.rate`).
+export type RateBucket =
+  | 'call'
+  | 'capture'
+  | 'prerender-module'
+  | 'definition-miss';
+
+// A burst of `burst` calls, then a steady `refillPerMinute`.
+export interface TokenBucket {
+  burst: number;
+  refillPerMinute: number;
+}
 
 // Where each tool call is recorded: `toolCall` is told of every `tools/call`
 // request once, as it is answered, with the caller the request was handled
@@ -43,6 +72,9 @@ export interface McpCaller {
 // collaborator once a tool needs it.
 export interface ToolContext<C extends McpCaller = McpCaller> {
   realmAccess: RealmAccess<C>;
+  // The limits the handler holds the call to, so a tool sizes its result
+  // (`boundedResult`).
+  limits: Limits;
 }
 
 // One tool. It names the scope it needs where it is defined (ADR 021 §1.3):
@@ -63,6 +95,12 @@ export interface McpTool<C extends McpCaller = McpCaller> {
     report: McpCallReport,
     context: ToolContext<C>,
   ): Promise<CallToolResult>;
+  // The answer when the call runs past the time limit, from what the tool
+  // knows of it so far (`report`): a write whose outcome isn't known yet says
+  // so, rather than that it failed. The call is not stopped, since a write
+  // that is stopped may still be saved. A tool that names none is answered
+  // `timed-out`.
+  timedOut?(report: McpCallReport): CallToolResult;
 }
 
 // What a tool records about one call of it. Each value is an id or a flag,

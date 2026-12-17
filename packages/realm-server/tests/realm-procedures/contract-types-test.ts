@@ -7,10 +7,12 @@ import {
   defineProcedure,
   executeProcedure,
   mint,
+  noLimits,
   type BaseClearance,
   type BaseDescriptor,
   type ClearCall,
   type ClearOutcome,
+  type LimitsStep,
   type Procedure,
   type ProcedureRun,
 } from '@cardstack/runtime-common/realm-procedures/contract';
@@ -280,6 +282,7 @@ module(`realm-procedures/${basename(import.meta.filename)}`, function () {
           transport: 'mcp',
         },
         toyClear(log),
+        noLimits,
         TOY_HOST,
       );
       assert.deepEqual(log.cleared, [
@@ -303,6 +306,90 @@ module(`realm-procedures/${basename(import.meta.filename)}`, function () {
       }
     });
 
+    test('the Limits step runs after Clear and before the input is decoded, and its refusal is the answer', async function (assert) {
+      let log = emptyLog();
+      let order: string[] = [];
+      let ran = 0;
+      let counting: typeof greet = defineProcedure(GREET, async (...args) => {
+        ran++;
+        return greeting(...args);
+      });
+      let call = {
+        requester,
+        target: { realm: 'http://realm.test/' },
+        input: async () => {
+          order.push('decode');
+          return { realm: 'http://realm.test/', name: 'Ada' };
+        },
+        transport: 'mcp' as const,
+      };
+      let limited: { clearance: string; descriptor: string }[] = [];
+      let admitting: LimitsStep<ToyClearance, ToyDescriptor> = async (
+        clearance,
+        descriptor,
+      ) => {
+        order.push(`limits after ${log.cleared.length} clear`);
+        limited.push({
+          clearance: describeClearance(clearance),
+          descriptor: descriptor.name,
+        });
+        return undefined;
+      };
+      let executed = await executeProcedure(
+        counting,
+        call,
+        toyClear(log),
+        admitting,
+        TOY_HOST,
+      );
+      assert.false(isRefusal(executed));
+      assert.deepEqual(order, ['limits after 1 clear', 'decode']);
+      assert.deepEqual(limited, [
+        {
+          clearance: `user acting as ${USER} at read over mcp`,
+          descriptor: 'greet',
+        },
+      ]);
+      assert.strictEqual(ran, 1);
+
+      order = [];
+      let refusing: LimitsStep<ToyClearance, ToyDescriptor> = async () =>
+        refusal('over the limit');
+      let refused = await executeProcedure(
+        counting,
+        call,
+        toyClear(log),
+        refusing,
+        TOY_HOST,
+      );
+      assert.true(isRefusal(refused));
+      assert.strictEqual((refused as Refusal).message, 'over the limit');
+      assert.deepEqual(order, [], 'the input is never decoded');
+      assert.strictEqual(ran, 1, "the work doesn't run");
+    });
+
+    test("Clear's refusal comes before the Limits step, which isn't asked", async function (assert) {
+      let log = emptyLog();
+      let asked = 0;
+      let executed = await executeProcedure(
+        greet,
+        {
+          requester,
+          target: { realm: 'http://realm.test/' },
+          input: async () => ({ realm: 'http://realm.test/', name: 'Ada' }),
+          transport: 'http',
+        },
+        toyClear(log, { refuse: refusal('no') }),
+        async () => {
+          asked++;
+          return undefined;
+        },
+        TOY_HOST,
+      );
+      assert.strictEqual((executed as Refusal).message, 'no');
+      assert.strictEqual(asked, 0);
+    });
+
     test('a refusal from Clear is the answer, and the input is never decoded', async function (assert) {
       let log = emptyLog();
       let decoded = 0;
@@ -318,6 +405,7 @@ module(`realm-procedures/${basename(import.meta.filename)}`, function () {
           transport: 'http',
         },
         toyClear(log, { refuse: refusal('no') }),
+        noLimits,
         TOY_HOST,
       );
       assert.true(isRefusal(executed));
@@ -347,6 +435,7 @@ module(`realm-procedures/${basename(import.meta.filename)}`, function () {
           transport: 'http',
         },
         toyClear(log),
+        noLimits,
         TOY_HOST,
       );
       assert.true(isRefusal(executed));
@@ -364,7 +453,13 @@ module(`realm-procedures/${basename(import.meta.filename)}`, function () {
       };
       let fail = new Error('the database is away');
       try {
-        await executeProcedure(greet, call, toyClear(log, { fail }), TOY_HOST);
+        await executeProcedure(
+          greet,
+          call,
+          toyClear(log, { fail }),
+          noLimits,
+          TOY_HOST,
+        );
         assert.ok(false, 'should have thrown');
       } catch (e) {
         assert.true(e instanceof ClearFailed);
@@ -375,7 +470,13 @@ module(`realm-procedures/${basename(import.meta.filename)}`, function () {
         throw new Error('the work failed');
       });
       try {
-        await executeProcedure(failing, call, toyClear(log), TOY_HOST);
+        await executeProcedure(
+          failing,
+          call,
+          toyClear(log),
+          noLimits,
+          TOY_HOST,
+        );
         assert.ok(false, 'should have thrown');
       } catch (e) {
         assert.false(e instanceof ClearFailed);
@@ -398,6 +499,7 @@ module(`realm-procedures/${basename(import.meta.filename)}`, function () {
           transport: 'http',
         },
         toyClear(log),
+        noLimits,
         TOY_HOST,
       );
       assert.true(isRefusal(executed));
@@ -420,6 +522,7 @@ module(`realm-procedures/${basename(import.meta.filename)}`, function () {
             transport: 'http',
           },
           toyClear(log),
+          noLimits,
           TOY_HOST,
         );
         assert.ok(false, 'should have thrown');

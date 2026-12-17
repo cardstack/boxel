@@ -11,6 +11,12 @@
 // never served. A tool that throws is answered `unavailable`, never with what
 // it threw, which goes to `telemetry.toolThrew` (ADR 057 §1.2).
 //
+// Each tool call is held to the handler's `limits` (`limits.ts`): a tool still
+// running at the time limit is answered for, with what it knows
+// (`McpTool.timedOut`) or as `timed-out`, and a result over the size limit is
+// refused `result-too-large`. The rate limits are applied by whoever mounts
+// the handler, where the calls' procedures run.
+//
 // Each `tools/call` request is recorded once, as it is answered, through the
 // `telemetry` collaborator (`McpToolCallRecord`): the tool, the outcome, the
 // latency and the result's size, and what the tool reported of the call. No
@@ -36,7 +42,8 @@ import {
 } from '@modelcontextprotocol/sdk/types.js';
 
 import { MCP_TOOLS } from './tools.ts';
-import { failedResult } from './tool-results.ts';
+import { resultTextBytes } from './limits.ts';
+import { failedResult, limitResult } from './tool-results.ts';
 import type {
   McpCaller,
   McpCallReport,
@@ -57,8 +64,8 @@ export function createMcpHandler<C extends McpCaller = McpCaller>(
   options: McpHandlerOptions<C>,
 ): McpHandler<C> {
   let tools = servedTools<C>(options.tools ?? MCP_TOOLS);
-  let { telemetry } = options;
-  let context: ToolContext<C> = { realmAccess: options.realmAccess };
+  let { telemetry, limits } = options;
+  let context: ToolContext<C> = { realmAccess: options.realmAccess, limits };
   let holds = holdsWith<C>(options.scopeIncludes ?? {});
   return async function handleMcpRequest(
     request: Request,
@@ -423,17 +430,27 @@ function buildServer<C extends McpCaller>(
         `Tool ${tool.definition.name} needs the scope ${tool.scope}`,
       );
     }
-    let result: CallToolResult;
-    try {
-      result = await tool.call(
-        request.params.arguments ?? {},
-        caller,
-        report,
-        context,
-      );
-    } catch (error) {
-      threw(telemetry, tool.definition.name, error, caller);
-      result = failedResult();
+    let { limits } = context;
+    let result = await withinTimeLimit(
+      tool,
+      async () =>
+        await tool.call(
+          request.params.arguments ?? {},
+          caller,
+          report,
+          context,
+        ),
+      report,
+      limits.callTimeoutMs,
+      (error) => threw(telemetry, tool.definition.name, error, caller),
+    );
+    // A tool keeps its result within the size limit (`boundedResult`); one
+    // that didn't is refused rather than cut, since cutting its JSON would
+    // hand the model JSON that doesn't parse. A result that can't be written
+    // as JSON is left for the check below.
+    if (resultOverLimit(result, limits.resultBytes)) {
+      report.truncated = true;
+      result = limitResult('result-too-large', report, limits.resultBytes);
     }
     // A result that can't be written as JSON (a cycle, a BigInt) throws here,
     // before the outcome is set, so it stays an error, as the server's answer
@@ -449,4 +466,50 @@ function buildServer<C extends McpCaller>(
     return result;
   });
   return server;
+}
+
+// The tool's answer to a call, or the handler's once the call has run for
+// `timeoutMs`: the tool's own (`timedOut`), from what it has reported, or
+// `timed-out`. The call is not stopped: a write that is stopped may still
+// be saved, and the model would be told it failed. What it throws, in time or
+// after, goes to `threw`; in time, the call is answered `unavailable`.
+async function withinTimeLimit<C extends McpCaller>(
+  tool: McpTool<C>,
+  call: () => Promise<CallToolResult>,
+  report: McpCallReport,
+  timeoutMs: number,
+  threw: (error: unknown) => void,
+): Promise<CallToolResult> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let timedOut = new Promise<undefined>((resolve) => {
+    timer = setTimeout(() => resolve(undefined), timeoutMs);
+  });
+  let answered = call().then(
+    (result) => result,
+    (error: unknown) => {
+      threw(error);
+      return failedResult();
+    },
+  );
+  try {
+    let result = await Promise.race([answered, timedOut]);
+    if (result) {
+      return result;
+    }
+    return (
+      tool.timedOut?.(report) ?? limitResult('timed-out', report, timeoutMs)
+    );
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+// Whether a result is over the size limit. One that can't be written as JSON
+// isn't, here: the handler records it as the error it is.
+function resultOverLimit(result: CallToolResult, limit: number): boolean {
+  try {
+    return resultTextBytes(result) > limit;
+  } catch {
+    return false;
+  }
 }

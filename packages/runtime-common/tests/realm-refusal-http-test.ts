@@ -100,6 +100,7 @@ const SAMPLES: { [code in RefusalReasonCode]: RefusalReason } = {
   'index-unavailable': { code: 'index-unavailable' },
   'rate-limited': { code: 'rate-limited', retryAfterSeconds: 7 },
   'count-unavailable': { code: 'count-unavailable' },
+  overloaded: { code: 'overloaded', retryAfterSeconds: 1 },
   'operation-refused': {
     code: 'operation-refused',
     error: {
@@ -145,6 +146,7 @@ const NOT_READ_BACK = new Set<RefusalReasonCode>([
   'too-early',
   'run-staged',
   'index-unavailable',
+  'overloaded',
   'operation-refused',
   'invalid-query',
 ]);
@@ -324,6 +326,7 @@ const tests = Object.freeze({
         | 'index-unavailable'
         | 'rate-limited'
         | 'count-unavailable'
+        | 'overloaded'
         | 'operation-refused'
         | 'invalid-query'
         | 'connect-session-dead'

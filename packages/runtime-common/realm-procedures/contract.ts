@@ -8,8 +8,9 @@
 // meaning. Nothing here reads `realm.ts`.
 //
 // One function, `executeProcedure`, runs a procedure for every transport:
-// it clears the call with the server's Clear, decodes the rest of the
-// input, runs the work over the server's host. The HTTP
+// it clears the call with the server's Clear, puts it through the limits
+// its runner applies, decodes the rest of the input, runs the work over the
+// server's host. The HTTP
 // route's `serve` and the connector's `RealmAccess` both call it, so a
 // transport's whole job is a codec: decode the request into a
 // `ProcedureCall`, encode the result or the refusal into its own answer.
@@ -63,12 +64,44 @@ export function mint<C extends Minted>(clearance: Omit<C, keyof Minted>): C {
 export type ClearOutcome<C extends BaseClearance = BaseClearance> = C | Refusal;
 
 // What every procedure declares beside its code: its name, the level it
-// needs, and its posture, which is how it wants Clear's answer treated. `P`
-// is the posture vocabulary of the server that runs it.
+// needs, its posture, which is how it wants Clear's answer treated, and the
+// limits it is held to beyond its runner's own. `P` is the posture
+// vocabulary of the server that runs it.
 export interface BaseDescriptor<P = unknown> {
   name: string;
   level: Level;
   posture: P;
+  limits?: ProcedureLimits;
+}
+
+// A rate bucket a call takes from. Every call takes from `call` unless its
+// procedure names another. The others are for work that reaches the
+// prerender pool, which is tighter than the rest of the server: rendering a
+// card or a file (`capture`), loading a module to render (`prerender-module`),
+// and loading a definition the cache doesn't hold (`definition-miss`), which
+// only the work learns, so the work takes it itself.
+export type RateBucket =
+  | 'call'
+  | 'capture'
+  | 'prerender-module'
+  | 'definition-miss';
+
+export const RATE_BUCKETS = [
+  'call',
+  'capture',
+  'prerender-module',
+  'definition-miss',
+] as const satisfies readonly RateBucket[];
+
+// What a procedure declares about the limits its call is held to (the
+// Limits step, below). Each runner decides what its step does with it.
+export interface ProcedureLimits {
+  // Shed under load: the call holds a slot of the server's search admission
+  // gate while it runs, and is refused `overloaded` when none frees up in
+  // time.
+  shed?: 'search';
+  // The rate bucket the call takes from, where it isn't `call`.
+  bucket?: Exclude<RateBucket, 'call' | 'definition-miss'>;
 }
 
 // A procedure's work with HTTP taken out (ADR 055 §1.3). It takes typed
@@ -156,6 +189,23 @@ export type ClearCall<C extends BaseClearance, D extends BaseDescriptor, T> = (
   transport: Transport,
 ) => Promise<C | Refusal>;
 
+// The Limits step: what the runner holds a call to once Clear admits it and
+// before the rest of its input is decoded, so a call over a limit costs no
+// decode and no work, whichever way it came in. It answers a refusal, or
+// nothing to let the call go on. A step that holds something for the call
+// while it runs (a search slot) keeps its release in its own closure, and
+// the runner that built it releases it, since the work's result can outlive
+// `executeProcedure` (a search computes after it answers). What it throws is
+// answered as the work's failure would be.
+export type LimitsStep<C extends BaseClearance, D extends BaseDescriptor> = (
+  clearance: C,
+  descriptor: D,
+) => Promise<Refusal | undefined>;
+
+// The step of a runner that holds its calls to no limit.
+export const noLimits: LimitsStep<BaseClearance, BaseDescriptor> = async () =>
+  undefined;
+
 // What `executeProcedure` answers: the result beside the clearance it ran
 // under (an HTTP adapter's encoder reads the clearance; a tool ignores it),
 // or the refusal.
@@ -200,9 +250,9 @@ export class ProcedureFailure extends Error {
 }
 
 // Runs a procedure for a call: clears it once with its server's Clear,
-// decodes the rest of its input, runs the work over the server's host (ADR
-// 055 §1.5). The one place a clearance meets a procedure, whichever way the
-// call came in.
+// holds it to the runner's limits, decodes the rest of its input, runs the
+// work over the server's host (ADR 055 §1.5). The one place a clearance
+// meets a procedure, whichever way the call came in.
 export async function executeProcedure<
   I,
   O,
@@ -214,6 +264,7 @@ export async function executeProcedure<
   procedure: Procedure<I, O, C, D, H>,
   call: ProcedureCall<I, T>,
   clear: ClearCall<C, D, T>,
+  limits: LimitsStep<C, D>,
   host: H,
 ): Promise<Executed<O, C>> {
   let run = runs.get(procedure) as ProcedureRun<I, O, C, H> | undefined;
@@ -235,6 +286,10 @@ export async function executeProcedure<
   }
   if (isRefusal(cleared)) {
     return cleared;
+  }
+  let limited = await limits(cleared, procedure.descriptor);
+  if (limited) {
+    return limited;
   }
   let input = await call.input();
   if (isRefusal(input)) {

@@ -30,7 +30,7 @@ import {
 } from '@cardstack/runtime-common/oauth-route-admission';
 import { createMcpHandler } from '@cardstack/mcp-server/src/handler';
 import type { RealmAccess } from '@cardstack/mcp-server/src/realm-access';
-import type { McpTool } from '@cardstack/mcp-server/src/types';
+import type { Limits, McpTool } from '@cardstack/mcp-server/src/types';
 import {
   fetchRequestFromContext,
   setRequestText,
@@ -61,17 +61,21 @@ export function mcpHandler({
   issuer,
   resource,
   tools,
+  limits,
   realmAccess,
 }: {
   issuer: string;
   resource: OAuthResource;
   tools: readonly McpTool[];
+  // The size, time and rate limits each tool call is held to. The handler
+  // applies the size and time limits; `realmAccess` applies the rate ones.
+  limits: Limits;
   realmAccess: RealmAccess<RealmServerMcpCaller>;
 }): (ctxt: Koa.Context) => Promise<void> {
   let handle = createMcpHandler<RealmServerMcpCaller>({
     realmAccess,
     outcomes: {},
-    limits: {},
+    limits,
     telemetry: mcpTelemetry,
     docs: {},
     tools,
