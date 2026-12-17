@@ -10,6 +10,7 @@ import {
 import type { CreateRoutesArgs } from '../routes.ts';
 import type { CreateRealmDeps } from './create-realm.ts';
 import type { RealmServerTokenClaim } from '../utils/jwt.ts';
+import { mintHandoffToken } from '../lib/handoff-tokens.ts';
 import {
   accountContact,
   changePassword,
@@ -391,6 +392,32 @@ export function handleMintLoginToken(args: CreateRoutesArgs): Handler {
         type: 'login-token',
         attributes: await mintLoginToken(
           deps(args),
+          ctxt.state.token as RealmServerTokenClaim | undefined,
+        ),
+      },
+    });
+  });
+}
+
+// POST /_secure-session/handoff-token: a single-use hand-off token for the
+// presented secure session's user, which the secure origin's page hands to the
+// app when it switches accounts (ADR 061 §1.1). Answered only for the secure
+// origin, and only for a session signed in there: 401 `signed-out` otherwise,
+// and 429 `rate-limited` past about 20 a minute. A 404 while the account
+// switcher is off, since the homeserver may not load the module that redeems
+// one (ADR 061 §1.5).
+export function handleMintHandoffToken(args: CreateRoutesArgs): Handler {
+  return secureSessionHandler(async (ctxt) => {
+    if (!args.accountSwitcherEnabled) {
+      await sendResponseForError(ctxt, 404, 'Not Found', 'Not Found');
+      return;
+    }
+    requireSecureOrigin(ctxt, args.secureOriginURL);
+    await sendJSON(ctxt, 201, {
+      data: {
+        type: 'handoff-token',
+        attributes: await mintHandoffToken(
+          args.dbAdapter,
           ctxt.state.token as RealmServerTokenClaim | undefined,
         ),
       },

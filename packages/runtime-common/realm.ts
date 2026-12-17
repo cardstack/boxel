@@ -1853,9 +1853,9 @@ const ROUTER_METHODS: Method[] = [
 // already tells it to come back, and a hold longer than a caller's per-attempt
 // deadline yields a connection timeout instead of a status the loop can read.
 // Sized to the same per-attempt deadline the index-lane budget is sized to.
-// `awaitPrerenderHtml` readiness gates on rendered HTML after this budget and
-// carries its own, longer one — a published realm's HTML can take minutes and
-// its callers are pollers with deadlines to match.
+// The `awaitPrerenderHtml` gate on rendered HTML spends this budget too. A
+// realm's HTML can lag its index by hours when its render waits on a long
+// queue, and a poller covers that with more requests, not a longer hold.
 const READINESS_REQUEST_BUDGET_MS = 10_000;
 // How long the readiness lane gate will spend naming the jobs that held it.
 // Separate from the budget above and much smaller, because it is spent after
@@ -6025,13 +6025,25 @@ export class Realm {
     // sets `awaitPrerenderHtml` to hold readiness until the rendered HTML
     // exists, not just the index. Left off by default so createRealm / boot
     // readiness stay index-only and fast.
+    //
+    // This gate shares the request deadline like the ones above. The HTML lags
+    // the index by however long the realm's render waits on the queue, which
+    // after a system-wide reindex is hours. A gate with its own longer budget
+    // would hold each request past a poller's per-attempt timeout, and the
+    // poller would see a dropped connection, not the stage it waits on.
     if (
       new URL(request.url).searchParams.get('awaitPrerenderHtml') === 'true'
     ) {
-      let htmlReady = await awaitPublishedHtmlReady(this.#dbAdapter, this.url);
+      let htmlWaitStartedAt = Date.now();
+      let htmlReady = await awaitPublishedHtmlReady(this.#dbAdapter, this.url, {
+        timeoutMs: Math.max(0, requestDeadline - Date.now()),
+      });
       if (!htmlReady) {
-        // The current generation's HTML never became live within budget (a
+        // The current generation's HTML did not become live within budget (a
         // stuck/failed render, or a queue backlog longer than the wait).
+        this.#log.warn(
+          `readiness check for ${this.url} is still waiting on prerendered HTML after ${Date.now() - htmlWaitStartedAt}ms`,
+        );
         return notReady('prerender-html');
       }
     }

@@ -2051,6 +2051,8 @@ export async function runTestRealmServer({
   oauthDeviceCodeLimit,
   oauthLoopbackNetworkCheck,
   secureOriginAppOrigins,
+  accountSwitcherEnabled,
+  matrixModuleSecret,
   clientAddress,
   cardDocumentCache,
   published,
@@ -2133,6 +2135,8 @@ export async function runTestRealmServer({
   >[0]['oauthLoopbackNetworkCheck'];
   // App origins listed for the secure origin, as `--secureOriginAppOrigin`.
   secureOriginAppOrigins?: string[];
+  accountSwitcherEnabled?: boolean;
+  matrixModuleSecret?: string;
   // How the server works out a caller's address. Omit for none in front of
   // it, which makes every supertest request the same loopback caller.
   clientAddress?: ConstructorParameters<typeof RealmServer>[0]['clientAddress'];
@@ -2291,6 +2295,8 @@ export async function runTestRealmServer({
     ...(oauthDeviceCodeLimit ? { oauthDeviceCodeLimit } : {}),
     ...(oauthLoopbackNetworkCheck ? { oauthLoopbackNetworkCheck } : {}),
     ...(secureOriginAppOrigins ? { secureOriginAppOrigins } : {}),
+    ...(accountSwitcherEnabled ? { accountSwitcherEnabled } : {}),
+    ...(matrixModuleSecret ? { matrixModuleSecret } : {}),
     ...(clientAddress ? { clientAddress } : {}),
     ...(matrixAdmin
       ? {
@@ -2350,7 +2356,7 @@ export async function runTestRealmServerWithRealms({
   secureOriginURL,
   googleSignIn,
   oauthProvider,
-  matrixInviteCheckSecret,
+  matrixModuleSecret,
 }: {
   realmsRootPath: string;
   realms: {
@@ -2394,9 +2400,10 @@ export async function runTestRealmServerWithRealms({
   // `secureOriginURL` and `clientAddress` too.
   oauthProvider?: ConstructorParameters<typeof RealmServer>[0]['oauthProvider'];
   googleSignIn?: ConstructorParameters<typeof RealmServer>[0]['googleSignIn'];
-  // The secret the homeserver's invite check signs with. Omit and
-  // `/_invite-check` answers that it isn't configured.
-  matrixInviteCheckSecret?: string;
+  // The secret every Boxel Synapse module presents to the realm server. Omit
+  // and the module endpoints, such as `/_invite-check`, answer that they
+  // aren't configured.
+  matrixModuleSecret?: string;
 }) {
   stripTlsEnvVars();
   ensureDirSync(realmsRootPath);
@@ -2536,7 +2543,7 @@ export async function runTestRealmServerWithRealms({
     ...(secureOriginURL ? { secureOriginURL } : {}),
     ...(googleSignIn ? { googleSignIn } : {}),
     ...(oauthProvider ? { oauthProvider } : {}),
-    ...(matrixInviteCheckSecret ? { matrixInviteCheckSecret } : {}),
+    ...(matrixModuleSecret ? { matrixModuleSecret } : {}),
   });
   let testRealmHttpServer = await awaitListening(
     testRealmServer.listen(parseInt(serverURL.port)),
@@ -4183,6 +4190,8 @@ export async function startSimpleRealmServer({
   domainsForPublishedRealms,
   secureOriginURL,
   googleSignIn,
+  accountSwitcherEnabled,
+  matrixModuleSecret,
 }: {
   dbAdapter: PgAdapter;
   publisher: QueuePublisher;
@@ -4194,6 +4203,8 @@ export async function startSimpleRealmServer({
   >[0]['domainsForPublishedRealms'];
   secureOriginURL?: URL;
   googleSignIn?: Parameters<typeof runTestRealmServer>[0]['googleSignIn'];
+  accountSwitcherEnabled?: boolean;
+  matrixModuleSecret?: string;
 }): Promise<Server> {
   let realmsRootPath = join(dirSync().name, 'realm_server_simple');
   let testRealmDir = join(realmsRootPath, 'test');
@@ -4211,6 +4222,8 @@ export async function startSimpleRealmServer({
     domainsForPublishedRealms,
     secureOriginURL,
     googleSignIn,
+    accountSwitcherEnabled,
+    matrixModuleSecret,
   });
   return testRealmHttpServer;
 }

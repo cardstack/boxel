@@ -89,6 +89,7 @@ import {
 import handleUpsertRealmUserPermission from './handlers/handle-upsert-realm-user-permission.ts';
 import handleRemoveRealmUserPermission from './handlers/handle-remove-realm-user-permission.ts';
 import handleRevokeUserSessions from './handlers/handle-revoke-user-sessions.ts';
+import handleHandoffRedeem from './handlers/handle-handoff-token.ts';
 import handleInviteCheck from './handlers/handle-invite-check.ts';
 import handleCreateStripeSessionRequest from './handlers/handle-create-stripe-session.ts';
 import { requestForwardCodec } from './handlers/handle-request-forward.ts';
@@ -185,6 +186,7 @@ import {
   KEY_POLICY_NOTICES_PATH,
   KEY_SHARE_NOTICES_PATH,
   KEY_SHARES_PATH,
+  HANDOFF_REDEEM_PATH,
   KEY_WRITE_TICKETS_PATH,
   OAUTH_PATH,
   OAUTH_SIGN_IN_TOKEN_PATH,
@@ -206,6 +208,7 @@ import {
   handleGoogleSignIn,
   handleGoogleSignInStart,
   handleMintLoginToken,
+  handleMintHandoffToken,
   handleOAuthSignInToken,
   handleRenewSecureSession,
   handlePasswordChange,
@@ -345,11 +348,15 @@ export type CreateRoutesArgs = {
   // than minting tokens, so the feature stays inert until a secret is
   // provisioned.
   aiBotDelegationSecret?: string;
-  // Shared secret the homeserver's invite module presents to `/_invite-check`
-  // (ADR 011 §1.6). Optional: when unset the endpoint responds 503, which the
-  // module treats as a denial, so an unconfigured homeserver admits no invite
-  // between end users rather than every one.
-  matrixInviteCheckSecret?: string;
+  // Shared secret the homeserver's Boxel modules present to `/_invite-check`
+  // (ADR 011 §1.6) and `/_handoff-redeem` (ADR 061 §1.4). Optional: when unset
+  // those endpoints respond 503, which the modules treat as a denial, so an
+  // unconfigured homeserver admits no invite between end users rather than
+  // every one, and signs no one in with a hand-off token.
+  matrixModuleSecret?: string;
+  // Keeps other accounts on the secure origin and switches between them
+  // (`ACCOUNT_SWITCHER_ENABLED`). Off, hand-off tokens aren't minted.
+  accountSwitcherEnabled?: boolean;
   virtualNetwork: VirtualNetwork;
   queue: QueuePublisher;
   realms: Realm[];
@@ -638,6 +645,11 @@ export function createRoutes(args: CreateRoutesArgs) {
     `${SECURE_SESSION_PATH}/login-token`,
     jwtMiddleware(args.realmSecretSeed, args.dbAdapter),
     handleMintLoginToken(args),
+  );
+  router.post(
+    `${SECURE_SESSION_PATH}/handoff-token`,
+    jwtMiddleware(args.realmSecretSeed, args.dbAdapter),
+    handleMintHandoffToken(args),
   );
   // Only an OAuth token reaches this: `boxel:sign-in-as-you` maps it.
   router.post(
@@ -1288,7 +1300,12 @@ export function createRoutes(args: CreateRoutesArgs) {
   // while no secret is configured.
   router.get(
     '/_invite-check',
-    checksItself('invite-check secret', handleInviteCheck(args)),
+    checksItself('Synapse module secret', handleInviteCheck(args)),
+  );
+  // Shared-secret authenticated inside the handler, as `/_invite-check` is.
+  router.post(
+    HANDOFF_REDEEM_PATH,
+    checksItself('Synapse module secret', handleHandoffRedeem(args)),
   );
   router.post(
     '/_realm-auth',
