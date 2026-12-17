@@ -30,9 +30,9 @@ in no other way.
 
 ### 1.1. User JavaScript and platform code
 
-User JavaScript is the JavaScript and TypeScript a realm other than the base
+"User JavaScript" is the JavaScript and TypeScript a realm other than the base
 realm serves: card and field modules, other modules, and scripts kept in a
-realm, such as an automation's Realm Runner script. The catalog and every
+realm, including as an automation's Realm Runner script. The catalog and every
 other realm the platform hosts serve user JavaScript. Platform code is code
 that ships in the platform's build from this repository: `runtime-common`,
 `@cardstack/bxl`, the base realm's modules, the platform icon packages
@@ -44,10 +44,11 @@ JavaScript.
 
 The realm server, the worker, the prerender server and the prerender manager
 MUST NOT run user JavaScript, in their main thread, a worker thread or a
-child process, except in a QuickJS sandbox that §1.6 allows. They MUST NOT
-`import` it or load it through a `Loader`. They MUST NOT pass it to `eval`,
-`new Function`, `node:vm`, `isolated-vm` or any other embedded engine, even
-when the compiled result is never called, as in a syntax check.
+child process, except in a QuickJS sandbox that §1.6 allows, or inside a
+browser sandbox. They MUST NOT `import` it or load it through a `Loader`.
+They MUST NOT pass it to `eval`, `new Function`, `node:vm`, `isolated-vm`
+or any other embedded engine, even when the compiled result is never called,
+as in a syntax check.
 
 ### 1.3. Node reads user JavaScript only by parsing it
 
