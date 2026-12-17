@@ -62,6 +62,7 @@ export default config as {
     // place of v1 publishing.
     hostModeV2?: boolean;
     LIMIT_REQUESTS_IN_FLIGHT?: boolean;
+    ACCOUNT_SWITCHER?: boolean;
     // Boxel Connect: a site's visitor connects their Boxel account to the
     // site's realm (`services/boxel-connect.ts`).
     boxelConnect?: boolean;

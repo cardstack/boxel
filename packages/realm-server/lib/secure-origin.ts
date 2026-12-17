@@ -29,6 +29,7 @@ import {
 const MATRIX_URL_PLACEHOLDER = /%MATRIX_URL%/g;
 const APP_ORIGINS_PLACEHOLDER = /%APP_ORIGINS%/g;
 const REALM_SERVER_URL_PLACEHOLDER = /%REALM_SERVER_URL%/g;
+const ACCOUNT_SWITCHER_PLACEHOLDER = /%ACCOUNT_SWITCHER%/g;
 
 // Where Google sends the secure window back to after a sign-in, beneath the
 // shell: one of the shell's pages.
@@ -236,6 +237,9 @@ export interface ShellOptions {
   // passwords with. With the realm server, it is the only server the shell
   // talks to, and it too comes from the realm server's configuration.
   matrixURL?: URL;
+  // Whether the shell's pages keep other accounts and switch between them
+  // (`ACCOUNT_SWITCHER_ENABLED`). Off, they keep one account, as before.
+  accountSwitcher?: boolean;
 }
 
 // `url` is where the shell is served: its host is the secure origin and its
@@ -268,6 +272,10 @@ export function createSecureOrigin(
       escapeAttribute(
         (credentialFields?.appOrigins ?? []).map(appOrigin).join(' '),
       ),
+    )
+    .replace(
+      ACCOUNT_SWITCHER_PLACEHOLDER,
+      shellOptions?.accountSwitcher ? 'on' : '',
     );
   // Everything the origin serves, by path, each with the headers its
   // response carries.

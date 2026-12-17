@@ -503,6 +503,7 @@ module(basename(import.meta.filename), function (hooks) {
         ['post', '/_key-policy-notices/read'],
         // Secure sessions and the secure window.
         ['post', '/_secure-session/login-token'],
+        ['post', '/_secure-session/handoff-token'],
         ['post', '/_secure-session/renewal'],
         ['delete', '/_secure-sessions'],
         ['post', '/_secure-window/context'],
