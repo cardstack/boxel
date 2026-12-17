@@ -815,6 +815,7 @@ function codeOf({ reason }: Refusal): RealmRefusalCode {
       return 'invalid-input';
     case 'forbidden':
     case 'not-a-direct-writer':
+    case 'run-write-not-staged':
     case 'route-not-mapped':
     case 'insufficient-scope':
     case 'assume-user':

@@ -626,6 +626,7 @@ module(basename(import.meta.filename), function (hooks) {
       'form-body-too-large': 'invalid-input',
       forbidden: 'forbidden',
       'not-a-direct-writer': 'forbidden',
+      'run-write-not-staged': 'forbidden',
       'route-not-mapped': 'forbidden',
       'insufficient-scope': 'forbidden',
       'assume-user': 'forbidden',
