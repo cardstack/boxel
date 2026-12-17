@@ -3,10 +3,11 @@ import Component from '@glimmer/component';
 import { tracked } from '@glimmer/tracking';
 import { FreestyleUsage } from './freestyle-usage';
 import { Input as PretuiInput } from './input';
+import type { InputType } from './input';
 import { Field } from './field';
 import { Select } from './select';
 
-const INPUT_TYPES = [
+const INPUT_TYPES: InputType[] = [
   'text',
   'email',
   'password',
@@ -21,9 +22,9 @@ const PAIR_OPTIONS = ['Draft', 'In review', 'Published'].map((label) => ({
 }));
 
 // ── Input ← input/usage.gts ──────────────────────────────────────────────
-// Input wraps BoxelInput: the message rows belong to the component itself
-// (@helperText / @errorMessage / @required / @optional are boxel machinery
-// surfaced as Pretui args); the wrapping Field still owns the label.
+// The message rows belong to the component itself (@helperText /
+// @errorMessage / @required / @optional); the wrapping Field still owns the
+// label.
 // Dropped knobs: @min / @max (native attrs — splat them), @bottomTreatment (single rounded shape), @size (single 28px
 // control height), @onKeyPress / @onFocus / @onBlur (use native event
 // splatting), textarea type (separate Textarea component), checkbox type
@@ -32,7 +33,7 @@ export class InputUsage extends Component {
   typeOptions = INPUT_TYPES;
   pairOptions = PAIR_OPTIONS;
   @tracked value = '';
-  @tracked type = 'text';
+  @tracked type: InputType = 'text';
   @tracked placeholder = 'Please enter';
   @tracked invalid = false;
   @tracked disabled = false;
@@ -43,7 +44,7 @@ export class InputUsage extends Component {
   @tracked required = false;
   @tracked optionalArg = false;
   setValue = (v: string) => (this.value = v);
-  setType = (v: string) => (this.type = v);
+  setType = (v: InputType) => (this.type = v);
   setPlaceholder = (v: string) => (this.placeholder = v);
   setInvalid = (v: boolean) => (this.invalid = v);
   setDisabled = (v: boolean) => (this.disabled = v);
@@ -66,7 +67,7 @@ export class InputUsage extends Component {
   <template>
     <FreestyleUsage
       @name='Input'
-      @description='Form text input field riding boxel-ui BoxelInput — validation states, error/helper message rows, optional indicator — in the Pretui control dress. Supports text, email, password, number, search, url, and date types.'
+      @description="Single-line text field — invalid state, error and helper rows, optional indicator — in the kit's field style. Supports text, email, password, number, search, url, and date types."
       @source={{this.usage}}
     >
       <:example>

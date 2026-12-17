@@ -12,9 +12,9 @@ A URL field with format validation that surfaces after the user has touched it. 
 
 Same shape as **EmailInput** and **PhoneInput** — the typed-input family is deliberately interchangeable.
 
-**The `touched` gate is the interesting bit here**, and unlike its siblings it is implemented in the Pretui layer rather than delegated. The component tracks `touched` and derives a three-state `state`: `'initial'` until the user has interacted at all, then `'invalid'` if there is an error, then `'valid'` if there is a value, else `'initial'` again. So a pristine empty field is neutral, a field the user typed a good URL into gets a positive state, and only a touched field with a bad value goes red.
+**The `touched` gate is the interesting bit here**, and unlike its siblings it is implemented in the Pretui layer rather than delegated. The component tracks `touched` and derives a three-state `state`: `'initial'` until the user has interacted at all, then `'invalid'` if there is an error, then `'valid'` if there is a value, else `'initial'` again, reflected as `data-state` on the wrapper. So a pristine empty field is neutral, and only a touched field with a bad value goes red.
 
-That three-state model is worth noting because it is richer than the rest of the family: **EmailInput** and **PhoneInput** hand you an error and let the underlying engine decide when to show it; **UrlInput** owns the display gate itself. The practical difference is that a valid URL here gets affirmative feedback, which the others do not give.
+That three-state model is worth noting because it is richer than the rest of the family: **EmailInput** and **PhoneInput** hand you an error and let the underlying engine decide when to show it; **UrlInput** owns the display gate itself.
 
 `@onValidation(error | null)` is the same split-out channel as the rest of the family, so a call site that ignores validation is written like a plain **Input**.
 
@@ -39,8 +39,8 @@ What is right: `type="url"` gives mobile keyboards the `/` and `.com` keys and g
 
 Gaps:
 
-- **The valid state is visual only.** `state='valid'` produces a positive dress and announces nothing — there is no `aria-describedby` text saying the URL is well-formed. That is a smaller loss than a silent _error_ would be, but it means sighted and non-sighted users are getting different information.
-- **The ARIA wiring for the error is boxel-ui's**, and this wrapper adds none — verify against your boxel-ui version whether `@errorMessage` reaches `aria-describedby`. The ecosystem's settled choice is `aria-describedby` over `aria-errormessage`, which VoiceOver and NVDA still handle poorly.
+- **The valid state has no dress.** `data-state='valid'` is there for a stylesheet, but the field looks the same as a neutral one and announces nothing.
+- **The error is wired as on Input:** it is named in `aria-describedby` as well as `aria-errormessage`, which VoiceOver and NVDA still handle poorly.
 - **No accessible name of its own.** Outside **Field**/**FormField** and without an explicit `aria-label`, the field is unnamed.
 - **No `autocomplete="url"`**, and no arg for it. **WCAG 1.3.5 Identify Input Purpose** (AA) applies when the field collects the user's own URL. Family-wide hole, passed through `...attributes` for now.
 - **No format instruction.** "Enter a URL" without saying whether a scheme is required is a **WCAG 3.3.2** gap — and it bites harder here than elsewhere because the answer is "yes, and we will not add it for you". Use **FormField**'s `@description`.
@@ -49,10 +49,10 @@ Gaps:
 
 ## Theming
 
-Input's field style: a `--field` face with `--foreground` text, an `--input` edge, a `--muted-foreground` placeholder, Button's corner (`calc(var(--radius) - 0.125rem)`), a 1.75rem height (`--boxel-form-control-height-sm`) and `--boxel-font-size-xs` text. On touch screens (`pointer: coarse`) the text and placeholder are at least 16px (`--boxel-form-control-touch-font-size`), so iOS doesn't zoom into the field on focus. The valid state additionally reads `--success` through the boxel-ui validation channel.
+Input's field style: a `--field` face with `--foreground` text, an `--input` edge, a `--muted-foreground` placeholder, Button's corner (`calc(var(--radius) - 0.125rem)`), a 1.75rem height (`--boxel-form-control-height-sm`) and `--boxel-font-size-xs` text. On touch screens (`pointer: coarse`) the text and placeholder are at least 16px (`--boxel-form-control-touch-font-size`), so iOS doesn't zoom into the field on focus.
 
 It wears Input's field dress (`internal/field-dress`), so its hover, invalid, disabled, read-only and focus states are Input's too; see **Input**'s Theming.
 
-`--success` is the token to check per theme here: unlike the rest of the family, this component has an affirmative state, and a theme that tunes `--success` for a **Delta**'s 11.5px mono ink may find it too light as a field hairline. The invalid dress still arrives from an enclosing **Field** by repointing `--border`/`--background`, so error styling is a theme concern defined once.
+The invalid dress also arrives from an enclosing **Field** by repointing `--border`/`--background`, so error styling is a theme concern defined once.
 
 The styles sit in `@layer PretComponent`, so a caller's unlayered CSS overrides them without a more specific selector.

@@ -1,19 +1,16 @@
 // Pretui — UrlInput: a URL field with blur-gated validation.
 import Component from '@glimmer/component';
 import { tracked } from '@glimmer/tracking';
-// eslint-disable-next-line no-restricted-imports -- ADR 009 remediation
-import { BoxelInput } from '@cardstack/boxel-ui/components';
 import { emit, firstDefined } from '../pretui-primitives';
 import type { ControlAliasArgs } from '../pretui-primitives';
-import { TYPED_FONT } from '../internal/extras';
 import { FieldDress } from '../internal/field-dress';
+import { TextControl } from '../internal/text-control';
 
-// boxel-ui has no URL validation engine (email/phone only), so this pairs
-// BoxelInput @type='url' with an EmailInput-shaped validation surface:
-// blur-gated first error (URL parse + http/https protocol check), live
-// revalidation once touched so recovery is instant, valid checkmark on a
-// good committed value. @onInput(value) + @onValidation(error | null),
-// exactly the EmailInput split.
+// A TextControl @type='url' with an EmailInput-shaped validation surface:
+// blur-gated first error (URL parse + http/https protocol check), and live
+// revalidation once touched so recovery is instant. data-state on the
+// wrapper reflects initial, invalid or valid. @onInput(value) +
+// @onValidation(error | null), exactly the EmailInput split.
 
 export interface UrlInputSignature {
   Args: ControlAliasArgs & {
@@ -25,7 +22,7 @@ export interface UrlInputSignature {
     onInput?: (value: string) => void;
     onValidation?: (error: string | null) => void;
   };
-  Element: HTMLDivElement;
+  Element: HTMLInputElement;
 }
 
 export class UrlInput extends Component<UrlInputSignature> {
@@ -47,6 +44,9 @@ export class UrlInput extends Component<UrlInputSignature> {
   }
   get errorMessage() {
     return this.error ?? undefined;
+  }
+  get invalid() {
+    return this.state === 'invalid';
   }
   private validate(v: string): string | null {
     if (!v) {
@@ -89,22 +89,25 @@ export class UrlInput extends Component<UrlInputSignature> {
   };
   <template>
     <FieldDress
+      @invalid={{this.invalid}}
+      @disabled={{this.disabled}}
+      @errorMessage={{this.errorMessage}}
       data-state={{this.state}}
       data-test-pretui-url-input
-      ...attributes
+      as |messages|
     >
-      <BoxelInput
+      <TextControl
+        @id={{@controlId}}
         @type='url'
         @value={{this.current}}
         @placeholder={{@placeholder}}
         @disabled={{this.disabled}}
         @required={{this.required}}
-        @state={{this.state}}
-        @errorMessage={{unless this.disabled this.errorMessage}}
+        @invalid={{this.invalid}}
+        @errorId={{messages.errorId}}
         @onInput={{this.handleInput}}
         @onBlur={{this.handleBlur}}
-        id={{@controlId}}
-        style={{TYPED_FONT}}
+        ...attributes
       />
     </FieldDress>
   </template>

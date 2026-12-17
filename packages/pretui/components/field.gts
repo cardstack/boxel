@@ -368,9 +368,9 @@ export class Field extends Component<FieldSignature> {
           ) {
           --input: var(--destructive-ink);
         }
-        /* boxel-ui-wrapped controls: the invalid dress travels through the
-           token channel — repoint the wrapper's --border/--background and the
-           inner BoxelInput re-dresses itself; no CSS reaches boxel markup.
+        /* Input's family and the boxel-ui-wrapped controls: the invalid
+           dress travels through tokens — repoint the wrapper's
+           --border/--background and the control inside draws from them.
            A control sets --pretui-invalid-border/-background on its wrapper
            to choose its own dress. */
         .pretui-fieldw[data-invalid] :deep(.pretui-inputwrap),

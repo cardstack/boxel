@@ -1,18 +1,11 @@
 // Pretui — NumberInput: a number field that clamps and rounds on commit.
-import { htmlSafe } from '@ember/template';
 import Component from '@glimmer/component';
-// eslint-disable-next-line no-restricted-imports -- ADR 009 remediation
-import { BoxelInput } from '@cardstack/boxel-ui/components';
 import { emit, firstDefined } from '../pretui-primitives';
 import type { ControlNotifyArgs } from '../pretui-primitives';
-import { TYPED_BLOCK_RULES } from '../internal/extras';
 import { FieldDress } from '../internal/field-dress';
+import { TextControl } from '../internal/text-control';
 
-const NUMBER_FONT = htmlSafe(
-  `${TYPED_BLOCK_RULES} font-variant-numeric: tabular-nums;`,
-);
-
-// BoxelInput @type='number' with the numeric knobs surfaced: @min/@max/
+// A TextControl @type='number' with the numeric knobs surfaced: @min/@max/
 // @step ride the native control (spinners + keyboard), and values clamp to
 // the bounds and round to @precision decimals on commit (change event —
 // blur / Enter / spinners) so clamping never fights mid-keystroke.
@@ -51,7 +44,7 @@ export interface NumberInputSignature {
      * either of which may be undefined */
     rangeMessage?: (min?: number, max?: number) => string;
   };
-  Element: HTMLDivElement;
+  Element: HTMLInputElement;
 }
 
 const defaultRangeMessage = (min?: number, max?: number) => {
@@ -68,9 +61,6 @@ const defaultRangeMessage = (min?: number, max?: number) => {
 };
 
 export class NumberInput extends Component<NumberInputSignature> {
-  get boxelValue() {
-    return this.args.value ?? null;
-  }
   get disabled() {
     return firstDefined(this.args.disabled, this.args.isDisabled);
   }
@@ -101,8 +91,8 @@ export class NumberInput extends Component<NumberInputSignature> {
     let high = this.args.max !== undefined && v > this.args.max;
     return low || high ? 'invalid' : 'valid';
   }
-  get state() {
-    return this.invalid || this.rangeState === 'invalid' ? 'invalid' : 'none';
+  get showsInvalid() {
+    return this.invalid || this.rangeState === 'invalid';
   }
   get errorMessage() {
     if (this.args.errorMessage) return this.args.errorMessage;
@@ -152,25 +142,28 @@ export class NumberInput extends Component<NumberInputSignature> {
   };
   <template>
     <FieldDress
+      @invalid={{this.showsInvalid}}
+      @disabled={{this.disabled}}
+      @errorMessage={{this.errorMessage}}
       data-range-state={{this.rangeState}}
       data-test-pretui-number-input
-      ...attributes
+      as |messages|
     >
-      <BoxelInput
+      <TextControl
+        @id={{@controlId}}
         @type='number'
-        @value={{this.boxelValue}}
+        @value={{@value}}
         @placeholder={{@placeholder}}
         @min={{@min}}
         @max={{@max}}
         @step={{@step}}
         @disabled={{this.disabled}}
         @required={{this.required}}
-        @state={{this.state}}
-        @errorMessage={{unless this.disabled this.errorMessage}}
+        @invalid={{this.showsInvalid}}
+        @errorId={{messages.errorId}}
         @onInput={{this.handleInput}}
         @onChange={{this.handleChange}}
-        id={{@controlId}}
-        style={{NUMBER_FONT}}
+        ...attributes
       />
     </FieldDress>
   </template>
