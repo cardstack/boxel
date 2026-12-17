@@ -619,12 +619,12 @@ does not appear on a rule's resolved notice.
 
 The `Techops` email tells a `DatasourceError` apart from a rule's own alert:
 
-- Its subject starts with `[<env>] Monitoring problem, not an incident:`
+- Its subject starts with `[<env>] Monitoring problem, not the rule's alert:`
   (after `[RESOLVED]` on a recovery) and names the rule that could not run its
   query and the data source (Loki, CloudWatch or the Boxel database). When
   more than one rule in the email still fails, it gives their number instead
   of a name.
-- Its body opens with `MONITORING PROBLEM, NOT AN INCIDENT`, then
+- Its body opens with `MONITORING PROBLEM, NOT THE RULE'S ALERT`, then
   `Grafana's error:` with the alert's `Error` annotation, the reason the query
   failed (for example `dial tcp <Loki's address>:3100: i/o timeout`). The
   template cuts everything from a `?` to the next `"` out of it, which removes
