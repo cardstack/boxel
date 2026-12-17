@@ -274,8 +274,8 @@ export function httpResponseFor(
   }
 }
 
-// A card write's refusal as the `CardError` the card routes have always
-// answered it with: at its status and title, naming the card it is about. A
+// A card write's refusal as the `CardError` the card routes answer it with:
+// at its status and title, naming the card it is about. A
 // refusal about a side-loaded card carries that card's resource in its
 // `meta.included`, and names it rather than the card being written.
 export function cardWriteCardError({

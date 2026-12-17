@@ -137,7 +137,7 @@ async function report(
   clearance: Clearance,
   host: Reads,
 ): Promise<DependenciesRead | Refusal> {
-  if (!href) {
+  if (href === undefined) {
     return invalidInput(
       clearance,
       'The request is missing the url query parameter',
@@ -188,7 +188,7 @@ async function reportCard(
   clearance: Clearance,
   host: CardReads,
 ): Promise<CardDependenciesRead | Refusal> {
-  if (!href) {
+  if (href === undefined) {
     return invalidInput(
       clearance,
       'The request body is missing the url parameter',

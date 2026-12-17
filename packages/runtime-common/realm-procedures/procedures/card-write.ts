@@ -159,24 +159,36 @@ function createDocument(
   if (!isCardResource(data)) {
     return invalidInput(clearance, NOT_CARD_JSON_API);
   }
-  if (included) {
-    if (!Array.isArray(included)) {
-      return invalidInput(
-        clearance,
-        `${NOT_CARD_JSON_API}: included is not array`,
-      );
-    }
-    for (let sideLoaded of included) {
-      if (!isCardResource(sideLoaded)) {
-        return invalidInput(
-          clearance,
-          `${NOT_CARD_JSON_API}: side-loaded data is not a valid card resource`,
-        );
-      }
-    }
+  let sideLoadRefusal = sideLoadsRefusal(clearance, included);
+  if (sideLoadRefusal) {
+    return sideLoadRefusal;
   }
   return {
     data,
     ...(included ? { included: included as CardResource[] } : {}),
   };
+}
+
+// Why a card write's side-loaded cards (`included`) can't be written, if
+// they can't: a list that isn't one, or an entry that isn't a card resource.
+export function sideLoadsRefusal(
+  clearance: Clearance,
+  included: unknown,
+): Refusal | undefined {
+  if (!included) {
+    return undefined;
+  }
+  if (!Array.isArray(included)) {
+    return invalidInput(
+      clearance,
+      `${NOT_CARD_JSON_API}: included is not array`,
+    );
+  }
+  if (!included.every((sideLoaded) => isCardResource(sideLoaded))) {
+    return invalidInput(
+      clearance,
+      `${NOT_CARD_JSON_API}: side-loaded data is not a valid card resource`,
+    );
+  }
+  return undefined;
 }

@@ -759,6 +759,7 @@ import type { StagedRendering } from './realm-procedures/procedures/staged-rende
 import {
   createCard,
   updateCard,
+  sideLoadsRefusal,
   type CardCreateDocument,
   type CardWriteInput,
   type CardWritten,
@@ -4318,8 +4319,8 @@ function stagedRenderingResponse(
   }
 }
 
-// The value of a query parameter, the first where it repeats, or undefined
-// where it is absent or empty.
+// The value of a query parameter: the first where it repeats, even an empty
+// one, and undefined where it is absent or its one value is empty.
 function queryParam(request: Request, name: string): string | undefined {
   let value = parseQuery(new URL(request.url).search.slice(1))[name];
   if (!value) {
@@ -5053,7 +5054,7 @@ export class Realm {
   // who that call reads other realms as (`crossRealmReader`).
   #clearedContexts = new WeakMap<Clearance, RequestContext>();
   // The HTTP request each call a served route admitted came in on, for the
-  // host members whose realm code still reads the request rather than values
+  // host members whose realm code reads the request rather than values
   // decoded from it (the card writes': see `#servedRequestOf`).
   #servedRequests = new WeakMap<RequestContext, Request>();
   // The draft of each call Clear is judging, until it has judged it.
@@ -5074,6 +5075,11 @@ export class Realm {
   #stylesheetServe: ServedRoute;
   // Refusals `#execute` read from a refusal class the work threw.
   #thrownRefusals = new WeakSet<Refusal>();
+  // A card write's own refusals that its batch decided, which the card routes
+  // answer as a handler's throw: logged as the router logs one, after the
+  // write-timing line, and timed as `failed`. A refusal the route decides
+  // before the batch (the 415 and the 405) is an answer at its status.
+  #batchRefusals = new WeakSet<Refusal>();
   // What the realm's procedures read of it (`#hostForProcedures`).
   #procedureHost: RealmProcedureHost;
   // When the card+json read of each request began, for its serve-time line
@@ -11846,21 +11852,12 @@ export class Realm {
     return address ? { callApiAnonymous: { address } } : {};
   }
 
-  // Who this request's read is served to, which a card it reaches in another
-  // realm is read as (see `CrossRealmReader`): the user the request
-  // authenticated, or no one where it authenticated nobody or could not be
-  // identified. Another realm takes that user on this realm's word, so the
-  // user has to be one this realm vouches for beyond itself: a token the
-  // public path took unchecked counts only once `#sessionPrincipal` passes it,
-  // and a delegated session, bound to this realm, reads other realms as no
-  // one. A realm-internal dispatch is the realm's own read, which reads as its
-  // owner.
   // The HTTP call a clearance was granted to, for a host member whose realm
-  // code still reads the request: the card writes, whose resolution, gate,
+  // code reads the request: the card writes, whose resolution, gate,
   // anonymous charge, conditional precondition and commit options read the
-  // request's headers in helpers the handlers that stay share (ADR 055
-  // remediation). Only a served route's call has one; `/mcp` runs no card
-  // write.
+  // request's headers in helpers they share with the realm's other writes
+  // (a gap ADR 055's remediation lists under §1.1). Only a served route's call
+  // has one; `/mcp` runs no card write.
   #servedRequestOf(clearance: Clearance): {
     request: Request;
     requestContext: RequestContext;
@@ -11875,6 +11872,15 @@ export class Realm {
     return { request, requestContext };
   }
 
+  // Who this request's read is served to, which a card it reaches in another
+  // realm is read as (see `CrossRealmReader`): the user the request
+  // authenticated, or no one where it authenticated nobody or could not be
+  // identified. Another realm takes that user on this realm's word, so the
+  // user has to be one this realm vouches for beyond itself: a token the
+  // public path took unchecked counts only once `#sessionPrincipal` passes it,
+  // and a delegated session, bound to this realm, reads other realms as no
+  // one. A realm-internal dispatch is the realm's own read, which reads as its
+  // owner.
   async #crossRealmReaderOf(
     requestContext: RequestContext,
   ): Promise<CrossRealmReader | undefined> {
@@ -21984,25 +21990,9 @@ export class Realm {
         invalidInput(clearance, `The request body was not a card document`),
       );
     }
-    if (maybeIncluded) {
-      if (!Array.isArray(maybeIncluded)) {
-        return await admission.answer(
-          invalidInput(
-            clearance,
-            `Request body is not valid card JSON-API: included is not array`,
-          ),
-        );
-      }
-      for (let sideLoadedResource of maybeIncluded) {
-        if (!isCardResource(sideLoadedResource)) {
-          return await admission.answer(
-            invalidInput(
-              clearance,
-              `Request body is not valid card JSON-API: side-loaded data is not a valid card resource`,
-            ),
-          );
-        }
-      }
+    let sideLoadRefusal = sideLoadsRefusal(clearance, maybeIncluded);
+    if (sideLoadRefusal) {
+      return await admission.answer(sideLoadRefusal);
     }
     admission.assertSideLoads(maybeIncluded);
 
@@ -23348,12 +23338,11 @@ export class Realm {
           ...(answer.meta ? { meta: answer.meta } : {}),
           ...identity,
         });
-      case 'refused':
-        this.#router.log.warn(
-          `handler for ${request.method} ${request.url} threw CardError ` +
-            `(status ${answer.error.status}): ${answer.error.detail}`,
-        );
-        return cardWriteRefused(clearance, answer.error);
+      case 'refused': {
+        let refused = cardWriteRefused(clearance, answer.error);
+        this.#batchRefusals.add(refused);
+        return refused;
+      }
     }
   }
 
@@ -24350,6 +24339,9 @@ export class Realm {
           requestContext,
         }),
       finish: (request, ended) => {
+        let refusal = 'refusal' in ended ? ended.refusal : undefined;
+        let fromBatch =
+          refusal !== undefined && this.#batchRefusals.has(refusal);
         let clock = clocks.get(request);
         if (clock) {
           this.#emitWriteTiming(
@@ -24357,7 +24349,14 @@ export class Realm {
             request,
             clock.startedAt,
             clock.timings,
-            writeTimingStatus(ended),
+            writeTimingStatus(ended, fromBatch),
+          );
+        }
+        if (fromBatch && refusal?.reason.code === 'card-write-refused') {
+          let { status, detail } = refusal.reason.error;
+          this.#router.log.warn(
+            `handler for ${request.method} ${request.url} threw CardError ` +
+              `(status ${status}): ${detail}`,
           );
         }
       },
@@ -25079,9 +25078,9 @@ export class Realm {
           let requestContext = state.context!;
           if (isRefusal(executed)) {
             // A refusal Clear decided went unserved, as did one the work
-            // threw, as on a route not served from a procedure; one the
-            // decode or the work returned was answered, as any answer the
-            // route gives.
+            // threw and the archived seal, as on a route not served from a
+            // procedure (see `Ending`); any other the decode or the work
+            // returned was answered, as any answer the route gives.
             ended = {
               response: this.#httpRefusal(
                 executed,
@@ -25090,7 +25089,8 @@ export class Realm {
               ),
               ending:
                 this.#clearances.has(requestContext) &&
-                !this.#thrownRefusals.has(executed)
+                !this.#thrownRefusals.has(executed) &&
+                executed.reason.code !== 'archived'
                   ? 'answered'
                   : 'unserved',
               refusal: executed,
@@ -29344,20 +29344,18 @@ interface CaptureServePerf {
   contentType: CaptureContentType | null;
 }
 
-// The linked card a batch refusal names, when the card it is about is one the
-// request side-loaded rather than the one it writes.
 // The `status` a card write's timing line reports (see
-// `Realm.#emitWriteTiming`): the code of the answer the write gave, and
-// `failed` where it threw instead, or where the write's own refusal or the
-// archived seal stopped it, which the line has always reported so.
-function writeTimingStatus(ended: CodecEnding): string {
+// `Realm.#emitWriteTiming`): the code of the answer the write gave, its
+// status for a failure the work worded, and `failed` where anything else was
+// thrown, or where a refusal the batch decided (`fromBatch`) or the archived
+// seal stopped the write.
+function writeTimingStatus(ended: CodecEnding, fromBatch: boolean): string {
   if ('thrown' in ended) {
     return ended.thrown instanceof ProcedureFailure
       ? String(ended.thrown.status)
       : 'failed';
   }
-  let code = ended.refusal?.reason.code;
-  return code === 'card-write-refused' || code === 'archived'
+  return fromBatch || ended.refusal?.reason.code === 'archived'
     ? 'failed'
     : String(ended.response.status);
 }
@@ -29389,6 +29387,8 @@ type CardWriteAnswer =
     }
   | { as: 'refused'; error: CardWriteError };
 
+// The linked card a batch refusal names, when the card it is about is one the
+// request side-loaded rather than the one it writes.
 function includedCardOf(
   meta: Record<string, unknown> | undefined,
 ): { lid: string; id?: string; adoptsFrom?: unknown } | undefined {
