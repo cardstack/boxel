@@ -119,9 +119,10 @@ export default async function stripeWebhookHandler({
 
   // A delivery without a signature, or with one that doesn't verify, is the
   // caller's fault, not the server's: it is refused 400, as Stripe's own
-  // examples refuse it, and no error is reported.
+  // examples refuse it, and nothing is reported to Sentry or logged as an
+  // error.
   if (!signature) {
-    return badRequest('Missing Stripe-Signature header');
+    return refuseDelivery('Missing Stripe-Signature header');
   }
 
   if (!process.env.STRIPE_WEBHOOK_SECRET) {
@@ -139,9 +140,10 @@ export default async function stripeWebhookHandler({
   } catch (error) {
     if (error instanceof Stripe.errors.StripeSignatureVerificationError) {
       // A wrong STRIPE_WEBHOOK_SECRET refuses every real delivery here too,
-      // so the reason is logged. Stripe's message never contains the secret.
-      log.warn(`refused a Stripe webhook: ${error.message}`);
-      return badRequest('Invalid Stripe signature');
+      // so the reason is logged: the first line of Stripe's message, which is
+      // a fixed string and never contains the secret.
+      log.warn(`refused a Stripe webhook: ${error.message.split('\n')[0]}`);
+      return refuseDelivery('Invalid Stripe signature');
     }
     throw new Error(`Error verifying webhook signature: ${error}`);
   }
@@ -191,7 +193,7 @@ export default async function stripeWebhookHandler({
   return new Response('ok');
 }
 
-function badRequest(message: string): Response {
+function refuseDelivery(message: string): Response {
   return new Response(JSON.stringify({ errors: [message] }), {
     status: 400,
     headers: { 'content-type': SupportedMimeType.JSONAPI },
