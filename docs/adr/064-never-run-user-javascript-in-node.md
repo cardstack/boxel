@@ -1,0 +1,173 @@
+---
+status: proposed
+date: 2026-12-16
+scope:
+  - packages/runtime-common/index-runner/**
+  - packages/runtime-common/definition-builder.ts
+  - packages/runtime-common/definition-lookup.ts
+  - packages/runtime-common/transpile.ts
+  - packages/runtime-common/amd-transpile/**
+  - packages/runtime-common/automation-admission.ts
+  - packages/runtime-common/worker.ts
+  - packages/runtime-common/tasks/indexer.ts
+  - packages/runtime-common/tasks/full-reindex.ts
+  - packages/runtime-common/tasks/lint*.ts
+  - packages/realm-server/worker.ts
+  - packages/realm-server/worker-manager.ts
+---
+
+# 064. Never run user JavaScript in Node
+
+The index pass is moving from a Chrome tab into the worker: each card's index
+row will be computed in Node from its parsed definition and its BXL, without
+loading the card's module. Node may parse user JavaScript and evaluate BXL,
+under a budget. It never runs user JavaScript in any form. Everything that
+needs user JavaScript to run stays in a prerender tab.
+
+## 1. Decision
+
+### 1.1. User JavaScript and platform code
+
+User JavaScript is the JavaScript and TypeScript a realm other than the base
+realm serves: card and field modules, other modules, and scripts kept in a
+realm, such as an automation's Realm Runner script. The catalog and every
+other realm the platform hosts serve user JavaScript. Platform code is code
+that ships in the platform's build from this repository: `runtime-common`,
+`@cardstack/bxl`, the base realm's modules, the platform icon packages
+(`@cardstack/boxel-icons` and `@cardstack/boxel-ui`'s icons), and their
+dependencies. Code that is in neither list MUST be treated as user
+JavaScript.
+
+### 1.2. No Node process runs user JavaScript
+
+The realm server, the worker, the prerender server and the prerender manager
+MUST NOT run user JavaScript, in their main thread, a worker thread or a
+child process. They MUST NOT `import` it or load it through a `Loader`. They
+MUST NOT pass it to `eval`, `new Function`, `node:vm`, `isolated-vm` or any
+other embedded engine, even when the compiled result is never called, as in a
+syntax check.
+
+### 1.3. Node reads user JavaScript only by parsing it
+
+A Node process MAY read user JavaScript as text and parse it with a parser
+into data, such as a syntax tree or the module IR. A parser MUST record an
+import as an address and MUST NOT load the module it names. Code that a Node
+process generates from user JavaScript, such as a transpiled module, MUST run
+only in a browser.
+
+### 1.4. Node may evaluate BXL under a budget
+
+A Node process MAY evaluate the BXL that user modules declare: computed
+fields, helpers and operations. A BXL helper MUST reach the evaluator as BXL
+source that a parser read, never as a JavaScript function. The index pass
+MUST evaluate a card's BXL in a thread pool, off the worker's main thread,
+with a time budget and a memory budget for each card. The budgets MUST be
+enforced from outside the thread that evaluates the BXL. A card that exceeds
+a budget MUST cost only that card's result.
+
+### 1.5. Work that needs user JavaScript runs in a prerender tab
+
+Work that needs user JavaScript to run MUST run in a prerender tab. This
+includes HTML and captures, commands, automation runs (ADR 025 §1.1),
+`definition_icon` jobs and, until the browser index visit is removed, the
+index visits and definition builds routed to the browser. When the Node
+indexer or the Node definition builder can't build a definition by parsing,
+it MUST route the definition's cards to the browser, or record the definition
+as unsupported once the browser index visit is gone. It MUST NOT run the
+definition's code in Node instead.
+
+## 2. Rationale
+
+Anyone who may write a realm can put code in it, an OAuth app with
+`boxel:write` among them [1]. Code in one of our Node processes can read that
+process's environment, files and network position, and with them the
+secrets the server holds: the key that decrypts stored credentials, the realm
+secret seed and the database credentials [2]. One realm server process
+serves every realm on it, so that code could also read other realms' data
+and stall all of them [3]; the worker runs index jobs for all of those realms
+in the same way. The prerender server already contains card code: it
+runs it in Chrome tabs, in a task apart from the realm server's secrets [2],
+and each tab serves one affinity [1].
+
+An index row doesn't need user code to run. The project that moves indexing
+into Node computes each row from parsed definitions and BXL, and leaves HTML
+in the tab because templates are user JavaScript [4]. A spike reproduced
+production index rows this way, from parsed modules [4]. The realm server
+already holds the same line elsewhere. It runs card operations from a form
+lowered into the definition cache, because card modules are author-written
+and the realm is a trusted context [5]. It decides routes from rules as data,
+and ADR 015 §1.1 forbids the same forms this ADR forbids, `new Function`
+included [3]. This ADR extends that line to every Node process.
+
+The catalog counts as user JavaScript because the project decided so [4], and
+because its code doesn't ship with the platform. Its source lives in
+cardstack/boxel-catalog, and it reaches staging on every catalog merge and
+production through its own deploy workflow [6]. The base realm's source is in
+this repository and ships in the platform's build.
+
+BXL is platform code interpreting declarative input. It does no I/O and
+meters its own evaluation [3], and the `derive` profile bans clock and random
+reads [4], so evaluating it reads nothing beyond what the indexer hands it.
+Metering doesn't bound a single regular expression match, because BXL's
+`test`, `match` and `LIKE` compile authored patterns for JavaScript's
+`RegExp` [3]. So the budget is enforced from outside the evaluating thread,
+and the pool keeps a runaway formula from stalling the pass [4]. In the
+browser `bxl.with` receives helpers as values, but in Node the parser reads
+only each helper's import address, and the resolver reads the helper's `def`
+from its module's parsed form [4].
+
+## 3. Considered options
+
+- **Parse user JavaScript, evaluate BXL, and run everything else in a tab
+  (chosen).** It keeps user code inside the wall that already contains it,
+  and gives the indexer everything an index row needs.
+- **Run user modules in Node under `node:vm`.** Node documents that `node:vm`
+  is not a security mechanism and must not run untrusted code [7], as ADR 015
+  §3 and ADR 025 §3 also record.
+- **Run them in an embedded engine in the worker, such as `isolated-vm` or
+  QuickJS.** The code then runs in the same process and task as the secrets,
+  with only the engine's isolation around it [2]. A card module also can't
+  run without the host's runtime: `card-api.gts` imports Glimmer and Ember
+  [8], so the engine would have to host the app the tab already runs.
+- **Run them in a worker thread.** A worker thread starts with a copy of the
+  process's environment and shares its file system and network [7]. ADR 025
+  §3 rejects worker threads for automation scripts for this reason.
+- **Run them in a separate sandbox process or service.** It needs its own
+  isolation, deployment, capacity and auth to get what Chrome already gives
+  [2]. It would also bring back the cost the project removes, loading each
+  card's module graph [4].
+- **Treat the catalog as platform code.** The catalog's code reaches
+  production outside the platform's build (§2).
+- **Evaluate BXL on the worker's main thread, with step metering only.**
+  Metering doesn't bound a single regular expression match [3], so one
+  formula could stall the pass.
+
+## 4. Open questions
+
+- Does `Worker.terminate()` stop a regular expression match in progress on
+  the Node version the worker runs? If it doesn't, §1.4's time budget needs a
+  separate process, or BXL's pattern functions need to leave the `derive`
+  profile. Ask whoever owns BXL's `derive` profile.
+
+## 5. Sources
+
+1. ADR 051, its summary and §2.
+2. ADR 025 §2 and §3.
+3. ADR 015 §1.1, §2 and §3.
+4. Indexing Speed Up spec: §1.2 (templates are user JavaScript), §2.3 (the
+   spike), §3.1 (the invariant and the `derive` profile), §3.2.4 (`bxl.with`),
+   §3.4 (parsing never follows an import), §3.9 (the BXL thread pool), the
+   summary (no card module loaded) and decision 10 (the catalog is user
+   JavaScript). The Module IR format, §1 and §2.
+5. `packages/runtime-common/card-operations/types.ts`, the comment on the
+   lowered form, and `packages/runtime-common/card-operations/lowering.ts`.
+6. `.agents/skills/catalog-deploy/SKILL.md`.
+7. Node.js documentation: [`node:vm`](https://nodejs.org/api/vm.html) and
+   the `env` option of
+   [`new Worker`](https://nodejs.org/api/worker_threads.html#new-workerfilename-options).
+8. `packages/base/card-api.gts`, its imports of `@glimmer/component` and
+   `ember-modifier`.
+
+## 6. Remediation
+
+Known gaps are listed in [remediation/064.md](remediation/064.md).
