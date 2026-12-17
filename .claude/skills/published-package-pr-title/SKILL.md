@@ -54,5 +54,5 @@ Every publish flow also asks whether the merge changed anything the tarball actu
 ## Self-check before opening or retitling a PR
 
 1. Does the diff include any file under `packages/boxel-cli/`, `packages/bxl/`, `packages/glimmer-motion/`, `packages/choreo/` or `packages/choreo-player/`?
-   - **Yes** → ensure the title starts with the prefix matching the change's bump level. If the change is **breaking**, add a `!` (e.g. `feat!:`) or a `BREAKING CHANGE:` body footer so it cuts a major version.
+   - **Yes** → ensure the title starts with the prefix matching the change's bump level. If the change is **breaking**, add a `!` (e.g. `feat!:`) or a `BREAKING CHANGE:` body footer so it cuts a major version (a minor on boxel-cli's 0.x npm version).
    - **No** → ensure the title has no conventional-commit prefix; use plain prose.
