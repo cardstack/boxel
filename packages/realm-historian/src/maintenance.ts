@@ -114,6 +114,16 @@ const PRUNE_AFTER_FILE = 'realm-historian-prune-after';
 // The changed-path Bloom filter version the commit-graph is written with.
 export const BLOOM_FILTER_VERSION = 2;
 
+// The files of a pack other than its index, which repack renames to their
+// final names before the index.
+const INDEXED_PACK_EXTENSIONS = [
+  '.pack',
+  '.rev',
+  '.mtimes',
+  '.bitmap',
+  '.promisor',
+];
+
 const COMMIT_GRAPH_LOCK = [
   'objects',
   'info',
@@ -123,9 +133,9 @@ const COMMIT_GRAPH_LOCK = [
 
 export interface MaintenanceOptions {
   // Aborting it ends the pass with an `AbortError`, and leaves a repo the
-  // next pass maintains. The step in progress stops, unless it is the
-  // repack, which runs to its end first: SIGTERM stops `git repack` but not
-  // the `git pack-objects` it runs.
+  // next pass maintains. The step in progress stops at once, a repack with
+  // the `git pack-objects` it runs (`runGit`). The temporary files a stopped
+  // `pack-objects` leaves are pruned once they pass the prune expiry.
   signal?: AbortSignal;
   pruneExpiryMs?: number;
   consolidateAtPacks?: number;
@@ -147,6 +157,9 @@ export interface MaintenanceResult {
   consolidated: boolean;
   // The loose objects HEAD doesn't reach that the pass removed.
   pruned: number;
+  // Whether the pass left captures or temporary files younger than the
+  // prune expiry, which a later pass removes once they pass it.
+  pruneRerun: boolean;
   // How long each step took, in milliseconds.
   durations: {
     repack: number;
@@ -222,9 +235,7 @@ export function maintenanceKinds({
             result,
           }),
         );
-        return result.after.looseObjects > 0
-          ? { againAfterMs: pruneExpiryMs }
-          : undefined;
+        return result.pruneRerun ? { againAfterMs: pruneExpiryMs } : undefined;
       },
     },
     {
@@ -329,26 +340,48 @@ export async function maintainRepo(
     leftBehind.some((name) => name.endsWith('.idx'));
 
   let step = performance.now();
-  await runGit(gitDir, [
-    'repack',
-    '-d',
-    ...(consolidated ? ['-a'] : []),
-    '-q',
-    // Repack runs `update-server-info` itself unless told not to. Only the
-    // pass's last step may write `info/refs`, so it names a HEAD only once
-    // every step has run.
-    '-n',
-    // A bare repo writes a bitmap with every `-a` repack by default. It
-    // speeds up serving fetches, which history doesn't do, and adds a file.
-    '--no-write-bitmap-index',
-  ]);
+  await runGit(
+    gitDir,
+    [
+      'repack',
+      '-d',
+      ...(consolidated ? ['-a'] : []),
+      '-q',
+      // Repack runs `update-server-info` itself unless told not to. Only the
+      // pass's last step may write `info/refs`, so it names a HEAD only once
+      // every step has run.
+      '-n',
+      // A bare repo writes a bitmap with every `-a` repack by default. It
+      // speeds up serving fetches, which history doesn't do, and adds a file.
+      '--no-write-bitmap-index',
+    ],
+    { signal },
+  );
   let repack = performance.now() - step;
-  signal?.throwIfAborted();
+  let packDir = join(gitDir, 'objects', 'pack');
   for (let name of leftBehind) {
     log.warn(
-      `removing ${join(gitDir, 'objects', 'pack', name)}, left by a git that didn't finish`,
+      `removing ${join(packDir, name)}, left by a git that didn't finish`,
     );
-    await ifPresent(unlink(join(gitDir, 'objects', 'pack', name)), undefined);
+    await ifPresent(unlink(join(packDir, name)), undefined);
+    // Repack renames a pack's index last, so a repack stopped between its
+    // renames leaves the pack under its final name with no index. Git can't
+    // read a pack without one, and its objects are still where they were
+    // before the repack. The repack above wrote the index when it wrote the
+    // same pack again.
+    let pack = /^\.tmp-\d+-(pack-[0-9a-f]+)\.idx$/.exec(name)?.[1];
+    if (
+      pack &&
+      (await ifPresent(stat(join(packDir, `${pack}.idx`)), undefined)) ===
+        undefined
+    ) {
+      for (let extension of INDEXED_PACK_EXTENSIONS) {
+        let path = join(packDir, `${pack}${extension}`);
+        if ((await ifPresent(unlink(path), false)) !== false) {
+          log.warn(`removed ${path}, whose index a git didn't finish writing`);
+        }
+      }
+    }
   }
 
   step = performance.now();
@@ -371,12 +404,19 @@ export async function maintainRepo(
   let prune = performance.now() - step;
 
   // Loose objects left after the prune are captures younger than the
-  // expiry. The time they pass it is recorded in the repo, so the pass that
-  // removes them runs whichever task records the realm then, across a
-  // restart. It is written before `info/refs`, which marks the pass done.
+  // expiry, and temporary pack files are a stopped `pack-objects`'. The time
+  // they pass it is recorded in the repo, so the pass that removes them runs
+  // whichever task records the realm then, across a restart. It is written
+  // before `info/refs`, which marks the pass done.
   let after = await countObjects(gitDir, signal);
   let pruneAfter = join(gitDir, PRUNE_AFTER_FILE);
-  if (after.looseObjects > 0) {
+  let pruneRerun =
+    after.looseObjects > 0 ||
+    (await youngTemporaryFiles(
+      join(gitDir, 'objects', 'pack'),
+      Date.now() - pruneExpiryMs,
+    ));
+  if (pruneRerun) {
     await writeFile(pruneAfter, `${Date.now() + pruneExpiryMs}\n`);
   } else {
     await ifPresent(unlink(pruneAfter), undefined);
@@ -391,6 +431,7 @@ export async function maintainRepo(
     after,
     consolidated,
     pruned,
+    pruneRerun,
     durations: {
       repack,
       commitGraph,
@@ -420,26 +461,44 @@ export async function writeCommitGraph(
   gitDir: string,
   { signal }: { signal?: AbortSignal } = {},
 ): Promise<void> {
-  await removeStaleLock(join(gitDir, ...COMMIT_GRAPH_LOCK));
+  let lock = join(gitDir, ...COMMIT_GRAPH_LOCK);
+  await removeStaleLock(lock);
   let writesVersion = await gitWritesBloomFilterVersion();
   let rewrite = (await bloomFilterVersions(gitDir)).some(
     (version) =>
       version === 0 || (writesVersion && version !== BLOOM_FILTER_VERSION),
   );
-  await runGit(
-    gitDir,
-    [
-      '-c',
-      `commitGraph.changedPathsVersion=${BLOOM_FILTER_VERSION}`,
-      'commit-graph',
-      'write',
-      '--reachable',
-      rewrite ? '--split=replace' : '--split',
-      '--changed-paths',
-      '--no-progress',
-    ],
-    { signal },
-  );
+  // Whole seconds, for a file system that records them.
+  let started = Math.floor(Date.now() / 1000) * 1000;
+  try {
+    await runGit(
+      gitDir,
+      [
+        '-c',
+        `commitGraph.changedPathsVersion=${BLOOM_FILTER_VERSION}`,
+        'commit-graph',
+        'write',
+        '--reachable',
+        rewrite ? '--split=replace' : '--split',
+        '--changed-paths',
+        '--no-progress',
+      ],
+      { signal },
+    );
+  } catch (error: any) {
+    // A git that SIGTERM didn't stop is sent SIGKILL, which leaves its lock,
+    // and the lock would fail every write until it is an hour old. The
+    // pass is the repo's only writer, so a lock taken since this write
+    // started is its own.
+    if (error?.name === 'AbortError') {
+      let modified = (await ifPresent(stat(lock), undefined))?.mtimeMs;
+      if (modified !== undefined && modified >= started) {
+        log.warn(`removing ${lock}, left by an aborted commit-graph write`);
+        await ifPresent(unlink(lock), undefined);
+      }
+    }
+    throw error;
+  }
 }
 
 // Whether the git on PATH writes `BLOOM_FILTER_VERSION` filters, from its
@@ -531,6 +590,25 @@ async function graphBloomFilterVersion(
   } finally {
     await file.close();
   }
+}
+
+// Whether `packDir` holds a stopped `pack-objects`' temporary files
+// written after `since`: older ones the prune just ran would have removed,
+// and a rerun can't remove one it couldn't.
+async function youngTemporaryFiles(
+  packDir: string,
+  since: number,
+): Promise<boolean> {
+  for (let name of await ifPresent(readdir(packDir), [])) {
+    if (!name.startsWith('tmp_')) {
+      continue;
+    }
+    let stats = await ifPresent(stat(join(packDir, name)), undefined);
+    if (stats && stats.mtimeMs > since) {
+      return true;
+    }
+  }
+  return false;
 }
 
 // Whether the repo needs a pass: HEAD has moved since the last complete
