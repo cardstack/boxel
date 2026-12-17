@@ -16,6 +16,7 @@ import {
 import { insertUser, setupDB } from './helpers/index.ts';
 import { logLinesDuring } from './helpers/log-capture.ts';
 import { oauthEvents } from './helpers/oauth-provider-events.ts';
+import type { RateLimitAlertFacts } from '../lib/oauth-provider/events.ts';
 import {
   applicationTypeFor,
   boxelHosts,
@@ -666,7 +667,7 @@ module(basename(import.meta.filename), function () {
       assert.strictEqual(warnings.length, 2, 'again a minute later');
     });
 
-    test('its warning is a rate-limit-alert event carrying the sentence', async function (assert) {
+    test('its warning is a rate-limit-alert event naming the limit and its numbers, with the sentence', async function (assert) {
       let lines = await logLinesDuring(['boxel:oauth-provider'], async () => {
         new NewClientAlert(DEFAULT_NEW_CLIENT_LIMIT).note({
           admitted: true,
@@ -677,6 +678,10 @@ module(basename(import.meta.filename), function () {
         {
           channel: 'boxel:oauth-provider',
           event: 'rate-limit-alert',
+          limit: 'new-clients',
+          alertMark: 500,
+          refusedAt: 2000,
+          windowSeconds: 3600,
           message:
             'more than 500 new OAuth clients within 3600 seconds; registration is refused for everyone at 2000',
         },
@@ -928,9 +933,13 @@ module(basename(import.meta.filename), function () {
     test('warns past the alert mark or at the cap, at most once a minute', function (assert) {
       let nowMs = 0;
       let warnings: string[] = [];
+      let raised: RateLimitAlertFacts[] = [];
       let alert = new UnconnectedClientAlert(1000, {
         now: () => nowMs,
-        warn: (message) => warnings.push(message),
+        warn: (message, facts) => {
+          warnings.push(message);
+          raised.push(facts);
+        },
       });
       alert.note({ admitted: true, busy: false });
       alert.note({ admitted: false, reason: 'unavailable' });
@@ -945,6 +954,11 @@ module(basename(import.meta.filename), function () {
       nowMs += 1;
       alert.note({ admitted: false, reason: 'full' });
       assert.strictEqual(warnings.length, 2, 'again a minute later');
+      assert.deepEqual(
+        raised[0],
+        { limit: 'unconnected-clients', alertMark: 800, refusedAt: 1000 },
+        'naming the cap and its numbers, with no window',
+      );
     });
   });
 });

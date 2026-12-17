@@ -1725,7 +1725,7 @@
       ]
     },
     "shell.css": {
-      "bytes": 145172,
+      "bytes": 146188,
       "sources": [
         {
           "package": "@cardstack/boxel-ui@0.0.0",
@@ -2065,10 +2065,6 @@
         },
         {
           "package": "@cardstack/secure-origin",
-          "module": "src/shell/keys/936f4099f7.css"
-        },
-        {
-          "package": "@cardstack/secure-origin",
           "module": "src/shell/keys/a45c1c02bd.css"
         },
         {
@@ -2094,6 +2090,10 @@
         {
           "package": "@cardstack/secure-origin",
           "module": "src/shell/keys/e8a207d923.css"
+        },
+        {
+          "package": "@cardstack/secure-origin",
+          "module": "src/shell/keys/e97d672c75.css"
         },
         {
           "package": "@cardstack/secure-origin",
@@ -2154,7 +2154,7 @@
       ]
     },
     "shell.js": {
-      "bytes": 667304,
+      "bytes": 673454,
       "modules": [
         {
           "package": "@cardstack/boxel-icons@0.0.0",
@@ -2321,7 +2321,7 @@
         {
           "package": "@cardstack/boxel-ui@0.0.0",
           "module": "src/helpers/sanitize-html.ts",
-          "sha256": "c9c85faf46138ec34d51612f05a0516f6264a2c93ebf0d756fc7e2aa5dd9f208",
+          "sha256": "f35d6770459dc06858f8d098a2a94b2bf6063d5714dc5f0321d4f13bb8254e05",
           "size": 735
         },
         {
@@ -2602,7 +2602,7 @@
         {
           "package": "@cardstack/secure-origin",
           "module": "src/security/keys.ts",
-          "size": 9784
+          "size": 9922
         },
         {
           "package": "@cardstack/secure-origin",
@@ -2717,7 +2717,7 @@
         {
           "package": "@cardstack/secure-origin",
           "module": "src/shell/keys/approval-batch.ts",
-          "size": 9733
+          "size": 9762
         },
         {
           "package": "@cardstack/secure-origin",
@@ -2727,7 +2727,7 @@
         {
           "package": "@cardstack/secure-origin",
           "module": "src/shell/keys/approve-page.gts",
-          "size": 49840
+          "size": 55390
         },
         {
           "package": "@cardstack/secure-origin",
@@ -2772,7 +2772,7 @@
         {
           "package": "@cardstack/secure-origin",
           "module": "src/shell/keys/key-approval-notices.gts",
-          "size": 5577
+          "size": 7088
         },
         {
           "package": "@cardstack/secure-origin",
@@ -2802,7 +2802,7 @@
         {
           "package": "@cardstack/secure-origin",
           "module": "src/shell/keys/key-page.gts",
-          "size": 27881
+          "size": 27996
         },
         {
           "package": "@cardstack/secure-origin",
@@ -2867,7 +2867,7 @@
         {
           "package": "@cardstack/secure-origin",
           "module": "src/shell/keys/opened-for.ts",
-          "size": 2762
+          "size": 3108
         },
         {
           "package": "@cardstack/secure-origin",

@@ -1,4 +1,4 @@
-import { type SafeString, htmlSafe } from '@ember/template';
+import { htmlSafe, type SafeString } from '@ember/template';
 
 import { extractCssVariables } from './extract-css-variables.ts';
 import { sanitizeHtml } from './sanitize-html.ts';

@@ -30,7 +30,11 @@ import {
   type RateLimitStore,
   type TokenBucketLimit,
 } from '@cardstack/runtime-common';
-import { logOAuthEvent } from './events.ts';
+import {
+  logOAuthEvent,
+  type RateLimitAlertFacts,
+  type RateLimitAlertName,
+} from './events.ts';
 
 export interface CallerLimit {
   perAddress: AnonymousRateLimit;
@@ -154,23 +158,29 @@ export async function takeFromCallerLimit(
 
 const ALERT_INTERVAL_MS = 60_000;
 
+export interface OperatorAlertOptions {
+  now?: () => number;
+  warn?: (message: string, facts: RateLimitAlertFacts) => void;
+}
+
 // A warning to operators, raised at most once a minute per process however
 // often it is asked for, so a flood makes one warning a minute, not one per
-// request.
+// request. The warning is a `rate-limit-alert` event naming the limit and its
+// numbers, with the message as its sentence.
 export class OperatorAlert {
   #now: () => number;
-  #warn: (message: string) => void;
+  #warn: (message: string, facts: RateLimitAlertFacts) => void;
   #lastWarnedAt: number | undefined;
 
   constructor({
     now = Date.now,
     warn = warnOperators,
-  }: { now?: () => number; warn?: (message: string) => void } = {}) {
+  }: OperatorAlertOptions = {}) {
     this.#now = now;
     this.#warn = warn;
   }
 
-  raise(message: string): void {
+  raise(facts: RateLimitAlertFacts, message: string): void {
     let now = this.#now();
     if (
       this.#lastWarnedAt !== undefined &&
@@ -179,25 +189,28 @@ export class OperatorAlert {
       return;
     }
     this.#lastWarnedAt = now;
-    this.#warn(message);
+    this.#warn(message, facts);
   }
 }
 
 // Warns while requests arrive faster than the alert mark, so a sustained
 // flood is noticed long before the overall bucket refuses anyone. `describe`
 // words the warning from the limit's numbers only: no address, network or
-// client detail.
+// client detail. `name` says which limit it is.
 export class CallerLimitAlert {
   #limit: CallerLimit;
+  #name: RateLimitAlertName;
   #describe: (limit: CallerLimit) => string;
   #alert: OperatorAlert;
 
   constructor(
     limit: CallerLimit,
+    name: RateLimitAlertName,
     describe: (limit: CallerLimit) => string,
-    options: { now?: () => number; warn?: (message: string) => void } = {},
+    options: OperatorAlertOptions = {},
   ) {
     this.#limit = limit;
+    this.#name = name;
     this.#describe = describe;
     this.#alert = new OperatorAlert(options);
   }
@@ -206,12 +219,20 @@ export class CallerLimitAlert {
     if (!outcome.admitted || !outcome.busy) {
       return;
     }
-    this.#alert.raise(this.#describe(this.#limit));
+    this.#alert.raise(
+      {
+        limit: this.#name,
+        alertMark: this.#limit.alertAfter,
+        refusedAt: this.#limit.overall.requests,
+        windowSeconds: this.#limit.overall.windowSeconds,
+      },
+      this.#describe(this.#limit),
+    );
   }
 }
 
-function warnOperators(message: string) {
-  logOAuthEvent('warn', { event: 'rate-limit-alert' }, message);
+function warnOperators(message: string, facts: RateLimitAlertFacts) {
+  logOAuthEvent('warn', { event: 'rate-limit-alert', ...facts }, message);
   Sentry.captureMessage(message, 'warning');
 }
 

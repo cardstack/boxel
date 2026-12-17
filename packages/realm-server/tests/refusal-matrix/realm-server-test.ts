@@ -433,6 +433,15 @@ const REALM_SCOPED_SERVER_PROBES: ServerProbe[] = [
     body: (realmURL) => JSON.stringify({ realms: [realmURL] }),
   },
   {
+    // The automations of the realm waiting on the caller's key approvals,
+    // which only the realm's direct writers read.
+    label: 'GET /_key-bindings/waiting (direct writer)',
+    lands: 'GET /_key-bindings/waiting',
+    method: 'GET',
+    path: '/_key-bindings/waiting?realm=<realm-encoded>',
+    accept: SupportedMimeType.JSONAPI,
+  },
+  {
     label: 'GET /_download-realm',
     lands: 'GET /_download-realm',
     method: 'GET',

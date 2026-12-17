@@ -6,8 +6,8 @@ import FreestyleUsage from 'ember-freestyle/components/freestyle/usage';
 import { type BoxelButtonSize, buttonSizeOptions } from '../button/index.gts';
 import ContextButton, {
   type ContextButtonIcon,
-  type ContextButtonVariant,
   contextButtonIconOptions,
+  type ContextButtonVariant,
   contextButtonVariants,
 } from './index.gts';
 

@@ -425,7 +425,7 @@ module(basename(import.meta.filename), function (hooks) {
       assert.strictEqual(unwritten.status, 404, 'nothing was written');
     });
 
-    test('each refusal is an event naming its client, grant and user by pseudonym', async function (assert) {
+    test('each refusal is an event naming its client, grant and user by pseudonym, and the route it was refused at', async function (assert) {
       let { token, grantId } = await oauthToken(OWNER, { scope: 'boxel:read' });
       let lines = await logLinesDuring(['boxel:oauth-provider'], async () => {
         await patchCard(token);
@@ -443,16 +443,21 @@ module(basename(import.meta.filename), function (hooks) {
       assert.deepEqual(
         oauthEvents(lines)
           .filter(({ event }) => event === 'resource-refused')
-          .map(({ reason, resource, client, grant, user }) => ({
+          .map(({ reason, resource, client, grant, user, route }) => ({
             reason,
             resource,
             client,
             grant,
             user,
+            route,
           })),
         [
-          { reason: 'insufficient-scope', ...expected },
-          { reason: 'route-not-mapped', ...expected },
+          {
+            reason: 'insufficient-scope',
+            ...expected,
+            route: 'POST <realm>/.*',
+          },
+          { reason: 'route-not-mapped', ...expected, route: 'GET /_user' },
         ],
         'the realm and the realm server each record theirs',
       );

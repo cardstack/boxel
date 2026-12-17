@@ -6,15 +6,15 @@ import Component from '@glimmer/component';
 import { tracked } from '@glimmer/tracking';
 import FreestyleUsage from 'ember-freestyle/components/freestyle/usage';
 import {
-  type CSSVariableInfo,
   cssVariable,
+  type CSSVariableInfo,
 } from 'ember-freestyle/decorators/css-variable';
 
 import { cssVar } from '../../helpers.gts';
 import BoxelButton from '../button/index.gts';
 import BoxelTooltip, {
-  type TooltipThemeVariant,
   TOOLTIP_VARIANTS,
+  type TooltipThemeVariant,
 } from './index.gts';
 
 export default class TooltipUsage extends Component {
