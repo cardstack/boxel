@@ -12,6 +12,14 @@ versions may change syntax behavior until `1.0.0`.
 
 ### Added
 
+- **`bxl` as a tag.** `` bxl`Subtotal * 2` `` builds the same
+  `computeVia` function as ``bxl(fx`Subtotal * 2`)``. Its
+  interpolations are typed `never[]`, so a JavaScript `${…}` fails type
+  checking and throws if it reaches the tag; BXL's own `\(…)`
+  interpolation is kept. The call form, its `{ as }` option, and the
+  `expression` / `expr` aliases are unchanged; the aliases keep the
+  call form's type.
+
 - **Request-context builtins for card operations.** A new eager
   `request-context` library gives a program what one request carries:
   `params("key")` reads the payload the caller sent, `actor()` returns the

@@ -20,7 +20,7 @@ rules, so a failing case name points straight at the one that broke.
 | File                        | Rules                                                                                                                    |
 | --------------------------- | ------------------------------------------------------------------------------------------------------------------------ |
 | `runtime-null-tolerance.ts` | §6 null iteration · §7 null arithmetic · §8 assertString/Number coercion · §9 startswith/endswith                        |
-| `expression-factory.ts`     | §10 jq backslash preservation · §11 mode dispatch · §11a `as` materialization and Excel-error catch                      |
+| `expression-factory.ts`     | §10 jq backslash preservation · §11 mode dispatch · §11a `as` materialization and Excel-error catch · §11b the `bxl` tag |
 | `compiler-readable.ts`      | §12 PascalCase fallback · §13 JQ_KEYWORDS guard · §16 mixed syntax                                                       |
 | `excel-error-tolerance.ts`  | Excel error sentinels surface as `null` at the `bxl()` boundary                                                          |
 | `materialize.ts`            | The `as: Cls` fallback path — `new Cls()` plus `Object.assign`, with no card runtime present                             |
