@@ -690,7 +690,7 @@ module('Integration | approve pages', function (hooks) {
     });
   }
 
-  test('opened for several automations, the page leads with the code, keeps what changed behind the toggle, and approves them all in one confirmation naming the summary it showed', async function (assert) {
+  test('opened for several automations, the page shows what changed with the code, keeps the automations and calls behind the toggle, and approves them all in one confirmation naming the summary it showed', async function (assert) {
     const BOTS = [1, 2, 3, 4, 5].map((n) => `${REALM}Automation/bot-${n}`);
     serveBots(BOTS);
     visitShell(
@@ -714,24 +714,8 @@ module('Integration | approve pages', function (hooks) {
     assert
       .dom('[data-test-approve-code]')
       .includesText(
-        'Approve only if this code matches the one shown where you started. A match means this page asks you to confirm the same changes you were originally presented with.',
+        'Approve only if these changes and this code match the ones you were originally presented with.',
       );
-    assert
-      .dom('[data-test-approve-changes]')
-      .doesNotExist('what changed waits behind the toggle');
-    assert
-      .dom('[data-test-approve-details]')
-      .doesNotExist('the automations and calls wait behind the toggle');
-    assert
-      .dom('[data-test-approve-details-toggle]')
-      .hasText('Show what changed, the 5 automations and 4 calls')
-      .hasAttribute('aria-expanded', 'false');
-    assert.dom('[data-test-approve-save]').hasText('Approve 5 automations');
-
-    await click('[data-test-approve-details-toggle]');
-    assert
-      .dom('[data-test-approve-details-toggle]')
-      .hasAttribute('aria-expanded', 'true');
     assert
       .dom('[data-test-approve-changes] h2')
       .hasText('Changed since your last approval');
@@ -740,7 +724,21 @@ module('Integration | approve pages', function (hooks) {
         e.textContent?.trim(),
       ),
       ['New call: Issue create', 'GitHub calls per run: 40 (was 20)'],
+      'what changed shows beside the code, since the code alone can’t vouch for how the opener described it',
     );
+    assert
+      .dom('[data-test-approve-details]')
+      .doesNotExist('the automations and calls wait behind the toggle');
+    assert
+      .dom('[data-test-approve-details-toggle]')
+      .hasText('Show the 5 automations and 4 calls')
+      .hasAttribute('aria-expanded', 'false');
+    assert.dom('[data-test-approve-save]').hasText('Approve 5 automations');
+
+    await click('[data-test-approve-details-toggle]');
+    assert
+      .dom('[data-test-approve-details-toggle]')
+      .hasAttribute('aria-expanded', 'true');
     assert.deepEqual(
       [...document.querySelectorAll('[data-test-approve-automation]')].map(
         (e) => e.textContent?.trim(),

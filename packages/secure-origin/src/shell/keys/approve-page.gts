@@ -429,16 +429,6 @@ class Approve extends Component<{ Args: ApproveArgs }> {
             {{/if}}
           </:intro>
           <:default>
-            {{#if this.codeShown}}
-              <div class='code' data-test-approve-code>
-                <code>{{this.automationChanges.code}}</code>
-                <p>
-                  Approve only if this code matches the one shown where you
-                  started. A match means this page asks you to confirm the same
-                  changes you were originally presented with.
-                </p>
-              </div>
-            {{/if}}
             {{#if this.changesShown}}
               <section
                 class='automation-changes'
@@ -456,6 +446,15 @@ class Approve extends Component<{ Args: ApproveArgs }> {
                   {{/each}}
                 </ul>
               </section>
+            {{/if}}
+            {{#if this.codeShown}}
+              <div class='code' data-test-approve-code>
+                <code>{{this.automationChanges.code}}</code>
+                <p>
+                  Approve only if these changes and this code match the ones you
+                  were originally presented with.
+                </p>
+              </div>
             {{/if}}
             {{#if this.compact}}
               <Button
@@ -886,10 +885,13 @@ class Approve extends Component<{ Args: ApproveArgs }> {
         background-color: var(--muted);
       }
       .automation-changes h2 {
-        font: var(--boxel-font-sm);
+        margin: 0;
+        padding-inline-start: 0;
+        font: 600 var(--boxel-font-sm);
         color: var(--muted-foreground);
       }
       .automation-changes ul {
+        margin: 0;
         padding-inline-start: var(--boxel-sp);
       }
       .code {
@@ -1259,27 +1261,23 @@ class Approve extends Component<{ Args: ApproveArgs }> {
     let automations = this.batch?.automations?.length ?? 1;
     let calls = this.tickedOperations.length;
     let callsPhrase = `${calls} ${calls === 1 ? 'call' : 'calls'}`;
-    let what =
-      automations > 1
-        ? `the ${automations} automations and ${callsPhrase}`
-        : `the ${callsPhrase}`;
-    return this.codeShown ? `what changed, ${what}` : what;
+    return automations > 1
+      ? `the ${automations} automations and ${callsPhrase}`
+      : `the ${callsPhrase}`;
   }
 
   // Opened from the AI assistant, the CLI or the workspace's settings, the
-  // page that opened this one already told the user what changed and showed
-  // the code, so this page leads with the code alone and keeps the changes
-  // behind the toggle. Opened from the key page, nothing else showed them, so
-  // the changes lead and there is no code to compare.
+  // page that opened this one showed the same changes and code, so the code
+  // follows the changes here for the user to compare. The code proves only
+  // that the opener read this summary, not that it described it honestly, so
+  // the changes always show on this page. Opened from the key page, nothing
+  // else showed them, so there is no code to compare.
   private get codeShown() {
     return Boolean(this.automationChanges) && !this.fromKeyPage;
   }
 
   private get changesShown() {
-    return (
-      Boolean(this.automationChanges?.lines.length) &&
-      (!this.compact || !this.codeShown || this.showDetails)
-    );
+    return Boolean(this.automationChanges?.lines.length);
   }
 
   // Approved for opened cards too, the done page says who sends each key

@@ -44,8 +44,10 @@ its params. A change to who pays, the operations or the webhooks, or a raised
 cap, asks the key's owner again. An edit to the script or the params keeps the
 automation running without asking or telling anyone. The schedule is never asked about. One confirmation approves every
 automation of a realm that waits on the same key owner, and shows what changed
-in a few short lines with a code that ties it to what the AI assistant or the
-CLI said. This ADR builds on
+in a few short lines on the approve page itself, beside a code that matches
+the one the AI assistant or the CLI quoted. The code proves only that the
+opener read the same summary, so the page shows the lines rather than relying
+on how the opener described them. This ADR builds on
 ADR 005 (approvals happen only in the secure window or the CLI), ADR 011
 (whom a notice may name), ADR 026 (whom a run acts as) and ADR 028 (the card
 holds the definition, and a server row holds the payer and the state).
@@ -280,8 +282,9 @@ approval keeps the edit-then-run path from spending someone else's key.
   (§1.2).
 - **Let the AI assistant or the CLI approve when the person agrees in the
   chat.** Card code and a compromised assistant can type into the chat, so
-  only a click in the secure window approves (ADR 005 §1.1). The shared code
-  ties the page to what the assistant said instead.
+  only a click in the secure window approves (ADR 005 §1.1). The approve page
+  shows the changes itself, with a code the assistant quoted, so the person
+  compares what the page says with what the assistant said.
 - **Show every call of every automation in full on the approve page.** A page
   that long reads like a licence agreement, and people learn to approve it
   unread. Leading with what changed keeps the decision in view, and the full

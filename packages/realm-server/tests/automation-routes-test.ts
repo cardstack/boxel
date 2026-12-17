@@ -2894,6 +2894,26 @@ module(basename(import.meta.filename), function (hooks) {
         assert.true(/^[2-9A-Z]{2}-[2-9A-Z]{3}$/.test(changes.code));
       });
 
+      test('an approved automation whose approval has no scope key lists the calls it waits on in its summary, though its version is unchanged', async function (assert) {
+        await switchOnApproved();
+        await dbAdapter.execute(
+          `UPDATE automation_key_approvals SET scope_key = NULL WHERE automation_id = $1`,
+          { bind: [automationId(KEYED)] },
+        );
+        await dbAdapter.execute(
+          `UPDATE automations SET state = 'waiting-for-key-approval' WHERE automation_id = $1`,
+          { bind: [automationId(KEYED)] },
+        );
+        let waiting = await request
+          .get('/_key-bindings/waiting')
+          .query({ realm: realmURL.href })
+          .set('Authorization', auth(OWNER));
+        assert.strictEqual(waiting.status, 200, waiting.text);
+        let { changes } = waiting.body.data.attributes;
+        assert.deepEqual(changes.lines, ['Not approved yet: Inbox list']);
+        assert.true(/^[2-9A-Z]{2}-[2-9A-Z]{3}$/.test(changes.code));
+      });
+
       test('an approval moved to a version with the same scope keeps its scope key, and one moved to another scope loses it', async function (assert) {
         await switchOnApproved();
         let scopeKey = async () =>

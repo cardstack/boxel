@@ -774,9 +774,27 @@ async function automationApprovalBatch(
       changes,
     });
   }
-  // The calls that wait for reasons the versions don't show.
+  // The calls that wait for reasons the versions don't show. An automation
+  // whose version shows nothing that asks for approval (one approved before
+  // the approvals matched on scope, or with a call left unticked earlier)
+  // lists every call it waits on, or the summary would explain nothing.
   let added = new Set(
     automations.flatMap(({ changes }) => changes.operations.added),
+  );
+  let unexplained = new Set(
+    automations.flatMap(({ changes }, i) =>
+      changes.first ||
+      changes.payer ||
+      changes.operations.added.length > 0 ||
+      changes.operations.removed.length > 0 ||
+      changes.webhooks.added.length > 0 ||
+      changes.webhooks.removed.length > 0 ||
+      changes.raisedCaps.length > 0
+        ? []
+        : (givenBy.get(shown[i]) ?? []).map(({ missing }) =>
+            operationKeyOf(missing),
+          ),
+    ),
   );
   let requests: ChangesSummary['requests'] = { changed: [], waiting: [] };
   for (let group of collected.groups.values()) {
@@ -786,7 +804,10 @@ async function automationApprovalBatch(
       }
       if (status === 'changed') {
         requests.changed.push(key);
-      } else if (status === 'new' && !added.has(key)) {
+      } else if (
+        unexplained.has(key) ||
+        (status === 'new' && !added.has(key))
+      ) {
         requests.waiting.push(key);
       }
     }
