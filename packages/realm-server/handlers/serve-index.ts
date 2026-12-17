@@ -1298,6 +1298,16 @@ export function createServeIndex(deps: ServeIndexDeps): ServeIndexHandlers {
       );
     }
 
+    // The Vite dev server injects the host's own stylesheets from JavaScript,
+    // so in development a prerendered page links them as one file the dev
+    // server serves (`devHostStyles` in the host's vite.config.mjs). A built
+    // host links its stylesheets from index.html already.
+    if (isolatedHTML != null && assetsURL.hostname === 'localhost') {
+      headFragments.push(
+        `<link rel="stylesheet" href="${new URL('_dev-host-styles.css', assetsURL).href}" />`,
+      );
+    }
+
     let headFragment =
       headHTML != null
         ? doc.createRange().createContextualFragment(headHTML)

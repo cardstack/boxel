@@ -245,6 +245,52 @@ function quietOptimizedDepSourcemapWarnings() {
   };
 }
 
+// A built host links its stylesheets from index.html, so a page the realm
+// server prerenders is styled before the app boots. The dev server instead
+// injects each stylesheet from JavaScript, which leaves a prerendered page
+// unstyled until the app takes over. This serves every stylesheet the dev
+// server has handed a browser so far, in the order it first did, as one file
+// the realm server links from a prerendered page in development. The
+// prerenderer runs this same host, so by the time a page is prerendered its
+// stylesheets are among them. serve-index.ts in the realm server names the
+// same path.
+const DEV_HOST_STYLES_PATH = '/_dev-host-styles.css';
+
+function devHostStyles() {
+  return {
+    name: 'boxel-dev-host-styles',
+    apply: 'serve',
+    configureServer(server) {
+      server.middlewares.use(async (req, res, next) => {
+        if ((req.url ?? '').split('?')[0] !== DEV_HOST_STYLES_PATH) {
+          return next();
+        }
+        try {
+          // Each stylesheet is read out of the module the dev server already
+          // compiled for the browser, which carries it as a string literal.
+          // Scoped stylesheets are virtual modules that resolve only from the
+          // component importing them, so they can't be requested afresh.
+          let sheets = [];
+          for (let mod of server.environments.client.moduleGraph.idToModuleMap.values()) {
+            let match = mod.transformResult?.code.match(
+              /const __vite__css = ("(?:[^"\\]|\\.)*")/,
+            );
+            if (match) {
+              sheets.push(JSON.parse(match[1]));
+            }
+          }
+          res.setHeader('Content-Type', 'text/css');
+          res.setHeader('Cache-Control', 'no-cache');
+          res.setHeader('Access-Control-Allow-Origin', '*');
+          res.end(sheets.join('\n'));
+        } catch (e) {
+          next(e);
+        }
+      });
+    },
+  };
+}
+
 // In environment mode (BOXEL_ENVIRONMENT set), scripts/vite-with-traefik.js
 // exposes the public Traefik hostname via BOXEL_HOST_HOSTNAME so we can let it
 // through Vite's host check (for both `vite` and `vite preview`) and tell the
@@ -369,6 +415,7 @@ export default defineConfig(({ mode }) => ({
     classicEmberSupport(),
     ember(),
     quietOptimizedDepSourcemapWarnings(),
+    devHostStyles(),
     // extra plugins here
     babel({
       babelHelpers: 'runtime',
