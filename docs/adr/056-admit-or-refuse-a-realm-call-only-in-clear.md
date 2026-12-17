@@ -69,7 +69,12 @@ be added to a route or an entry point. Two refusals carry out a decision Clear
 made at a point only the route knows, and are not admission checks: the seal
 Clear defers to a route (`Clearance.seal`), and the anonymous budget counted
 once the call's cost is known or settled once it has run (Settle, §1.7),
-which MAY replace the answer when the budget is spent.
+which MAY replace the answer when the budget is spent. A limit on the
+server's load or on a caller's rate across calls (search shedding, a
+connection's rate bucket) is not an admission check either: it is refused by
+the Limits step that runs after Clear, or, for a connection's own rate, by
+its transport before any procedure runs (ADR 055 §1.5), since it decides
+whether the server takes the call now, not whether the caller may make it.
 
 ### 1.2. A value, never a response
 
@@ -128,7 +133,8 @@ the ceiling refused, on a public realm as on any other.
 ### 1.5. The realm server's Clear
 
 The realm server MUST admit or refuse a call only in its own Clear, `clear`
-(`packages/realm-server/realm-procedures/clear.ts`), a free function of the
+(`packages/realm-server/realm-procedures/clear.ts`), apart from the limits on
+load and rate that §1.1 leaves to the Limits step. Clear is a free function of the
 requester, the descriptor, the target the call names (its caller, one realm,
 several realms, or the server itself), the transport and a host. It MUST
 return a `ServerClearance` or a `Refusal`, and §1.2 and §1.3 hold for it. It

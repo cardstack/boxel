@@ -179,7 +179,9 @@ export interface PreparedSearch {
 
 // Both procedures' posture: a caller who presented no credential may search
 // what anyone may read, and what a realm's policy opens to it; a realm the
-// caller can't read is carried, so each realm answers for itself.
+// caller can't read is carried, so each realm answers for itself. Both are
+// shed under load: each runner's Limits step holds a slot of the search
+// admission gate for the call while its search runs.
 const posture = {
   callers: 'user-or-anonymous',
   unreadableRealms: 'carry',
@@ -190,6 +192,7 @@ export const searchEntriesDescriptor: ServerDescriptor<'user-or-anonymous'> = {
   level: 'read',
   target: 'realms',
   posture,
+  limits: { shed: 'search' },
 };
 
 export const searchCardsDescriptor: ServerDescriptor<'user-or-anonymous'> = {
@@ -197,6 +200,7 @@ export const searchCardsDescriptor: ServerDescriptor<'user-or-anonymous'> = {
   level: 'read',
   target: 'realms',
   posture,
+  limits: { shed: 'search' },
 };
 
 // How a search that fails outright is worded to the caller and named in the

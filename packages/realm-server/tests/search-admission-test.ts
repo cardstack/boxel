@@ -17,10 +17,12 @@ import {
   setSearchAdmissionForTests,
 } from '../search-inflight.ts';
 import {
+  admitSearchRequest,
   attributeSearchRequest,
   httpLogging,
   releaseSearchAdmission,
   searchAdmission,
+  type SearchRequestAdmission,
 } from '../middleware/index.ts';
 
 // The admission gate is what stands between a burst of searches and a heap
@@ -207,7 +209,8 @@ module(basename(import.meta.filename), function () {
         ctxt.body = JSON.stringify({ data: [] });
       };
       router.post('/_federated-search', search);
-      router.options('/_federated-search', async (ctxt) => {
+      router.post('/other-realm/_search', search);
+      router.options('/other-realm/_search', async (ctxt) => {
         ctxt.status = 204;
       });
       router.post('/some-realm/_search', search);
@@ -241,7 +244,7 @@ module(basename(import.meta.filename), function () {
     // find the slot taken.
     function holdSearch(
       app: ReturnType<typeof buildApp>,
-      path = '/_federated-search',
+      path = '/other-realm/_search',
       headers: Record<string, string> = {},
     ) {
       let held = new Promise<void>((resolve) => (onHeld = resolve));
@@ -285,7 +288,7 @@ module(basename(import.meta.filename), function () {
       let held = await fillGate(app);
       let shedBefore = getSearchShedCount();
 
-      let shed = await send(app, '/_federated-search');
+      let shed = await send(app, '/other-realm/_search');
       assert.strictEqual(shed.status, 429);
       assert.strictEqual(shed.headers['retry-after'], '1');
       assert.strictEqual(
@@ -315,7 +318,7 @@ module(basename(import.meta.filename), function () {
       let app = buildApp();
       let held = await fillGate(app);
 
-      let waiting = send(app, '/_federated-search');
+      let waiting = send(app, '/other-realm/_search');
       // Long enough for the request to reach the gate and queue, well short
       // of its wait.
       await wait(50);
@@ -342,12 +345,27 @@ module(basename(import.meta.filename), function () {
       await Promise.all(held);
     });
 
+    // The realm server's own search is a procedure, which takes its slot in
+    // its Limits step once Clear admits it (`realm-procedures/limits.ts`),
+    // so the middleware leaves it alone.
+    test('the federated search is left to its procedure', async function (assert) {
+      let app = buildApp();
+      let held = await fillGate(app);
+      let passed = await send(app, '/_federated-search');
+      assert.strictEqual(passed.status, 200);
+      assert_inFlight(2);
+      for (let release of holds) {
+        release();
+      }
+      await Promise.all(held);
+    });
+
     test('every spelling of a search path the router accepts is gated', async function (assert) {
       let app = buildApp();
       let held = await fillGate(app);
       for (let path of [
-        '/_federated-search/',
-        '/_FEDERATED-SEARCH',
+        '/other-realm/_search/',
+        '/other-realm/_Search',
         '/some-realm/_search/',
         '/some-realm/_SEARCH',
       ]) {
@@ -364,7 +382,7 @@ module(basename(import.meta.filename), function () {
     test('a preflight to a search path is neither counted nor shed', async function (assert) {
       let app = buildApp();
       let held = await fillGate(app);
-      let preflight = await supertest(app).options('/_federated-search');
+      let preflight = await supertest(app).options('/other-realm/_search');
       assert.strictEqual(preflight.status, 204);
       assert_inFlight(2);
       for (let release of holds) {
@@ -376,14 +394,14 @@ module(basename(import.meta.filename), function () {
     test('a handler can hand its slot back before its response ends', async function (assert) {
       setSearchAdmissionForTests({ limit: 2, waitMs: 2000 });
       let app = buildApp();
-      let releasing = holdSearch(app, '/_federated-search?releaseEarly=1');
+      let releasing = holdSearch(app, '/other-realm/_search?releaseEarly=1');
       await releasing.held;
       assert_inFlight(0, 'released while the response is still open');
 
       // The freed slot is real: with the gate full again, a waiter is blocked
       // by the two computing searches, not by the early-released one.
       let held = await fillGate(app);
-      let waiting = send(app, '/_federated-search');
+      let waiting = send(app, '/other-realm/_search');
       await wait(50);
       let blocked = await settledWithin(waiting, 20);
       assert.false(blocked.settled, 'the gate is full');
@@ -414,7 +432,7 @@ module(basename(import.meta.filename), function () {
     // that computation until its own response ends.
     test('a search that hands its slot back early is still a request in flight until its response ends', async function (assert) {
       let app = buildApp();
-      let releasing = holdSearch(app, '/_federated-search?releaseEarly=1');
+      let releasing = holdSearch(app, '/other-realm/_search?releaseEarly=1');
       await releasing.held;
       assert_inFlight(0, 'the slot is back');
       assert.strictEqual(
@@ -437,7 +455,7 @@ module(basename(import.meta.filename), function () {
       let held = await fillGate(app);
       assert.strictEqual(getSearchRequestsInFlight(), 2);
 
-      let shed = await send(app, '/_federated-search');
+      let shed = await send(app, '/other-realm/_search');
       assert.strictEqual(shed.status, 429);
       assert.strictEqual(
         getSearchRequestsInFlight(),
@@ -454,7 +472,7 @@ module(basename(import.meta.filename), function () {
 
     test('indexing traffic is counted as requests too', async function (assert) {
       let app = buildApp();
-      let indexing = holdSearch(app, '/_federated-search', {
+      let indexing = holdSearch(app, '/other-realm/_search', {
         'x-boxel-job-id': '42.7',
       });
       await indexing.held;
@@ -471,7 +489,7 @@ module(basename(import.meta.filename), function () {
       let app = buildApp();
       let searching = holdSearch(
         app,
-        `/_federated-search?realms=${REALM_A},${REALM_B}`,
+        `/other-realm/_search?realms=${REALM_A},${REALM_B}`,
       );
       await searching.held;
       assert.strictEqual(getRealmSearchRequestsInFlight(REALM_A), 1);
@@ -509,7 +527,7 @@ module(basename(import.meta.filename), function () {
         let client = httpRequest({
           port,
           method: 'POST',
-          path: `/_federated-search?releaseEarly=1&hold=1&realms=${REALM_A}`,
+          path: `/other-realm/_search?releaseEarly=1&hold=1&realms=${REALM_A}`,
         });
         client.on('error', () => {});
         client.end('{}');
@@ -560,7 +578,7 @@ module(basename(import.meta.filename), function () {
           let client = httpRequest({
             port,
             method: 'POST',
-            path: '/_federated-search?hold=1',
+            path: '/other-realm/_search?hold=1',
           });
           client.on('error', () => {});
           client.end('{}');
@@ -573,7 +591,7 @@ module(basename(import.meta.filename), function () {
         let queued = httpRequest({
           port,
           method: 'POST',
-          path: '/_federated-search',
+          path: '/other-realm/_search',
         });
         queued.on('error', () => {});
         queued.end('{}');
@@ -605,6 +623,54 @@ module(basename(import.meta.filename), function () {
       }
     });
 
+    // A search procedure asks for its slot once Clear has answered, which
+    // awaits the database: a client that leaves during that wait has closed
+    // its response before any `close` listener of the admission's is on it.
+    test('a search whose client left before it asked for a slot takes none', async function (assert) {
+      setSearchAdmissionForTests({ limit: 2, waitMs: 2000 });
+      let clear!: () => void;
+      let clearing = new Promise<void>((resolve) => (clear = resolve));
+      let reachedClear!: () => void;
+      let atClear = new Promise<void>((resolve) => (reachedClear = resolve));
+      let admitted!: (outcome: SearchRequestAdmission) => void;
+      let admission = new Promise<SearchRequestAdmission>(
+        (resolve) => (admitted = resolve),
+      );
+      let app = new Koa();
+      app.use(async (ctxt) => {
+        reachedClear();
+        await clearing;
+        admitted(await admitSearchRequest(ctxt));
+        ctxt.status = 200;
+      });
+      let server: Server = createServer(app.callback());
+      await new Promise<void>((resolve) => server.listen(0, resolve));
+      try {
+        let { port } = server.address() as AddressInfo;
+        let client = httpRequest({
+          port,
+          method: 'POST',
+          path: '/_federated-search',
+        });
+        client.on('error', () => {});
+        client.end('{}');
+        await atClear;
+        client.destroy();
+        await wait(50);
+        clear();
+        assert.deepEqual(await admission, { admitted: false, gone: true });
+        assert_inFlight(0, 'no slot was taken');
+        assert.strictEqual(
+          getSearchRequestsInFlight(),
+          0,
+          'and no request is counted',
+        );
+      } finally {
+        server.closeAllConnections();
+        await new Promise<void>((resolve) => server.close(() => resolve()));
+      }
+    });
+
     test('a non-search request is not counted', async function (assert) {
       let app = buildApp();
       let { response, held } = holdSearch(app, '/some-realm/cards');
@@ -618,12 +684,12 @@ module(basename(import.meta.filename), function () {
       let app = buildApp();
       let held = await fillGate(app);
 
-      let byJobId = await send(app, '/_federated-search', {
+      let byJobId = await send(app, '/other-realm/_search', {
         'x-boxel-job-id': '42.7',
       });
       assert.strictEqual(byJobId.status, 200, 'a job-stamped search runs');
 
-      let duringPrerender = await send(app, '/_federated-search', {
+      let duringPrerender = await send(app, '/other-realm/_search', {
         'x-boxel-during-prerender': '1',
       });
       assert.strictEqual(
@@ -646,13 +712,13 @@ module(basename(import.meta.filename), function () {
       // One interactive hold plus one indexing hold fills a gate of two.
       let first = holdSearch(app);
       await first.held;
-      let indexing = holdSearch(app, '/_federated-search', {
+      let indexing = holdSearch(app, '/other-realm/_search', {
         'x-boxel-job-id': '42.7',
       });
       await indexing.held;
       assert_inFlight(2);
 
-      let shed = await send(app, '/_federated-search');
+      let shed = await send(app, '/other-realm/_search');
       assert.strictEqual(shed.status, 429, 'the gate is full');
 
       for (let release of holds) {

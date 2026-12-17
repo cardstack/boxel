@@ -15,7 +15,10 @@ import { CLIENT_IP_HEADER } from '@cardstack/runtime-common/anonymous-access';
 import { CardError } from '@cardstack/runtime-common/error';
 import { carriesRunToken } from '@cardstack/runtime-common/run-token';
 import { AuthorizationError } from '@cardstack/runtime-common/router';
-import { defineProcedure } from '@cardstack/runtime-common/realm-procedures/contract';
+import {
+  defineProcedure,
+  noLimits,
+} from '@cardstack/runtime-common/realm-procedures/contract';
 import type {
   RealmProcedure,
   RealmTarget,
@@ -2782,12 +2785,16 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function (hooks) {
         },
       );
       let directory = { url: target.url };
-      let executed = await target.execute(throwing, {
-        requester: requesterFromOAuthCaller(lookup.caller, mcp),
-        target: directory,
-        input: async () => directory,
-        transport: 'mcp',
-      });
+      let executed = await target.execute(
+        throwing,
+        {
+          requester: requesterFromOAuthCaller(lookup.caller, mcp),
+          target: directory,
+          input: async () => directory,
+          transport: 'mcp',
+        },
+        noLimits,
+      );
       if (!('refusal' in executed)) {
         throw new Error('the work ran without refusing');
       }
