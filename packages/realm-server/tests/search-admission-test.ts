@@ -17,10 +17,12 @@ import {
   setSearchAdmissionForTests,
 } from '../search-inflight.ts';
 import {
+  admitSearchRequest,
   attributeSearchRequest,
   httpLogging,
   releaseSearchAdmission,
   searchAdmission,
+  type SearchRequestAdmission,
 } from '../middleware/index.ts';
 
 // The admission gate is what stands between a burst of searches and a heap
@@ -616,6 +618,54 @@ module(basename(import.meta.filename), function () {
           release();
         }
         holds = [];
+        server.closeAllConnections();
+        await new Promise<void>((resolve) => server.close(() => resolve()));
+      }
+    });
+
+    // A search procedure asks for its slot once Clear has answered, which
+    // awaits the database: a client that leaves during that wait has closed
+    // its response before any `close` listener of the admission's is on it.
+    test('a search whose client left before it asked for a slot takes none', async function (assert) {
+      setSearchAdmissionForTests({ limit: 2, waitMs: 2000 });
+      let clear!: () => void;
+      let clearing = new Promise<void>((resolve) => (clear = resolve));
+      let reachedClear!: () => void;
+      let atClear = new Promise<void>((resolve) => (reachedClear = resolve));
+      let admitted!: (outcome: SearchRequestAdmission) => void;
+      let admission = new Promise<SearchRequestAdmission>(
+        (resolve) => (admitted = resolve),
+      );
+      let app = new Koa();
+      app.use(async (ctxt) => {
+        reachedClear();
+        await clearing;
+        admitted(await admitSearchRequest(ctxt));
+        ctxt.status = 200;
+      });
+      let server: Server = createServer(app.callback());
+      await new Promise<void>((resolve) => server.listen(0, resolve));
+      try {
+        let { port } = server.address() as AddressInfo;
+        let client = httpRequest({
+          port,
+          method: 'POST',
+          path: '/_federated-search',
+        });
+        client.on('error', () => {});
+        client.end('{}');
+        await atClear;
+        client.destroy();
+        await wait(50);
+        clear();
+        assert.deepEqual(await admission, { admitted: false, gone: true });
+        assert_inFlight(0, 'no slot was taken');
+        assert.strictEqual(
+          getSearchRequestsInFlight(),
+          0,
+          'and no request is counted',
+        );
+      } finally {
         server.closeAllConnections();
         await new Promise<void>((resolve) => server.close(() => resolve()));
       }

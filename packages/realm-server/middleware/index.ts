@@ -533,6 +533,12 @@ export async function admitSearchRequest(
   let isIndexing =
     sanitizePrerenderJobId(ctxt.get(PRERENDER_JOB_ID_HEADER)) !== null ||
     ctxt.get(DURING_PRERENDER_HEADER).length > 0;
+  // A search procedure asks after Clear, which awaits the database: a client
+  // that went away meanwhile has already closed its response, and the
+  // `close` listener below would never fire to hand back what it took.
+  if (responseGone(ctxt)) {
+    return { admitted: false, gone: true };
+  }
   let arrivedAt = Date.now();
   let closed = false;
   let release: (() => void) | undefined;
@@ -604,6 +610,22 @@ export async function admitSearchRequest(
     ctxt.state[SEARCH_REQUEST] = searchRequest;
   }
   return { admitted: true };
+}
+
+// Whether the request's response is closed already, its connection gone or
+// its answer sent, over HTTP/1.1 or HTTP/2.
+function responseGone(ctxt: Koa.Context): boolean {
+  let res = ctxt.res as typeof ctxt.res & {
+    closed?: boolean;
+    stream?: { destroyed?: boolean };
+  };
+  return Boolean(
+    res.destroyed ||
+    res.closed ||
+    res.writableEnded ||
+    res.stream?.destroyed ||
+    ctxt.req.socket?.destroyed,
+  );
 }
 
 // What a shed search is told, by the route and by `/mcp` alike.
