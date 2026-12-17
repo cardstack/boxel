@@ -1861,10 +1861,10 @@ export class PgAdapter implements DBAdapter {
           },
           count: Infinity,
           dir: join(import.meta.dirname, 'migrations'),
-          // Ignore the eslint config and the `package.json` that pins this dir
-          // to `type:commonjs` (the CJS migration files use `exports.up`); both
-          // sit in the migrations dir but aren't migrations.
-          ignorePattern: '.*\\.eslintrc\\.js|package\\.json',
+          // Ignore the `package.json` that pins this dir to `type:commonjs`
+          // (the CJS migration files use `exports.up`). It sits in the
+          // migrations dir but isn't a migration.
+          ignorePattern: 'package\\.json',
           log: enableLogging ? (...args) => log.info(...args) : () => undefined,
         });
         await this.fixupEnvironmentModePermissions(config);

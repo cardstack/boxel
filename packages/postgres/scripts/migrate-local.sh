@@ -23,7 +23,9 @@ set -euo pipefail
 
 cd "$(dirname "$0")/.."
 
-IGNORE='.*\.eslintrc\.js|package\.json'
+# The `{ "type": "commonjs" }` package.json in each migrations dir is not a
+# migration.
+IGNORE='package\.json'
 
 # node-pg-migrate for one phase: mig <dir> <table> <action> [extra-args...]
 mig() {
