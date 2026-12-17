@@ -4,6 +4,12 @@ import './lib/wtfnode-on-signal.ts';
 import { DEFAULT_GOOGLE_ISSUER } from './lib/google-sign-in.ts';
 import { readConnectEnabled } from './lib/boxel-connect.ts';
 import {
+  ACCOUNT_SETUP_LIMIT,
+  ACCOUNT_SETUP_LIMIT_VAR,
+  parseAccountSetupLimit,
+} from './lib/session-room.ts';
+import { callerLimitFormat } from './lib/oauth-provider/caller-limit.ts';
+import {
   readAuthorizationLimit,
   readDeviceCodeLimit,
   readLoopbackNetworkCheck,
@@ -307,6 +313,19 @@ const anonymousRateLimit = process.env.BOXEL_ANONYMOUS_RATE_LIMIT
 if (process.env.BOXEL_ANONYMOUS_RATE_LIMIT && !anonymousRateLimit) {
   throw new Error(
     `BOXEL_ANONYMOUS_RATE_LIMIT must be a limit as requests/windowSeconds, for example 300/60, not "${process.env.BOXEL_ANONYMOUS_RATE_LIMIT}"`,
+  );
+}
+
+// The limit on first-time account setups, as named parts of
+// `requests/windowSeconds` (see `parseCallerLimit`). Unset,
+// `ACCOUNT_SETUP_LIMIT`. A value that is not a limit stops the server rather
+// than leaving the limit on something nobody chose.
+const accountSetupCallerLimit = process.env[ACCOUNT_SETUP_LIMIT_VAR]
+  ? parseAccountSetupLimit(process.env[ACCOUNT_SETUP_LIMIT_VAR])
+  : undefined;
+if (process.env[ACCOUNT_SETUP_LIMIT_VAR] && !accountSetupCallerLimit) {
+  throw new Error(
+    `${ACCOUNT_SETUP_LIMIT_VAR} must be ${callerLimitFormat(ACCOUNT_SETUP_LIMIT)}, not "${process.env[ACCOUNT_SETUP_LIMIT_VAR]}"`,
   );
 }
 
@@ -1109,6 +1128,7 @@ const reportHostShellToManager = async (dbAdapter: PgAdapter) => {
     prerenderer,
     reportHostShell: () => reportHostShellToManager(dbAdapter),
     linkShapePolicy,
+    ...(accountSetupCallerLimit ? { accountSetupCallerLimit } : {}),
     ...(secureOriginURL ? { secureOriginURL: new URL(secureOriginURL) } : {}),
     secureOriginAppOrigins: (secureOriginAppOrigin ?? []).map(String),
     accountSwitcherEnabled: ACCOUNT_SWITCHER_ENABLED,

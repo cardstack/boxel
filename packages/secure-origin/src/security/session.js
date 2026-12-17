@@ -165,12 +165,10 @@ async function request(url, { method = 'POST', body, token, signal } = {}) {
 /** @typedef {{ token: string, user: string, expiresAt: string }} Session */
 
 // Signs in with a password. `client` is 'window' for this window's own
-// session, 'cli' for a session handed to the CLI. `registrationToken` is the
-// invite code an account just created here registered with, which its first
-// sign-in to Boxel records.
+// session, 'cli' for a session handed to the CLI.
 export async function signInWithPassword(
   config,
-  { username, password, client, registrationToken },
+  { username, password, client },
 ) {
   let json = await request(new URL('_secure-session', config.realmServerURL), {
     body: {
@@ -180,7 +178,6 @@ export async function signInWithPassword(
           username,
           password,
           client,
-          ...(registrationToken ? { registrationToken } : {}),
         },
       },
     },

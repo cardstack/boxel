@@ -24,6 +24,10 @@
 // The holder of shard 0 also deletes the journal's expired events, once an
 // hour (`journal-retention.ts`).
 //
+// The task writes a `start` record when it starts and, once a minute, a
+// `sample` of its realms' journal backlog and the visibility horizon's age
+// (`telemetry.ts`).
+//
 // Background work, such as reconcile passes and maintenance, is scheduled
 // per realm by `background.ts` over the realms the task loaded, and runs in
 // each realm's recorder at its own, lower concurrency. After every turn the
@@ -74,6 +78,8 @@ import {
   type ManagedRecorder,
 } from './recorder.ts';
 import { Semaphore } from './semaphore.ts';
+import { emitRealmHistory } from './telemetry.ts';
+import { horizonAgeMs, unrecordedEvents } from './liveness.ts';
 import type { GroupingLimits } from './grouper.ts';
 import { BackgroundScheduler, type BackgroundOptions } from './background.ts';
 import { findUnregisteredHistories, removeRealmHistory } from './deletion.ts';
@@ -104,6 +110,9 @@ export interface HistorianOptions {
   // Journal retention, which the holder of shard 0 runs every `everyMs`
   // (`journal-retention.ts`); `false` runs none.
   retention?: false | JournalRetentionSettings;
+  // How often the task writes its `sample`, `backlog` and `due` records
+  // (`telemetry.ts`); `false` writes none.
+  sampleEveryMs?: false | number;
   // The recorder for a realm this task records, in place of the default
   // `Recorder`. `beat` beats the heartbeat: a recorder whose work can outlast
   // the health endpoint's stale threshold calls it as it makes progress,
@@ -148,6 +157,10 @@ const DEFAULT_POLL_MS = 1000;
 const DEFAULT_WALK_CONCURRENCY = 2;
 const DEFAULT_CLOCK_GRACE_MS = 1000;
 const DEFAULT_IDLE_AFTER_MS = 5 * 60_000;
+const DEFAULT_SAMPLE_EVERY_MS = 60_000;
+// How long a background kind is due on a realm before the sample writes a
+// `due` record for it.
+const DUE_SAMPLE_AFTER_MS = 5 * 60_000;
 
 export class Historian {
   #options: HistorianOptions;
@@ -181,6 +194,8 @@ export class Historian {
   #retention: Promise<void> | undefined;
   #retentionAbort = new AbortController();
   #retentionDueAt = -Infinity;
+  #sampleDueAt = -Infinity;
+  #sample: Promise<void> | undefined;
 
   constructor(options: HistorianOptions) {
     this.#options = options;
@@ -256,6 +271,13 @@ export class Historian {
       log.info(
         `${lease.holder} running, ${lease.shardCount} shard(s) across ${lease.taskCount} task(s)`,
       );
+      emitRealmHistory({
+        kind: 'start',
+        holder: lease.holder,
+        pid: process.pid,
+        shardCount: lease.shardCount,
+        taskCount: lease.taskCount,
+      });
       while (this.#running()) {
         this.#options.heartbeat.beat();
         this.#wakePending = false;
@@ -277,6 +299,7 @@ export class Historian {
           if (this.#running()) {
             this.#background.dispatch();
             this.#expireJournalIfDue();
+            this.#sampleIfDue();
           }
         }
         if (this.#running()) {
@@ -298,6 +321,7 @@ export class Historian {
       await Promise.all([
         background,
         this.#retention,
+        this.#sample,
         ...this.#stopping.keys(),
       ]);
       // An unsubscribe that fails, as it can when the database is gone, is
@@ -351,6 +375,63 @@ export class Historian {
       .finally(() => {
         this.#retention = undefined;
       });
+  }
+
+  // Writes the task's `sample` record, and a `backlog` record per realm it
+  // records with unrecorded events and a `due` record per background kind
+  // long due, when the last sample was long enough ago. A sample that fails
+  // is logged and taken at the next interval. The loop doesn't wait for it,
+  // and a sample still running when the next comes due is the one taken.
+  #sampleIfDue(): void {
+    let { sampleEveryMs = DEFAULT_SAMPLE_EVERY_MS } = this.#options;
+    if (
+      sampleEveryMs === false ||
+      this.#sample ||
+      Date.now() < this.#sampleDueAt
+    ) {
+      return;
+    }
+    this.#sampleDueAt = Date.now() + sampleEveryMs;
+    this.#sample = this.#takeSample().finally(() => {
+      this.#sample = undefined;
+    });
+  }
+
+  async #takeSample(): Promise<void> {
+    let { db, lease } = this.#options;
+    try {
+      let backlog = (
+        await unrecordedEvents(db, [...this.#realms.keys()])
+      ).filter((row) => this.#realms.has(row.realmId));
+      let horizonAge = await horizonAgeMs(db);
+      emitRealmHistory({
+        kind: 'sample',
+        holder: lease.holder,
+        realms: this.#realms.size,
+        realmsWithBacklog: backlog.length,
+        backlogEvents: backlog.reduce((sum, row) => sum + row.events, 0),
+        oldestUnrecordedMs: Math.max(
+          0,
+          ...backlog.map((row) => row.oldestUnrecordedMs),
+        ),
+        horizonAgeMs: horizonAge,
+      });
+      for (let row of backlog) {
+        emitRealmHistory({
+          kind: 'backlog',
+          realm: row.url,
+          events: row.events,
+          oldestUnrecordedMs: row.oldestUnrecordedMs,
+        });
+      }
+      for (let { realm, job, dueMs } of this.#background.overdue(
+        DUE_SAMPLE_AFTER_MS,
+      )) {
+        emitRealmHistory({ kind: 'due', realm: realm.url, job, dueMs });
+      }
+    } catch (error) {
+      log.warn(`sampling the task's telemetry failed: ${String(error)}`);
+    }
   }
 
   #running(): boolean {

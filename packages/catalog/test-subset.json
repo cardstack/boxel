@@ -29,6 +29,7 @@
       "Acceptance | automation view",
       "Acceptance | code submode | automation script editor",
       "Integration | realm policy",
+      "Integration | card history | policy grant",
       "Integration | realm config policy standing",
       "Integration | policy-scoped search",
       "Integration | a realm that checks permissions",

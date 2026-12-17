@@ -26,10 +26,11 @@ import {
 } from '../../security/app-handoff.js';
 import {
   accountSwitcherOn,
+  forgetDisplayName,
   forgetSwitchRequest,
   removeAllAccounts,
 } from '../../security/accounts.js';
-import { readConfig, signOut } from '../../security/session.js';
+import { readConfig, signOut, storedSession } from '../../security/session.js';
 import { navigation } from '../navigation.js';
 import { pageURL } from '../urls.js';
 
@@ -60,6 +61,13 @@ export default class SignOutPage extends Component {
       forgetSwitchRequest();
       if (all) {
         await removeAllAccounts(this.config);
+      } else {
+        // The browser stops keeping the account signed out, so its name goes
+        // with it.
+        let user = storedSession()?.user;
+        if (user) {
+          forgetDisplayName(user);
+        }
       }
     }
     try {

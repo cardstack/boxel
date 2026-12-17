@@ -17,6 +17,7 @@ import {
 } from './card-operations/telemetry.ts';
 import { stringifyErrorForLog } from './error.ts';
 import type { Querier } from './expression.ts';
+import type { RecordingStatus } from './realm-history-status.ts';
 import { logger } from './log.ts';
 import {
   X_BOXEL_LOGGING_CORRELATION_ID_HEADER,
@@ -705,7 +706,16 @@ export const unavailableHistoryReader: RealmHistoryReader = {
 
 // The realm's history collaborators, injected by the realm server. A realm
 // with none emits no events and answers `history-unavailable`.
+//
+// A realm with a reader and no journal records nothing, and answers from the
+// history it is handed: the in-browser realm in host tests, whose fixture is a
+// canned reader with no journal. Its database has no change journal,
+// so the fixture says how far recording has got (`recording`) and names the
+// authors (`displayNames`) in place of the journal and Matrix profiles the
+// realm server reads them from.
 export interface RealmHistory {
-  journal: ChangeJournal;
+  journal?: ChangeJournal;
   reader?: RealmHistoryReader;
+  recording?: (path: string) => Promise<RecordingStatus | undefined>;
+  displayNames?: (users: string[]) => Promise<Map<string, string>>;
 }

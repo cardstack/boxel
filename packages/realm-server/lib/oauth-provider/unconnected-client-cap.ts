@@ -23,7 +23,7 @@
 // than `cap`.
 
 import { logger, type DBAdapter } from '@cardstack/runtime-common';
-import { OperatorAlert } from './caller-limit.ts';
+import { OperatorAlert, type OperatorAlertOptions } from './caller-limit.ts';
 import { UNCONNECTED_CLIENT_RETENTION_SECONDS } from './cleanup.ts';
 import { EXCHANGED_GRANT } from './grants.ts';
 import type { NewClientLimit } from './new-client-limit.ts';
@@ -194,10 +194,7 @@ export class UnconnectedClientAlert {
   #cap: number;
   #alert: OperatorAlert;
 
-  constructor(
-    cap: number,
-    options: { now?: () => number; warn?: (message: string) => void } = {},
-  ) {
+  constructor(cap: number, options: OperatorAlertOptions = {}) {
     this.#cap = cap;
     this.#alert = new OperatorAlert(options);
   }
@@ -205,6 +202,11 @@ export class UnconnectedClientAlert {
   note(outcome: UnconnectedClientOutcome): void {
     if (outcome.admitted ? outcome.busy : outcome.reason === 'full') {
       this.#alert.raise(
+        {
+          limit: 'unconnected-clients',
+          alertMark: alertMark(this.#cap),
+          refusedAt: this.#cap,
+        },
         `more than ${alertMark(this.#cap)} OAuth clients registered by dynamic client registration have never connected; ` +
           `registration is refused for everyone at ${this.#cap} (${OAUTH_UNCONNECTED_CLIENT_CAP_VAR}) ` +
           `until the daily cleanup deletes some: check that it runs`,
