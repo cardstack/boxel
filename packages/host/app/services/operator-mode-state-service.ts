@@ -184,7 +184,7 @@ export interface CreateListingModalPayload {
 
 // The card whose version history panel is open.
 export interface CardHistoryPayload {
-  cardId: string;
+  cardId: RealmResourceIdentifier;
 }
 
 // Below types form a raw POJO representation of operator mode state.
@@ -678,7 +678,7 @@ export default class OperatorModeStateService extends Service {
   }
 
   // Whether to offer the user this card's version history.
-  canReadCardHistory(cardId: string): boolean {
+  canReadCardHistory(cardId: RealmResourceIdentifier): boolean {
     return this.canInvokeHistory(cardId, ['readHistory']);
   }
 
@@ -688,7 +688,10 @@ export default class OperatorModeStateService extends Service {
   // them all. A policy grants each by name, which only the realm can tell, so
   // for a card the user can't write the realm is asked, and this reads
   // `false` until it answers. Advisory: the realm decides again on every call.
-  canInvokeHistory(cardId: string, operations: string[]): boolean {
+  canInvokeHistory(
+    cardId: RealmResourceIdentifier,
+    operations: string[],
+  ): boolean {
     if (this.realm.canWrite(cardId)) {
       return true;
     }

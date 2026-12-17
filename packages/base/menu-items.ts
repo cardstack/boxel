@@ -99,7 +99,7 @@ function makeHistoryItem(
   card: CardDef,
   params: GetMenuItemParams,
 ): MenuItemOptions | undefined {
-  let cardId = card.id as unknown as string;
+  let cardId = card.id;
   if (!cardId || !params.canReadHistory) {
     return undefined;
   }

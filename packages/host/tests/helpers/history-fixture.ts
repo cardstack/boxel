@@ -14,7 +14,7 @@ import type {
 
 // ============================================================================
 // A canned history for the in-browser test realm, which records none of its
-// own (spec §4.7). A test describes the revisions a realm-historian would have
+// own. A test describes the revisions a realm-historian would have
 // recorded, oldest first, and the writes still pending in the journal; the
 // realm then answers its four history operations from them, through its own
 // executors, exactly as it would from a repo.

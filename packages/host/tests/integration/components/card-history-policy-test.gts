@@ -1,4 +1,4 @@
-import { click, waitFor } from '@ember/test-helpers';
+import { click, waitFor, waitUntil } from '@ember/test-helpers';
 import GlimmerComponent from '@glimmer/component';
 
 import { getService } from '@universal-ember/test-support';
@@ -176,5 +176,63 @@ module('Integration | card history | policy grant', function (hooks) {
     assert
       .dom('[data-test-history-view]')
       .doesNotExist('no grant to read a version, so no View');
+  });
+
+  test('a grant to restore lets a reader restore a version', async function (assert) {
+    await setupRealm([
+      'readHistory',
+      'readAtRevision',
+      'dryRunRevert',
+      'revertHistory',
+    ]);
+    await openHistory();
+
+    await waitFor(`[data-test-history-view="${history.idOf(0)}"]`);
+    await click(`[data-test-history-view="${history.idOf(0)}"]`);
+    await waitFor('[data-test-card-history-snapshot] [data-test-pet-name]');
+    await click('[data-test-card-history-restore]');
+    await waitFor('[data-test-restore-plan]');
+    await click('[data-test-pretui-alertdialog-confirm]');
+    await waitFor('[data-test-card-history-restored]');
+    await waitUntil(
+      () =>
+        document
+          .querySelector(
+            `[data-test-stack-card="${MANGO}"] [data-test-pet-name]`,
+          )
+          ?.textContent?.trim() === 'Mango the First',
+      { timeout: 5000, timeoutMessage: 'the open card kept its old content' },
+    );
+    assert.dom('[data-test-restore-error]').doesNotExist();
+  });
+
+  test('a grant to plan a restore without one to apply it offers no Restore', async function (assert) {
+    await setupRealm(['readHistory', 'readAtRevision', 'dryRunRevert']);
+    await openHistory();
+
+    await waitFor(`[data-test-history-view="${history.idOf(0)}"]`);
+    await click(`[data-test-history-view="${history.idOf(0)}"]`);
+    await waitFor('[data-test-card-history-snapshot] [data-test-pet-name]');
+    assert
+      .dom('[data-test-card-history-restore]')
+      .doesNotExist('revertHistory is not granted, so no Restore');
+  });
+
+  test('restoring the version the card already holds offers only Close', async function (assert) {
+    await setupRealm([
+      'readHistory',
+      'readAtRevision',
+      'dryRunRevert',
+      'revertHistory',
+    ]);
+    await openHistory();
+
+    await waitFor(`[data-test-history-view="${history.idOf(1)}"]`);
+    await click(`[data-test-history-view="${history.idOf(1)}"]`);
+    await waitFor('[data-test-card-history-snapshot] [data-test-pet-name]');
+    await click('[data-test-card-history-restore]');
+    await waitFor('[data-test-restore-nothing]');
+    assert.dom('[data-test-pretui-alertdialog-confirm]').doesNotExist();
+    assert.dom('[data-test-pretui-alertdialog-cancel]').hasText('Close');
   });
 });

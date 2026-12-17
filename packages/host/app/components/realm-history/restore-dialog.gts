@@ -10,7 +10,10 @@ import { DiffBlock } from '@cardstack/pretui/components/diff-block';
 import { LoadingState } from '@cardstack/pretui/components/loading-state';
 import { restartableTask, dropTask } from 'ember-concurrency';
 
-import { OperationsError } from '@cardstack/runtime-common';
+import {
+  OperationsError,
+  type RealmResourceIdentifier,
+} from '@cardstack/runtime-common';
 
 import type RealmHistoryService from '@cardstack/host/services/realm-history';
 import type {
@@ -35,7 +38,7 @@ interface Signature {
   Args: {
     realmURL: string;
     // The card, file or directory to restore, by URL.
-    path: string;
+    path: RealmResourceIdentifier;
     revision: string;
     // How the dialog names what it restores, such as a card's title.
     subject?: string;
@@ -62,6 +65,16 @@ const NOT_RESTORABLE_LABELS = {
   reserved: 'its path is reserved',
 } as const;
 
+// The realm refuses a history operation with 403, or 404 where it won't say
+// the card exists, when the permission or grant the panel saw has gone. The
+// user is told that, not the realm's own wording.
+function errorMessage(e: unknown): string {
+  if (e instanceof OperationsError && (e.status === 403 || e.status === 404)) {
+    return "You don't have permission to restore this version.";
+  }
+  return e instanceof Error ? e.message : String(e);
+}
+
 export default class RestoreDialog extends Component<Signature> {
   @service declare private realmHistory: RealmHistoryService;
 
@@ -84,13 +97,13 @@ export default class RestoreDialog extends Component<Signature> {
       );
     } catch (e: unknown) {
       this.plan = undefined;
-      this.error = e instanceof Error ? e.message : String(e);
+      this.error = errorMessage(e);
     }
   });
 
   private restore = dropTask(async () => {
     let plan = this.readyPlan;
-    if (!plan) {
+    if (!plan || !this.canConfirm) {
       return;
     }
     this.error = undefined;
@@ -115,12 +128,17 @@ export default class RestoreDialog extends Component<Signature> {
         await this.preview.perform();
         return;
       }
-      this.error = e instanceof Error ? e.message : String(e);
+      this.error = errorMessage(e);
     }
   });
 
   private get readyPlan() {
     return this.plan?.kind === 'revert-plan' ? this.plan : undefined;
+  }
+
+  // A plan that changes nothing has nothing to confirm.
+  private get canConfirm() {
+    return (this.readyPlan?.plan.length ?? 0) > 0;
   }
 
   // Holds the dialog open while a confirm's work runs. A plan that can't be
@@ -260,8 +278,8 @@ export default class RestoreDialog extends Component<Signature> {
           @disabled={{this.restore.isRunning}}
           data-test-pretui-alertdialog-cancel
           {{on 'click' cancel}}
-        >{{if this.readyPlan 'Cancel' 'Close'}}</Button>
-        {{#if this.readyPlan}}
+        >{{if this.canConfirm 'Cancel' 'Close'}}</Button>
+        {{#if this.canConfirm}}
           <Button
             @tone='primary'
             @appearance='accent'
@@ -286,7 +304,7 @@ export default class RestoreDialog extends Component<Signature> {
       }
       .action {
         font-weight: 600;
-        margin-right: var(--boxel-sp-xxs);
+        margin-inline-end: var(--boxel-sp-xxs);
       }
       .path {
         font-family: var(--boxel-monospace-font-family);

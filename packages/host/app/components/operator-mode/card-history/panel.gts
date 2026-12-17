@@ -13,8 +13,10 @@ import { modifier } from 'ember-modifier';
 import {
   isCardInstance,
   nowDate,
+  OperationsError,
   type LooseSingleCardDocument,
   type PendingWrite,
+  type RealmResourceIdentifier,
   type RevisionSummary,
 } from '@cardstack/runtime-common';
 
@@ -33,7 +35,7 @@ import type { CardDef } from '@cardstack/base/card-api';
 
 // How long the panel waits before each read of the history while writes are
 // pending, so a write made just before it opened becomes a revision without
-// reopening it. Recording normally lands within a few seconds (spec §12.2);
+// reopening it. Recording normally lands within a few seconds;
 // after about two minutes the panel stops and offers to check again.
 const PENDING_REFRESH_DELAYS_MS = [
   2_000, 2_000, 4_000, 8_000, 15_000, 30_000, 30_000, 30_000,
@@ -43,7 +45,7 @@ const PAGE_SIZE = 50;
 
 interface Signature {
   Args: {
-    cardId: string;
+    cardId: RealmResourceIdentifier;
   };
 }
 
@@ -52,7 +54,7 @@ interface Signature {
 //
 // A version is rendered in this browser, under the viewer's authorization,
 // from the JSON history holds and today's card code and linked cards. It is
-// never cached, and never the prerendered or indexed HTML (spec §7 U3). The
+// never cached, and never the prerendered or indexed HTML. The
 // instance it renders carries no id, so it is not the live card and nothing
 // saves it.
 export default class CardHistoryPanel extends Component<Signature> {
@@ -138,7 +140,12 @@ export default class CardHistoryPanel extends Component<Signature> {
     try {
       page = await this.readPage();
     } catch (e: unknown) {
-      this.loadError = e instanceof Error ? e.message : String(e);
+      this.loadError =
+        e instanceof OperationsError && (e.status === 403 || e.status === 404)
+          ? "You don't have permission to see this card's history."
+          : e instanceof Error
+            ? e.message
+            : String(e);
       return;
     }
     this.loadedAt = nowDate();

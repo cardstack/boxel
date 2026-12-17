@@ -3,7 +3,11 @@ import { tracked } from '@glimmer/tracking';
 
 import { v4 as uuidv4 } from 'uuid';
 
-import type { PendingWrite, RevisionSummary } from '@cardstack/runtime-common';
+import type {
+  PendingWrite,
+  RealmResourceIdentifier,
+  RevisionSummary,
+} from '@cardstack/runtime-common';
 
 import type OperationsService from './operations';
 
@@ -128,7 +132,7 @@ export default class RealmHistoryService extends Service {
 
   async readHistory(
     realmURL: string,
-    path: string,
+    path: RealmResourceIdentifier,
     opts: ReadHistoryOptions = {},
   ): Promise<HistoryPage> {
     return (await this.invoke(realmURL, 'readHistory', path, {
@@ -138,7 +142,7 @@ export default class RealmHistoryService extends Service {
 
   async readAtRevision(
     realmURL: string,
-    path: string,
+    path: RealmResourceIdentifier,
     revision: string,
   ): Promise<FileAtRevision> {
     return (await this.invoke(realmURL, 'readAtRevision', path, {
@@ -148,7 +152,7 @@ export default class RealmHistoryService extends Service {
 
   async dryRunRevert(
     realmURL: string,
-    path: string,
+    path: RealmResourceIdentifier,
     revision: string,
   ): Promise<RevertPlan> {
     return (await this.invoke(realmURL, 'dryRunRevert', path, {
@@ -161,7 +165,7 @@ export default class RealmHistoryService extends Service {
   // caller previews again.
   async revertHistory(
     realmURL: string,
-    path: string,
+    path: RealmResourceIdentifier,
     revision: string,
     previewToken: string,
   ): Promise<RevertOutcome> {
@@ -175,7 +179,7 @@ export default class RealmHistoryService extends Service {
 
   private async revert(
     realmURL: string,
-    path: string,
+    path: RealmResourceIdentifier,
     revision: string,
     previewToken: string,
   ): Promise<RevertOutcome> {
@@ -194,7 +198,7 @@ export default class RealmHistoryService extends Service {
   private async invoke(
     realmURL: string,
     name: string,
-    path: string,
+    path: RealmResourceIdentifier,
     data: Record<string, unknown>,
     clientRequestId?: string,
   ): Promise<Record<string, unknown>> {

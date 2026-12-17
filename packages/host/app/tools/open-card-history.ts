@@ -1,5 +1,7 @@
 import { service } from '@ember/service';
 
+import { rri } from '@cardstack/runtime-common';
+
 import HostBaseTool from '../lib/host-base-tool';
 
 import type OperatorModeStateService from '../services/operator-mode-state-service';
@@ -25,7 +27,9 @@ export default class OpenCardHistoryTool extends HostBaseTool<
     input: BaseToolModule.OpenCardHistoryInput,
   ): Promise<undefined> {
     if (
-      !this.operatorModeStateService.showCardHistory({ cardId: input.cardId })
+      !this.operatorModeStateService.showCardHistory({
+        cardId: rri(input.cardId),
+      })
     ) {
       throw new Error(
         'A restore is running in the history panel; open the history again when it finishes.',
