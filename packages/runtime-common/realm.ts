@@ -11324,12 +11324,20 @@ export class Realm {
 
   // What the history operations read: the realm's repo through `reader`, how
   // far recording has got from the change journal, and authors' display
-  // names from their Matrix profiles as they are now.
+  // names from their Matrix profiles as they are now, unless the history the
+  // realm was handed answers those itself (see `RealmHistory`).
   #operationHistory(reader: RealmHistoryReader): OperationHistoryAccess {
+    let history = this.#history;
     return {
       reader,
-      recording: (path) => readRecordingStatus(this.#dbAdapter, this.url, path),
+      recording: (path) =>
+        history?.recording
+          ? history.recording(path)
+          : readRecordingStatus(this.#dbAdapter, this.url, path),
       displayNames: async (users) => {
+        if (history?.displayNames) {
+          return await history.displayNames(users);
+        }
         let names = new Map<string, string>();
         // A profile lookup is authenticated, and answers nothing until the
         // client has logged in, which nothing else may have done yet.

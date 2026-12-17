@@ -1306,6 +1306,11 @@ export class ListingCreateInput extends CardDef {
   @field targetRealm = contains(RealmField);
 }
 
+// The card whose version history to open, by its URL.
+export class OpenCardHistoryInput extends CardDef {
+  @field cardId = contains(StringField);
+}
+
 export class ListingCreateResult extends CardDef {
   @field listing = linksTo(CardDef);
 }
