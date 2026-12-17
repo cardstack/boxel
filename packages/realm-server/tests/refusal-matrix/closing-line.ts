@@ -87,19 +87,36 @@ export function watchClosingLine(server: {
       let respondedAt = Date.now();
       let longestGapMs = 0;
       let last = Date.now();
-      while (!ended()) {
-        if (Date.now() - respondedAt > WAIT_MS) {
-          throw new Error(
-            `${label}: the request log's closing line didn't come within ${
-              WAIT_MS / 1000
-            } seconds of the response.\n${await report({
+      let fail = async (why: string) =>
+        new Error(
+          `${label}: the request log's closing line didn't come: ${why}.\n${await report(
+            {
               seen,
               captured,
               respondedAt,
               longestGapMs,
               definitionsAtStart,
               ended,
-            })}`,
+            },
+          )}`,
+        );
+      while (!ended()) {
+        // A response that closed before it finished can't emit `finish`
+        // anymore, so there's nothing left to wait for.
+        let closedUnfinished = seen.find(
+          (entry) =>
+            entry.closedAt != null &&
+            entry.finishedAt == null &&
+            !entry.res.writableFinished,
+        );
+        if (closedUnfinished) {
+          throw await fail(
+            `the server's response to ${closedUnfinished.method} ${closedUnfinished.url} closed before it finished`,
+          );
+        }
+        if (Date.now() - respondedAt > WAIT_MS) {
+          throw await fail(
+            `nothing came within ${WAIT_MS / 1000} seconds of the response`,
           );
         }
         await new Promise((resolve) => setTimeout(resolve, POLL_MS));
