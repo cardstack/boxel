@@ -52,6 +52,11 @@ export type OAuthProviderEvent =
       client: string;
       network?: Pseudonym;
       flow?: 'device';
+      // A `confirmation-code` refusal says what was wrong with the code:
+      // `missing` from an app that must send one (a boxel-cli older than
+      // the code), `malformed`, or `unexpected` from an app that never sends
+      // one. Never the code itself.
+      confirmationCode?: ConfirmationCodeProblem;
     }
   // A decision on the authorize page (`consent.ts`) or the device page
   // (`device.ts`, `flow` `device`).
@@ -77,28 +82,39 @@ export type OAuthProviderEvent =
   // with the one whose browser finished the flow (`network-binding.ts`):
   // `other` is the exchange coming from another network than the one that
   // consented.
+  // Both name the grant's user, so an alert can count how many users'
+  // exchanges came from another network.
   | {
       event: 'token-issued' | 'token-refreshed';
       client: string;
       grant?: Pseudonym;
+      user?: Pseudonym;
       networkMatch?: NetworkMatch;
     }
   // The token endpoint refused an exchange or refresh. A code exchange
   // refused for coming from another network than the browser that allowed
-  // the flow adds `networkMatch` (`other`), as `token-issued` would have.
+  // the flow adds `networkMatch` (`other`), as `token-issued` would have,
+  // with the grant it ended and its user.
   | {
       event: 'token-refused';
       error: string;
       client: string;
       network?: Pseudonym;
       networkMatch?: NetworkMatch;
+      grant?: Pseudonym;
+      user?: Pseudonym;
     }
   // A spent authorization or device code, or a used refresh token outside
-  // its grace, came back: its grant is ended (`reuse`).
+  // its grace, came back: its grant is ended (`reuse`). It names the grant's
+  // client and user, so an alert can tell one user's copied token from an
+  // app's bug across many users; both are missing when the grant's row
+  // can't be read.
   | {
       event: 'reuse';
       what: 'authorization code' | 'device code' | 'refresh token';
       grant: Pseudonym;
+      client?: string;
+      user?: Pseudonym;
       network?: Pseudonym;
     }
   | {
@@ -131,8 +147,38 @@ export type OAuthProviderEvent =
       user?: Pseudonym;
       route?: string;
     }
-  // Traffic past a limit's `alert` mark (`caller-limit.ts`).
-  | { event: 'rate-limit-alert' };
+  // Traffic past a limit's alert mark (`OperatorAlert`), naming the limit
+  // and its numbers, so an alert can say which of them it was.
+  | ({ event: 'rate-limit-alert' } & RateLimitAlertFacts);
+
+export type ConfirmationCodeProblem = 'missing' | 'malformed' | 'unexpected';
+
+// The limits that warn operators before they refuse everyone:
+// - `flows-started`: OAuth flows started, in the browser or on a device
+//   (`authorization.ts`, `device.ts`);
+// - `device-codes-entered`: user codes typed into the device page;
+// - `failed-token-requests`: failed requests to the token and revocation
+//   endpoints (`token-limit.ts`);
+// - `new-clients`: clients registered or first fetched by their metadata
+//   document (`new-client-limit.ts`);
+// - `unconnected-clients`: registered clients that never connected
+//   (`unconnected-client-cap.ts`).
+export type RateLimitAlertName =
+  | 'flows-started'
+  | 'device-codes-entered'
+  | 'failed-token-requests'
+  | 'new-clients'
+  | 'unconnected-clients';
+
+// A limit's warning in numbers: past `alertMark` it warns, at `refusedAt` it
+// refuses everyone, both within `windowSeconds` for a limit that refills (a
+// cap on clients doesn't).
+export interface RateLimitAlertFacts {
+  limit: RateLimitAlertName;
+  alertMark: number;
+  refusedAt: number;
+  windowSeconds?: number;
+}
 
 // The first 16 hex characters of a random row ID's SHA-256.
 export function pseudonym(value: string): Pseudonym {

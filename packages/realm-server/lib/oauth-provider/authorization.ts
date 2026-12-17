@@ -50,7 +50,11 @@ import {
   CONFIRMATION_CODE,
   CONFIRMATION_CODE_PARAM,
 } from '@cardstack/secure-origin/security/confirmation-code.js';
-import { logOAuthEvent, networkOf } from './events.ts';
+import {
+  logOAuthEvent,
+  networkOf,
+  type ConfirmationCodeProblem,
+} from './events.ts';
 import type { PreRegisteredClients } from './pre-registered-clients.ts';
 import type { OAuthResource } from './registry.ts';
 
@@ -92,6 +96,8 @@ interface Refusal {
   // prompts. The client chose them, so a log line shows them only through
   // `unsupportedForLogs`.
   unsupported?: Unsupported[];
+  // What was wrong with a `confirmation-code` refusal's code.
+  confirmationCode?: ConfirmationCodeProblem;
 }
 
 interface Unsupported {
@@ -384,12 +390,20 @@ export function checkAuthorizationRequest(
   let code = single(query, CONFIRMATION_CODE_PARAM);
   let codeRequired =
     preRegistered.get(client.clientId)?.place === 'this-computer';
-  if (
-    codeRequired
-      ? typeof code !== 'string' || !CONFIRMATION_CODE.test(code)
-      : code !== undefined
-  ) {
-    return refuse('invalid_request', 'confirmation-code');
+  let codeProblem: ConfirmationCodeProblem | undefined = codeRequired
+    ? code === undefined || code === ''
+      ? 'missing'
+      : typeof code !== 'string' || !CONFIRMATION_CODE.test(code)
+        ? 'malformed'
+        : undefined
+    : code !== undefined
+      ? 'unexpected'
+      : undefined;
+  if (codeProblem) {
+    return {
+      ...refuse('invalid_request', 'confirmation-code'),
+      confirmationCode: codeProblem,
+    };
   }
 
   // Scopes.
@@ -506,6 +520,7 @@ export function authorizationHandler({
 }): Koa.Middleware {
   let alert = new CallerLimitAlert(
     limit,
+    'flows-started',
     ({ overall, alertAfter }) =>
       `more than ${alertAfter} OAuth flows started within ${overall.windowSeconds} seconds; ` +
       `starting one is refused for everyone at ${overall.requests}`,
@@ -562,8 +577,9 @@ export function authorizationHandler({
           error: check.error,
           client: clientName,
           network: networkOf(ctxt),
+          confirmationCode: check.confirmationCode,
         },
-        `authorization refused: ${check.reason} (${check.error})${check.unsupported ? `: ${unsupportedForLogs(check.unsupported)}` : ''}, client ${clientName}`,
+        `authorization refused: ${check.reason} (${check.error})${check.unsupported ? `: ${unsupportedForLogs(check.unsupported)}` : ''}${check.confirmationCode ? `: ${check.confirmationCode}` : ''}, client ${clientName}`,
       );
       let reference = await storeRefusal(dbAdapter, {
         error: check.error,
