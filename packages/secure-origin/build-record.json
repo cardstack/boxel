@@ -96,12 +96,12 @@
       "bytes": 1833
     },
     "accounts.js": {
-      "bytes": 3630,
+      "bytes": 3660,
       "modules": [
         {
           "package": "@cardstack/secure-origin",
           "module": "src/security/accounts.js",
-          "size": 6228
+          "size": 6323
         }
       ]
     },
@@ -2254,7 +2254,7 @@
       ]
     },
     "shell.js": {
-      "bytes": 673202,
+      "bytes": 673196,
       "modules": [
         {
           "package": "@cardstack/boxel-icons@0.0.0",
@@ -3101,7 +3101,7 @@
         {
           "package": "@cardstack/secure-origin",
           "module": "src/shell/sign-in/google-callback.gts",
-          "size": 4016
+          "size": 4070
         },
         {
           "package": "@cardstack/secure-origin",
