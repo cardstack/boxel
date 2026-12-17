@@ -1144,30 +1144,34 @@ module(basename(import.meta.filename), function () {
       let directAlias = trimExecutableExtension(rri(directModule));
 
       // The unrecorded entry's definition refers to `leaf` through a field,
-      // but its recorded deps don't name it.
+      // and its one recorded dep shares `leaf`'s alias as a prefix, but no dep
+      // names `leaf` itself.
       let unrecordedDefinition = buildDefinition(
         unrecordedModule,
         'Unrecorded',
       );
-      if (unrecordedDefinition.type === 'definition') {
-        unrecordedDefinition.definition.fields = { leaf: 'f0' };
-        unrecordedDefinition.definition.fieldDefs = {
-          f0: {
-            type: 'contains',
-            isPrimitive: false,
-            isComputed: false,
-            fieldOrCard: { module: rri(leafAlias), name: 'LeafField' },
-            serializerName: undefined,
-          },
-        };
+      if (unrecordedDefinition.type !== 'definition') {
+        throw new Error('expected buildDefinition to build a definition');
       }
+      unrecordedDefinition.definition.fields = { leaf: 'f0' };
+      unrecordedDefinition.definition.fieldDefs = {
+        f0: {
+          type: 'contains',
+          isPrimitive: false,
+          isComputed: false,
+          fieldOrCard: { module: rri(leafAlias), name: 'LeafField' },
+          serializerName: undefined,
+        },
+      };
 
       let entries: { url: string; deps: string[]; definitions: object }[] = [
         { url: directModule, deps: [leafAlias], definitions: {} },
         { url: transitiveModule, deps: [directAlias], definitions: {} },
         {
           url: unrecordedModule,
-          deps: [],
+          deps: [
+            trimExecutableExtension(rri(`${realmURL}leaf-field-helpers.gts`)),
+          ],
           definitions: {
             [`${trimExecutableExtension(rri(unrecordedModule))}/Unrecorded`]:
               unrecordedDefinition,
