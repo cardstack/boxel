@@ -5,8 +5,8 @@ import type { Requester } from '@cardstack/runtime-common/realm-procedures/reque
 import { setContextResponse } from '../middleware/index.ts';
 import type { ServeCodec } from '../realm-procedures/http.ts';
 import type {
-  FederatedRead,
   FederatedReadInput,
+  PublicFederatedRead,
   RealmInfoEntry,
 } from '../realm-procedures/procedures/federated-reads.ts';
 import {
@@ -21,7 +21,7 @@ import {
 // realms anyone may read in `x-boxel-realms-public-readable`.
 export const realmInfoCodec: ServeCodec<
   FederatedReadInput,
-  FederatedRead<RealmInfoEntry>,
+  PublicFederatedRead<RealmInfoEntry>,
   Requester
 > = {
   target: federatedRealmsTarget,

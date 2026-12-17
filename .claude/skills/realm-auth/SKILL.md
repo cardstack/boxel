@@ -319,8 +319,8 @@ permission-match invariant does not apply to it at all. A delegated session
 verifies here too, since it is signed with the same seed, so each verifier also
 decides what it may do. `jwtMiddleware` and `handle-download-realm` act as the
 user in full and refuse it outright (401 `TokenInvalid`) through
-`retrieveUserSessionClaim`. `identifyFederatedCaller` holds it to the one realm
-it names. A diagnostic session verifies only at `identifyFederatedCaller`
+`retrieveUserSessionClaim`. The realm server's Clear (`clearRealms`) holds it
+to the one realm it is bound to. A diagnostic session verifies only at `identifyFederatedCaller`
 (`retrieveDiagnosticSessionClaim`): a `realm`-scoped session only for a
 request naming its realm alone, an `owner-read-set` session as the owner,
 whose unreadable realms are judged as for any of the owner's sessions. Every

@@ -96,9 +96,11 @@ export interface AnonymousPending {
   askable: string[];
 }
 
-export function isAnonymousPending(
-  value: RealmsClearance | AnonymousPending,
-): value is AnonymousPending {
+// Whether a clearance, or a `realms` subject made from one, is still
+// pending a realm's admission of a caller who presented no credential.
+export function isAnonymousPending<T extends object>(
+  value: T,
+): value is Extract<T, { anonymousPending: true }> {
   return 'anonymousPending' in value;
 }
 

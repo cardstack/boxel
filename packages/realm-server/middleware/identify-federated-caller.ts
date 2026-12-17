@@ -62,6 +62,9 @@ import {
   setRequester,
 } from '../middleware/index.ts';
 
+// The channel keeps the name it had before this module was renamed, since
+// log filters, the refusal matrix's harness and the oauth-provider skill
+// read it by that name.
 const log = logger('realm-server:multi-realm-authorization');
 const diagnosticLog = logger(DIAGNOSTIC_SESSION_LOG_CHANNEL);
 const SEARCH_REQUEST_PAYLOAD_STATE = 'searchRequestPayload';

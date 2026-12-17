@@ -172,7 +172,7 @@ module(`realm-procedures/${basename(import.meta.filename)}`, function (hooks) {
     }
     // The reason is what the HTTP mapper (`answerRefusal`) answers from:
     // 403 for a known user whose permission fell short, 401 for every other
-    // refusal, as the federated routes always answered.
+    // refusal, so the two must agree.
     let expectedCode =
       outcome.kind === 'insufficient' ? 'forbidden' : 'authentication-required';
     if (outcome.reason.code !== expectedCode) {
