@@ -5,14 +5,14 @@ A compact row of mutually exclusive options, all visible, with a pill that slide
 ## The contract
 
 ```
-@options?: { value, label, icon? }[]   (or @items, the same list)
+@options?: { value, label, icon?, disabled? }[]   (or @items, the same list)
 @display? 'text' (default) | 'selected-text' | 'icon'   (the last two need each option's icon)
 @value?, @defaultValue?, @onValueChange?(value: string)   (or @onChange)
 @label?       — the group's accessible name
 @disabled?    — disables every segment
 ```
 
-Hybrid controlled/uncontrolled: `@value ?? @internal`, initialized from `@defaultValue ?? options[0].value`. Unlike RadioGroup there is no empty state — a segmented control always has a selection, which is the semantic difference from a set of toggle buttons.
+Hybrid controlled/uncontrolled: `@value ?? @internal`, initialized from `@defaultValue`, else the first option that is not disabled. A `@value` or `@defaultValue` that names a disabled option is shown as given: the owner chose it, the reader did not. Unlike RadioGroup there is no empty state — a segmented control always has a selection, which is the semantic difference from a set of toggle buttons.
 
 **The selected segment's face is not painted by the segment.** It is one `<SlidingHighlight @variant='pill' />` that slides between segments, driven by the `slidingHighlight` modifier (`components/sliding-highlight.gts`) on the rail, which reads each label's `data-state='active'`. The measuring code, first-paint suppression and reduced-motion fallback live once in that primitive, for SegmentedControl, Tabs and whatever adopts it next.
 
@@ -27,7 +27,8 @@ Pretui's improvement is the shared traveling highlight. shadcn's Tabs-as-segment
 **A radiogroup of native radios.** The rail is `role="radiogroup"`, named by `@label`; pass it whenever no visible heading names the control. Each segment is a visually hidden `<input type="radio">` sharing one `name`, with its `<label>` as the visible face, so the browser supplies the APG radio contract: the group is one tab stop, arrow keys move and select, the checked state is exposed, and the value takes part in a form. There is no keyboard code of our own.
 
 - **Focus** draws a 2px `--ring` outline on the label of the focused radio (`:has(:focus-visible)`), since the radio itself is visually hidden.
-- **Disabled** dims the whole rail; there is no per-option disabled, unlike **RadioGroup**.
+- **`@disabled`** dims the whole rail and takes every radio out of the tab order.
+- **A disabled option** (`disabled: true`) is `aria-disabled`, not natively disabled. A browser skips a disabled radio, so the arrow keys would jump it and the group would change shape between visits; instead the arrows stop on it and a screen reader announces it as unavailable. Reaching it, by arrow or click, checks its radio, and the control puts the radio back on the selection and reports nothing, so it never becomes the value. Its icon and text dim to `--boxel-disabled-opacity`, while its label keeps a full-strength focus ring. **RadioGroup** disables natively and **ToggleGroup** skips a disabled member with the arrows, so this differs from both.
 - **The selected label is bold**, and a hidden bold copy of each label (`visibility: hidden`, so it never reaches the accessible name) reserves that width, so selection never shifts the segments.
 - **A controlled `@value` that rejects a change** puts the radio back; focus stays on the radio the reader moved to.
 
