@@ -29,15 +29,15 @@ interface FieldDressSignature {
 export class FieldDress extends Component<FieldDressSignature> {
   private guid = guidFor(this);
 
-  // A disabled field can't be fixed, so it shows no error; its helper goes
-  // with it, as the field is out of use.
+  // A disabled field can't be fixed, so it shows no error. Its helper stays,
+  // since it often says why the field is disabled.
   get errorShown() {
     return Boolean(
       this.args.invalid && !this.args.disabled && this.args.errorMessage,
     );
   }
   get helperShown() {
-    return Boolean(this.args.helperText && !this.args.disabled);
+    return Boolean(this.args.helperText);
   }
   get errorId() {
     return `${this.guid}-error`;
