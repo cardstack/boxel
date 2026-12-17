@@ -347,14 +347,27 @@ export function httpLogging(ctxt: Koa.Context, next: Koa.Next) {
     )}${jobTag}${corrTag}`,
   );
 
-  ctxt.res.on('finish', () => {
+  // `finish` fires once the response has ended. A connection that closes
+  // first, for example a client that hangs up as soon as it has the declared
+  // Content-Length while the server still waits to end the stream, gives only
+  // `close`. That request still gets its closing line, marked `aborted`.
+  let logged = false;
+  let logClosingLine = (aborted: boolean) => {
+    if (logged) {
+      return;
+    }
+    logged = true;
     logger.info(
       `--> ${ctxt.method} ${ctxt.req.headers.accept} ${loggableRequestURL(
         ctxt,
-      )}: ${ctxt.status}${jobTag}${corrTag} dur=${Date.now() - startedAt}ms`,
+      )}: ${ctxt.status}${jobTag}${corrTag} dur=${Date.now() - startedAt}ms${
+        aborted ? ' aborted' : ''
+      }`,
     );
     logger.debug(JSON.stringify(loggableRequestHeaders(ctxt)));
-  });
+  };
+  ctxt.res.on('finish', () => logClosingLine(false));
+  ctxt.res.on('close', () => logClosingLine(!ctxt.res.writableFinished));
   return next();
 }
 
