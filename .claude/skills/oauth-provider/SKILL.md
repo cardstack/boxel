@@ -216,11 +216,17 @@ the issuer's host only. The Boxel API takes only pre-registered
 clients, and its controllers are the realm server's session checks
 (`jwtMiddleware`, `multiRealmAuthorization`) and each realm's request
 authentication: its scopes map the realm and realm-server routes boxel-cli
-calls, and every other route refuses its tokens as unknown. `/_run-command`
-(`boxel:write`) and `/_capture` with its former names (`boxel:read`) run code
-the app chose in a prerender tab, so for an OAuth caller that tab holds tab
-tokens bound to the grant, never the user's sessions (ADR 021 §1.5). An OAuth
-capture is published as a `capture-oauth` job, kept under the reader
+calls, and every other route refuses its tokens as unknown. `boxel:read` also
+maps the realm's automation views (`_automation-status`, `_automation-runs`,
+`_automations`, `_automations-reading`, `_automation-webhooks`), and so does
+what a tab token may read, since a card reads them while it renders: a direct
+writer of the realm gets the answer, and any other caller the realm lets read
+`meta.directWriter: false`. The realm server's automation routes
+(`/_automation-run-log`, `/_automation-run-now` and the rest) stay unmapped.
+`/_run-command` (`boxel:write`) and `/_capture` with its former names
+(`boxel:read`) run code the app chose in a prerender tab, so for an OAuth
+caller that tab holds tab tokens bound to the grant, never the user's sessions
+(ADR 021 §1.5). An OAuth capture is published as a `capture-oauth` job, kept under the reader
 `oauth:<user>`, and answered with its bytes and no URL: the GET `_capture/`
 route stays unmapped. `boxel:spend-credit` maps only the routes that spend
 the user's AI credits, `/_request-forward` and `/_openrouter/chat/completions`,
