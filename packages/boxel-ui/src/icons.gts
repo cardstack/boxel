@@ -167,8 +167,6 @@ export const ALL_ICON_COMPONENTS = [
   WarningTriangleFilled,
 ];
 export {
-  type Icon,
-  type IconComponent,
   AiBw,
   ArrowLeft,
   ArrowRight,
@@ -207,9 +205,11 @@ export {
   Group,
   Head,
   HighlightIcon,
+  type Icon,
   IconCircle,
   IconCircleSelected,
   IconCode,
+  type IconComponent,
   IconFunnel,
   IconGlobe,
   IconGrid,
