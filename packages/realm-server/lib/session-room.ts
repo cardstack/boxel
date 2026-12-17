@@ -81,6 +81,7 @@ function alertFor(limit: CallerLimit): CallerLimitAlert {
   if (!alert) {
     alert = new CallerLimitAlert(
       limit,
+      'account-setups',
       (l) =>
         `first-time account setups are running above ${l.alertAfter} of the overall limit of ${l.overall.requests} per ${l.overall.windowSeconds} seconds; once it is reached, no new account can be set up`,
     );

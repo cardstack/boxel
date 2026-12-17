@@ -580,9 +580,9 @@ module(basename(import.meta.filename), function (hooks) {
     assert.deepEqual(
       oauthEvents(lines)
         .filter(({ event }) => event === 'resource-refused')
-        .map(({ reason }) => reason),
-      ['insufficient-scope'],
-      'the refusal is still the provider’s event too',
+        .map(({ reason, route }) => ({ reason, route })),
+      [{ reason: 'insufficient-scope', route: 'MCP test_write' }],
+      'the refusal is still the provider’s event too, naming the tool as its route',
     );
   });
 

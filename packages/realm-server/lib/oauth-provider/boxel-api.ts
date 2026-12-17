@@ -29,7 +29,7 @@ import {
   type OAuthResource,
 } from './registry.ts';
 import { clientIdForLogs } from './client-metadata-document.ts';
-import { logCallerRefused } from './events.ts';
+import { logCallerRefused, refusedRoute } from './events.ts';
 import {
   bearerChallenge,
   bearerToken,
@@ -165,13 +165,19 @@ export function admitOAuthCaller(
     path: String(ctxt._matchedRoute ?? ''),
   });
   if (!admitted.admitted) {
+    let route = refusedRoute({
+      on: 'server',
+      method: ctxt.method,
+      path: ctxt._matchedRoute ? String(ctxt._matchedRoute) : undefined,
+    });
     if (admitted.scopes.length === 0) {
       logCallerRefused(
         caller,
         clientIdForLogs(caller.clientId),
         'route-not-mapped',
         label,
-        `token refused: route not mapped, ${label}, client ${caller.clientId}`,
+        route,
+        `token refused: route not mapped, ${label}, ${route}, client ${caller.clientId}`,
       );
       refuseOAuthToken(ctxt, api);
       return false;
@@ -181,7 +187,8 @@ export function admitOAuthCaller(
       clientIdForLogs(caller.clientId),
       'insufficient-scope',
       label,
-      `token refused: insufficient scope, ${label}, client ${caller.clientId}`,
+      route,
+      `token refused: insufficient scope, ${label}, ${route}, client ${caller.clientId}`,
     );
     let scopes = stepUpScopes(caller.scopes, admitted.scopes);
     ctxt.status = 403;
@@ -223,14 +230,16 @@ export function boxelApiForRealms(api: BoxelApi): RealmOAuthResource {
         realmRouteScopes(resource.scopes),
       ]),
     ),
-    refused: (caller, reason, resource) => {
+    refused: (caller, reason, resource, { method, path }) => {
       let label = resourceLabel(api, resource);
+      let route = refusedRoute({ on: 'realm', method, path });
       logCallerRefused(
         caller,
         clientIdForLogs(caller.clientId),
         reason,
         label,
-        `token refused: ${reason.replaceAll('-', ' ')}, ${label} realm route, client ${caller.clientId}`,
+        route,
+        `token refused: ${reason.replaceAll('-', ' ')}, ${label} realm route, ${route}, client ${caller.clientId}`,
       );
     },
     resolveGrant: ({ resource, ...tabToken }) =>
