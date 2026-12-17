@@ -17,7 +17,7 @@ import {
 
 const BODY = 'some text';
 
-module(basename(__filename), function (hooks) {
+module(basename(import.meta.filename), function (hooks) {
   let server: Server | undefined;
   let ended: PassThrough | undefined;
 
