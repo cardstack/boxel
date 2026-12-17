@@ -1498,8 +1498,8 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function (hooks) {
         throw new Error(`expected a clearance, got ${outcome.outcome.kind}`);
       }
       let answer = await outcome.outcome.ask(level);
-      if ('allowed' in answer) {
-        return { answer: 'allowed' as const };
+      if (answer === 'allowed') {
+        return { answer };
       }
       let { refusal } = answer;
       return {
@@ -1589,30 +1589,39 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function (hooks) {
       );
     });
 
-    // The clearance stays what Clear granted, so a route that asks again
-    // learns from the answer who the ask judged: on a public read, the
-    // session Clear checked only the signature of.
-    test('an answer names who it judged', async function (assert) {
-      for (let [who, user, level] of [
-        ['writer', WRITER, 'write'],
-        ['reader', READER, 'write'],
-        ['reader', READER, 'read'],
+    // The capability check's route settles its write lane in Clear, and the
+    // ask that settles it judges the caller: on a public read, the session
+    // Clear checked only the signature of. A route that doesn't ask about
+    // writes has no lane settled.
+    test('Clear settles the write lane of a route that asks about writes, as the user it judged', async function (assert) {
+      for (let [who, user, coarseDeclined] of [
+        ['writer', WRITER, 'none'],
+        ['reader', READER, 'writes'],
       ] as const) {
         let outcome = await clear(
           'public',
           credential(`realm session: ${who}`),
-          CARD_READ,
+          CAPABILITIES,
         );
         if (isRefused(outcome)) {
           throw new Error(`expected a clearance, got ${outcome.outcome.kind}`);
         }
-        let answer = await outcome.outcome.ask(level);
+        let { effectiveUser, writeLane } = outcome.outcome;
         assert.deepEqual(
-          answer.judged,
-          { effectiveUser: user },
-          `a ${who} asked about ${level} is judged as themselves`,
+          { effectiveUser, coarseDeclined: writeLane?.coarseDeclined },
+          { effectiveUser: user, coarseDeclined },
+          `a ${who}`,
         );
       }
+      let read = await clear(
+        'public',
+        credential('realm session: writer'),
+        CARD_READ,
+      );
+      if (isRefused(read)) {
+        throw new Error(`expected a clearance, got ${read.outcome.kind}`);
+      }
+      assert.strictEqual(read.outcome.writeLane, undefined, 'a card read');
     });
 
     test('a caller who is not signed in is refused for want of a session', async function (assert) {
@@ -1641,10 +1650,10 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function (hooks) {
       ['policy', 'none'],
     ] as const;
 
-    test('a procedure that asks again asks under the clearance Clear granted, from every entry point', async function (assert) {
-      // The capability check asks again at write through the clearance its
-      // call was granted (`Clearance.ask`). Sent through the realm's own entry
-      // point for each caller, as each meets it, every one is answered.
+    test('the capability check is cleared with its write lane, from every entry point', async function (assert) {
+      // The capability check reads the write lane Clear settled for its call,
+      // and fails if there is none. Sent through the realm's own entry point
+      // for each caller, as each meets it, every one is answered.
       for (let [kind, label] of ENTRY_CALLERS) {
         let caller = credential(label);
         let { request } = await requestFor(kind, caller, CAPABILITIES);

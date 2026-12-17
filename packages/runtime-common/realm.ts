@@ -645,6 +645,7 @@ import {
 import {
   contextOf,
   type ClearanceDraft,
+  type WriteLane,
   oauthRequester,
   refusalOf,
   refusalOfThrown,
@@ -653,7 +654,6 @@ import {
   runRequester,
   contextRefusal,
   type Answer,
-  type Judged,
   type Clearance,
   type Level,
 } from './realm-procedures/clearance.ts';
@@ -1829,9 +1829,12 @@ function sameBytes(a: Uint8Array, b: Uint8Array): boolean {
 // rather than of a request that authenticated nobody.
 function refusesVerifiedUser(
   refusal: AclDeclined | undefined,
-  user: string | undefined,
+  requestContext: RequestContext,
 ): boolean {
-  return refusal?.declined === 'acl-insufficient' && Boolean(user);
+  return (
+    refusal?.declined === 'acl-insufficient' &&
+    Boolean(requestContext.authenticatedUser)
+  );
 }
 const ROUTER_METHODS: Method[] = [
   'GET',
@@ -3922,6 +3925,8 @@ export interface RouteFacts {
   // Clear asks the read question for a `HEAD` this route answers with a
   // read's headers (see `RouteOptions.headAsksRead`).
   headAsksRead?: RouteOptions['headAsksRead'];
+  // Clear settles the call's write lane (see `RouteOptions.settlesWriteLane`).
+  settlesWriteLane?: true;
 }
 
 // What answers a request once it is routed and cleared: the route's facts,
@@ -4254,6 +4259,7 @@ export type DispatchDescription =
       takesRunWrites: boolean;
       anonymous?: AnonymousRouteOptions;
       headAsksRead?: RouteOptions['headAsksRead'];
+      settlesWriteLane?: true;
     };
 
 // The hashed stylesheet serve as `Realm.routeDescriptions` lists it.
@@ -12424,7 +12430,7 @@ export class Realm {
         // ACL's refusal is recorded so the read is gated as theirs. Everyone
         // else gets the discovery answer.
         let read = await this.#ask(requestContext, 'read');
-        if ('allowed' in read) {
+        if (read === 'allowed') {
           return undefined;
         }
         if (
@@ -12454,6 +12460,8 @@ export class Realm {
           { as: 'discovery' },
         );
       },
+      settleWriteLane: (requestContext) =>
+        this.#settleWriteLane(requestContext, via.anonymous),
       refusalUnderPolicy: (url, dispatch, level, requestContext) =>
         this.#refusalUnderPolicy(url, dispatch, level, requestContext),
       indexUnavailable: (requestContext) => {
@@ -12883,7 +12891,7 @@ export class Realm {
     ) {
       this.#record(requestContext, {
         coarseReadAllowed:
-          'allowed' in (await this.#ask(requestContext, 'read')),
+          (await this.#ask(requestContext, 'read')) === 'allowed',
       });
     }
     return undefined;
@@ -12930,10 +12938,7 @@ export class Realm {
     }
     if (
       dispatch.admitsVerifiedNonReaders &&
-      refusesVerifiedUser(
-        requestContext.coarseRefusal,
-        requestContext.authenticatedUser,
-      )
+      refusesVerifiedUser(requestContext.coarseRefusal, requestContext)
     ) {
       return true;
     }
@@ -13008,21 +13013,89 @@ export class Realm {
     refusal: AclDeclined | undefined,
     requestContext: RequestContext,
   ): Promise<boolean> {
-    return await this.#policyJudgesUser(
-      refusal,
-      requestContext.authenticatedUser,
-    );
-  }
-
-  // The same, for a refusal of `user`: the user a later ask judged.
-  async #policyJudgesUser(
-    refusal: AclDeclined | undefined,
-    user: string | undefined,
-  ): Promise<boolean> {
-    if (!refusesVerifiedUser(refusal, user)) {
+    if (!refusesVerifiedUser(refusal, requestContext)) {
       return false;
     }
     return (await this.getRealmPolicy()) !== undefined;
+  }
+
+  // The write lane of a call judged as a read whose route asks about writes
+  // too (`RouteOptions.settlesWriteLane`), as a step of Clear.
+  //
+  // One call asks about reads and writes together, and Clear judged it once,
+  // as a read. So the write lane is settled by asking the same permission
+  // check what it would say about a write of this realm. Without it a caller
+  // who may read but not write would be told the ACL allows them everything,
+  // and every write control in the view would render. The ask records whom
+  // it judged: on a realm anyone may read, Clear admits the call without
+  // judging a session that asks to act as another user, and this is where
+  // that session is first judged.
+  //
+  // A write the ACL refuses reaches the policy gate only where the realm
+  // would hand it there: the same question the real write is asked
+  // (`#policyJudges`). Anywhere else it is refused before it is routed, so it
+  // is declined outright rather than put to a policy that would never see the
+  // call.
+  async #settleWriteLane(
+    requestContext: RequestContext,
+    source: AnonymousSource | undefined,
+  ): Promise<WriteLane> {
+    if (requestContext.coarseAllowed === undefined) {
+      // The realm never judged this call, which is the realm's own internal
+      // dispatch. Nothing was declined, exactly as `#coarseDeclined` reads it.
+      return { coarseDeclined: 'none' };
+    }
+    let readAllowed = requestContext.coarseAllowed === true;
+    let write = await this.#ask(requestContext, 'write');
+    if (write === 'allowed') {
+      return { coarseDeclined: readAllowed ? 'none' : 'all' };
+    }
+    let coarseDeclined: CoarseDeclined = readAllowed ? 'writes' : 'all';
+    // A caller who isn't signed in writes as the grant's acting user: a grant
+    // that opts in to them makes their write as a user who may write the
+    // realm. So the gate judges their writes against such grants whether the
+    // realm admitted them through its policy or its ACL let anyone read it,
+    // as long as the policy opens a write to such callers and the realm
+    // doesn't refuse their address.
+    let policyJudgesWrite = await this.#policyJudges(
+      write.coarse,
+      requestContext,
+    );
+    // A caller the realm let in through its ACL rather than its policy has
+    // had no anonymous admission made for the call, so one is made for its
+    // writes here, from the request's source: an `/mcp` call, always a
+    // signed-in user's, has none. Its writes are judged through the grants it
+    // settles, as the writes themselves would be.
+    let writeCaller =
+      source &&
+      !policyJudgesWrite &&
+      !requestContext.anonymousCaller &&
+      write.coarse?.declined === 'acl-unauthenticated' &&
+      !requestContext.authenticatedUser
+        ? await this.#anonymous.callerFor(source, ANONYMOUS_WRITE_CHECK)
+        : undefined;
+    if (policyJudgesWrite || requestContext.anonymousCaller || writeCaller) {
+      // The realm asks whether a caller it declined a write could read the
+      // realm only where its policy judges the write
+      // (`#recordCoarsePermission`), so any other write is declined outright
+      // even where the ACL lets them read.
+      return {
+        coarseDeclined,
+        ...(coarseDeclined === 'writes' && !policyJudgesWrite
+          ? { writesDeclinedOutright: true as const }
+          : {}),
+        ...(writeCaller ? { anonymousRequest: writeCaller.request } : {}),
+        ...(writeCaller?.rateLimitKey
+          ? { callApiAnonymous: { address: writeCaller.rateLimitKey } }
+          : {}),
+      };
+    }
+    return {
+      coarseDeclined,
+      writesRefused: requestContext.authenticatedUser
+        ? 'operation-not-permitted'
+        : 'actor-required',
+    };
   }
 
   // How a realm with a policy answers a request its ACL refused and nothing
@@ -13090,7 +13163,7 @@ export class Realm {
     requestContext: RequestContext,
   ): Promise<Refusal | undefined> {
     let read = await this.#ask(requestContext, 'read');
-    if ('allowed' in read) {
+    if (read === 'allowed') {
       return undefined;
     }
     return disclose(
@@ -23735,7 +23808,6 @@ export class Realm {
       let { resourceScopes } = requester.oauth;
       let { authenticatedUser } = requestContext;
       return {
-        judged: this.#judged(requestContext),
         refused: 'final',
         refusal: {
           refusal: true,
@@ -23757,30 +23829,19 @@ export class Realm {
       requestContext,
       { entry: identified.entry, probe: true },
     );
-    let judged = this.#judged(requestContext);
     if (!decline) {
-      return { allowed: true, judged };
+      return 'allowed';
     }
     let refusal = refusalOf(requestContext, level, decline);
     // A final refusal goes to neither the policy nor anonymous admission, so
     // it carries no ACL refusal for them to judge, even where the ACL made it
     // (administration).
     return {
-      judged,
       refused: refusal.kind,
       refusal,
       ...(isAclDeclined(decline) && refusal.kind !== 'final'
         ? { coarse: decline }
         : {}),
-    };
-  }
-
-  // Who an ask judged, as the decision recorded it on the request context.
-  #judged(requestContext: RequestContext): Judged {
-    let { authenticatedUser, realmAuthority } = requestContext;
-    return {
-      ...(authenticatedUser ? { effectiveUser: authenticatedUser } : {}),
-      ...(realmAuthority ? { realmAuthority: true as const } : {}),
     };
   }
 
@@ -25462,14 +25523,8 @@ export class Realm {
         run
           ? this.#runOperationCore(this.#runReadKeyOf(run), run)
           : this.operationCore,
-      // The question the real write is asked (`#policyJudges`), of the user
-      // the caller was judged as.
-      policyJudgesDeclined: (refusal, effectiveUser) =>
-        this.#policyJudgesUser(refusal, effectiveUser),
       chargeAnonymous: (source, caller, cost) =>
         this.#anonymous.chargeFrom(source, caller, cost),
-      anonymousWriteCaller: (source) =>
-        this.#anonymous.callerFor(source, ANONYMOUS_WRITE_CHECK),
     };
   }
 

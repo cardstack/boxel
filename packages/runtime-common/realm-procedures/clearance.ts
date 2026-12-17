@@ -1,4 +1,5 @@
 import type { AnonymousCaller } from '../anonymous-admission.ts';
+import type { CapabilityCaller } from '../card-operations/capabilities.ts';
 import {
   scopeCallerFor,
   type CoarseDeclined,
@@ -71,28 +72,9 @@ export type GateInputs = Pick<
 // change it, which is what the realm's policy and its anonymous admission
 // judge. A final refusal (an OAuth ceiling, a credential the realm cannot
 // accept, administration) has none.
-//
-// `judged` is who the answer judged. Asking again can judge a caller Clear
-// did not: on a realm anyone may read, Clear admits a read without judging a
-// session that asks to act as another user, and the ask is where that
-// session is first judged. The clearance stays what Clear granted, so a
-// procedure that asks reads who it asked about here.
 export type Answer =
-  | { allowed: true; judged: Judged }
-  | {
-      refused: RefusalKind;
-      refusal: Refusal;
-      coarse?: AclDeclined;
-      judged: Judged;
-    };
-
-// Who an ask judged the caller to be: the user the call acts as, unset where
-// it authenticated nobody, and whether it acts under a realm's own authority
-// (`RequesterLimits.realmAuthority`).
-export interface Judged {
-  effectiveUser?: string;
-  realmAuthority?: true;
-}
+  | 'allowed'
+  | { refused: RefusalKind; refusal: Refusal; coarse?: AclDeclined };
 
 // What clearance grants a call: who is calling, at what level, what the ACL
 // decided, the realm's permission rows, and what the procedure needs to run
@@ -122,6 +104,12 @@ export interface Clearance extends BaseClearance {
   // it has no write of its own in flight for a read to wait on.
   anonymous?: true;
   gateInputs: GateInputs;
+  // The call acts under a realm's own authority
+  // (`RequesterLimits.realmAuthority`), as Clear recorded it.
+  realmAuthority?: true;
+  // The call's write lane, which Clear settles for a route that asks about
+  // writes under a call judged as a read (`RouteOptions.settlesWriteLane`).
+  writeLane?: WriteLane;
   // Asks whether the caller may act at `level`, after Clear admitted the call
   // at its own: a `HEAD` asking whether it may read, `_capabilities` asking
   // whether it may write. It asks, never enforces: a refusal is an answer
@@ -131,6 +119,19 @@ export interface Clearance extends BaseClearance {
   // anything past its ceiling before the ACL is asked (ADR 056 §1.4).
   ask(level: Level): Promise<Answer>;
 }
+
+// What the realm ACL declines a call's caller, lane by lane, and how the
+// realm's policy gate is to judge the writes it declines: by the policy, by
+// grants a caller who isn't signed in was admitted to, or not at all
+// (`writesDeclinedOutright`, `writesRefused`). See `CapabilityCaller`.
+export type WriteLane = Pick<
+  CapabilityCaller,
+  | 'coarseDeclined'
+  | 'writesRefused'
+  | 'writesDeclinedOutright'
+  | 'anonymousRequest'
+  | 'callApiAnonymous'
+>;
 
 // What Clear learns about a call's caller as its steps run, as a value: who
 // the caller is to this realm, the ACL's verdict, and what the procedure
@@ -416,6 +417,7 @@ export function clearanceFrom(
     ask: Clearance['ask'];
     // The user a capture-URL token Clear verified names.
     capturedAs?: string;
+    writeLane?: WriteLane;
   },
 ): Clearance {
   let { level, transport, rows, ask } = call;
@@ -438,6 +440,8 @@ export function clearanceFrom(
       ? { anonymousCaller: draft.anonymousCaller }
       : {}),
     ...(draft.anonymous ? { anonymous: true as const } : {}),
+    ...(draft.realmAuthority ? { realmAuthority: true as const } : {}),
+    ...(call.writeLane ? { writeLane: call.writeLane } : {}),
     gateInputs: {
       caller: scopeCallerFor(draft.authenticatedUser ?? ''),
       coarseDeclined,

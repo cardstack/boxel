@@ -37,7 +37,7 @@ import type {
   StaleRenderingRow,
 } from './procedures/indexing-errors.ts';
 import type { SourceReader } from './procedures/read-file.ts';
-import type { AclDeclined, Refusal } from './refusal.ts';
+import type { Refusal } from './refusal.ts';
 
 // What a realm procedure declares about itself, beside its code: its name,
 // the level it needs, and its posture, which is how it wants clearance's
@@ -202,14 +202,6 @@ export interface RealmProcedureHost {
   // The operation core a capability check's pairs are decided on: a run's
   // sees what it staged, as its batch does.
   capabilityCore(run: AutomationRunCall | undefined): OperationCore;
-  // Whether the realm's policy is the one to judge a caller the ACL refused
-  // with `refusal`: the realm names a policy, and the refusal was of a
-  // verified user's permission (`effectiveUser`) rather than of a call that
-  // authenticated nobody.
-  policyJudgesDeclined(
-    refusal: AclDeclined | undefined,
-    effectiveUser: string | undefined,
-  ): Promise<boolean>;
   // Counts `cost` invocations by a caller admitted without a session against
   // its address's budget, and records what came of it.
   chargeAnonymous(
@@ -217,12 +209,6 @@ export interface RealmProcedureHost {
     caller: AnonymousCaller,
     cost: number,
   ): Promise<AnonymousCount>;
-  // The caller a call that authenticated nobody is for a write, where the
-  // realm's policy opens a write to such callers and the realm doesn't refuse
-  // its address (`AnonymousAdmission.callerFor`).
-  anonymousWriteCaller(
-    source: AnonymousSource,
-  ): Promise<AnonymousCaller | undefined>;
 }
 
 // What the wait before a report on the realm's index is scoped by: `user` is

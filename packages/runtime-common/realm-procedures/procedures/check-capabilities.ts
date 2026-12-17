@@ -12,10 +12,10 @@
 // those.
 //
 // Clear judges the check as a read, which is all the check itself does. Its
-// pairs ask about writes too, so the work asks the clearance again at write
-// (`Clearance.ask`) to learn what the realm ACL declined for writes: the two
-// lanes together say which pairs the realm's policy judges. The answer is
-// advisory: the gate decides again at invocation, so nothing may treat one of
+// pairs ask about writes too, so Clear settles the call's write lane as well
+// (`RouteOptions.settlesWriteLane`): what the realm ACL declined for writes,
+// and how the policy gate judges those writes. The two lanes together say
+// which pairs the realm's policy judges. The answer is advisory: the gate decides again at invocation, so nothing may treat one of
 // these as authorization (see `card-operations/capabilities.ts`).
 //
 // A malformed body and an over-cap list are refused whole
@@ -38,17 +38,14 @@ import type {
   CapabilityAnswer,
   GrantedPathsAnswer,
 } from '../../card-operations/capability-wire.ts';
-import {
-  scopeCallerFor,
-  type CoarseDeclined,
-} from '../../card-operations/dispatch.ts';
+import { scopeCallerFor } from '../../card-operations/dispatch.ts';
 import { searchPrincipal } from '../../card-operations/policy-query.ts';
 import { emitCapabilityCheck } from '../../card-operations/telemetry.ts';
 import {
   isOperationFailure,
   OperationFailure,
 } from '../../card-operations/types.ts';
-import type { Clearance, Judged } from '../clearance.ts';
+import type { Clearance, WriteLane } from '../clearance.ts';
 import { defineProcedure } from '../contract.ts';
 import type {
   RealmDescriptor,
@@ -63,8 +60,8 @@ import type { Refusal, RefusalReason } from '../refusal.ts';
 // the answer to "may I read this card?", and would make the check unaskable in
 // a realm with no policy, where every answer is the ACL's own. It applies an
 // archived realm's seal itself, once it knows whether the gate admits the
-// caller to any pair, and a caller who isn't signed in is admitted where the
-// policy opens any operation to one.
+// caller to any pair, a caller who isn't signed in is admitted where the
+// policy opens any operation to one, and Clear settles its write lane.
 export const CHECK_CAPABILITIES: RealmDescriptor = {
   name: 'capabilities.check',
   level: 'read',
@@ -72,6 +69,7 @@ export const CHECK_CAPABILITIES: RealmDescriptor = {
     consumesCoarseOutcome: true,
     appliesArchivedSeal: true,
     anonymous: ANONYMOUS_CAPABILITY_CHECK,
+    settlesWriteLane: true,
   },
 };
 
@@ -94,11 +92,7 @@ export interface CapabilityCheckResult {
 // What the procedure reads of the realm.
 type Reads = Pick<
   RealmProcedureHost,
-  | 'realmURL'
-  | 'capabilityCore'
-  | 'policyJudgesDeclined'
-  | 'chargeAnonymous'
-  | 'anonymousWriteCaller'
+  'realmURL' | 'capabilityCore' | 'chargeAnonymous'
 >;
 
 export const checkCapabilities: RealmProcedure<
@@ -121,7 +115,6 @@ async function check(
     if (isOperationFailure(e)) {
       return refusal(
         clearance,
-        { effectiveUser: clearance.effectiveUser },
         'final',
         { code: 'invalid-capability-check', error: e.error },
         e.error.detail,
@@ -160,7 +153,6 @@ async function answer(
     if (counted.kind !== 'counted') {
       return refusal(
         clearance,
-        { effectiveUser: clearance.effectiveUser },
         'unauthenticated',
         counted.kind === 'rate-limited'
           ? {
@@ -172,19 +164,13 @@ async function answer(
       );
     }
   }
-  let { judged, ...lanes } = await lanesOf(clearance, host, anonymousSource);
-  // The caller is the one the write lane judged. On a realm anyone may read
-  // but not write, Clear admits the check as a public read, which judges
-  // nobody for a session asking to act as another user; the write lane's ask
-  // is where that session is first judged. Read from its answer, the actor
-  // the pairs are judged as, the search principal and the lanes all name
-  // that one user.
-  let actor = judged.effectiveUser ?? '';
+  let lanes = writeLaneOf(clearance);
+  let actor = clearance.effectiveUser ?? '';
   let who: CapabilityCaller = {
     caller: scopeCallerFor(actor),
     searchPrincipal: anonymousCaller
       ? { kind: 'anonymous', request: anonymousCaller.request }
-      : searchPrincipal(judged.effectiveUser, judged.realmAuthority),
+      : searchPrincipal(clearance.effectiveUser, clearance.realmAuthority),
     ...(anonymousCaller ? { anonymousRequest: anonymousCaller.request } : {}),
     ...(anonymousCaller?.rateLimitKey
       ? { callApiAnonymous: { address: anonymousCaller.rateLimitKey } }
@@ -209,13 +195,7 @@ async function answer(
   // decide it by.
   let { seal } = clearance;
   if (seal && admitsAny) {
-    return refusal(
-      clearance,
-      judged,
-      'final',
-      { code: 'archived' },
-      seal.message,
-    );
+    return refusal(clearance, 'final', { code: 'archived' }, seal.message);
   }
   emitCapabilityCheck({
     kind: 'capability-check',
@@ -235,92 +215,15 @@ async function answer(
   };
 }
 
-type Lanes = Omit<CapabilityCaller, 'caller' | 'searchPrincipal'> & {
-  judged: Judged;
-};
-
-// What the realm ACL declined the caller, lane by lane, and who the write
-// lane judged.
-//
-// One request asks about reads and writes together, and Clear judged it once,
-// as a read. So the write lane is settled here, by asking the same permission
-// check what it would say about a write of this realm. Without it a caller who
-// may read but not write would be told the ACL allows them everything, and
-// every write control in the view would render.
-//
-// A write the ACL refuses reaches the policy gate only where the realm would
-// hand it there: the same question the real write is asked
-// (`policyJudgesDeclined`). Anywhere else it is refused before it is routed,
-// so its pair is refused outright rather than put to a policy that would never
-// see the call.
-async function lanesOf(
-  clearance: Clearance,
-  host: Reads,
-  anonymousSource: AnonymousSource | undefined,
-): Promise<Lanes> {
-  if (clearance.coarse === 'unjudged') {
-    // The realm never judged this call, which is the realm's own internal
-    // dispatch. Nothing was declined.
-    return {
-      coarseDeclined: 'none',
-      judged: {
-        ...(clearance.effectiveUser
-          ? { effectiveUser: clearance.effectiveUser }
-          : {}),
-      },
-    };
+// The write lane Clear settled for the check (`RouteOptions.settlesWriteLane`),
+// which its posture asks for.
+function writeLaneOf(clearance: Clearance): WriteLane {
+  if (!clearance.writeLane) {
+    throw new Error(
+      'a capability check was cleared without its write lane settled',
+    );
   }
-  let readAllowed = clearance.coarse === 'allowed';
-  let write = await clearance.ask('write');
-  let { judged } = write;
-  if ('allowed' in write) {
-    return { coarseDeclined: readAllowed ? 'none' : 'all', judged };
-  }
-  let coarseDeclined: CoarseDeclined = readAllowed ? 'writes' : 'all';
-  // A caller who isn't signed in writes as the grant's acting user: a grant
-  // that opts in to them makes their write as a user who may write the realm.
-  // So the gate judges their writes against such grants whether the realm
-  // admitted them to this check through its policy or its ACL let anyone read
-  // it, as long as the policy opens a write to such callers and the realm
-  // doesn't refuse their address.
-  let policyJudgesWrite = await host.policyJudgesDeclined(
-    write.coarse,
-    judged.effectiveUser,
-  );
-  // A caller the realm let in through its ACL rather than its policy has had
-  // no anonymous admission made for the request, so one is made for its
-  // writes here. Its pairs are judged through the grants it settles, as the
-  // writes themselves would be.
-  let writeCaller =
-    !policyJudgesWrite &&
-    !clearance.anonymousCaller &&
-    write.coarse?.declined === 'acl-unauthenticated' &&
-    !judged.effectiveUser
-      ? await host.anonymousWriteCaller(sourceOf(anonymousSource))
-      : undefined;
-  if (policyJudgesWrite || clearance.anonymousCaller || writeCaller) {
-    // The realm asks whether a caller it declined a write could read the
-    // realm only where its policy judges the write, so any other write is
-    // declined outright even where the ACL lets them read.
-    return {
-      coarseDeclined,
-      judged,
-      ...(coarseDeclined === 'writes' && !policyJudgesWrite
-        ? { writesDeclinedOutright: true as const }
-        : {}),
-      ...(writeCaller ? { anonymousRequest: writeCaller.request } : {}),
-      ...(writeCaller?.rateLimitKey
-        ? { callApiAnonymous: { address: writeCaller.rateLimitKey } }
-        : {}),
-    };
-  }
-  return {
-    coarseDeclined,
-    judged,
-    writesRefused: judged.effectiveUser
-      ? 'operation-not-permitted'
-      : 'actor-required',
-  };
+  return clearance.writeLane;
 }
 
 // Only a call that authenticated nobody is counted or admitted anonymously,
@@ -336,7 +239,6 @@ function sourceOf(source: AnonymousSource | undefined): AnonymousSource {
 
 function refusal(
   clearance: Clearance,
-  judged: Judged,
   kind: Refusal['kind'],
   reason: RefusalReason,
   message: string,
@@ -346,7 +248,9 @@ function refusal(
     kind,
     reason,
     requester: clearance.requester,
-    ...(judged.effectiveUser ? { effectiveUser: judged.effectiveUser } : {}),
+    ...(clearance.effectiveUser
+      ? { effectiveUser: clearance.effectiveUser }
+      : {}),
     message,
   };
 }
