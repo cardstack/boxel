@@ -86,13 +86,6 @@ export type RateBucket =
   | 'prerender-module'
   | 'definition-miss';
 
-export const RATE_BUCKETS = [
-  'call',
-  'capture',
-  'prerender-module',
-  'definition-miss',
-] as const satisfies readonly RateBucket[];
-
 // What a procedure declares about the limits its call is held to (the
 // Limits step, below). Each runner decides what its step does with it.
 export interface ProcedureLimits {

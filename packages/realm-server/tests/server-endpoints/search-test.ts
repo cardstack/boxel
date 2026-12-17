@@ -1206,7 +1206,7 @@ module(`server-endpoints/${basename(import.meta.filename)}`, function (_hooks) {
           }),
         );
         return access.searchCards(
-          { query: { filter: personFilter() }, realms },
+          { query: {}, realms },
           {
             scopes: oauthCaller.scopes,
             oauthCaller,
@@ -1215,7 +1215,7 @@ module(`server-endpoints/${basename(import.meta.filename)}`, function (_hooks) {
         );
       }
 
-      test('a route search and an /mcp search are both shed, and the route answers as before', async function (assert) {
+      test('a route search and an /mcp search are both shed, and the route answers its 429 with Retry-After', async function (assert) {
         assert.ok(held, 'the test holds the only slot');
         let shed = await postSearchAs(ownerToken(), {
           filter: personFilter(),
@@ -1265,17 +1265,21 @@ module(`server-endpoints/${basename(import.meta.filename)}`, function (_hooks) {
         assert.strictEqual(getSearchRequestsInFlight(), 0);
       });
 
-      test('a caller Clear refuses is refused before the gate is asked', async function (assert) {
-        let refused = await request
-          .post('/_federated-search')
-          .set('Accept', 'application/vnd.card+json')
-          .set('Content-Type', 'application/json')
-          .set('X-HTTP-Method-Override', 'QUERY')
-          .send({ filter: personFilter(), realms: [testRealm.url] });
-        assert.notStrictEqual(
+      // A caller with no credential is admitted, and the search decides
+      // realm by realm what it may read, so it is shed like any other; one
+      // whose credential isn't the server's is refused first.
+      test('a caller whose credential is refused is refused before the gate is asked', async function (assert) {
+        let refused = await postSearchAs(
+          createRealmServerJWT(
+            { user: ownerUserId, sessionRoom: 'not-this-server' },
+            'not-this-servers-secret',
+          ),
+          { filter: personFilter(), realms: [testRealm.url] },
+        );
+        assert.strictEqual(
           refused.status,
-          429,
-          'a caller with no access to the realm is refused for it, not shed',
+          401,
+          'refused for its credential, not shed',
         );
         assert.strictEqual(getSearchInFlight(), 1);
       });

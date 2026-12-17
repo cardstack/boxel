@@ -112,7 +112,8 @@ export interface McpCallReport {
   // a writeId derived from a key is derived by hashing it. Recorded only if
   // it is up to 128 characters of letters, digits, `_`, `.`, `:` and `-`.
   writeId?: string;
-  // The result was cut down to the size limit.
+  // The result was cut down to the size limit, or, with the refusal
+  // `result-too-large`, refused for being over it.
   truncated?: boolean;
   replay?: McpReplay;
   // The refusal code of a result that refuses the call, recorded only if it

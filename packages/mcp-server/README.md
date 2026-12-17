@@ -99,7 +99,20 @@ record as a `tool-call` line on its `boxel:mcp` log channel, naming the client
 and, by pseudonym, the user and the grant
 (`packages/realm-server/lib/mcp-telemetry.ts`). A request the realm server
 refuses before the handler reads it, such as a body over its size limit, isn't
-a tool call the handler sees, and so has no line.
+a tool call the handler sees, and so has no line. The channel also has a
+`rate-limited` line for each call a connection's rate bucket refused, or whose
+bucket couldn't be read, and a `prerender-pool-use` line for each call that
+took from a bucket for the prerender pool.
+
+## Limits
+
+The handler holds every tool call to its `limits` (`src/limits.ts`, whose
+`DEFAULT_LIMITS` the realm server passes). A result over `resultBytes` is
+refused `result-too-large`; a tool that answers a list cuts it first with
+`boundedResult` and says so with `truncated: true`. A call still running after
+`callTimeoutMs` is answered `timed-out`, or by the tool's own `timedOut`, and
+keeps running. The rate buckets (`rate`) are taken by the realm server, in
+each procedure's Limits step, not here (ADR 057 §1.5).
 
 ## Conventions
 

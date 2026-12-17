@@ -655,13 +655,10 @@ export function connectorRefusal(refusal: Refusal): RealmRefusal {
       return {
         ...answer,
         retryAfterSeconds: reason.retryAfterSeconds,
-        next: `Wait ${seconds(reason.retryAfterSeconds)}, then call this tool again.`,
+        next: waitThenCallAgain(reason.retryAfterSeconds),
       };
     case 'overloaded':
-      return {
-        ...answer,
-        next: `Wait ${seconds(reason.retryAfterSeconds)}, then call this tool again.`,
-      };
+      return { ...answer, next: waitThenCallAgain(reason.retryAfterSeconds) };
     case 'count-unavailable':
       return { ...answer, next: 'Try again in a few seconds.' };
     default:
@@ -669,8 +666,9 @@ export function connectorRefusal(refusal: Refusal): RealmRefusal {
   }
 }
 
-function seconds(count: number): string {
-  return count === 1 ? '1 second' : `${count} seconds`;
+function waitThenCallAgain(count: number): string {
+  let seconds = count === 1 ? '1 second' : `${count} seconds`;
+  return `Wait ${seconds}, then call this tool again.`;
 }
 
 function codeOf({ reason }: Refusal): RealmRefusalCode {

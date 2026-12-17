@@ -433,11 +433,11 @@ function buildServer<C extends McpCaller>(
     let { limits } = context;
     let result = await withinTimeLimit(
       tool,
-      async () =>
+      async (working) =>
         await tool.call(
           request.params.arguments ?? {},
           caller,
-          report,
+          working,
           context,
         ),
       report,
@@ -475,7 +475,7 @@ function buildServer<C extends McpCaller>(
 // after, goes to `threw`; in time, the call is answered `unavailable`.
 async function withinTimeLimit<C extends McpCaller>(
   tool: McpTool<C>,
-  call: () => Promise<CallToolResult>,
+  call: (report: McpCallReport) => Promise<CallToolResult>,
   report: McpCallReport,
   timeoutMs: number,
   threw: (error: unknown) => void,
@@ -484,7 +484,11 @@ async function withinTimeLimit<C extends McpCaller>(
   let timedOut = new Promise<undefined>((resolve) => {
     timer = setTimeout(() => resolve(undefined), timeoutMs);
   });
-  let answered = call().then(
+  // The tool reports into a report of its own, copied into the call's when
+  // the call is answered, so a tool still running after its answer at the
+  // time limit can't change what is recorded of it.
+  let working: McpCallReport = {};
+  let answered = call(working).then(
     (result) => result,
     (error: unknown) => {
       threw(error);
@@ -493,6 +497,7 @@ async function withinTimeLimit<C extends McpCaller>(
   );
   try {
     let result = await Promise.race([answered, timedOut]);
+    Object.assign(report, working);
     if (result) {
       return result;
     }

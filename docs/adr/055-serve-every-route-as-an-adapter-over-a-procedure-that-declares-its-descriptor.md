@@ -177,8 +177,8 @@ its call names its target rather than being about the realm that serves it
   Clear before the procedure only by the order of two statements.
 - **Limits as middleware keyed by the route's URL.** Rejected: it runs
   before the caller is identified, so it can't key by caller, and an
-  in-process call never passes through it; `/mcp` copied the search
-  admission by hand.
+  in-process call never passes through it, so `/mcp` would need a second
+  copy of each limit.
 - **Limits inside each procedure's work.** Rejected: every procedure would
   repeat them, and a call over a limit would pay for its decode first.
 - **A release for what the step holds, on `Executed`.** Rejected: every

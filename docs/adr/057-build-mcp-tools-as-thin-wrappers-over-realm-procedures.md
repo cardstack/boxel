@@ -65,7 +65,9 @@ pass a refusal on as its code and message (`refusedResult`), marked
 word a refusal of its own for something the realm would decide. An
 implementation MUST answer a call it could not make at all (a store or a
 homeserver that did not answer) as the refusal `unavailable`, worded for the
-model, never as the underlying error's text, and MUST report the error where the realm server reports one. The
+model, never as the underlying error's text (a rate store that did not answer
+is `rate-limit-unavailable`, so the model knows the call was not made and was
+not refused for its rate), and MUST report the error where the realm server reports one. The
 handler MUST answer a tool call whose tool throws the same way, as
 `unavailable` with a message of its own and never the thrown text, and MUST
 hand what was thrown only to its telemetry's `toolThrew`, which reports it to

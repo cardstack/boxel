@@ -92,7 +92,7 @@ import {
 // accepts every spelling the router does; otherwise a request written one of
 // those ways would run a search without holding a slot. The realm server's
 // own search, `/_federated-search`, is a procedure, and takes its slot in
-// its Limits step instead (`searchShedding`, `realm-procedures/http.ts`),
+// its Limits step instead (`searchShedding`, `realm-procedures/limits.ts`),
 // once Clear admits it.
 const SEARCH_PATH_PATTERN = /(^|\/)_search\/?$/i;
 
