@@ -963,12 +963,15 @@ module(basename(import.meta.filename), function () {
               event: 'reuse',
               what: 'authorization code',
               grant: pseudonym(grant.id),
+              client: clientId,
+              user: pseudonym(who.id),
             },
             {
               channel: 'boxel:oauth-provider',
               event: 'token-issued',
               client: clientId,
               grant: pseudonym(grant.id),
+              user: pseudonym(who.id),
             },
           ],
         );
@@ -978,8 +981,8 @@ module(basename(import.meta.filename), function () {
         assert.false(logged.includes(who.matrixId), 'no Matrix ID is logged');
       });
 
-      test('a reused refresh token is an event naming its grant', async function (assert) {
-        let { clientId, tokens } = await tokensFor();
+      test('a reused refresh token is an event naming its grant, its client and its user', async function (assert) {
+        let { clientId, user: who, tokens } = await tokensFor();
         let first = await refreshOAuthTokens(
           server(),
           clientId,
@@ -1006,6 +1009,8 @@ module(basename(import.meta.filename), function () {
               event: 'reuse',
               what: 'refresh token',
               grant: pseudonym(grant.id),
+              client: clientId,
+              user: pseudonym(who.id),
             },
           ],
         );

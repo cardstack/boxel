@@ -99,7 +99,37 @@ record as a `tool-call` line on its `boxel:mcp` log channel, naming the client
 and, by pseudonym, the user and the grant
 (`packages/realm-server/lib/mcp-telemetry.ts`). A request the realm server
 refuses before the handler reads it, such as a body over its size limit, isn't
-a tool call the handler sees, and so has no line.
+a tool call the handler sees, and so has no line. The channel also has a
+`rate-limited` line for each call a connection's rate bucket refused, or whose
+bucket couldn't be read, and a `prerender-pool-use` line for each call that
+took from a bucket for the prerender pool.
+
+## Limits
+
+The handler holds every tool call to its `limits` (`src/limits.ts`, whose
+`DEFAULT_LIMITS` the realm server passes). A result over `resultBytes` is
+refused `result-too-large`; a tool that answers a list cuts it first with
+`boundedResult` and says so with `truncated: true`. A call still running after
+`callTimeoutMs` is answered `timed-out`, or by the tool's own `timedOut`, and
+keeps running.
+
+Each tool call takes one token from its connection's `call` bucket before its
+tool runs, through the `takeCall` the realm server mounts the handler with,
+which counts the buckets per OAuth grant in its database. A call refused there
+is answered with the refusal (`rate-limited`, or `rate-limit-unavailable` when
+the bucket can't be read) and its tool never runs. `initialize`, `ping`,
+`tools/list` and a call refused for its scopes take none. The other buckets
+(`capture`, `prerender-module`, `definition-miss`) are for the prerender pool,
+and the realm server takes them in each procedure's Limits step, besides the
+call's token (ADR 057 §1.5). Nothing takes them yet: they are for tools that
+render or load a definition, none of which exists yet, and such a tool names
+its bucket on its procedure's descriptor (`limits.bucket`) or takes it from
+its work (`WorkLimits.take`).
+
+A `readFile` through the realm server takes at most
+`readBytesWithin(resultBytes)` bytes of the file (44,232 at the default
+60,000), whether its `maxBytes` is left out or set higher, so a binary file's
+base64 still fits the result. A file longer than that is answered `truncated: true`.
 
 ## Conventions
 

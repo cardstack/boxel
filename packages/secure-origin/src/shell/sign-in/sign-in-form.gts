@@ -81,7 +81,7 @@ const Fields: TemplateOnlyComponent<{
       @controlId={{controlId}}
       @type='text'
       autocomplete='username'
-      @placeholder='Your email address'
+      placeholder='Your email address'
       @value={{@username}}
       @onInput={{@onUsername}}
       name='username'
@@ -98,7 +98,7 @@ const Fields: TemplateOnlyComponent<{
       @controlId={{controlId}}
       @type='password'
       autocomplete='current-password'
-      @placeholder='Your password'
+      placeholder='Your password'
       @value={{@password}}
       @onInput={{@onPassword}}
       name='password'
@@ -238,7 +238,6 @@ export default class SignInForm extends Component<Signature> {
         username: this.state.username,
         password: this.state.password,
         client: this.args.client,
-        registrationToken: undefined,
       });
     } catch (e) {
       this.state.error = signInFailed(e);

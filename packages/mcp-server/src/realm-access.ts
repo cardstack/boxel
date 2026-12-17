@@ -16,9 +16,11 @@ import type { McpCaller } from './types.ts';
 
 // Why a call was refused, as a code a tool passes on to the model (ADR 057
 // §1.2). The first nine are the refusals a realm or the realm server makes,
-// named as the connector names them; `not-implemented` is this contract's own,
-// for a call the implementation does not serve; `unavailable` is for a
-// call the implementation could not make at all.
+// named as the connector names them; `rate-limit-unavailable` is for a call
+// whose connection's rate could not be counted, so it was not made;
+// `not-implemented` is this contract's own, for a call the implementation
+// does not serve; `unavailable` is for a call the implementation could not
+// make at all.
 export const REALM_REFUSAL_CODES = [
   'authentication-required',
   'forbidden',
@@ -29,6 +31,7 @@ export const REALM_REFUSAL_CODES = [
   'rate-limited',
   'version-conflict',
   'invalid-input',
+  'rate-limit-unavailable',
   'not-implemented',
   'unavailable',
 ] as const;
@@ -41,6 +44,11 @@ export type RealmRefusalCode = (typeof REALM_REFUSAL_CODES)[number];
 export interface RealmRefusal {
   refused: RealmRefusalCode;
   message: string;
+  // What the model should do now, where the refusal says more than its
+  // message: how long to wait before calling again, say.
+  next?: string;
+  // For `rate-limited`: the seconds until a call may be made again.
+  retryAfterSeconds?: number;
 }
 
 export type Outcome<T> = T | RealmRefusal;
@@ -123,7 +131,9 @@ export interface ReadCardInput {
 // bounds how much of the file the read takes: a tool keeps its result within
 // the connector's size limit by truncating (ADR 057 §1.5), and the bound has
 // to reach the read itself, since a tool that cut the result afterwards would
-// already have had the whole file read and encoded for it.
+// already have had the whole file read and encoded for it. An access may
+// take less than `maxBytes`, and takes some bound when it is left out: the
+// realm server's reads stop at what a result can hold (`readBytesWithin`).
 export interface ReadFileInput {
   url: string;
   maxBytes?: number;

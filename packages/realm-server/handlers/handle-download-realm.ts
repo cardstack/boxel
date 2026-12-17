@@ -79,7 +79,7 @@ export default function handleDownloadRealm({
     // We don't need a started Realm to stream the archive — the download
     // is `archiver.directory(realmPath, false)` over on-disk files,
     // which exist whether or not the realm process is running. Two-tier
-    // lookup mirrors how `multiRealmAuthorization` does presence checks:
+    // lookup mirrors how `identifyFederatedCaller` does presence checks:
     //   1. `reconciler.mounted` — already-mounted realms (including
     //      pinned bootstrap realms and any non-pinned realm that has
     //      been lazy-mounted earlier in this process's lifetime, as

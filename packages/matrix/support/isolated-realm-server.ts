@@ -465,6 +465,11 @@ export async function startServer({
   process.env.REALM_SERVER_MATRIX_USERNAME = 'realm_server';
   process.env.NODE_ENV = 'test';
   process.env.LOW_CREDIT_THRESHOLD = '2000';
+  // Every user a spec signs in is a first-time account set up from the one
+  // loopback address, so the default limit on account setup (20 an address,
+  // 100 a network, 2000 in all, per 20 minutes) would refuse the later ones.
+  process.env.BOXEL_ACCOUNT_SETUP_LIMIT ??=
+    'address=100000/60,network=100000/60,all=100000/60,alert=99999';
 
   let workerArgs = [
     'worker-manager.ts',

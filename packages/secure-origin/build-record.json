@@ -753,12 +753,12 @@
       ]
     },
     "session.js": {
-      "bytes": 7551,
+      "bytes": 7501,
       "modules": [
         {
           "package": "@cardstack/secure-origin",
           "module": "src/security/session.js",
-          "size": 11983
+          "size": 11910
         }
       ]
     },
@@ -1829,7 +1829,7 @@
       ]
     },
     "shell.css": {
-      "bytes": 136803,
+      "bytes": 136388,
       "sources": [
         {
           "package": "@cardstack/boxel-ui@0.0.0",
@@ -1986,10 +1986,6 @@
         {
           "package": "@cardstack/secure-origin",
           "module": "src/screens/5a87087861.css"
-        },
-        {
-          "package": "@cardstack/secure-origin",
-          "module": "src/screens/9609e417f6.css"
         },
         {
           "package": "@cardstack/secure-origin",
@@ -2254,7 +2250,7 @@
       ]
     },
     "shell.js": {
-      "bytes": 679347,
+      "bytes": 676518,
       "modules": [
         {
           "package": "@cardstack/boxel-icons@0.0.0",
@@ -2636,7 +2632,7 @@
         {
           "package": "@cardstack/secure-origin",
           "module": "src/screens/register.gts",
-          "size": 9852
+          "size": 7844
         },
         {
           "package": "@cardstack/secure-origin",
@@ -2701,7 +2697,7 @@
         {
           "package": "@cardstack/secure-origin",
           "module": "src/security/registration.ts",
-          "size": 4516
+          "size": 4081
         },
         {
           "package": "@cardstack/secure-origin",
@@ -3051,7 +3047,7 @@
         {
           "package": "@cardstack/secure-origin",
           "module": "src/shell/register/register.gts",
-          "size": 9981
+          "size": 8949
         },
         {
           "package": "@cardstack/secure-origin",
@@ -3116,7 +3112,7 @@
         {
           "package": "@cardstack/secure-origin",
           "module": "src/shell/sign-in/sign-in-form.gts",
-          "size": 5877
+          "size": 5854
         },
         {
           "package": "@cardstack/secure-origin",
