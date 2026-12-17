@@ -4765,8 +4765,9 @@ export class Realm {
   #policyWriteAuditor: PolicyWriteAuditor | undefined;
   #oauth: RealmOAuthResource | undefined;
   // The clearance Clear granted each call it admitted, held for the call's
-  // route to ask again (`Clearance.ask`, ADR 056 §1.3), since a route's
-  // handler is given the request and its context but not the clearance.
+  // pipeline to tell a call Clear granted from one it refused, since a
+  // route's handler is given the request and its context but not the
+  // clearance.
   #clearances = new WeakMap<RequestContext, Clearance>();
   // The call each clearance was granted to, so a procedure's host can answer
   // who that call reads other realms as (`crossRealmReader`).
@@ -12495,7 +12496,6 @@ export class Realm {
           `the caller was admitted without a session, and its address is turned away: ${turnedAway.kind}`,
         );
       },
-      ask: (requestContext, level) => this.#ask(requestContext, level),
       grant: (requestContext, clearance) => {
         this.#clearances.set(requestContext, clearance);
         this.#clearedContexts.set(clearance, requestContext);
@@ -15738,9 +15738,10 @@ export class Realm {
     };
   }
 
-  // Test seams. Neither has a production caller: `clearRequest` gives a test
-  // the outcome Clear reached for a request without answering it, and
-  // `observeClearance` counts what Clear's steps cost.
+  // Test seams. None has a production caller: `clearRequest` gives a test
+  // the outcome Clear reached for a request without answering it,
+  // `askAgain` asks that call's permission again, and `observeClearance`
+  // counts what Clear's steps cost.
 
   // Clears a request as the pipeline does: Identify the caller from the
   // request's credential, choose the route the request names, then Clear the
@@ -15765,6 +15766,13 @@ export class Realm {
     );
   }
 
+  // Asks the permission of a call `clearRequest` cleared again at `level`, as
+  // a step of Clear does (`#ask`), for a test that pins what such an ask
+  // answers.
+  async askAgain(cleared: Cleared, level: Level): Promise<Answer> {
+    return await this.#ask(cleared.requestContext, level);
+  }
+
   // Watches what judging calls costs the realm: each session verified, each
   // read of the permission rows a call is judged against, each Clear and each
   // re-ask. For a test that holds a request to one of each, plus the re-asks
@@ -15781,7 +15789,7 @@ export class Realm {
   // Records what a step learned about a call's caller: on the draft Clear
   // mints the call's clearance from, while Clear is judging the call, and on
   // its request context (`contextOf`), which every step and route reads. A
-  // re-ask after Clear (`Clearance.ask`) records on the context alone.
+  // re-ask after Clear (`askAgain`, a test's) records on the context alone.
   #record(requestContext: RequestContext, facts: ClearanceDraft) {
     let draft = this.#drafts.get(requestContext);
     if (draft) {
@@ -16629,7 +16637,7 @@ export class Realm {
   // 021 §1.9). The ceiling its scopes set is decided by Clear before the ACL
   // is asked (`exceedsCeiling`, ADR 056 §1.4), and a re-ask applies it from
   // the requester (`#ask`), so this asks only the ACL. A new ask after Clear
-  // goes through `Clearance.ask`, never here directly.
+  // goes through `#ask`, never here directly.
   async #checkOAuthCallerPermission(
     entry: DecisionEntry,
     requestContext: RequestContext,
@@ -23780,8 +23788,9 @@ export class Realm {
     });
   }
 
-  // The answer to asking whether a caller may act at `level` (`Clearance.ask`
-  // is this, bound to the call). Asked, not enforced: a refusal is an answer
+  // The answer to asking whether a caller may act at `level`, as a step of
+  // Clear asks it once an earlier step admitted the call (`headAsksRead`,
+  // `#settleWriteLane`). Asked, not enforced: a refusal is an answer
   // the caller has a use for, never logged as a failed request.
   //
   // An OAuth caller's ceiling is Clear's decision (ADR 056 §1.4), and the

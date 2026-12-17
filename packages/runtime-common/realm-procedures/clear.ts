@@ -123,8 +123,6 @@ export interface RealmClearHost {
   // The refusal of a caller admitted without a session whose address has no
   // budget left (see `AnonymousAdmission.callerFor`).
   turnedAway(context: RequestContext): Refusal | undefined;
-  // A re-ask under the clearance (`Clearance.ask`).
-  ask: (context: RequestContext, level: Level) => ReturnType<Clearance['ask']>;
   // Holds the clearance granted for the call's context.
   grant(context: RequestContext, clearance: Clearance): void;
   warn(message: string): void;
@@ -363,7 +361,6 @@ export async function clearRealmCall(
       level,
       transport,
       rows: context.permissions,
-      ask: (asked) => host.ask(context, asked),
       ...(capturedAs !== undefined ? { capturedAs } : {}),
       ...(writeLane ? { writeLane } : {}),
     });

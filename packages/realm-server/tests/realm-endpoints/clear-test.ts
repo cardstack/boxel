@@ -308,11 +308,16 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function (hooks) {
       probe,
       extraHeaders,
     );
-    return await started.realms[kind].clearRequest(request, {
+    let cleared = await started.realms[kind].clearRequest(request, {
       isLocal: credential.realmInternal === true,
       automation: carriesRunToken(headers.Authorization ?? null),
     });
+    clearedBy.set(cleared, started.realms[kind]);
+    return cleared;
   }
+
+  // The realm that cleared each call, which a test asks again (`askAgain`).
+  const clearedBy = new WeakMap<Cleared, Realm>();
 
   // `probe` as `credential` presents it to the `kind` realm.
   async function requestFor(
@@ -1477,9 +1482,10 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function (hooks) {
   });
 
   module('asking again', function () {
-    // A route that needs a second answer after Clear (a `HEAD` asking whether
-    // its caller may read, `_capabilities` asking whether it may write) asks
-    // the clearance Clear granted (`Clearance.ask`).
+    // A step of Clear that needs a second answer once an earlier step
+    // admitted the call (a `HEAD` asking whether its caller may read, the
+    // capability check asking whether it may write) asks the realm again for
+    // that call (`askAgain`, the realm's `#ask`).
 
     // Which of the ACL's two refusals an answer carries for the policy and
     // anonymous admission to judge, if any.
@@ -1497,7 +1503,11 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function (hooks) {
       if (isRefused(outcome)) {
         throw new Error(`expected a clearance, got ${outcome.outcome.kind}`);
       }
-      let answer = await outcome.outcome.ask(level);
+      let realm = clearedBy.get(outcome);
+      if (!realm) {
+        throw new Error('the call was not cleared by `clear`');
+      }
+      let answer = await realm.askAgain(outcome, level);
       if (answer === 'allowed') {
         return { answer };
       }
