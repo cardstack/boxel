@@ -100,6 +100,12 @@ export default class AccountBox extends Component<Signature> {
       .copy[data-state] {
         opacity: 1;
       }
+      /* A touch screen has no hover to reveal it. */
+      @media (hover: none) {
+        .copy {
+          opacity: 1;
+        }
+      }
     </style>
   </template>
 
