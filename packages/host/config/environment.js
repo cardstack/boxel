@@ -281,6 +281,11 @@ module.exports = function (environment) {
     ENV.minSaveTaskDurationMs = 0;
     ENV.sqlSchema = sqlSchema;
     ENV.featureFlags = {};
+    // The index visit producer the test worker indexes with: `browser`, the
+    // default, or another producer in `indexVisitProducers`. Read when the
+    // test build is made, so the indexing tests run against another indexer
+    // in a build made with `INDEX_VISIT_PRODUCER` set.
+    ENV.indexVisitProducer = process.env.INDEX_VISIT_PRODUCER || 'browser';
 
     // Neither the catalog nor the OpenRouter realm belongs to a test's realm
     // list: a test's definitions and search results must come from its own

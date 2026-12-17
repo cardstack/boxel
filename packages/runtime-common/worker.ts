@@ -30,6 +30,7 @@ import type { MediaCacheAdapter } from './media-cache.ts';
 import type { MeteredCharges } from './metered-charges.ts';
 import type { OAuthProviderCleanup } from './tasks/oauth-provider-cleanup.ts';
 import type { AIBatchSettlement } from './ai-batches.ts';
+import type { CreateIndexVisitProducer } from './index-runner/index-visit-producer.ts';
 import * as Tasks from './tasks/index.ts';
 import type { WorkerArgs, TaskArgs, MintRunToken } from './tasks/index.ts';
 import type { CreateOAuthTabAuth } from './oauth-tab-token.ts';
@@ -241,6 +242,7 @@ export class Worker {
   #queue: QueueRunner;
   #dbAdapter: DBAdapter;
   #prerenderer: Prerenderer;
+  #createIndexVisitProducer: CreateIndexVisitProducer | undefined;
   #queuePublisher: QueuePublisher;
   #virtualNetwork: VirtualNetwork;
   #matrixURL: URL;
@@ -277,6 +279,7 @@ export class Worker {
     reportProgress,
     reportRealmEvent,
     prerenderer,
+    createIndexVisitProducer,
     createPrerenderAuth,
     createOAuthTabAuth,
     mintRunToken,
@@ -300,6 +303,8 @@ export class Worker {
     realmServerMatrixUsername: string;
     secretSeed: string;
     prerenderer: Prerenderer;
+    // See `TaskArgs.createIndexVisitProducer`.
+    createIndexVisitProducer?: CreateIndexVisitProducer;
     reportStatus?: (args: StatusArgs) => void;
     reportProgress?: (event: IndexingProgressEvent) => void;
     reportRealmEvent?: (event: RealmEventContent) => void;
@@ -337,6 +342,7 @@ export class Worker {
     this.#dbAdapter = dbAdapter;
     this.#queuePublisher = queuePublisher;
     this.#prerenderer = prerenderer;
+    this.#createIndexVisitProducer = createIndexVisitProducer;
     this.#createPrerenderAuth = createPrerenderAuth;
     this.#createOAuthTabAuth = createOAuthTabAuth;
     this.#mintRunToken = mintRunToken;
@@ -364,6 +370,7 @@ export class Worker {
       dbAdapter: this.#dbAdapter,
       indexWriter: this.#indexWriter,
       prerenderer: this.#prerenderer,
+      createIndexVisitProducer: this.#createIndexVisitProducer,
       definitionLookup,
       virtualNetwork: this.#virtualNetwork,
       queuePublisher: this.#queuePublisher,

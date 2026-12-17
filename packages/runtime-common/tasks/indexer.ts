@@ -782,6 +782,7 @@ const fromScratchIndex: Task<FromScratchArgs, FromScratchResult> = ({
   getReader,
   getAuthedFetch,
   prerenderer,
+  createIndexVisitProducer,
   definitionLookup,
   virtualNetwork,
   queuePublisher,
@@ -879,6 +880,7 @@ const fromScratchIndex: Task<FromScratchArgs, FromScratchResult> = ({
       auth,
       fetch: _fetch,
       prerenderer,
+      createIndexVisitProducer,
       realmOwnerUserId: userId,
     });
     let {
@@ -978,6 +980,7 @@ const incrementalIndex: Task<
   getReader,
   getAuthedFetch,
   prerenderer,
+  createIndexVisitProducer,
   definitionLookup,
   virtualNetwork,
   queuePublisher,
@@ -1140,6 +1143,7 @@ const incrementalIndex: Task<
       auth,
       fetch: _fetch,
       prerenderer: meter?.prerenderer ?? prerenderer,
+      createIndexVisitProducer,
       ...(meter ? { aroundPeerRevisit: meter.excluding } : {}),
       ignoreData: args.ignoreData,
       realmOwnerUserId: userId,

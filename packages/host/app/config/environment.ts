@@ -55,6 +55,8 @@ export default config as {
   minSaveTaskDurationMs: number;
   cardRenderTimeout: number;
   sqlSchema: string;
+  // Test builds only: see `indexVisitProducer` in config/environment.js.
+  indexVisitProducer?: string;
   assetsURL: string;
   stripePaymentLink: string;
   featureFlags?: {
