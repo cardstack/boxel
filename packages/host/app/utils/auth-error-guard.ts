@@ -8,7 +8,7 @@ import { Deferred } from '@cardstack/runtime-common/deferred';
 
 export const AUTH_ERROR_EVENT_NAME = 'boxel-auth-error';
 const AUTH_STATUSES = new Set([401, 403]);
-// Marks an auth error for a refused data request (see `authErrorEventMiddleware`).
+// Marks the event for a refused data request (see `authErrorEventMiddleware`).
 const REFUSED_DATA = Symbol('refused-data');
 
 export interface AuthErrorGuard {
@@ -43,7 +43,7 @@ export function createAuthErrorGuard(
   };
 
   let handler = (event: Event) => {
-    if (!dataRefusalsFail && (event as CustomEvent).detail?.[REFUSED_DATA]) {
+    if (!dataRefusalsFail && (event as any)[REFUSED_DATA]) {
       return;
     }
     if (inFlight.size === 0) {
@@ -149,11 +149,11 @@ export function authErrorEventMiddleware(
       isAuthStatus(response.status) &&
       !isScopedCSSRequest(new URL(req.url).pathname)
     ) {
-      let error = await CardError.fromFetchResponse(req.url, response.clone());
-      if (isDataRequest(req)) {
-        (error as any)[REFUSED_DATA] = true;
-      }
-      dispatchAuthError(error, target);
+      dispatchAuthError(
+        await CardError.fromFetchResponse(req.url, response.clone()),
+        target,
+        { refusedData: isDataRequest(req) },
+      );
     }
     return response;
   };
@@ -173,11 +173,16 @@ export function dispatchAuthError(
   target: EventTarget | undefined = typeof window !== 'undefined'
     ? window
     : undefined,
+  { refusedData = false }: { refusedData?: boolean } = {},
 ) {
   if (!target?.dispatchEvent) {
     return;
   }
-  target.dispatchEvent(new CustomEvent(AUTH_ERROR_EVENT_NAME, { detail }));
+  let event = new CustomEvent(AUTH_ERROR_EVENT_NAME, { detail });
+  if (refusedData) {
+    (event as any)[REFUSED_DATA] = true;
+  }
+  target.dispatchEvent(event);
 }
 
 function isAuthStatus(status?: number): boolean {
