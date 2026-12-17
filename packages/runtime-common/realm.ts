@@ -4210,22 +4210,20 @@ const capabilitiesCodec: RealmCodec<
     }
     return { body, anonymousSource: anonymousSourceOf(request) };
   },
+  // A check refused whole is answered by the refusal mapper
+  // (`invalid-capability-check`), in the same form.
   encode: (result, { requestContext }) =>
     createResponse({
       body: JSON.stringify(
-        result.kind === 'answered'
-          ? {
-              checks: result.checks,
-              ...(result.grantedPaths
-                ? { grantedPaths: result.grantedPaths }
-                : {}),
-            }
-          : errorsDocument(result.error),
+        {
+          checks: result.checks,
+          ...(result.grantedPaths ? { grantedPaths: result.grantedPaths } : {}),
+        },
         null,
         2,
       ),
       init: {
-        status: result.kind === 'answered' ? 200 : result.error.status,
+        status: 200,
         headers: {
           'content-type': SupportedMimeType.JSON,
           'cache-control': 'no-store',

@@ -210,6 +210,18 @@ export function httpResponseFor(
         init: { status: 400, headers: searchErrorHeaders() },
         requestContext,
       });
+    case 'invalid-capability-check':
+      return createResponse({
+        body: JSON.stringify(errorsDocument(reason.error), null, 2),
+        init: {
+          status: reason.error.status,
+          headers: {
+            'content-type': SupportedMimeType.JSON,
+            'cache-control': 'no-store',
+          },
+        },
+        requestContext,
+      });
     default: {
       let unknown: never = reason;
       throw new Error(`unknown refusal reason ${JSON.stringify(unknown)}`);

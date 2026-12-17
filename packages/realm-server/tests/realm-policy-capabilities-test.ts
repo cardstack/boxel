@@ -1294,6 +1294,38 @@ module(basename(import.meta.filename), function (hooks) {
         );
       }
     });
+
+    test('a body that is not JSON is refused with the error, as the check words its answers', async function (assert) {
+      let response = await request
+        .post(`${path(EDUCATION)}_capabilities`)
+        .set('Accept', SupportedMimeType.JSON)
+        .set('Content-Type', SupportedMimeType.JSON)
+        .set('Authorization', AUTH.teacher())
+        .send('{ not json');
+      assert.strictEqual(response.status, 400);
+      assert.strictEqual(
+        response.headers['content-type'],
+        SupportedMimeType.JSON,
+      );
+      assert.strictEqual(response.headers['cache-control'], 'no-store');
+      assert.strictEqual(
+        response.text,
+        JSON.stringify(
+          {
+            errors: [
+              {
+                status: 400,
+                code: 'invalid-params',
+                title: 'Invalid capability check',
+                detail: 'the request body is not valid JSON',
+              },
+            ],
+          },
+          null,
+          2,
+        ),
+      );
+    });
   });
 
   module('a check decides and does nothing else', function () {

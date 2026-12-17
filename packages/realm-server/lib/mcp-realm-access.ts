@@ -640,21 +640,11 @@ function reportOf(report: IndexingErrorsReport): JsonApiDocument {
   return report;
 }
 
-// A capability check's answer as the connector's: the answers, or the
-// request the route rejects whole, as invalid input.
-function capabilitiesOf(
-  result: CapabilityCheckResult,
-): Capabilities | RealmRefusal {
-  if (result.kind === 'rejected') {
-    return {
-      refused: 'invalid-input',
-      message: result.error.detail,
-    };
-  }
-  return {
-    checks: result.checks,
-    ...(result.grantedPaths ? { grantedPaths: result.grantedPaths } : {}),
-  };
+// A capability check's answer as the connector's: the same answers. A
+// check refused whole (`invalid-capability-check`) is named invalid input by
+// the refusal mapping, with the error's detail as its message.
+function capabilitiesOf(result: CapabilityCheckResult): Capabilities {
+  return result;
 }
 
 // A reachable realm as a workspace of the connection: its actions, already
@@ -786,6 +776,7 @@ function codeOf({ reason }: Refusal): RealmRefusalCode {
     case 'overloaded':
       return 'unavailable';
     case 'invalid-query':
+    case 'invalid-capability-check':
       return 'invalid-input';
     case 'operation-refused':
       return codeOfStatus(reason.error.status);

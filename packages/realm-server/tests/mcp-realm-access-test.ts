@@ -588,6 +588,7 @@ module(basename(import.meta.filename), function (hooks) {
       overloaded: 'unavailable',
       'operation-refused': 'not-found',
       'invalid-query': 'invalid-input',
+      'invalid-capability-check': 'invalid-input',
       'connect-session-dead': 'authentication-required',
     };
     for (let code of REFUSAL_REASON_CODES) {
@@ -596,7 +597,8 @@ module(basename(import.meta.filename), function (hooks) {
           ? { code, scope: ['boxel:write'] }
           : code === 'rate-limited' || code === 'overloaded'
             ? { code, retryAfterSeconds: 5 }
-            : code === 'operation-refused'
+            : code === 'operation-refused' ||
+                code === 'invalid-capability-check'
               ? { code, error: operationError(404, 'unknown-operation') }
               : code === 'run-staged'
                 ? { code, id: 'http://127.0.0.1:4444/realm/_indexing-errors' }

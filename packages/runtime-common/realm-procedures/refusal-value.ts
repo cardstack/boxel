@@ -33,7 +33,8 @@ export type RefusalKind = (typeof REFUSAL_KINDS)[number];
 // then the three a procedure's work refuses of what the call asked; then the
 // three that end a call for want of something the realm needs, not for want
 // of permission: its index, and the anonymous budget; then the two a search
-// makes of the query it was sent. A reason is always the decision's own:
+// makes of the query it was sent, and the one a capability check makes of
+// its questions. A reason is always the decision's own:
 // what the caller is shown of it is Disclose's
 // (`Refusal.shown`).
 export type RefusalReason =
@@ -115,6 +116,10 @@ export type RefusalReason =
   // A search whose query or rendering is malformed, answered with the search
   // error body and the refusal's message.
   | { code: 'invalid-query' }
+  // A capability check whose questions are malformed or past the cap,
+  // refused whole: answered at the error's status with the error, as the
+  // capability check route words its own answers.
+  | { code: 'invalid-capability-check'; error: OperationError }
   // A connect session (ADR 052) the realm no longer accepts. `connectStatus`
   // tells the site whether the visitor signs in again or is signed out.
   | {
@@ -148,6 +153,7 @@ export const REFUSAL_REASON_CODES = [
   'overloaded',
   'operation-refused',
   'invalid-query',
+  'invalid-capability-check',
   'connect-session-dead',
 ] as const satisfies readonly RefusalReasonCode[];
 

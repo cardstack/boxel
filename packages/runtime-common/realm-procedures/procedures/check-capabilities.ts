@@ -18,10 +18,10 @@
 // advisory: the gate decides again at invocation, so nothing may treat one of
 // these as authorization (see `card-operations/capabilities.ts`).
 //
-// A malformed body and an over-cap list are a result, not a refusal: neither
-// is one pair's problem and a truncated answer would read to the view driving
-// off it as a list of denials, so the whole request is rejected, and each
-// adapter words the rejection.
+// A malformed body and an over-cap list are refused whole
+// (`invalid-capability-check`), not answered pair by pair: neither is one
+// pair's problem, and a truncated answer would read to the view driving off
+// it as a list of denials.
 
 import {
   ANONYMOUS_CAPABILITY_CHECK,
@@ -47,7 +47,6 @@ import { emitCapabilityCheck } from '../../card-operations/telemetry.ts';
 import {
   isOperationFailure,
   OperationFailure,
-  type OperationError,
 } from '../../card-operations/types.ts';
 import type { Clearance, Judged } from '../clearance.ts';
 import { defineProcedure } from '../contract.ts';
@@ -86,15 +85,11 @@ export interface CheckCapabilitiesInput {
   anonymousSource?: AnonymousSource;
 }
 
-// The answers to the pairs and to the path questions, in the order asked; or
-// the request rejected whole, with the error its adapter words.
-export type CapabilityCheckResult =
-  | {
-      kind: 'answered';
-      checks: CapabilityAnswer[];
-      grantedPaths?: GrantedPathsAnswer[];
-    }
-  | { kind: 'rejected'; error: OperationError };
+// The answers to the pairs and to the path questions, in the order asked.
+export interface CapabilityCheckResult {
+  checks: CapabilityAnswer[];
+  grantedPaths?: GrantedPathsAnswer[];
+}
 
 // What the procedure reads of the realm.
 type Reads = Pick<
@@ -112,7 +107,7 @@ export const checkCapabilities: RealmProcedure<
   Reads
 > = defineProcedure(CHECK_CAPABILITIES, check);
 
-// The request rejected whole wherever the check fails as the operations
+// The request refused whole wherever the check fails as the operations
 // layer words a failure, as it does for a body that isn't a list of
 // questions.
 async function check(
@@ -124,7 +119,13 @@ async function check(
     return await answer(input, clearance, host);
   } catch (e: unknown) {
     if (isOperationFailure(e)) {
-      return { kind: 'rejected', error: e.error };
+      return refusal(
+        clearance,
+        { effectiveUser: clearance.effectiveUser },
+        'final',
+        { code: 'invalid-capability-check', error: e.error },
+        e.error.detail,
+      );
     }
     throw e;
   }
@@ -229,7 +230,6 @@ async function answer(
     totalMs: Date.now() - started,
   });
   return {
-    kind: 'answered',
     checks: answers,
     ...(pathAnswers ? { grantedPaths: pathAnswers } : {}),
   };
