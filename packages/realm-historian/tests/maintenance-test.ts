@@ -46,9 +46,15 @@ import {
   maintainRepo,
   passLogLine,
   pruneRerunAt,
+  revisionsPastCommitGraph,
   writeCommitGraph,
 } from '../src/maintenance.ts';
 import { BackgroundScheduler } from '../src/background.ts';
+import {
+  setRealmHistorySink,
+  type MaintenanceRecord,
+  type RealmHistoryRecord,
+} from '../src/telemetry.ts';
 import { JOURNAL_START } from '../src/consumer.ts';
 import type { RecordedRealm } from '../src/realms.ts';
 import { probeGit } from '../src/git-capabilities.ts';
@@ -524,6 +530,69 @@ module('maintenance', (hooks) => {
     assert.true(
       withGraph.bestMs < without.bestMs,
       `git log -- ${path}: ${withGraph.bestMs.toFixed(1)} ms with the commit-graph, ${without.bestMs.toFixed(1)} ms without (commit-graph written in ${result.durations.commitGraph.toFixed(0)} ms)`,
+    );
+  });
+
+  test('the revisions past the commit-graph count a readable single graph file over the chain, and the chain only up to its first missing layer', async (assert) => {
+    let info = join(gitDir, 'objects', 'info');
+    let single = join(info, 'commit-graph');
+    // A single graph file of 2 revisions, set aside while the chain is
+    // written.
+    let ids = await writeLooseHistory(gitDir, 2);
+    await git(gitDir, 'commit-graph', 'write', '--reachable');
+    let singleBytes = await readFile(single);
+    await rm(single);
+    // A chain of three layers of 3, 2 and 1 revisions, and one revision
+    // past it.
+    let parent = ids[1];
+    let from = 2;
+    for (let count of [1, 2, 1, 1]) {
+      parent = (await writeLooseHistory(gitDir, count, { from, parent })).at(
+        -1,
+      )!;
+      from += count;
+      if (from < 7) {
+        await git(
+          gitDir,
+          'commit-graph',
+          'write',
+          '--reachable',
+          '--split=no-merge',
+        );
+      }
+    }
+    let directory = join(info, 'commit-graphs');
+    let layers = (await readFile(join(directory, 'commit-graph-chain'), 'utf8'))
+      .trim()
+      .split('\n');
+    assert.strictEqual(layers.length, 3, 'the chain has three layers');
+    assert.strictEqual(await revisionsPastCommitGraph(gitDir), 1);
+
+    await writeFile(single, singleBytes);
+    assert.strictEqual(
+      await revisionsPastCommitGraph(gitDir),
+      5,
+      'a readable single file is the graph git reads, though the chain holds more',
+    );
+    await writeFile(single, 'not a commit-graph');
+    assert.strictEqual(
+      await revisionsPastCommitGraph(gitDir),
+      1,
+      'an unreadable single file leaves the chain',
+    );
+    await rm(single);
+
+    await rm(join(directory, `graph-${layers[1]}.graph`));
+    assert.strictEqual(
+      await revisionsPastCommitGraph(gitDir),
+      4,
+      'only the layer before the missing one counts',
+    );
+    await rm(join(directory, `graph-${layers[0]}.graph`));
+    assert.strictEqual(
+      await revisionsPastCommitGraph(gitDir),
+      7,
+      'a chain whose first layer is missing holds nothing',
     );
   });
 
@@ -1534,6 +1603,116 @@ module('maintenance as background work', (hooks) => {
       intermediates,
       'the captures are pruned',
     );
+  });
+
+  test('a pass writes a maintenance record of its steps, what it pruned and the repo after it, and a failed pass one with its error', async (assert) => {
+    let records: RealmHistoryRecord[] = [];
+    setRealmHistorySink((record) => records.push(record));
+    let lock = join(
+      gitDir,
+      'objects',
+      'info',
+      'commit-graphs',
+      'commit-graph-chain.lock',
+    );
+    try {
+      let { scheduler, recorder } = schedule({ quietMs: 0, pruneExpiryMs: 0 });
+      let saves = ['{"v":0}', '{"v":1}', '{"v":2}'];
+      for (let [i, content] of saves.entries()) {
+        await recorder.record(await save(content, i * 1000));
+        await recorder.settled();
+      }
+      recorder.tick(T0 + 2000 + quietPeriodMs);
+      await recorder.settled();
+      let intermediates = saves
+        .slice(0, -1)
+        .map((content) => hashObject('blob', blobBody(content)));
+      let maintenance = () =>
+        records.filter(
+          (record): record is MaintenanceRecord =>
+            record.kind === 'maintenance',
+        );
+      await dispatchUntil(
+        scheduler,
+        async () => maintenance().length === 1,
+        'the first pass',
+      );
+      assert.deepEqual(
+        await missingObjects(gitDir, intermediates),
+        intermediates,
+        'the pass pruned the intermediate captures',
+      );
+      let after = await countObjects(gitDir);
+      let [done] = maintenance();
+      let {
+        totalMs,
+        repackMs,
+        commitGraphMs,
+        pruneMs,
+        updateServerInfoMs,
+        ...fields
+      } = done;
+      assert.deepEqual(
+        fields,
+        {
+          kind: 'maintenance',
+          realm: realm.url,
+          trigger: 'head-moved',
+          outcome: 'done',
+          pruned: intermediates.length,
+          consolidated: false,
+          looseObjects: after.looseObjects,
+          looseBytes: after.looseBytes,
+          packs: after.packs,
+          packBytes: after.packBytes,
+          revisionsPastCommitGraph: 1,
+        },
+        'the pass is recorded with the repo as it left it',
+      );
+      assert.deepEqual(
+        { looseObjects: after.looseObjects, packs: after.packs },
+        { looseObjects: 0, packs: 1 },
+      );
+      assert.true(
+        [totalMs, repackMs, commitGraphMs, pruneMs, updateServerInfoMs].every(
+          (ms) => typeof ms === 'number' && ms >= 0,
+        ),
+        'each step is timed',
+      );
+
+      // A lock another git holds fails the next pass's commit-graph step.
+      await writeFile(lock, '');
+      await revision(recorder, '{"v":3}', 60_000);
+      await dispatchUntil(
+        scheduler,
+        async () => maintenance().length === 2,
+        'the failing pass',
+      );
+      let failed = maintenance()[1];
+      assert.deepEqual(
+        {
+          outcome: failed.outcome,
+          trigger: failed.trigger,
+          revisionsPastCommitGraph: failed.revisionsPastCommitGraph,
+          timed: failed.totalMs !== undefined,
+        },
+        {
+          outcome: 'failed',
+          trigger: 'head-moved',
+          revisionsPastCommitGraph: 1,
+          timed: false,
+        },
+        'the failed pass is recorded, with the revision the graph lacks',
+      );
+      assert.true(
+        /File exists/.test(failed.error ?? ''),
+        `with its error: ${failed.error}`,
+      );
+      await scheduler.stop();
+    } finally {
+      await rm(lock, { force: true });
+      setRealmHistorySink(undefined);
+    }
   });
 
   test('a pending prune rerun survives a restart', async (assert) => {
