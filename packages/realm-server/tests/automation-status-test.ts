@@ -83,6 +83,7 @@ import {
   realmSecretSeed,
   setupPermissionedRealmCached,
   setupSecretsKeyring,
+  testCreatePrerenderAuth,
   testPricing,
 } from './helpers/index.ts';
 import { setupCatalogTestSubset } from './helpers/catalog-test-subset.ts';
@@ -2434,6 +2435,63 @@ module(basename(import.meta.filename), function (hooks) {
           [patch.status, stored.status, appended.status],
           [400, 400, 422],
           'nothing may be written where the realm serves runs, by a card write, a file write or a batch',
+        );
+
+        // Sessions of a direct writer that may not read a run. The realm
+        // refuses each before the run card's procedure runs, which would
+        // otherwise find no viewer in them.
+        let asSession = (token: string) =>
+          request
+            .get(`/_automation-runs/${run.id}`)
+            .set('Accept', SupportedMimeType.CardJson)
+            .set('Authorization', `Bearer ${token}`);
+        let iat = Math.floor(Date.now() / 1000) - 60;
+        let backdated = jsonwebtoken.sign(
+          {
+            user: ADMIN,
+            realm: testRealm.url,
+            permissions: ['read', 'write'],
+            sessionRoom: `test-session-room-for-${ADMIN}`,
+            realmServerURL: testRealm.realmServerURL,
+            iat,
+            exp: iat + 900,
+          },
+          realmSecretSeed,
+        );
+        let delegated = jsonwebtoken.sign(
+          {
+            user: ADMIN,
+            realm: testRealm.url,
+            permissions: ['read'],
+            realmServerURL: testRealm.realmServerURL,
+            delegated: true,
+          },
+          realmSecretSeed,
+          { expiresIn: '30m' },
+        );
+        let render = (
+          JSON.parse(
+            testCreatePrerenderAuth(
+              ADMIN,
+              { [testRealm.url]: ['read', 'write'] },
+              { realmAuthority: true },
+            ),
+          ) as Record<string, string>
+        )[testRealm.url];
+        assert.strictEqual(
+          (await asSession(backdated)).status,
+          200,
+          'the session reads the run before it is revoked',
+        );
+        await revokeUserSessions(dbAdapter, ADMIN);
+        assert.deepEqual(
+          [
+            (await asSession(backdated)).status,
+            (await asSession(delegated)).status,
+            (await asSession(render)).status,
+          ],
+          [401, 401, 401],
+          "a direct writer's revoked session, delegated session and render session are each refused, and read no run",
         );
       });
     });

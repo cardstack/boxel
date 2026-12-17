@@ -163,6 +163,11 @@ export function inProcessRealmAccess(
     readCard: async (input, caller) => {
       let named = URL.canParse(input.url) ? new URL(input.url) : undefined;
       let realm = named ? await host.realmFor(named) : undefined;
+      // The lookup matches a realm whatever the URL's scheme, so the path is
+      // read from the URL as the realm names itself, as `runInRealm` does.
+      if (named && realm) {
+        named.protocol = new URL(realm.url).protocol;
+      }
       if (
         named &&
         realm &&
