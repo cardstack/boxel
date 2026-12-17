@@ -7,7 +7,6 @@ import {
 import {
   ANONYMOUS_AUTOMATION_VIEW,
   ANONYMOUS_BYTES_READ,
-  ANONYMOUS_CAPABILITY_CHECK,
   ANONYMOUS_CARD_CREATE,
   ANONYMOUS_CARD_DELETE,
   ANONYMOUS_CARD_UPDATE,
@@ -496,18 +495,8 @@ import {
   namesForeignRealm,
   type AdmissionSubject,
 } from './card-operations/executors.ts';
-import {
-  checkCapabilities,
-  listGrantedPaths,
-  parseCapabilityChecks,
-  parseGrantedPathsChecks,
-  type CapabilityCaller,
-} from './card-operations/capabilities.ts';
-import {
-  emitCapabilityCheck,
-  type CapabilityCheckEvent,
-  type PolicyRoute,
-} from './card-operations/telemetry.ts';
+import { checkCapabilities } from './card-operations/capabilities.ts';
+import type { PolicyRoute } from './card-operations/telemetry.ts';
 import {
   runOutputTransform,
   type TransformContext,
@@ -664,6 +653,7 @@ import {
   runRequester,
   contextRefusal,
   type Answer,
+  type Judged,
   type Clearance,
   type Level,
 } from './realm-procedures/clearance.ts';
@@ -751,6 +741,11 @@ import {
   type IndexingErrorsReport,
   type StaleRenderingRow,
 } from './realm-procedures/procedures/indexing-errors.ts';
+import {
+  checkCapabilities as capabilityCheck,
+  type CapabilityCheckResult,
+  type CheckCapabilitiesInput,
+} from './realm-procedures/procedures/check-capabilities.ts';
 import {
   PERMISSIONS_PATH,
   PERMISSIONS_PATH_HEAD,
@@ -4194,6 +4189,54 @@ const indexingErrorsCodec: RealmCodec<
   },
 };
 
+// The capability check route's codec around `capabilityCheck`: the body's
+// questions, and what the realm records about a caller who isn't signed in.
+// It answers plain JSON, never a card document: what it carries is a list of
+// decisions rather than any resource of the realm. It is never HTTP-cached:
+// the answer follows the policy, the target's stored values and the caller's
+// permissions, and there is no validator over that combination for a
+// conditional request to be answered against. A rejected request is answered
+// with its error at its status, as JSON too.
+const capabilitiesCodec: RealmCodec<
+  CheckCapabilitiesInput,
+  CapabilityCheckResult
+> = {
+  target: (request) => ({ url: request.url }),
+  input: async (request) => {
+    let text = await request.text();
+    let body: CheckCapabilitiesInput['body'];
+    try {
+      body = { json: JSON.parse(text) };
+    } catch {
+      body = 'unreadable';
+    }
+    return { body, anonymousSource: anonymousSourceOf(request) };
+  },
+  encode: (result, { requestContext }) =>
+    createResponse({
+      body: JSON.stringify(
+        result.kind === 'answered'
+          ? {
+              checks: result.checks,
+              ...(result.grantedPaths
+                ? { grantedPaths: result.grantedPaths }
+                : {}),
+            }
+          : errorsDocument(result.error),
+        null,
+        2,
+      ),
+      init: {
+        status: result.kind === 'answered' ? 200 : result.error.status,
+        headers: {
+          'content-type': SupportedMimeType.JSON,
+          'cache-control': 'no-store',
+        },
+      },
+      requestContext,
+    }),
+};
+
 // A route as `Realm.routeDescriptions` lists it: a router route, the hashed
 // stylesheet serve under its path prefix, or the fallback file and module
 // serve for one method, which answers whatever path and media type no router
@@ -5544,27 +5587,13 @@ export class Realm {
       )
       // What the policy gate would decide, asked ahead of the call, so a view
       // can hide a control its caller may not use rather than render every
-      // one and let the refusal arrive after the click. It consumes the ACL's
-      // outcome for the same reason the envelope does: the question is
-      // interesting exactly for the caller the ACL declined. A `POST` because
-      // it carries a body, and the body is a list of questions. It writes
-      // nothing, so its level is read: asking for write would refuse a caller
-      // who may read the realm the answer to "may I read this card?", and
-      // would make the check unaskable in a realm with no policy, where every
-      // answer is the ACL's own and there is nothing to hide. Both lanes are
-      // settled inside the handler, which probes write for itself.
+      // one and let the refusal arrive after the click. A `POST` because it
+      // carries a body, and the body is a list of questions. Its descriptor,
+      // and why its level is read, are the procedure's (`CHECK_CAPABILITIES`).
       .post(
         '/_capabilities',
         SupportedMimeType.JSON,
-        this.handleCapabilities.bind(this),
-        {
-          name: 'capabilities.check',
-          level: 'read',
-          posture: {
-            ...APPLIES_ARCHIVED_SEAL,
-            anonymous: ANONYMOUS_CAPABILITY_CHECK,
-          },
-        },
+        this.serve(capabilityCheck, capabilitiesCodec),
       )
       .post(
         '/_cancel-indexing-job',
@@ -10724,223 +10753,6 @@ export class Realm {
     });
   }
 
-  // What the policy gate would decide about a bounded list of
-  // `{ target, operation }` pairs, so a view can hide the controls its caller
-  // may not use.
-  //
-  // A decision and nothing else. Each pair is resolved the way an invocation
-  // resolves it and stops where the gate answers, so a check cannot stage, take
-  // a lock, enqueue an index job or broadcast an event — not because it is
-  // asked not to, but because it never reaches the part of the core that does
-  // any of those. The answer is advisory: the gate decides again at invocation,
-  // against the state as it is then, so nothing may treat one of these as
-  // authorization.
-  //
-  // A malformed body and an over-cap list refuse the whole request, since
-  // neither is one pair's problem and a truncated answer would read to the view
-  // driving off it as a list of denials.
-  private async handleCapabilities(
-    request: Request,
-    requestContext: RequestContext,
-  ): Promise<Response | Refusal> {
-    let started = Date.now();
-    try {
-      let body: unknown;
-      try {
-        body = JSON.parse(await request.text());
-      } catch {
-        throw new OperationFailure({
-          status: 400,
-          code: 'invalid-params',
-          title: 'Invalid capability check',
-          detail: `the request body is not valid JSON`,
-        });
-      }
-      let checks = parseCapabilityChecks(body);
-      let pathQuestions = parseGrantedPathsChecks(body, checks.length);
-      // A caller admitted without a session is counted for every pair before
-      // any is checked: each one loads its target and runs its grants as a
-      // read would.
-      let turnedAway = await this.#anonymous.count(
-        request,
-        requestContext,
-        checks.length,
-      );
-      if (turnedAway) {
-        return turnedAway;
-      }
-      let lanes = await this.#capabilityLanes(request, requestContext);
-      let { coarseDeclined } = lanes;
-      // The caller is read once its write lane is settled. On a realm anyone
-      // may read but not write, Clear admits the check as a public read,
-      // which records nobody for a session asking to act as another user;
-      // the write lane's re-ask is where that session is first judged and
-      // the user it acts as recorded (`#ask`). Read after it, the actor the
-      // pairs are judged as, the search principal and the lanes all name
-      // that one user.
-      let { actor } = this.#callerOf(request, requestContext);
-      let who: CapabilityCaller = {
-        caller: scopeCallerFor(actor),
-        searchPrincipal: this.#searchPrincipal(requestContext),
-        anonymousRequest: this.#anonymous.anonymousRequestFor(requestContext),
-        ...this.#callApiAnonymous(requestContext),
-        ...lanes,
-      };
-      // A run's check judges each target as the run sees it, as its batch
-      // does (see `#runOperationCore`).
-      let readKey = this.#runReadKey(requestContext);
-      let core = readKey
-        ? this.#runOperationCore(readKey, requestContext.automationRun!)
-        : this.operationCore;
-      let { answers, admitsAny } = await checkCapabilities(core, checks, who);
-      let pathAnswers =
-        pathQuestions.length > 0
-          ? await listGrantedPaths(core, pathQuestions, who)
-          : undefined;
-      // An archived realm answers a caller it reaches only through its policy
-      // with its seal where the gate admits them to one of the pairs, and
-      // with the answers themselves where it admits them to none, as it does
-      // while active. A pair answered `true` on a predicate the check cannot
-      // run, a create against a type, is not one it admits: the predicate may
-      // never hold for this caller. Nor is a query answered `true`: a search
-      // meets the seal only where it would return a row, and the check runs
-      // no search. A check runs nothing, so what it decided about its pairs
-      // is all there is to decide it by.
-      let seal = requestContext.archivedSeal;
-      if (seal && admitsAny) {
-        return sealRefusal(requestContext, seal);
-      }
-      emitCapabilityCheck({
-        kind: 'capability-check',
-        realmURL: this.url,
-        actor: actor || null,
-        coarseDeclined,
-        pairs: answers.length,
-        allowed: answers.filter((a) => a.allowed && !a.conditional).length,
-        conditional: answers.filter((a) => a.conditional).length,
-        denied: answers.filter((a) => !a.allowed).length,
-        pathQuestions: pathQuestions.length,
-        totalMs: Date.now() - started,
-      } satisfies CapabilityCheckEvent);
-      return this.#capabilitiesResponse(
-        {
-          checks: answers,
-          ...(pathAnswers ? { grantedPaths: pathAnswers } : {}),
-        },
-        200,
-        requestContext,
-      );
-    } catch (err: unknown) {
-      if (!isOperationFailure(err)) {
-        throw err;
-      }
-      return this.#capabilitiesResponse(
-        errorsDocument(err.error),
-        err.error.status,
-        requestContext,
-      );
-    }
-  }
-
-  // What the realm ACL declined a capability check's caller, lane by lane.
-  //
-  // One request asks about reads and writes together, and the ACL judged it
-  // once — as a read, which is all the check itself does. So the write lane is
-  // settled here, by asking the same permission check what it would say about a
-  // write of this realm. Without it a caller who may read but not write would
-  // be told the ACL allows them everything, and every write control in the view
-  // would render.
-  //
-  // A write the ACL refuses reaches the policy gate only where the realm would
-  // hand it there: the same `#policyJudges` question the real write is asked.
-  // Anywhere else it is refused before it is routed, so its pair is refused
-  // outright rather than put to a policy that would never see the call.
-  async #capabilityLanes(
-    request: Request,
-    requestContext: RequestContext,
-  ): Promise<Omit<CapabilityCaller, 'caller' | 'searchPrincipal'>> {
-    if (requestContext.coarseAllowed === undefined) {
-      // The realm never judged this request, which is the realm's own internal
-      // dispatch. Nothing was declined, exactly as `#coarseDeclined` reads it.
-      return { coarseDeclined: 'none' };
-    }
-    let readAllowed = requestContext.coarseAllowed === true;
-    let write = await this.#askHeld(requestContext, 'write');
-    if (write === 'allowed') {
-      return { coarseDeclined: readAllowed ? 'none' : 'all' };
-    }
-    let coarseDeclined: CoarseDeclined = readAllowed ? 'writes' : 'all';
-    // A caller who isn't signed in writes as the grant's acting user: a grant
-    // that opts in to them makes their write as a user who may write the
-    // realm. So the gate judges their writes against such grants whether the
-    // realm admitted them to this check through its policy or its ACL let
-    // anyone read it, as long as the policy opens a write to such callers and
-    // the realm doesn't refuse their address.
-    let policyJudgesWrite = await this.#policyJudges(
-      write.coarse,
-      requestContext,
-    );
-    // A caller the realm let in through its ACL rather than its policy has
-    // had no anonymous admission made for the request, so one is made for its
-    // writes here. Its pairs are judged through the grants it settles, as the
-    // writes themselves would be.
-    let writeCaller =
-      !policyJudgesWrite &&
-      !requestContext.anonymousCaller &&
-      write.coarse?.declined === 'acl-unauthenticated' &&
-      !requestContext.authenticatedUser
-        ? await this.#anonymous.callerFor(
-            anonymousSourceOf(request),
-            ANONYMOUS_WRITE_CHECK,
-          )
-        : undefined;
-    if (policyJudgesWrite || requestContext.anonymousCaller || writeCaller) {
-      // The realm asks whether a caller it declined a write could read the
-      // realm only where its policy judges the write
-      // (`#recordCoarsePermission`), so any other write is declined outright
-      // even where the ACL lets them read.
-      return {
-        coarseDeclined,
-        ...(coarseDeclined === 'writes' && !policyJudgesWrite
-          ? { writesDeclinedOutright: true as const }
-          : {}),
-        ...(writeCaller ? { anonymousRequest: writeCaller.request } : {}),
-        ...(writeCaller?.rateLimitKey
-          ? { callApiAnonymous: { address: writeCaller.rateLimitKey } }
-          : {}),
-      };
-    }
-    return {
-      coarseDeclined,
-      writesRefused: requestContext.authenticatedUser
-        ? 'operation-not-permitted'
-        : 'actor-required',
-    };
-  }
-
-  // A capability check answers plain JSON, never a card document: what it
-  // carries is a list of decisions rather than any resource of the realm. It is
-  // never HTTP-cached — the answer follows the policy, the target's stored
-  // values and the caller's permissions, and there is no validator over that
-  // combination for a conditional request to be answered against.
-  #capabilitiesResponse(
-    body: unknown,
-    status: number,
-    requestContext: RequestContext,
-  ): Response {
-    return createResponse({
-      body: JSON.stringify(body, null, 2),
-      init: {
-        status,
-        headers: {
-          'content-type': SupportedMimeType.JSON,
-          'cache-control': 'no-store',
-        },
-      },
-      requestContext,
-    });
-  }
-
   // we track our own writes so that we can eliminate echoes in the file watcher
 
   // Write a file whose content is described as an edit of its own bytes.
@@ -12616,7 +12428,7 @@ export class Realm {
         // ACL's refusal is recorded so the read is gated as theirs. Everyone
         // else gets the discovery answer.
         let read = await this.#ask(requestContext, 'read');
-        if (read === 'allowed') {
+        if ('allowed' in read) {
           return undefined;
         }
         if (
@@ -13075,7 +12887,7 @@ export class Realm {
     ) {
       this.#record(requestContext, {
         coarseReadAllowed:
-          (await this.#ask(requestContext, 'read')) === 'allowed',
+          'allowed' in (await this.#ask(requestContext, 'read')),
       });
     }
     return undefined;
@@ -13268,7 +13080,7 @@ export class Realm {
     requestContext: RequestContext,
   ): Promise<Refusal | undefined> {
     let read = await this.#ask(requestContext, 'read');
-    if (read === 'allowed') {
+    if ('allowed' in read) {
       return undefined;
     }
     return disclose(
@@ -23883,24 +23695,6 @@ export class Realm {
     });
   }
 
-  // Asks again for a call Clear admitted, through the clearance Clear granted
-  // it (`Clearance.ask`, ADR 056 §1.3). A handler is reached only through
-  // Clear, which holds the clearance before it hands over the dispatch, so a
-  // context with none is a handler run around Clear, which fails rather than
-  // asking around the clearance.
-  async #askHeld(
-    requestContext: RequestContext,
-    level: Level,
-  ): Promise<Answer> {
-    let clearance = this.#clearances.get(requestContext);
-    if (!clearance) {
-      throw new Error(
-        'a route asked again for a call Clear granted no clearance to',
-      );
-    }
-    return await clearance.ask(level);
-  }
-
   // The answer to asking whether a caller may act at `level` (`Clearance.ask`
   // is this, bound to the call). Asked, not enforced: a refusal is an answer
   // the caller has a use for, never logged as a failed request.
@@ -23929,6 +23723,7 @@ export class Realm {
       let { resourceScopes } = requester.oauth;
       let { authenticatedUser } = requestContext;
       return {
+        judged: this.#judged(requestContext),
         refused: 'final',
         refusal: {
           refusal: true,
@@ -23950,19 +23745,30 @@ export class Realm {
       requestContext,
       { entry: identified.entry, probe: true },
     );
+    let judged = this.#judged(requestContext);
     if (!decline) {
-      return 'allowed';
+      return { allowed: true, judged };
     }
     let refusal = refusalOf(requestContext, level, decline);
     // A final refusal goes to neither the policy nor anonymous admission, so
     // it carries no ACL refusal for them to judge, even where the ACL made it
     // (administration).
     return {
+      judged,
       refused: refusal.kind,
       refusal,
       ...(isAclDeclined(decline) && refusal.kind !== 'final'
         ? { coarse: decline }
         : {}),
+    };
+  }
+
+  // Who an ask judged, as the decision recorded it on the request context.
+  #judged(requestContext: RequestContext): Judged {
+    let { authenticatedUser, realmAuthority } = requestContext;
+    return {
+      ...(authenticatedUser ? { effectiveUser: authenticatedUser } : {}),
+      ...(realmAuthority ? { realmAuthority: true as const } : {}),
     };
   }
 
@@ -25638,6 +25444,29 @@ export class Realm {
           ? rows[0].css
           : undefined;
       },
+      // A run's check judges each target as the run sees it, as its batch
+      // does (see `#runOperationCore`), whether or not it may write here.
+      capabilityCore: (run) =>
+        run
+          ? this.#runOperationCore(
+              {
+                runId: run.runId,
+                attempt: run.attempt,
+                grantedRealm: run.ownRealm ? '' : this.url,
+              },
+              run,
+            )
+          : this.operationCore,
+      // The question `#policyJudges` asks, of the user the caller was judged
+      // as.
+      policyJudgesDeclined: async (refusal, effectiveUser) =>
+        refusal?.declined === 'acl-insufficient' &&
+        Boolean(effectiveUser) &&
+        (await this.getRealmPolicy()) !== undefined,
+      chargeAnonymous: (source, caller, cost) =>
+        this.#anonymous.chargeFrom(source, caller, cost),
+      anonymousWriteCaller: (source) =>
+        this.#anonymous.callerFor(source, ANONYMOUS_WRITE_CHECK),
     };
   }
 

@@ -71,9 +71,28 @@ export type GateInputs = Pick<
 // change it, which is what the realm's policy and its anonymous admission
 // judge. A final refusal (an OAuth ceiling, a credential the realm cannot
 // accept, administration) has none.
+//
+// `judged` is who the answer judged. Asking again can judge a caller Clear
+// did not: on a realm anyone may read, Clear admits a read without judging a
+// session that asks to act as another user, and the ask is where that
+// session is first judged. The clearance stays what Clear granted, so a
+// procedure that asks reads who it asked about here.
 export type Answer =
-  | 'allowed'
-  | { refused: RefusalKind; refusal: Refusal; coarse?: AclDeclined };
+  | { allowed: true; judged: Judged }
+  | {
+      refused: RefusalKind;
+      refusal: Refusal;
+      coarse?: AclDeclined;
+      judged: Judged;
+    };
+
+// Who an ask judged the caller to be: the user the call acts as, unset where
+// it authenticated nobody, and whether it acts under a realm's own authority
+// (`RequesterLimits.realmAuthority`).
+export interface Judged {
+  effectiveUser?: string;
+  realmAuthority?: true;
+}
 
 // What clearance grants a call: who is calling, at what level, what the ACL
 // decided, the realm's permission rows, and what the procedure needs to run

@@ -227,6 +227,7 @@ module(basename(import.meta.filename), function (hooks) {
       'readCard',
       'indexingErrors',
       'readFile',
+      'checkCapabilities',
     ],
     async readWorkspace() {
       return {

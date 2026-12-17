@@ -109,7 +109,7 @@ function cleared(
     level,
     transport: 'http',
     rows: ROWS,
-    ask: async () => 'allowed',
+    ask: async () => ({ allowed: true, judged: {} }),
     ...(capturedAs !== undefined ? { capturedAs } : {}),
   });
 }

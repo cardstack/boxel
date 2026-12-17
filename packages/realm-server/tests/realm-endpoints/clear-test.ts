@@ -1498,8 +1498,8 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function (hooks) {
         throw new Error(`expected a clearance, got ${outcome.outcome.kind}`);
       }
       let answer = await outcome.outcome.ask(level);
-      if (answer === 'allowed') {
-        return { answer };
+      if ('allowed' in answer) {
+        return { answer: 'allowed' as const };
       }
       let { refusal } = answer;
       return {
@@ -1589,6 +1589,32 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function (hooks) {
       );
     });
 
+    // The clearance stays what Clear granted, so a route that asks again
+    // learns from the answer who the ask judged: on a public read, the
+    // session Clear checked only the signature of.
+    test('an answer names who it judged', async function (assert) {
+      for (let [who, user, level] of [
+        ['writer', WRITER, 'write'],
+        ['reader', READER, 'write'],
+        ['reader', READER, 'read'],
+      ] as const) {
+        let outcome = await clear(
+          'public',
+          credential(`realm session: ${who}`),
+          CARD_READ,
+        );
+        if (isRefused(outcome)) {
+          throw new Error(`expected a clearance, got ${outcome.outcome.kind}`);
+        }
+        let answer = await outcome.outcome.ask(level);
+        assert.deepEqual(
+          answer.judged,
+          { effectiveUser: user },
+          `a ${who} asked about ${level} is judged as themselves`,
+        );
+      }
+    });
+
     test('a caller who is not signed in is refused for want of a session', async function (assert) {
       for (let kind of ['public', 'policy'] as const) {
         assert.deepEqual(
@@ -1615,24 +1641,19 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function (hooks) {
       ['policy', 'none'],
     ] as const;
 
-    test('a route that asks again finds the clearance Clear granted, from every entry point', async function (assert) {
-      // A handler that asks again reads the clearance Clear held for its call,
-      // and fails if there is none, so each of these would answer a 500.
+    test('a procedure that asks again asks under the clearance Clear granted, from every entry point', async function (assert) {
+      // The capability check asks again at write through the clearance its
+      // call was granted (`Clearance.ask`). Sent through the realm's own entry
+      // point for each caller, as each meets it, every one is answered.
       for (let [kind, label] of ENTRY_CALLERS) {
-        let cleared = await clear(kind, credential(label), CAPABILITIES);
-        if (isRefused(cleared)) {
-          throw new Error(
-            `${kind} | ${CAPABILITIES.label} | ${label}: expected a clearance, got ${cleared.outcome.kind}`,
-          );
-        }
-        let response = await cleared.dispatch.handle();
-        if (isRefusal(response)) {
-          throw new Error(
-            `${kind} | ${CAPABILITIES.label} | ${label}: expected a response, got the refusal ${response.reason.code}`,
-          );
-        }
+        let caller = credential(label);
+        let { request } = await requestFor(kind, caller, CAPABILITIES);
+        let target = started.realms[kind];
+        let response = caller.realmInternal
+          ? await target.maybeHandle(request)
+          : await target.handle(request);
         assert.strictEqual(
-          response.status,
+          response?.status,
           200,
           `${kind} | ${CAPABILITIES.label} | ${label}`,
         );
@@ -2987,6 +3008,203 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function (hooks) {
       }
       assert.ok(reports > 0, 'some caller is answered with a report');
       assert.ok(refusals > 0, 'some caller is refused');
+    });
+  });
+
+  module('checking capabilities through /mcp', function () {
+    // An OAuth caller as the `/mcp` controller hands it to the connector's
+    // access: the token resolved for the `/mcp` resource.
+    async function connectorCaller(token: string) {
+      let origin = new URL(realmURLOf('private')).origin;
+      let mcp = buildRegistry(origin).find(
+        (resource) => resourcePath(resource) === MCP_RESOURCE_PATH,
+      ) as OAuthResource;
+      let lookup = await resolveOAuthAccessToken(
+        started.dbAdapter,
+        token,
+        oauthIssuer(origin),
+      );
+      if (!lookup.ok) {
+        throw new Error('the token did not resolve');
+      }
+      return {
+        scopes: lookup.caller.scopes,
+        oauthCaller: lookup.caller,
+        requester: requesterFromOAuthCaller(lookup.caller, mcp),
+      };
+    }
+
+    function accessTo(kind: RealmKind) {
+      let origin = new URL(realmURLOf('private')).origin;
+      let target = started.realms[kind];
+      return inProcessRealmAccess(
+        inProcessHostFor(started.dbAdapter, origin, async () => target),
+      );
+    }
+
+    async function tokenFor(user: string, scope: string) {
+      let origin = new URL(realmURLOf('private')).origin;
+      let { token } = await insertBoxelApiAccessToken(
+        started.dbAdapter,
+        user,
+        scope,
+        { origin },
+      );
+      return token;
+    }
+
+    // The questions each realm is asked: reading and updating its card,
+    // creating one of its type and where, and a body the route rejects.
+    function bodiesFor(realmURL: string) {
+      let card = `${realmURL}person-1`;
+      let type = { module: `${realmURL}person`, name: 'Person' };
+      return {
+        pairs: {
+          checks: [
+            { target: card, operation: 'read' },
+            { target: card, operation: 'update' },
+            { target: type, operation: 'create' },
+          ],
+          grantedPaths: [{ type, operation: 'create' }],
+        },
+        malformed: { checks: [{ target: card, operation: '' }] },
+      };
+    }
+
+    // The route and the connector's call run the one procedure under the
+    // realm's Clear, so for each OAuth caller and realm kind they give one
+    // answer: the same answers to the same questions, the same rejection,
+    // or the same refusal.
+    test('answers as the capability check route does', async function (assert) {
+      let callers: [string, string][] = [
+        ['owner, boxel:read', tokens.oauth.read],
+        ['owner, boxel:write', tokens.oauth.write],
+      ];
+      for (let [label, user] of [
+        ['reader', READER],
+        ['writer', WRITER],
+        ['stranger', STRANGER],
+      ] as const) {
+        callers.push([
+          `${label}, boxel:read`,
+          await tokenFor(user, 'boxel:read'),
+        ]);
+      }
+      callers.push([
+        'stranger, boxel:write',
+        await tokenFor(STRANGER, 'boxel:read boxel:write'),
+      ]);
+      let answered = 0;
+      let rejected = 0;
+      let refused = 0;
+      for (let kind of REALM_KINDS) {
+        let target = started.realms[kind];
+        let access = accessTo(kind);
+        for (let [label, token] of callers) {
+          let caller = await connectorCaller(token);
+          for (let [shape, body] of Object.entries(bodiesFor(target.url))) {
+            let response = await target.handle(
+              new Request(`${target.url}_capabilities`, {
+                method: 'POST',
+                headers: {
+                  Accept: SupportedMimeType.JSON,
+                  'Content-Type': SupportedMimeType.JSON,
+                  Authorization: `Bearer ${token}`,
+                  [CLIENT_IP_HEADER]: '127.0.0.1',
+                },
+                body: JSON.stringify(body),
+              }),
+            );
+            if (!response) {
+              throw new Error(`${target.url}_capabilities is not served`);
+            }
+            let route: unknown;
+            if (response.status === 200) {
+              route = JSON.parse(await response.text());
+              answered++;
+            } else if (response.status === 400) {
+              route = { refused: 'invalid-input' };
+              rejected++;
+            } else if (response.status === 404) {
+              route = { refused: 'not-found' };
+              refused++;
+            } else {
+              refused++;
+              let worded = await refusalFromHttpResponse(response);
+              if (!worded) {
+                throw new Error(
+                  `${kind} | ${label} | ${shape}: no refusal reads from the route's ${response.status}`,
+                );
+              }
+              route = {
+                refused: connectorRefusal({
+                  refusal: true,
+                  kind: 'final',
+                  reason: worded.reason,
+                  ...(worded.shown ? { shown: worded.shown } : {}),
+                  requester: caller.requester,
+                  message: '',
+                }).refused,
+              };
+            }
+            let connector = await access.checkCapabilities(
+              { realm: target.url, ...(body as object) },
+              caller,
+            );
+            assert.deepEqual(
+              isRealmRefusal(connector)
+                ? { refused: connector.refused }
+                : connector,
+              route,
+              `${kind} | ${label} | ${shape}: ${response.status}`,
+            );
+          }
+        }
+      }
+      assert.ok(answered > 0, 'some caller is answered');
+      assert.ok(rejected > 0, 'a malformed body is rejected');
+      assert.ok(refused > 0, 'some caller is refused');
+    });
+
+    // A read-only connection is refused anything past its ceiling before the
+    // ACL is asked, so the realm's policy never judges it, even where the
+    // policy would grant it (ADR 056 §1.4).
+    test('a boxel:read caller asking whether it may update is told no, without the policy', async function (assert) {
+      let realm = started.realms.policy;
+      let access = accessTo('policy');
+      let card = `${realm.url}person-1`;
+      let ask = async (scopes: string) => {
+        let outcome = await access.checkCapabilities(
+          { realm: realm.url, checks: [{ target: card, operation: 'update' }] },
+          await connectorCaller(await tokenFor(STRANGER, scopes)),
+        );
+        if (isRealmRefusal(outcome)) {
+          throw new Error(`refused: ${outcome.refused}: ${outcome.message}`);
+        }
+        return outcome.checks[0];
+      };
+      let evaluations = () =>
+        realm.__testOnlyPolicyGateStats().predicateEvaluations;
+
+      let before = evaluations();
+      let readOnly = await ask('boxel:read');
+      assert.false(readOnly.allowed, 'the read-only connection may not update');
+      assert.strictEqual(
+        evaluations(),
+        before,
+        'no grant was evaluated for the update the ceiling refused',
+      );
+
+      let afterRead = evaluations();
+      let writable = await ask('boxel:read boxel:write');
+      assert.true(
+        writable.allowed,
+        "the same user's writing connection may update, as the policy grants",
+      );
+      assert.true(
+        evaluations() > afterRead,
+        "the writing connection's check did evaluate the policy's grant",
+      );
     });
   });
 

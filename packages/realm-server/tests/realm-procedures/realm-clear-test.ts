@@ -225,7 +225,7 @@ function fakeRealm(
       answers.turnedAway
         ? refusal('count-unavailable', 'unauthenticated')
         : undefined,
-    ask: async () => 'allowed',
+    ask: async () => ({ allowed: true, judged: {} }),
     grant: () => {
       steps.push('grant');
     },

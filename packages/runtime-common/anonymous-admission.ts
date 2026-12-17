@@ -463,10 +463,8 @@ export class AnonymousAdmission {
 
   // Counts `cost` invocations by a caller the realm admitted without a
   // session against its address's budget, and answers in their place when
-  // they don't fit or can't be counted. A request whose cost is known before
-  // it runs, such as a capability check asking about several pairs, is
-  // counted here first, so one that doesn't fit runs nothing. A caller of
-  // ours is recorded and never counted.
+  // they don't fit or can't be counted. A caller of ours is recorded and
+  // never counted.
   async count(
     request: Request,
     requestContext: RequestContext,
@@ -502,7 +500,21 @@ export class AnonymousAdmission {
     cost: number,
     detail: Pick<AnonymousRequestEvent, 'actingUsers'> = {},
   ): Promise<AnonymousCount> {
-    let source = anonymousSourceOf(request);
+    return await this.chargeFrom(
+      anonymousSourceOf(request),
+      caller,
+      cost,
+      detail,
+    );
+  }
+
+  // The same, for a request the realm read `source` of.
+  async chargeFrom(
+    source: AnonymousSource,
+    caller: AnonymousCaller,
+    cost: number,
+    detail: Pick<AnonymousRequestEvent, 'actingUsers'> = {},
+  ): Promise<AnonymousCount> {
     let grant = caller.request.charged!;
     if (caller.infra) {
       this.#record(source, caller, {

@@ -242,12 +242,74 @@ export interface LintInput {
 // `_lint`'s report, as the route answers it.
 export type LintReport = Record<string, unknown>;
 
-// `POST /_capabilities`: what the caller may do in the realm.
+// `POST /_capabilities`: what the caller may do in the workspace, asked
+// ahead of the calls, as the route's body asks it. `checks` are
+// `{ target, operation }` pairs, a target being a card's URL or a type's
+// `{ module, name }`; `grantedPaths` asks under which paths the caller may
+// invoke an operation on a type. Together they carry at most 100 questions.
+// A body the route would reject, malformed or over that cap, is refused
+// `invalid-input`.
 export interface CheckCapabilitiesInput {
   realm: string;
+  checks?: CapabilityQuestion[];
+  grantedPaths?: GrantedPathsQuestion[];
 }
 
-export type Capabilities = Record<string, unknown>;
+// A type, as a code ref names it.
+export interface TypeRef {
+  module: string;
+  name: string;
+}
+
+// One pair. A pair about a type may say where the card a create would make
+// goes: the `directory` it is aimed at, or the `creationPath` it is stored
+// at. `readiness` also asks whether a `callApi` would have the credentials
+// it sends.
+export interface CapabilityQuestion {
+  target: string | TypeRef;
+  operation: string;
+  readiness?: true;
+  directory?: string;
+  creationPath?: string;
+}
+
+export interface GrantedPathsQuestion {
+  type: TypeRef;
+  operation: string;
+}
+
+// The route's answer: one answer per pair and per path question, in the
+// order asked. An answer is advisory: the call is judged again when it is
+// made. `reason` and `conditional` are withheld from a caller who may not
+// read the workspace, and so is `grantedPaths`.
+export interface Capabilities {
+  checks: CapabilityAnswer[];
+  grantedPaths?: GrantedPathsAnswer[];
+}
+
+export interface CapabilityAnswer {
+  operation: string;
+  target: string | TypeRef;
+  directory?: string;
+  creationPath?: string;
+  allowed: boolean;
+  // A grant matched whose predicate runs against the card a create would
+  // make, so the call may still be refused.
+  conditional?: true;
+  // Why the call would be refused, as the code the call itself would carry.
+  reason?: string;
+  // Whether the call would have the credentials it sends, for a pair that
+  // asked and is allowed.
+  readiness?: string;
+}
+
+// `paths`: `none`, `every`, or the workspace-relative paths, a directory
+// ending in `/`.
+export interface GrantedPathsAnswer {
+  type: TypeRef;
+  operation: string;
+  paths: 'none' | 'every' | string[];
+}
 
 // `_indexing-errors`: what is wrong in the workspace's index. `touchedBy`
 // (a write's client request id) narrows it to what that write's index pass
