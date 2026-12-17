@@ -1173,6 +1173,25 @@ export default class StoreService extends Service implements StoreInterface {
     return await this.addWithoutPersisting(instance);
   }
 
+  // An instance of a card document that is not the card it was read from: a
+  // revision of a card from its history, shown beside the live card. It is
+  // created without its id (or local id) and never saved. The store holds one instance per
+  // id, so a snapshot carrying the live id would replace the live card
+  // wherever it renders, and its autosave would write the old state back.
+  // Links resolve as they do for any card, to the linked cards as they are
+  // now.
+  async createDetached<T extends CardDef>(
+    doc: LooseSingleCardDocument,
+    relativeTo: URL,
+  ): Promise<T> {
+    let { id: _id, lid: _lid, ...resource } = doc.data;
+    return await this.createFromSerialized<T>(
+      resource,
+      { ...doc, data: resource },
+      relativeTo,
+    );
+  }
+
   // Hydrates and starts the write without waiting for it. The outcome lands on
   // the auto-save state for `id`, not on this call.
   async addWithoutWaiting<T extends CardDef>(

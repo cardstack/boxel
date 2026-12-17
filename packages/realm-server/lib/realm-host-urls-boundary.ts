@@ -858,9 +858,11 @@ export function translateAtHostURLs(
 // here, to the realm's URL, and the response in `translateAtHostURLs`, to the
 // host URL, once stored HTML is mapped back to the realm's URL (ADR 033
 // §1.5). Only an entry that is a host URL itself counts, as only a realm's
-// own URL does. Mounted on the route, after search admission, so a search
-// that is shed costs no lookup. A request naming more realms than a search
-// may fan out to is left as it is, and refused like any other.
+// own URL does. Mounted on the route, so it runs before the procedure's
+// Limits step sheds a search under load: a shed search has paid for its
+// lookup (a cache, which reads the database on a miss). A request naming
+// more realms than a search may fan out to is left as it is, and refused
+// like any other.
 export function translateFederatedSearchAtHostURLs(
   resolver: HostURLResolver,
 ): (ctxt: Koa.Context, next: Koa.Next) => Promise<void> {

@@ -49,7 +49,14 @@ import {
 import { deleteHandoffTokens } from './handoff-tokens.ts';
 import { revokeUserOAuthGrants } from './oauth-provider/grants.ts';
 import { GOOGLE_CALLBACK_PATH } from './secure-origin.ts';
-import { ensureSessionRoom } from './session-room.ts';
+import {
+  AccountSetupAddressUnknown,
+  AccountSetupRefused,
+  AccountSetupUnavailable,
+  ensureSessionRoom,
+  takeAccountSetup,
+  type AccountSetupLimit,
+} from './session-room.ts';
 import { withWorkspaceListLock } from './workspace-list.ts';
 import type { SignInLimiter } from './sign-in-limiter.ts';
 
@@ -134,6 +141,9 @@ export interface SecureSessionDeps {
   // What making a personal realm needs, for a user's first sign-in to Boxel
   // through Google.
   createRealm?: CreateRealmDeps;
+  // Limits how many accounts one network may set up for the first time
+  // (`takeAccountSetup`).
+  accountSetupLimit?: AccountSetupLimit;
 }
 
 export interface SignedInSession {
@@ -400,9 +410,8 @@ async function asUser<T>(
 //
 // An account that has never signed in to Boxel, as one just registered on the
 // secure origin, gets the app's first-sign-in setup once its password checks
-// out. `registrationToken` is the invite code the account registered with,
-// which the realm-server user it makes records, as the app's first sign-in
-// records it.
+// out. `registrationToken` is an optional invite code, which the realm-server
+// user it makes records when sent; registration is open and nothing needs it.
 export async function signInWithPassword(
   deps: SecureSessionDeps,
   limiter: SignInLimiter,
@@ -1338,8 +1347,29 @@ async function realmRegistered(
   return rows.length > 0;
 }
 
+// Takes an account setup from the network's budget, answering a refusal as
+// the secure session's errors.
+async function takeAccountSetupOrRefuse(deps: SecureSessionDeps) {
+  try {
+    await takeAccountSetup(deps.accountSetupLimit);
+  } catch (e) {
+    if (e instanceof AccountSetupRefused) {
+      throw new SecureSessionError(429, 'rate-limited', e.message, {
+        retryAfterMs: e.retryAfterMs,
+      });
+    }
+    if (e instanceof AccountSetupAddressUnknown) {
+      throw new SecureSessionError(403, 'unknown-address', e.message);
+    }
+    if (e instanceof AccountSetupUnavailable) {
+      throw unavailable();
+    }
+    throw e;
+  }
+}
+
 // The setup the app runs on a user's first sign-in to Boxel: their
-// realm-server user (recording the invite code they registered with, if any)
+// realm-server user (recording an invite code, if one was sent)
 // and its first credit grant, their personal realm, and the session room the
 // realm server messages them in. The session room comes last, since it is
 // what marks the setup done: a sign-in that fails part way sets up again.
@@ -1351,6 +1381,7 @@ async function setUpFirstSignIn(
   if (!deps.createRealm) {
     throw unavailable();
   }
+  await takeAccountSetupOrRefuse(deps);
   let account = await adminRequest(deps, userPath(user));
   let displayName: string =
     typeof account.body.displayname === 'string' && account.body.displayname
@@ -1403,6 +1434,7 @@ async function setUpFirstSignIn(
     );
   });
   await ensureLoggedIn(deps.matrixClient);
+  // The limit was taken above, before the realm was made.
   await ensureSessionRoom(deps, user, registrationToken);
 }
 

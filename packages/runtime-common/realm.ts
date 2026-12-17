@@ -697,8 +697,10 @@ import {
   ClearFailed,
   ProcedureFailure,
   executeProcedure,
+  noLimits,
   type ClearCall,
   type Executed,
+  type LimitsStep,
 } from './realm-procedures/contract.ts';
 import {
   clearRealmCall,
@@ -3889,7 +3891,9 @@ export interface RouteFacts {
   // token's scopes are matched against (ADR 021 §1.3): a router route, or the
   // fallback file and module serve (`path` and `mimeType` `*`). A dispatch on
   // the request's path alone (a capture, a hashed stylesheet, a reserved or
-  // partially written path) has none, and no OAuth token reaches it.
+  // partially written path) has none, so a verified OAuth caller that reaches
+  // one, such as a tab token at a capture, is refused as on a route no scope
+  // maps.
   route?: { method: string; mimeType: string; path: string };
   // The entry of `Realm.routeDescriptions` this dispatch is, where `route`
   // doesn't name it: the hashed stylesheet serve, which dispatches on its path
@@ -11357,12 +11361,20 @@ export class Realm {
 
   // What the history operations read: the realm's repo through `reader`, how
   // far recording has got from the change journal, and authors' display
-  // names from their Matrix profiles as they are now.
+  // names from their Matrix profiles as they are now, unless the history the
+  // realm was handed answers those itself (see `RealmHistory`).
   #operationHistory(reader: RealmHistoryReader): OperationHistoryAccess {
+    let history = this.#history;
     return {
       reader,
-      recording: (path) => readRecordingStatus(this.#dbAdapter, this.url, path),
+      recording: (path) =>
+        history?.recording
+          ? history.recording(path)
+          : readRecordingStatus(this.#dbAdapter, this.url, path),
       displayNames: async (users) => {
+        if (history?.displayNames) {
+          return await history.displayNames(users);
+        }
         let names = new Map<string, string>();
         // A profile lookup is authenticated, and answers nothing until the
         // client has logged in, which nothing else may have done yet.
@@ -16575,6 +16587,7 @@ export class Realm {
           },
           reason,
           resource,
+          dispatch.route ?? { method: decisionEntry.method, path: undefined },
         );
       }
     };
@@ -16671,9 +16684,10 @@ export class Realm {
     caller: OAuthCaller,
     reason: OAuthCallerRefusal,
     resource: string,
+    route: { method: string; path: string | undefined },
   ): void {
     try {
-      oauth.refused?.(caller, reason, resource);
+      oauth.refused?.(caller, reason, resource, route);
     } catch (e: unknown) {
       this.#log.error(`OAuth refusal hook failed (${reason})`, e);
     }
@@ -25247,6 +25261,8 @@ export class Realm {
                 }
               }
             },
+            // A realm holds its own routes to no limit of the connector's.
+            noLimits,
           );
           let requestContext = state.context!;
           if (isRefusal(executed)) {
@@ -25402,16 +25418,21 @@ export class Realm {
   // host every procedure reads the realm through. An HTTP call comes in
   // through the pipeline, which serves it (`serve`) over the facts it read
   // of the request.
+  //
+  // `limits` is the Limits step the call is held to (ADR 055 §1.5), which the
+  // caller builds: the connector's limits are its own, keyed by what only it
+  // knows of its caller, so the realm applies them without knowing them.
   async execute<I, O>(
     procedure: RealmProcedure<I, O>,
     call: RealmCall<I>,
+    limits: LimitsStep<Clearance, RealmDescriptor>,
   ): Promise<Executed<O, Clearance>> {
     if (call.transport !== 'mcp') {
       throw new Error(
         `${procedure.descriptor.name} was executed for an HTTP call outside the realm's pipeline`,
       );
     }
-    return await this.#execute(procedure, call, {}, undefined);
+    return await this.#execute(procedure, call, {}, undefined, limits);
   }
 
   // Runs a procedure for a call through `executeProcedure` (ADR 055 §1.5):
@@ -25429,6 +25450,7 @@ export class Realm {
     call: RealmCall<I>,
     state: ClearState,
     clear: ClearCall<Clearance, RealmDescriptor, RealmTarget> | undefined,
+    limits: LimitsStep<Clearance, RealmDescriptor>,
   ): Promise<Executed<O, Clearance>> {
     try {
       return await executeProcedure(
@@ -25437,6 +25459,7 @@ export class Realm {
         clear ??
           ((requester, descriptor, target) =>
             this.#clearMcpCall(requester, descriptor, target, state)),
+        limits,
         this.#procedureHost,
       );
     } catch (e) {

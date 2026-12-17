@@ -116,6 +116,8 @@ PRs touching `packages/boxel-cli/**` must have a title that matches the conventi
 
 Scopes are allowed and ignored for bump-level purposes (`feat(profile): …` → minor).
 
+While the npm version is on 0.x, a breaking change bumps the minor over the last stable release instead of the major, so a `!` title never moves `package.json` to 1.0.0. `plugin.json` is past 0.x and still takes the major.
+
 ### Surface scoping
 
 Each version file only bumps if the PR touched its surface:

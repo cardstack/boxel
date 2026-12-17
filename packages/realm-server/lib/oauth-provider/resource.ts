@@ -13,7 +13,7 @@ import type Koa from 'koa';
 import type { DBAdapter } from '@cardstack/runtime-common';
 import { logger } from '@cardstack/runtime-common';
 import { clientIdForLogs } from './client-metadata-document.ts';
-import { logCallerRefused } from './events.ts';
+import { logCallerRefused, refusedRoute } from './events.ts';
 import { resolveOAuthAccessToken } from './lookup.ts';
 import type { OAuthResource } from './registry.ts';
 import { OAUTH_PROTECTED_RESOURCE_PATH } from '../request-telemetry.ts';
@@ -218,13 +218,19 @@ export function oauthResourceController({
       path: String(ctxt._matchedRoute ?? ''),
     });
     if (!admitted.admitted) {
+      let route = refusedRoute({
+        on: 'server',
+        method: ctxt.method,
+        path: ctxt._matchedRoute ? String(ctxt._matchedRoute) : undefined,
+      });
       if (admitted.scopes.length === 0) {
         logCallerRefused(
           caller,
           clientIdForLogs(caller.clientId),
           'route-not-mapped',
           resource.id,
-          `token refused: route not mapped, resource ${resource.id}, client ${caller.clientId}`,
+          route,
+          `token refused: route not mapped, resource ${resource.id}, ${route}, client ${caller.clientId}`,
         );
         refuseToken(ctxt, issuer, resource);
         return;
@@ -234,7 +240,8 @@ export function oauthResourceController({
         clientIdForLogs(caller.clientId),
         'insufficient-scope',
         resource.id,
-        `token refused: insufficient scope, resource ${resource.id}, client ${caller.clientId}`,
+        route,
+        `token refused: insufficient scope, resource ${resource.id}, ${route}, client ${caller.clientId}`,
       );
       ctxt.status = 403;
       ctxt.set(
