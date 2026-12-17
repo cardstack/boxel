@@ -21,6 +21,7 @@ import type {
   BaseDescriptor,
   LimitsStep,
   RateBucket,
+  WorkBucket,
 } from '@cardstack/runtime-common/realm-procedures/contract';
 import type { Refusal } from '@cardstack/runtime-common/realm-procedures/refusal';
 import type { Limits } from '@cardstack/mcp-server/src/types';
@@ -44,8 +45,9 @@ export interface McpRateLimits {
 }
 
 // The limits of one `RealmAccess` call: `step`, which its runner hands
-// `execute` for each procedure the call runs, and what the step holds for
-// the call. A search holds its slot of the admission gate, and is counted as
+// `execute` for each procedure the call runs (with `take`, for a bucket the
+// work learns it needs), and what the step holds for the call. A search
+// holds its slot of the admission gate, and is counted as
 // a search in flight, until the call ends: a search computes after
 // `execute` answers, so the call ends it with `release`, once, whatever
 // happened. `attribute` names the realms a search reads, for the link-shape
@@ -62,8 +64,8 @@ export function mcpCallLimits(
 ): McpCallLimits {
   let releaseSlot: (() => void) | undefined;
   let searchRequest: SearchRequest | undefined;
-  return {
-    async step(clearance, descriptor) {
+  let step: LimitsStep<BaseClearance, BaseDescriptor> = Object.assign(
+    async (clearance: BaseClearance, descriptor: BaseDescriptor) => {
       let refused = await takeMcpBucket(
         caller,
         limits,
@@ -86,6 +88,13 @@ export function mcpCallLimits(
       searchRequest = beginSearchRequest();
       return undefined;
     },
+    {
+      take: (bucket: WorkBucket, clearance: BaseClearance) =>
+        takeMcpBucket(caller, limits, clearance, bucket),
+    },
+  );
+  return {
+    step,
     attribute(realms) {
       searchRequest?.attribute(realms);
     },
@@ -102,8 +111,9 @@ export function mcpCallLimits(
 // `rate-limited` when the bucket is empty, saying when it may call again, or
 // `count-unavailable` when the store can't be read, so a call is never made
 // uncounted. A call taken for the prerender pool is logged as its use. The
-// work calls it itself for a bucket only it can tell it needs
-// (`definition-miss`, once it finds the definition isn't cached).
+// step takes the call's own bucket; the work takes a bucket only it can tell
+// it needs (`definition-miss`, once it finds the definition isn't cached)
+// through the step's `take`.
 export async function takeMcpBucket(
   caller: RealmServerMcpCaller,
   { rate, store }: McpRateLimits,

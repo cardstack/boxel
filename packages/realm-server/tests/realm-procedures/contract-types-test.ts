@@ -108,7 +108,7 @@ export function serverProcedureUnderRealmClearance(
   clearance: Clearance,
 ) {
   // @ts-expect-error a realm-server procedure takes a ServerClearance
-  return run({}, clearance, {});
+  return run({}, clearance, {}, { take: async () => undefined });
 }
 export function realmProcedureUnderRealmClearance(
   run: DirectoryRun,
@@ -117,7 +117,9 @@ export function realmProcedureUnderRealmClearance(
 ) {
   return (
     describeRealmClearance(clearance) &&
-    run({ url: 'http://realm.test/' }, clearance, host)
+    run({ url: 'http://realm.test/' }, clearance, host, {
+      take: async () => undefined,
+    })
   );
 }
 
@@ -366,6 +368,78 @@ module(`realm-procedures/${basename(import.meta.filename)}`, function () {
       assert.strictEqual((refused as Refusal).message, 'over the limit');
       assert.deepEqual(order, [], 'the input is never decoded');
       assert.strictEqual(ran, 1, "the work doesn't run");
+    });
+
+    test('the work takes a bucket it learns it needs through the step, under the call’s clearance, and returns its refusal', async function (assert) {
+      let taken: { bucket: string; clearance: string }[] = [];
+      let left = 1;
+      let counting: LimitsStep<ToyClearance, ToyDescriptor> = Object.assign(
+        async () => undefined,
+        {
+          take: async (bucket: 'definition-miss', clearance: ToyClearance) => {
+            taken.push({ bucket, clearance: describeClearance(clearance) });
+            return left-- > 0 ? undefined : refusal('no definition loads left');
+          },
+        },
+      );
+      let missing: typeof greet = defineProcedure(
+        GREET,
+        async (input, clearance, host, limits) => {
+          let refused = await limits.take('definition-miss');
+          if (refused) {
+            return refused;
+          }
+          return greeting(input, clearance, host, limits);
+        },
+      );
+      let call = {
+        requester,
+        target: { realm: 'http://realm.test/' },
+        input: async () => ({ realm: 'http://realm.test/', name: 'Ada' }),
+        transport: 'mcp' as const,
+      };
+      let first = await executeProcedure(
+        missing,
+        call,
+        toyClear(emptyLog()),
+        counting,
+        TOY_HOST,
+      );
+      assert.false(isRefusal(first), 'a token was left');
+      let second = await executeProcedure(
+        missing,
+        call,
+        toyClear(emptyLog()),
+        counting,
+        TOY_HOST,
+      );
+      assert.strictEqual(
+        (second as Refusal).message,
+        'no definition loads left',
+        "the bucket's refusal is the answer",
+      );
+      assert.deepEqual(taken, [
+        {
+          bucket: 'definition-miss',
+          clearance: `user acting as ${USER} at read over mcp`,
+        },
+        {
+          bucket: 'definition-miss',
+          clearance: `user acting as ${USER} at read over mcp`,
+        },
+      ]);
+
+      let unlimited = await executeProcedure(
+        missing,
+        call,
+        toyClear(emptyLog()),
+        noLimits,
+        TOY_HOST,
+      );
+      assert.false(
+        isRefusal(unlimited),
+        'a runner whose step counts no bucket answers the take with nothing',
+      );
     });
 
     test("Clear's refusal comes before the Limits step, which isn't asked", async function (assert) {

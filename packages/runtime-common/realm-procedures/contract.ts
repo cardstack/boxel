@@ -79,12 +79,11 @@ export interface BaseDescriptor<P = unknown> {
 // prerender pool, which is tighter than the rest of the server: rendering a
 // card or a file (`capture`), loading a module to render (`prerender-module`),
 // and loading a definition the cache doesn't hold (`definition-miss`), which
-// only the work learns, so the work takes it itself.
-export type RateBucket =
-  | 'call'
-  | 'capture'
-  | 'prerender-module'
-  | 'definition-miss';
+// only the work learns, so the work takes it itself (`WorkLimits`).
+export type RateBucket = 'call' | 'capture' | 'prerender-module' | WorkBucket;
+
+// A bucket only the work can tell it needs, as it runs.
+export type WorkBucket = 'definition-miss';
 
 // What a procedure declares about the limits its call is held to (the
 // Limits step, below). Each runner decides what its step does with it.
@@ -94,7 +93,7 @@ export interface ProcedureLimits {
   // time.
   shed?: 'search';
   // The rate bucket the call takes from, where it isn't `call`.
-  bucket?: Exclude<RateBucket, 'call' | 'definition-miss'>;
+  bucket?: Exclude<RateBucket, 'call' | WorkBucket>;
 }
 
 // A procedure's work with HTTP taken out (ADR 055 §1.3). It takes typed
@@ -102,11 +101,22 @@ export interface ProcedureLimits {
 // what it reads of that server, does the work, and returns its result or a
 // refusal as a value. It never seeks clearance, reads a credential, builds a
 // response or throws a refusal. What fails rather than refuses throws.
+// `limits` is how the work takes from a bucket it learns it needs as it
+// runs; a work that never does leaves it out.
 export type ProcedureRun<I, O, C extends BaseClearance, H> = (
   input: I,
   clearance: C,
   host: H,
+  limits: WorkLimits,
 ) => Promise<O | Refusal>;
+
+// What a procedure's work is handed of its runner's limits. `take` takes one
+// token from a bucket on the call's behalf, and answers the refusal the work
+// returns as its own when the bucket is empty or can't be read. A runner
+// whose step holds no bucket answers nothing.
+export interface WorkLimits {
+  take(bucket: WorkBucket): Promise<Refusal | undefined>;
+}
 
 // The types a procedure was defined with, carried by the type alone: nothing
 // is written to the value.
@@ -189,11 +199,13 @@ export type ClearCall<C extends BaseClearance, D extends BaseDescriptor, T> = (
 // while it runs (a search slot) keeps its release in its own closure, and
 // the runner that built it releases it, since the work's result can outlive
 // `executeProcedure` (a search computes after it answers). What it throws is
-// answered as the work's failure would be.
-export type LimitsStep<C extends BaseClearance, D extends BaseDescriptor> = (
-  clearance: C,
-  descriptor: D,
-) => Promise<Refusal | undefined>;
+// answered as the work's failure would be. A step that counts buckets also
+// has `take`, which the work reaches through its `WorkLimits`, under the
+// clearance the call ran under; without it, the work's takes answer nothing.
+export interface LimitsStep<C extends BaseClearance, D extends BaseDescriptor> {
+  (clearance: C, descriptor: D): Promise<Refusal | undefined>;
+  take?(bucket: WorkBucket, clearance: C): Promise<Refusal | undefined>;
+}
 
 // The step of a runner that holds its calls to no limit.
 export const noLimits: LimitsStep<BaseClearance, BaseDescriptor> = async () =>
@@ -288,6 +300,9 @@ export async function executeProcedure<
   if (isRefusal(input)) {
     return input;
   }
-  let result = await run(input, cleared, host);
-  return isRefusal(result) ? result : { result, clearance: cleared };
+  let clearance = cleared;
+  let result = await run(input, clearance, host, {
+    take: async (bucket) => await limits.take?.(bucket, clearance),
+  });
+  return isRefusal(result) ? result : { result, clearance };
 }

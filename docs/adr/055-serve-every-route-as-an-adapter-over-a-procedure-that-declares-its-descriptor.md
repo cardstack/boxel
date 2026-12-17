@@ -138,7 +138,10 @@ rate buckets (`lib/mcp-limits.ts`). A procedure declares what it is held to
 beyond its runner's own in its descriptor's `limits` (`shed`, `bucket`). A
 step that holds something for the call (a search slot) MUST keep its release
 in its own closure, released by the runner that built it, since the work's
-result can outlive `executeProcedure`.
+result can outlive `executeProcedure`. A limit only the work can tell it meets (a
+definition the cache doesn't hold) MUST be taken through the `WorkLimits`
+`executeProcedure` hands the work, which reaches the step's `take` under the
+call's clearance, and its refusal MUST be the work's answer.
 
 ## 2. Rationale
 
@@ -154,7 +157,10 @@ clearance it built. The Limits step sits after Clear because a limit keyed
 by who is calling (an OAuth grant's rate) needs the caller cleared first, and
 before the decode so a call over a limit costs no decode and no work.
 Middleware keyed by URL runs before anyone is identified and never sees an
-in-process call, so `/mcp` would skip it.
+in-process call, so `/mcp` would skip it. The cost is that a search shed under load has
+already been identified and cleared, which reads its body and, for a
+federated search, maps its host URLs: more than the middleware spent before
+it, and still far less than the search it stands in for.
 
 The rule binds every route, not only new ones, so the migration's state is
 visible where the code is: each existing route is a gap until its ticket
