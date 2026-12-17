@@ -33,6 +33,9 @@ const skillsRealmDir = resolve(
   join(import.meta.dirname, '..', '..', 'skills-realm', 'contents', 'skills'),
 );
 const baseRealmDir = resolve(join(import.meta.dirname, '..', '..', 'base'));
+const realmHistorianDir = resolve(
+  join(import.meta.dirname, '..', '..', 'realm-historian'),
+);
 const matrixDir = resolve(join(import.meta.dirname, '..'));
 export const appURL = 'https://localhost:4205/test';
 const SECURE_ORIGIN_PORT = 4208;
@@ -70,6 +73,10 @@ const REALM_SERVER_PROGRESS_POLL_MS = 5_000;
 // staying under the start cap above.
 const DEFAULT_REALM_SERVER_INDEX_READY_TIMEOUT_MS = 240_000;
 const STARTUP_LOG_TAIL_LINES = 80;
+// realm-historian's health port. The dev stack's realm-historian holds 4214,
+// so the stack prefers another and takes any free port when this one is busy.
+const DEFAULT_REALM_HISTORIAN_PORT = 4234;
+const REALM_HISTORIAN_READY_TIMEOUT_MS = 60_000;
 
 export interface PrerenderServerConfig {
   port?: number;
@@ -403,11 +410,144 @@ export async function startPrerenderServer(
   };
 }
 
+export interface RunningRealmHistorian {
+  // Where its health check answers: `${url}/health`.
+  url: string;
+  // Stops realm-historian, and throws when it exited on its own during the
+  // run or failed to stop cleanly.
+  stop(): Promise<void>;
+}
+
+// realm-historian records the history of the realms the specs create, as it
+// does beside a deployed realm server. Nothing restarts it here: an exit
+// during the run is logged at once and fails the run's teardown, so a spec
+// waiting on a revision is never left to time out against a recorder that is
+// gone while the run reports green.
+async function startRealmHistorian({
+  db,
+  historyRoot,
+  realmsRoot,
+}: {
+  db: string;
+  historyRoot: string;
+  realmsRoot: string;
+}): Promise<RunningRealmHistorian> {
+  let port = await findAvailablePort(DEFAULT_REALM_HISTORIAN_PORT);
+  let url = `http://localhost:${port}`;
+  let output: string[] = [];
+  let stopping = false;
+  let failure: string | undefined;
+  // The node running this process, not `node` from PATH: a version manager's
+  // shim there would take the signals that stop realm-historian and leave
+  // the real process running.
+  let child = spawn(
+    process.execPath,
+    [
+      'main.ts',
+      `--historyRoot=${historyRoot}`,
+      `--realmsRoot=${realmsRoot}`,
+      `--port=${port}`,
+    ],
+    {
+      cwd: realmHistorianDir,
+      stdio: ['ignore', 'pipe', 'pipe'],
+      env: {
+        ...process.env,
+        NODE_NO_WARNINGS: '1',
+        PGPORT: '5435',
+        PGDATABASE: db,
+        LOG_LEVELS:
+          process.env.TEST_HARNESS_REALM_HISTORIAN_LOG_LEVELS ?? '*=info',
+      },
+    },
+  );
+  child.unref();
+  child.stdout?.on('data', (data: Buffer) => {
+    pushOutputTail(output, 'stdout: ', data);
+    console.log(`realm-historian: ${data.toString()}`);
+  });
+  child.stderr?.on('data', (data: Buffer) => {
+    pushOutputTail(output, 'stderr: ', data);
+    console.error(`realm-historian: ${data.toString()}`);
+  });
+  let exited = new Promise<void>((resolve) => {
+    child.once('error', (error) => {
+      failure ??= `realm-historian failed to run: ${error.message}`;
+      resolve();
+    });
+    child.once('exit', (code, signal) => {
+      if (!stopping || code !== 0) {
+        failure ??= `realm-historian exited ${
+          stopping ? 'uncleanly when stopped' : 'during the run'
+        } (code: ${code}, signal: ${signal})`;
+        if (!stopping) {
+          console.error(
+            `\n*** ${failure}. Nothing restarts it, so no realm is recorded ` +
+              `from here on. Its last output:\n${output.join('\n')}\n`,
+          );
+        }
+      }
+      resolve();
+    });
+  });
+
+  // SIGTERM finishes the commit in progress and releases the lease. One that
+  // hasn't exited after that is killed, so no run leaves it behind.
+  let terminate = async () => {
+    stopping = true;
+    if (child.exitCode === null && child.signalCode === null) {
+      child.kill('SIGTERM');
+      let timer: NodeJS.Timeout | undefined;
+      await Promise.race([
+        exited,
+        new Promise<void>((resolve) => {
+          timer = setTimeout(() => {
+            failure ??= 'realm-historian did not exit within 15s of SIGTERM';
+            child.kill('SIGKILL');
+            resolve();
+          }, 15_000);
+        }),
+      ]);
+      clearTimeout(timer);
+    }
+    await exited;
+  };
+
+  try {
+    await Promise.race([
+      waitForHttpReady(`${url}/health`, REALM_HISTORIAN_READY_TIMEOUT_MS),
+      exited.then(() => {
+        throw new Error(failure);
+      }),
+    ]);
+  } catch (error) {
+    await terminate();
+    throw buildStartupFailure(error, {
+      realmHistorianURL: url,
+      historyRoot,
+      realmHistorianOutputTail: output,
+    });
+  }
+  console.log(`realm-historian: recording into ${historyRoot}, health ${url}`);
+
+  return {
+    url,
+    async stop() {
+      await terminate();
+      if (failure) {
+        throw new Error(`${failure}. Its last output:\n${output.join('\n')}`);
+      }
+    },
+  };
+}
+
 export async function startServer({
   synapse,
   prerenderURL,
 }: StartRealmServerOptions) {
   let dir = dirSync();
+  // Outside every realm directory, as the history root is when deployed.
+  let historyRoot = dirSync({ prefix: 'realm-history-' }).name;
   let testRealmDir = join(dir.name, 'test');
   ensureDirSync(testRealmDir);
   copySync(testRealmCards, testRealmDir);
@@ -664,6 +804,9 @@ export async function startServer({
       // speak HTTP, and the realm-server would exit -2 before any test
       // can run. The harness boots vite preview as HTTPS on :4200.
       HOST_URL: 'https://localhost:4200',
+      // The history operations read the repos the stack's realm-historian
+      // writes here.
+      REALM_HISTORY_ROOT: historyRoot,
       PUBLISHED_REALM_BOXEL_SPACE_DOMAIN: 'localhost:4205',
       PUBLISHED_REALM_BOXEL_SITE_DOMAIN: 'localhost:4205',
       TEST_HARNESS_REALM_SERVER_METADATA_FILE: realmServerMetadataFile,
@@ -830,9 +973,45 @@ export async function startServer({
       `covers indexing, not prerender-html)`,
   );
 
+  // Recording is on for every realm the specs create, and off for the
+  // bootstrap realms mounted above. The trigger turns it on in the
+  // transaction that registers a new realm, which is where create-realm
+  // appends the realm's `scan` event, so a realm's first revision is its
+  // creator's `Initial snapshot`.
+  let sql = new BasicSQLExecutor(testDBName);
+  let realmHistorian: RunningRealmHistorian;
+  try {
+    await sql.executeSQL(`
+      CREATE FUNCTION record_new_realm() RETURNS trigger AS $$
+      BEGIN
+        INSERT INTO realm_history_state (realm_id, enabled)
+        VALUES (NEW.id, true);
+        RETURN NEW;
+      END
+      $$ LANGUAGE plpgsql`);
+    await sql.executeSQL(`
+      CREATE TRIGGER record_new_realm AFTER INSERT ON realm_registry
+      FOR EACH ROW WHEN (NEW.kind = 'source')
+      EXECUTE FUNCTION record_new_realm()`);
+    realmHistorian = await startRealmHistorian({
+      db: testDBName,
+      historyRoot,
+      realmsRoot: dir.name,
+    });
+  } catch (error) {
+    await Promise.all([
+      stopChildProcess(realmServer),
+      stopChildProcess(workerManager),
+    ]);
+    throw buildStartupFailure(error, startupDiagnostics());
+  } finally {
+    await sql.pool.end();
+  }
+
   let server = new IsolatedRealmServer(
     realmServer,
     workerManager,
+    realmHistorian,
     testRealmDir,
     testDBName,
   );
@@ -906,17 +1085,20 @@ export class IsolatedRealmServer implements SQLExecutor {
   private sqlError: ((error: string) => void) | undefined;
   private realmServerProcess: ReturnType<typeof spawn>;
   private workerManagerProcess: ReturnType<typeof spawn>;
+  private realmHistorian: RunningRealmHistorian;
   readonly realmPath: string; // useful for debugging
   readonly db: string;
 
   constructor(
     realmServerProcess: ReturnType<typeof spawn>,
     workerManagerProcess: ReturnType<typeof spawn>,
+    realmHistorian: RunningRealmHistorian,
     realmPath: string,
     db: string,
   ) {
     this.realmServerProcess = realmServerProcess;
     this.workerManagerProcess = workerManagerProcess;
+    this.realmHistorian = realmHistorian;
     this.realmPath = realmPath;
     this.db = db;
     workerManagerProcess.on('message', (message) => {
@@ -973,7 +1155,22 @@ export class IsolatedRealmServer implements SQLExecutor {
     return JSON.parse(resultsStr);
   }
 
+  // Where realm-historian's health check answers: `${url}/health`.
+  get realmHistorianURL(): string {
+    return this.realmHistorian.url;
+  }
+
+  // Stops realm-historian first, while the database it reads is still served,
+  // then the realm server and its workers. A realm-historian that exited
+  // during the run fails the stop once the rest has stopped.
   async stop() {
+    let realmHistorianFailure: unknown;
+    try {
+      await this.realmHistorian.stop();
+    } catch (error) {
+      realmHistorianFailure = error;
+    }
+
     let realmServerStop = new Promise<void>(
       (r) => (this.realmServerStopped = r),
     );
@@ -989,5 +1186,9 @@ export class IsolatedRealmServer implements SQLExecutor {
     await workerManagerStop;
     this.workerManagerStopped = undefined;
     this.workerManagerProcess.send('kill');
+
+    if (realmHistorianFailure) {
+      throw realmHistorianFailure;
+    }
   }
 }

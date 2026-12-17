@@ -56,12 +56,18 @@ export default async function setup() {
     realmServerDb: realmServer.db,
     matrixUrl: matrixURL,
     prerenderUrl: prerenderServer.url,
+    realmHistorianUrl: realmServer.realmHistorianURL,
   });
   return async () => {
     await synapseStop(synapse.synapseId);
-    await realmServer.stop();
-    await prerenderServer.stop();
-    await smtpStop();
-    await mockOauth2Stop();
+    // The realm server's stop throws when the stack's realm-historian exited
+    // during the run, which fails the run once everything else has stopped.
+    try {
+      await realmServer.stop();
+    } finally {
+      await prerenderServer.stop();
+      await smtpStop();
+      await mockOauth2Stop();
+    }
   };
 }
