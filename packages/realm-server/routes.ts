@@ -469,7 +469,7 @@ export function createRoutes(args: CreateRoutesArgs) {
   let server: RealmServerDeps = {
     ...args,
     matrixServerName: args.matrixClient.serverName,
-    federatedRealms: federatedRealms(args.reconciler),
+    federatedRealms: federatedRealms(args),
     reportRunChange: realmServerRunChangeReporter({
       ...args,
       background: true,
