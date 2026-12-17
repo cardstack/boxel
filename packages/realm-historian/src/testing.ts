@@ -11,8 +11,9 @@
 //   its recorders with, which is what closes a group whose newest event has
 //   no later event yet: the quiet period, the maximum age and the push
 //   timeout. `clock` is given the database's time and returns the time to
-//   tick with, so a test can hold groups open (return 0) and close them
-//   (return the database's time, or a time past a limit).
+//   tick with. A recorder's clock never goes back, so a clock that holds
+//   groups open (returns 0) has to be set before the historian first ticks;
+//   returning the database's time, or a time past a limit, closes them.
 
 import type { Historian } from './historian.ts';
 import type { RecordedRealm } from './realms.ts';

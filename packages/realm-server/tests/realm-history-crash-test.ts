@@ -51,7 +51,7 @@ module(basename(import.meta.filename), function (hooks) {
       });
       await realm.write('a.txt', 'one\n');
       await realm.write('b.txt', 'two\n', { author: OTHER_WRITER });
-      await realm.crashed();
+      await realm.crashed(step);
       assert.strictEqual(reached, 1, `the task crashed before ${step}`);
 
       await realm.write('a.txt', 'three\n');
@@ -62,16 +62,22 @@ module(basename(import.meta.filename), function (hooks) {
 
   // Both rounds write one path, so an event the next task recorded again
   // would find newer bytes there and commit a revision of its own, rather
-  // than one that changes nothing at HEAD and records none.
+  // than one that changes nothing at HEAD and records none. Each task
+  // crashes only on the cursor update after a HEAD move of its own, not on
+  // the one the HEAD check makes when it finds the last task's revision.
   test('a crash between moving HEAD and moving the cursor, twice in a row, still records each event once', async function (assert) {
     await warmUp();
     for (let round = 0; round < 2; round++) {
-      let armed = true;
+      let movedHead = false;
+      let reached = 0;
       realm.start({
         before: {
+          'update-ref': () => {
+            movedHead = true;
+          },
           cursor: () => {
-            if (armed) {
-              armed = false;
+            if (movedHead && reached === 0) {
+              reached++;
               throw new Error('crash before cursor');
             }
           },
@@ -80,7 +86,8 @@ module(basename(import.meta.filename), function (hooks) {
       await realm.write('shared.txt', `${round}\n`, {
         author: round === 0 ? WRITER : OTHER_WRITER,
       });
-      await realm.crashed();
+      await realm.crashed('cursor');
+      assert.strictEqual(reached, 1, `round ${round} crashed after its commit`);
     }
     realm.start();
     await realm.assertRecordedExactlyOnce(assert);

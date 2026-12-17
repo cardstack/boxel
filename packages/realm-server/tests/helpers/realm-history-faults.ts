@@ -34,6 +34,7 @@ import {
 import {
   parseJournalSeq,
   parseSizeOnlyMarker,
+  readMain,
   readRevisions,
   repoPath,
   runGit,
@@ -119,6 +120,8 @@ export class RecordingRealm {
   failures: unknown[] = [];
   #options: RecordingRealmOptions;
   #generation = 0;
+  // How many failures there were when the current historian started.
+  #failuresAtStart = 0;
 
   constructor(options: RecordingRealmOptions) {
     this.realmURL = options.realmURL;
@@ -197,6 +200,7 @@ export class RecordingRealm {
       __testOnlyClock(historian, controls.clock);
     }
     this.historian = historian;
+    this.#failuresAtStart = this.failures.length;
     historian.run().catch((error) => this.failures.push(error));
     return historian;
   }
@@ -206,19 +210,26 @@ export class RecordingRealm {
     this.historian = undefined;
   }
 
-  // Waits for the historian to fail, as a hook that throws makes it, and
-  // discards it. Its lease is released, so the next task takes over at once,
-  // as ECS's replacement would once the lease expired.
-  async crashed(): Promise<void> {
-    let before = this.failures.length;
+  // Waits for the current historian to fail with a hook's error before
+  // `step`, which it may have done already, and discards it. Its lease is
+  // released, so the next task takes over at once, as ECS's replacement would
+  // once the lease expired. Any other failure is left for the test to report.
+  async crashed(step: RecorderStep): Promise<void> {
+    let start = this.#failuresAtStart;
     let historian = this.historian;
-    await waitUntil(async () => this.failures.length > before, {
+    await waitUntil(async () => this.failures.length > start, {
       ...WAIT,
       timeoutMessage: 'the historian never crashed',
     });
     await historian?.stop();
     this.historian = undefined;
-    this.failures.splice(before);
+    let [failure] = this.failures.slice(start);
+    if (!String(failure).includes(`stopped before ${step}`)) {
+      throw new Error(
+        `the historian failed with ${String(failure)}, not a crash before ${step}`,
+      );
+    }
+    this.failures.splice(start, 1);
   }
 
   auth(user: string): string {
@@ -307,13 +318,17 @@ export class RecordingRealm {
     }));
   }
 
-  async cursor(): Promise<number> {
+  // The cursor's position in journal order, `(xid, seq)`.
+  async cursor(): Promise<{ xid: string; seq: number }> {
     let [row] = await query(this.db, [
-      'SELECT cursor_seq FROM realm_history_state WHERE realm_id =',
+      'SELECT cursor_xid::text AS cursor_xid, cursor_seq FROM realm_history_state WHERE realm_id =',
       param(this.realmId),
       '::uuid',
     ]);
-    return Number(row?.cursor_seq ?? 0);
+    return {
+      xid: String(row?.cursor_xid ?? '0'),
+      seq: Number(row?.cursor_seq ?? 0),
+    };
   }
 
   async head(): Promise<string | undefined> {
@@ -326,14 +341,25 @@ export class RecordingRealm {
   }
 
   // Waits until the historian has recorded every event the journal holds.
+  // The last event in journal order is the one the cursor reaches last.
   async recorded(): Promise<void> {
     let events = await this.events();
-    let last = Math.max(0, ...events.map((event) => event.seq));
-    await waitUntil(async () => (await this.cursor()) >= last, {
-      ...WAIT,
-      timeoutMessage: async () =>
-        `the cursor stayed at ${await this.cursor()}, short of ${last}`,
-    } as any);
+    let last = events[events.length - 1];
+    if (!last) {
+      return;
+    }
+    let seen = await this.cursor();
+    await waitUntil(
+      async () => {
+        seen = await this.cursor();
+        return seen.xid === last.xid && seen.seq === last.seq;
+      },
+      {
+        ...WAIT,
+        timeoutMessage: () =>
+          `the cursor stayed at event ${seen.seq}, short of ${last.seq}`,
+      },
+    );
   }
 
   // The realm's revisions, oldest first.
@@ -480,6 +506,11 @@ export class RecordingRealm {
     options: { uncovered?: number[] } = {},
   ): Promise<void> {
     await this.recorded();
+    assert.strictEqual(
+      await readMain(this.gitDir),
+      await this.head(),
+      'the repo and Postgres name the same HEAD',
+    );
     await this.assertExactlyOnce(assert, options);
     await this.assertDiskMatchesHead(assert);
     await runGit(this.gitDir, ['fsck', '--strict', '--no-dangling']);
