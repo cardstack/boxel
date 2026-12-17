@@ -6,7 +6,8 @@
 
 import type { McpTool } from '../types.ts';
 import { isRealmRefusal } from '../realm-access.ts';
-import { refusedResult, toolResult } from '../tool-results.ts';
+import { boundedResult } from '../limits.ts';
+import { refusedResult } from '../tool-results.ts';
 
 export const LIST_WORKSPACES_TOOL_NAME = 'boxel_list_workspaces';
 
@@ -19,7 +20,8 @@ export const listWorkspacesTool: McpTool = {
       'The workspaces the signed-in user can open through this connection, ' +
       'in the order of their workspace list. Each has its URL, whether it is ' +
       "archived, and the connection's permission there: `read`, or `write`, " +
-      "which includes reading. A workspace's URL ends in `/`, and its index " +
+      'which includes reading. `truncated` is true when the list was cut ' +
+      "short to fit the result's size limit. A workspace's URL ends in `/`, and its index " +
       'card, the card the workspace opens on, is at the URL followed by ' +
       '`index`. Takes no arguments.',
     inputSchema: {
@@ -35,11 +37,16 @@ export const listWorkspacesTool: McpTool = {
       openWorldHint: false,
     },
   },
-  async call(_args, caller, report, { realmAccess }) {
+  async call(_args, caller, report, { realmAccess, limits }) {
     let outcome = await realmAccess.listWorkspaces({}, caller);
     if (isRealmRefusal(outcome)) {
       return refusedResult(outcome, report);
     }
-    return toolResult({ workspaces: outcome.workspaces });
+    return boundedResult(
+      { workspaces: outcome.workspaces },
+      'workspaces',
+      report,
+      limits,
+    );
   },
 };

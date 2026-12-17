@@ -11,10 +11,17 @@ const {
   bundledModuleLoaderGlobal,
 } = require('@cardstack/runtime-common/bundled-module-loader');
 const importMetaLoaderPlugin = require('./lib/import-meta-loader-plugin.cjs');
+const engineFetchPlugin = require('./lib/engine-fetch-plugin.cjs');
 
 const baseDir = path.resolve(__dirname, '..', 'base') + path.sep;
+const pretuiDir = path.resolve(__dirname, '..', 'pretui') + path.sep;
 const basePackageJSON = require('../base/package.json');
 const toolsDir = path.resolve(__dirname, 'app', 'tools') + path.sep;
+const engineFiles = new Set(
+  ['model-viewer', 'wavesurfer'].map((engine) =>
+    path.join(pretuiDir, engine, 'index.js'),
+  ),
+);
 
 // The name a base realm file is imported by, without its extension:
 // `/abs/packages/base/date/day.gts` → `@cardstack/base/date/day`.
@@ -41,6 +48,13 @@ function moduleIdentifier(filename) {
   // by.
   if (file.startsWith(baseDir)) {
     return baseModuleName(file) ?? null;
+  }
+  // A Pret UI library module compiled into the bundle, by the name it is
+  // imported by: `/abs/packages/pretui/components/kbd.gts` →
+  // `@cardstack/pretui/components/kbd`.
+  if (file.startsWith(pretuiDir)) {
+    let relative = path.relative(pretuiDir, file).split(path.sep).join('/');
+    return `@cardstack/pretui/${relative.replace(/\.(gts|ts)$/, '')}`;
   }
   // A host tool, which app/tools/index.ts shims under its bare file name
   // wherever in app/tools the file sits:
@@ -102,7 +116,21 @@ module.exports = {
       importMetaLoaderPlugin,
       {
         globalName: bundledModuleLoaderGlobal,
-        include: (filename) => filename.split('?')[0].startsWith(baseDir),
+        // Base and Pret UI: the packages whose modules host serves to card
+        // code from its bundle.
+        include: (filename) => {
+          let file = filename.split('?')[0];
+          return file.startsWith(baseDir) || file.startsWith(pretuiDir);
+        },
+      },
+    ],
+    [
+      engineFetchPlugin,
+      {
+        // Pret UI's vendored engines, which load their files with `fetch`.
+        include: (filename) => engineFiles.has(filename.split('?')[0]),
+        wrapper: path.join(pretuiDir, 'internal', 'engine-fetch.ts'),
+        exportName: 'engineFetch',
       },
     ],
   ],

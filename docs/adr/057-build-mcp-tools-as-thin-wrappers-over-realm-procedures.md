@@ -5,6 +5,7 @@ scope:
   - packages/mcp-server/src/tools.ts
   - packages/mcp-server/src/tools/**
   - packages/mcp-server/src/tool-results.ts
+  - packages/mcp-server/src/limits.ts
   - packages/mcp-server/src/types.ts
   - packages/mcp-server/src/handler.ts
   - packages/mcp-server/src/realm-access.ts
@@ -64,7 +65,9 @@ pass a refusal on as its code and message (`refusedResult`), marked
 word a refusal of its own for something the realm would decide. An
 implementation MUST answer a call it could not make at all (a store or a
 homeserver that did not answer) as the refusal `unavailable`, worded for the
-model, never as the underlying error's text, and MUST report the error where the realm server reports one. The
+model, never as the underlying error's text (a rate store that did not answer
+is `rate-limit-unavailable`, so the model knows the call was not made and was
+not refused for its rate), and MUST report the error where the realm server reports one. The
 handler MUST answer a tool call whose tool throws the same way, as
 `unavailable` with a message of its own and never the thrown text, and MUST
 hand what was thrown only to its telemetry's `toolThrew`, which reports it to
@@ -91,7 +94,16 @@ is defined (ADR 021 §1.3).
 A tool call MUST finish within the connector's time limit and MUST keep its
 result within its size limit, by paginating or by truncating with
 `truncated: true` on its report. A tool MUST NOT buffer a whole realm's
-content to answer.
+content to answer. The limits are the handler's `limits` (`src/limits.ts`). A
+tool that answers a list SHOULD cut it with `boundedResult`, which keeps its
+first items and sets `truncated`. The handler refuses a result still over the
+size limit as `result-too-large`, never cutting its JSON, and answers a call
+still running at the time limit with what the tool knows (`timedOut`) or as
+`timed-out`, without stopping it. A tool MUST NOT apply a rate limit of its
+own: the handler takes each tool call's token from its connection's `call`
+bucket, before the tool runs, through the `takeCall` whoever mounts it
+passes, and the prerender pool's buckets are held in each procedure's Limits
+step (ADR 055 §1.5).
 
 ### 1.6. URLs in fields named as URLs
 

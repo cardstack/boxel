@@ -61,7 +61,7 @@ pnpm start
 
 - **A signed-out local host sends you to the environment's secure origin** to sign in, with the page to come back to in the URL's fragment. Email and password, Google, registering and a password reset all happen there. The secure origin's `return` allowlist includes `http://localhost:*`, `https://localhost:*` and the same on `127.0.0.1`, so it hands the sign-in back to the local page.
 - **The secure page asks "Continue to http://localhost:<port>?"** before it hands a loopback page its login token, since any program on your machine can listen on a loopback port. Continue only if you started the sign-in from that host.
-- **Registering** on staging needs an invite code: its Synapse requires a registration token. Production's doesn't.
+- **Registering** asks for no invite code. The page has no step for one, so a Synapse that still requires a registration token refuses with "Registration is not open right now".
 - **The profile modal's password fields** (change password, and confirming your password to change your email) are a frame from the environment's secure origin, which accepts those origins on any port (see below).
 
 ## Why it works, and what not to do

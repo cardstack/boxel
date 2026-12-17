@@ -1,7 +1,7 @@
 // Pretui — TextEffects: per-character, word or line entrances for a line of text.
 import Component from '@glimmer/component';
 import { htmlSafe } from '@ember/template';
-import { seedFrom } from '../examples';
+import { seedFrom } from '../examples-kit';
 
 // ═══════════════════════════════════════════════════════════════════════
 // TextEffects

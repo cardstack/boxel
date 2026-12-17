@@ -186,6 +186,15 @@ export function httpResponseFor(
         requestContext,
         anonymousCountRefusal({ kind: 'unavailable' }),
       );
+    // Only the realm server sheds a search (its Limits step), and a realm
+    // holds its routes to no limit, so no route of a realm answers this. It
+    // has no `Retry-After`, as the realm server's 429 has: a realm that sheds
+    // would answer as the realm server does (`searchShedResponse`).
+    case 'overloaded':
+      return responseWithError(
+        new CardError(message, { status: 429 }),
+        requestContext,
+      );
     case 'operation-refused':
       return createResponse({
         body: JSON.stringify(errorsDocument(reason.error)),

@@ -60,6 +60,7 @@ import type { RealmHttpServer as Server } from '../../server.ts';
 import { testRealmURL } from './helpers.ts';
 import { logLinesDuring } from '../helpers/log-capture.ts';
 import { pseudonym } from '../../lib/oauth-provider/events.ts';
+import { noLimits } from '@cardstack/runtime-common/realm-procedures/contract';
 
 const { copySync, ensureDirSync, existsSync } = fsExtra;
 
@@ -457,6 +458,7 @@ module(`server-endpoints/${basename(import.meta.filename)}`, function () {
           input: async () => ({}),
           transport: 'mcp',
         },
+        noLimits,
       );
       if (isRefusal(executed)) {
         throw new Error(`refused in process: ${executed.message}`);

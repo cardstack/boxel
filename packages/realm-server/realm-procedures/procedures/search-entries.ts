@@ -11,7 +11,7 @@
 // 1. A caller who presented no credential and named realms it can't read is
 //    admitted only by those realms' policies, which the work asks, since
 //    Clear asks no realm's policy (ADR 056 §1.5). A request no realm admits
-//    is refused, as `authorizeRealms` refuses it.
+//    is refused, as `clearRealms` refuses one it does not defer.
 // 2. A named query is resolved into the ad-hoc query it stands for, with the
 //    link strategy and the unshareable formats its declaration names.
 // 3. Each realm the caller reaches only through its policy is asked what its
@@ -27,9 +27,8 @@
 //
 // A named query's own refusal and a malformed entry query are refusals of
 // their own (`operation-refused`, `invalid-query`), which each server words
-// with the search's error bodies. Reading `Realm` to mount and search each
-// realm is this procedure's gap against ADR 055 §1.3, which its remediation
-// lists.
+// with the search's error bodies. Each realm is mounted, asked and searched
+// through `FederatedRealms`, never `Realm`.
 
 import {
   applyFederatedRowBudget,
@@ -59,7 +58,6 @@ import {
   type LinkShapeMode,
   type PrerenderedHtmlFormat,
   type Query,
-  type Realm,
   type SearchEntryQuery,
   type SearchShapeDescriptor,
 } from '@cardstack/runtime-common';
@@ -84,13 +82,9 @@ import type {
 } from '@cardstack/runtime-common/realm-procedures/refusal';
 import { isRefusal } from '@cardstack/runtime-common/realm-procedures/refusal';
 import type { Requester } from '@cardstack/runtime-common/realm-procedures/requester';
-import {
-  admitAnonymousSearch,
-  opensToAnonymousSearch,
-} from '../../lib/anonymous-search-admission.ts';
-import { mayNameRealmPolicy } from '../../lib/realm-policy-pointer.ts';
-import { resolveRealmsForFederatedRequest } from '../../lib/realm-routing.ts';
+import { opensToAnonymousSearch } from '../../lib/anonymous-search-admission.ts';
 import { admitAnonymousCallers } from '../authorize-realms.ts';
+import type { FederatedRealm } from '../federated-realms.ts';
 import type { ServerClearance, Subject } from '../clearance.ts';
 import type {
   AdmittedRequester,
@@ -119,7 +113,7 @@ export interface SearchRequestFacts {
   loggingCorrelationId: string | null;
   // The request, for a caller who presented no credential: a realm's policy
   // admits such a caller by its address, and counts its search against that
-  // address's budget (`Realm.admitAnonymousSearch`).
+  // address's budget (`FederatedRealms.admitAnonymousSearch`).
   anonymousRequest?: Request;
   // Runs database work as the named realms' tenant, so the search's
   // connections are shared out by the realms it searches. A caller with no
@@ -185,7 +179,9 @@ export interface PreparedSearch {
 
 // Both procedures' posture: a caller who presented no credential may search
 // what anyone may read, and what a realm's policy opens to it; a realm the
-// caller can't read is carried, so each realm answers for itself.
+// caller can't read is carried, so each realm answers for itself. Both are
+// shed under load: each runner's Limits step holds a slot of the search
+// admission gate for the call while its search runs.
 const posture = {
   callers: 'user-or-anonymous',
   unreadableRealms: 'carry',
@@ -196,6 +192,7 @@ export const searchEntriesDescriptor: ServerDescriptor<'user-or-anonymous'> = {
   level: 'read',
   target: 'realms',
   posture,
+  limits: { shed: 'search' },
 };
 
 export const searchCardsDescriptor: ServerDescriptor<'user-or-anonymous'> = {
@@ -203,6 +200,7 @@ export const searchCardsDescriptor: ServerDescriptor<'user-or-anonymous'> = {
   level: 'read',
   target: 'realms',
   posture,
+  limits: { shed: 'search' },
 };
 
 // How a search that fails outright is worded to the caller and named in the
@@ -217,7 +215,7 @@ export const SEARCH_FAILURE = {
 // carries.
 type Reads = Pick<
   RealmServerDeps,
-  'reconciler' | 'realmsRootPath' | 'virtualNetwork' | 'linkShapePolicy'
+  'federatedRealms' | 'virtualNetwork' | 'linkShapePolicy'
 >;
 
 type Clearance = ServerClearance<AdmittedRequester<'user-or-anonymous'>>;
@@ -277,7 +275,7 @@ async function searchCardsRun(
 type MountRealms = (
   urls: string[],
   opts?: { consumingRealm?: string | null },
-) => Promise<Array<Realm | undefined>>;
+) => Promise<Array<FederatedRealm | undefined>>;
 
 // What the caller may see of each realm a search names. A realm in neither
 // `readable` nor `scoped` nor `failed` contributes no rows: nothing grants the
@@ -305,7 +303,7 @@ async function searchEntriesRun(
   clearance: Clearance,
   host: Reads,
 ): Promise<PreparedSearch | Refusal> {
-  let { reconciler, realmsRootPath, virtualNetwork } = host;
+  let { federatedRealms, virtualNetwork } = host;
   let linkShapePolicy = host.linkShapePolicy ?? LinkShapePolicy.pinned('full');
   let { subject, requester } = clearance;
   if (subject.kind !== 'realms') {
@@ -360,11 +358,7 @@ async function searchEntriesRun(
       urls.map((url) => {
         let answer = policyPointers.get(url);
         if (!answer) {
-          answer = mayNameRealmPolicy(url, {
-            reconciler,
-            realmsRootPath,
-            virtualNetwork,
-          });
+          answer = federatedRealms.mayNamePolicy(url);
           policyPointers.set(url, answer);
         }
         return answer;
@@ -376,17 +370,13 @@ async function searchEntriesRun(
   // it — reading a named query's declaration, asking a policy, and the
   // search itself: a realm that will not mount is tried once, and each step
   // after counts it as the one that tried did.
-  let mounts = new Map<string, Promise<Realm | undefined>>();
+  let mounts = new Map<string, Promise<FederatedRealm | undefined>>();
   let mountRealms: MountRealms = (urls, opts) =>
     Promise.all(
       urls.map((url) => {
         let mount = mounts.get(url);
         if (!mount) {
-          mount = resolveRealmsForFederatedRequest(
-            reconciler,
-            [url],
-            opts,
-          ).then(([realm]) => realm);
+          mount = federatedRealms.mount([url], opts).then(([realm]) => realm);
           mounts.set(url, mount);
         }
         return mount;
@@ -448,7 +438,7 @@ async function searchEntriesRun(
       // names, the same as the search it resolves to.
       let resolvingRealm = await withTenant(named, () =>
         realmToResolveThrough(
-          reconciler,
+          federatedRealms,
           [async () => realmList, policyRealms],
           mountRealms,
         ),
@@ -569,7 +559,7 @@ async function admittedRealms(
   requester: Requester,
   payload: unknown,
   input: SearchRequestFacts,
-  { reconciler, realmsRootPath, virtualNetwork }: Reads,
+  { federatedRealms }: Reads,
 ): Promise<
   | {
       readable: string[];
@@ -585,11 +575,7 @@ async function admittedRealms(
   let request = input.anonymousRequest;
   let admitted =
     request && opensToAnonymousSearch(payload)
-      ? await admitAnonymousSearch(subject.askable, request, {
-          reconciler,
-          realmsRootPath,
-          virtualNetwork,
-        })
+      ? await federatedRealms.admitAnonymousSearch(subject.askable, request)
       : new Map<string, AnonymousCaller>();
   return admitAnonymousCallers({ ...subject, requester }, admitted);
 }
@@ -612,13 +598,13 @@ async function admittedRealms(
 // read, so reading through it tells the caller nothing that request would
 // not.
 async function realmToResolveThrough(
-  reconciler: Reads['reconciler'],
+  federatedRealms: Reads['federatedRealms'],
   groups: Array<() => Promise<string[]>>,
   mountRealms: MountRealms,
 ) {
   for (let group of groups) {
     let urls = await group();
-    let held = urls.map((url) => reconciler.mounted.get(url)).find(Boolean);
+    let held = urls.map((url) => federatedRealms.held(url)).find(Boolean);
     if (held) {
       return held;
     }
@@ -648,7 +634,7 @@ async function resolveNamedSearch(
     principal,
     correlationId,
   }: {
-    resolvingRealm: Realm;
+    resolvingRealm: FederatedRealm;
     scope: string[];
     principal: SearchPrincipal | undefined;
     correlationId: string | null;
@@ -1206,10 +1192,10 @@ async function prepare(
 function realmInstancesFor(
   realmURLs: string[],
   working: string[],
-  workingInstances: Array<Realm | null | undefined>,
+  workingInstances: Array<FederatedRealm | null | undefined>,
   access: SearchReach,
 ) {
-  let byURL = new Map<string, Realm | null | undefined>();
+  let byURL = new Map<string, FederatedRealm | null | undefined>();
   working.forEach((url, index) => byURL.set(url, workingInstances[index]));
   return realmURLs.map((url) => {
     if (access.readable.has(url) || access.scoped.has(url)) {
