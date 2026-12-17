@@ -132,13 +132,11 @@ import {
 import {
   emptySearchEntryDocument,
   fieldsetFromParam,
-  htmlQueryFormats,
   htmlQueryFromParams,
   markPolicyScoped,
   parseSearchEntryQueryFromPayload,
   policyScopedQuery,
   policyScopedRealms,
-  type SearchEntryFieldset,
   type SearchEntryQuery,
 } from './search-entry.ts';
 import {
@@ -152,18 +150,13 @@ import {
   extractModuleDependencyKeys,
   moduleDependencyKey,
 } from './cache/module-cache-invalidation.ts';
-import {
-  makeCardTypeSummaryDoc,
-  type SingleCardDocument,
-  type SingleFileMetaDocument,
-  type EntryCollectionDocument,
-  type EntrySingleDocument,
-} from './document-types.ts';
 import type {
-  CardResource,
-  HtmlQuery,
-  HtmlResource,
-} from './resource-types.ts';
+  SingleCardDocument,
+  SingleFileMetaDocument,
+  EntryCollectionDocument,
+  EntrySingleDocument,
+} from './document-types.ts';
+import type { CardResource, HtmlResource } from './resource-types.ts';
 import { HtmlResourceType } from './resource-types.ts';
 import type { HostRoutingRule } from './host-routing-validation.ts';
 import {
@@ -746,6 +739,49 @@ import {
   type CapabilityCheckResult,
   type CheckCapabilitiesInput,
 } from './realm-procedures/procedures/check-capabilities.ts';
+import {
+  cardTypeSummary,
+  type CardTypeSummary,
+  type CardTypeSummaryInput,
+} from './realm-procedures/procedures/card-type-summary.ts';
+import {
+  cardDependencies,
+  dependencies,
+  type CardDependenciesInput,
+  type CardDependenciesRead,
+  type DependenciesInput,
+  type DependenciesRead,
+} from './realm-procedures/procedures/dependencies.ts';
+import type { StagedRendering } from './realm-procedures/procedures/staged-rendering.ts';
+import {
+  entryHtml,
+  entryHtmlPermissionsPath,
+  fileMetaHtml,
+  fileMetaHtmlPermissionsPath,
+  type EntryHtmlInput,
+  type EntryHtmlRead,
+  type EntryKind,
+} from './realm-procedures/procedures/entry-html.ts';
+import {
+  entryMarkdown,
+  entryMarkdownPermissionsPath,
+  type EntryMarkdownInput,
+  type EntryMarkdownRead,
+} from './realm-procedures/procedures/entry-markdown.ts';
+import {
+  fileMeta,
+  fileMetaPermissionsPath,
+  type FileMetaInput,
+  type FileMetaRead,
+} from './realm-procedures/procedures/file-meta.ts';
+import {
+  discoveryHead,
+  discoveryHeadPermissionsPath,
+  readinessHead,
+  searchHead,
+  type RealmIdentity,
+  type RealmIdentityInput,
+} from './realm-procedures/procedures/realm-identity.ts';
 import {
   PERMISSIONS_PATH,
   PERMISSIONS_PATH_HEAD,
@@ -4238,6 +4274,235 @@ const capabilitiesCodec: RealmCodec<
     }),
 };
 
+// The answer a run's read of what indexing made for a path gives where the
+// run staged something it depends on (`StagedRendering`): a 404 for a path it
+// removed, as its other reads answer one, and otherwise the representation
+// is unavailable until the run's commit indexes what it staged. `target` is
+// what the answer names where the request's own URL isn't the path it reads,
+// as for a dependency report that names its path in a parameter.
+function stagedRenderingResponse(
+  request: Request,
+  requestContext: RequestContext,
+  staged: StagedRendering,
+  representation: string,
+  target?: string,
+): Response {
+  switch (staged.kind) {
+    case 'removed':
+      return notFound(request, requestContext, `${staged.path} not found`);
+    case 'staged':
+      return notAcceptable(
+        request,
+        requestContext,
+        `${representation} unavailable: this run staged ${maskLoggedURL(target ?? request.url)}, and a staged file is rendered only when the run's commit indexes it`,
+      );
+    case 'depends':
+      return notAcceptable(
+        request,
+        requestContext,
+        `${representation} unavailable: ${maskLoggedURL(target ?? request.url)} depends on ${maskLoggedURL(staged.on)}, which this run staged, and the index holds only what the realm made from the committed version`,
+      );
+  }
+}
+
+// The value of a query parameter, the first where it repeats, or undefined
+// where it is absent or empty.
+function queryParam(request: Request, name: string): string | undefined {
+  let value = parseQuery(new URL(request.url).search.slice(1))[name];
+  if (!value) {
+    return undefined;
+  }
+  return Array.isArray(value) ? String(value[0]) : String(value);
+}
+
+// The card type summary route's codec around `cardTypeSummary`.
+const cardTypeSummaryCodec: RealmCodec<CardTypeSummaryInput, CardTypeSummary> =
+  {
+    target: (request) => ({ url: request.url }),
+    input: async (request) => ({ url: request.url }),
+    encode: (doc, { requestContext }) =>
+      createResponse({
+        body: JSON.stringify(doc, null, 2),
+        init: {
+          headers: { 'content-type': SupportedMimeType.CardJson },
+        },
+        requestContext,
+      }),
+  };
+
+// The dependency report route's codec around `dependencies`.
+const dependenciesCodec: RealmCodec<DependenciesInput, DependenciesRead> = {
+  target: (request) => ({ url: request.url }),
+  input: async (request) => ({
+    href: queryParam(request, 'url'),
+    type: queryParam(request, 'type'),
+    skipIndexWait: skipsIndexWait(request),
+  }),
+  encode: (read, { request, requestContext }) =>
+    read.kind === 'staged'
+      ? stagedRenderingResponse(
+          request,
+          requestContext,
+          read.staged,
+          'dependencies',
+          read.href,
+        )
+      : createResponse({
+          body: JSON.stringify(read.report, null, 2),
+          init: {
+            headers: { 'content-type': SupportedMimeType.JSONAPI },
+          },
+          requestContext,
+        }),
+};
+
+// The card dependency report route's codec around `cardDependencies`.
+const cardDependenciesCodec: RealmCodec<
+  CardDependenciesInput,
+  CardDependenciesRead
+> = {
+  target: (request) => ({ url: request.url }),
+  input: async (request) => ({ href: queryParam(request, 'url') }),
+  encode: (read, { request, requestContext }) => {
+    switch (read.kind) {
+      case 'staged':
+        return stagedRenderingResponse(
+          request,
+          requestContext,
+          read.staged,
+          'dependencies',
+          read.href,
+        );
+      case 'missing':
+        return notFound(request, requestContext);
+      case 'report':
+        return createResponse({
+          body: JSON.stringify(read.dependencies, null, 2),
+          init: {
+            headers: { 'content-type': SupportedMimeType.CardDependencies },
+          },
+          requestContext,
+        });
+    }
+  },
+};
+
+// The rendering and sparse fieldset a card+html or file-meta+html read's query
+// string selects: `?format=` (default fitted) and an optional
+// `?renderType=<module>/<name>` select the rendering, and `?fields=` (html |
+// item | html,item) the fieldset. Both mirror the search's `html.` branch,
+// sourced from the query string rather than a request body.
+function entryHtmlQueryOf(request: Request): EntryHtmlInput['query'] {
+  try {
+    let { searchParams } = new URL(request.url);
+    return {
+      htmlQuery: htmlQueryFromParams({
+        format: searchParams.get('format'),
+        renderType: searchParams.get('renderType'),
+      }),
+      fieldset: fieldsetFromParam(searchParams.get('fields')),
+    };
+  } catch (e) {
+    if (e instanceof SearchRequestError) {
+      return { malformed: e.message };
+    }
+    throw e;
+  }
+}
+
+// The markdown read's codec around `entryMarkdown`.
+const entryMarkdownCodec: RealmCodec<EntryMarkdownInput, EntryMarkdownRead> = {
+  target: (request) => ({ url: request.url }),
+  input: async (request) => ({ url: request.url }),
+  encode: (read, { request, requestContext }) => {
+    switch (read.kind) {
+      case 'staged':
+        return stagedRenderingResponse(
+          request,
+          requestContext,
+          read.staged,
+          'markdown representation',
+        );
+      case 'index-error':
+        return notAcceptable(
+          request,
+          requestContext,
+          `markdown representation unavailable: ${maskLoggedURL(request.url)} has an indexing error`,
+        );
+      case 'render-error':
+        return notAcceptable(
+          request,
+          requestContext,
+          `markdown representation unavailable: ${maskLoggedURL(request.url)} has a rendering error`,
+        );
+      case 'no-markdown':
+        return notAcceptable(
+          request,
+          requestContext,
+          `markdown representation not available for ${maskLoggedURL(request.url)}`,
+        );
+      case 'markdown':
+        return createResponse({
+          body: read.markdown,
+          init: {
+            headers: {
+              'content-type': 'text/markdown; charset=utf-8',
+            },
+          },
+          requestContext,
+        });
+      case 'unsupported':
+        return unsupportedMediaType(request, requestContext);
+      case 'missing':
+        return notFound(request, requestContext);
+    }
+  },
+};
+
+// The file-meta read's codec around `fileMeta`. A run's staged file is
+// described to the run alone, so its document isn't cached.
+const fileMetaCodec: RealmCodec<FileMetaInput, FileMetaRead> = {
+  target: (request) => ({ url: request.url }),
+  input: async (request) => ({ url: request.url }),
+  encode: (read, { request, requestContext }) => {
+    switch (read.kind) {
+      case 'run-removed':
+        return notFound(request, requestContext, `${read.path} not found`);
+      case 'staged':
+        return createResponse({
+          body: JSON.stringify(read.doc, null, 2),
+          init: {
+            headers: {
+              'content-type': SupportedMimeType.FileMeta,
+              'cache-control': 'no-store',
+            },
+          },
+          requestContext,
+        });
+      case 'file':
+        return createResponse({
+          body: JSON.stringify(read.doc, null, 2),
+          init: {
+            headers: { 'content-type': SupportedMimeType.FileMeta },
+          },
+          requestContext,
+        });
+      case 'missing':
+        return notFound(request, requestContext);
+    }
+  },
+};
+
+// The codec of the `HEAD` routes that answer with the realm-identity headers
+// alone (`realm-identity.ts`): the URL the request names is the call's
+// target, and there is nothing else to decode.
+const realmIdentityCodec: RealmCodec<RealmIdentityInput, RealmIdentity> = {
+  target: (request) => ({ url: request.url }),
+  input: async () => ({}),
+  encode: (_identity, { requestContext }) =>
+    realmIdentityResponse(requestContext),
+};
+
 // A route as `Realm.routeDescriptions` lists it: a router route, the hashed
 // stylesheet serve under its path prefix, or the fallback file and module
 // serve for one method, which answers whatever path and media type no router
@@ -5281,17 +5546,12 @@ export class Realm {
       .get(
         '/_types',
         SupportedMimeType.CardTypeSummary,
-        this.#unlessRunStaged(
-          'card type summary',
-          this.fetchCardTypeSummary.bind(this),
-        ),
-        { name: 'types.read', level: 'read', posture: ACL_ONLY },
+        this.serve(cardTypeSummary, cardTypeSummaryCodec),
       )
       .get(
         '/_dependencies',
         SupportedMimeType.JSONAPI,
-        this.getDependencies.bind(this),
-        { name: 'dependencies.read', level: 'read', posture: ACL_ONLY },
+        this.serve(dependencies, dependenciesCodec),
       )
       .get(
         '/_publishability',
@@ -5318,8 +5578,7 @@ export class Realm {
       .get(
         '/_card-dependencies',
         SupportedMimeType.CardDependencies,
-        this.getCardDependencies.bind(this),
-        { name: 'card-dependencies.read', level: 'read', posture: ACL_ONLY },
+        this.serve(cardDependencies, cardDependenciesCodec),
       )
       .post(
         '/_session',
@@ -5651,22 +5910,33 @@ export class Realm {
       // on the realm ACL alone, as the file-meta read below is: a caller a
       // policy grant admits reads the card through the card+json read or the
       // search (see `CONSUMES_COARSE_OUTCOME`).
-      .get('/.*', SupportedMimeType.CardHtml, this.getCardHtml.bind(this), {
-        name: 'card-html.read',
-        level: 'read',
-        posture: ACL_ONLY,
-      })
+      .get(
+        '/.*',
+        SupportedMimeType.CardHtml,
+        this.#serveWithPermissionsPath(
+          entryHtml,
+          entryHtmlPermissionsPath,
+          this.#entryHtmlCodec('instance'),
+        ),
+      )
       .get(
         '/.*',
         SupportedMimeType.FileMetaHtml,
-        this.getFileMetaHtml.bind(this),
-        { name: 'file-meta-html.read', level: 'read', posture: ACL_ONLY },
+        this.#serveWithPermissionsPath(
+          fileMetaHtml,
+          fileMetaHtmlPermissionsPath,
+          this.#entryHtmlCodec('file'),
+        ),
       )
-      .get('/.*', SupportedMimeType.Markdown, this.getCardMarkdown.bind(this), {
-        name: 'card-markdown.read',
-        level: 'read',
-        posture: ACL_ONLY,
-      })
+      .get(
+        '/.*',
+        SupportedMimeType.Markdown,
+        this.#serveWithPermissionsPath(
+          entryMarkdown,
+          entryMarkdownPermissionsPath,
+          entryMarkdownCodec,
+        ),
+      )
       .patch(
         '/.+(?<!.json)',
         SupportedMimeType.CardJson,
@@ -5721,11 +5991,15 @@ export class Realm {
           posture: { ...APPLIES_ARCHIVED_SEAL, takesRunWrites: true },
         },
       )
-      .get('/.*', SupportedMimeType.FileMeta, this.getFileMeta.bind(this), {
-        name: 'file-meta.read',
-        level: 'read',
-        posture: ACL_ONLY,
-      })
+      .get(
+        '/.*',
+        SupportedMimeType.FileMeta,
+        this.#serveWithPermissionsPath(
+          fileMeta,
+          fileMetaPermissionsPath,
+          fileMetaCodec,
+        ),
+      )
       // The card+source read and its `HEAD`, whose posture and level depend
       // on the path each names (see `sourceRouteReadFor`).
       .head(
@@ -5773,31 +6047,20 @@ export class Realm {
     // is registered ahead of the catch-all as the probe's own route so that it
     // stays reachable while the realm is archived: `*/*`, which a health
     // checker's `HEAD` commonly sends, is one of these buckets.
+    let readiness = this.serve(readinessHead, realmIdentityCodec);
+    let discovery = this.#serveWithPermissionsPath(
+      discoveryHead,
+      discoveryHeadPermissionsPath,
+      realmIdentityCodec,
+    );
     Object.values(SupportedMimeType).forEach((mimeType) => {
       if (
         mimeType !== SupportedMimeType.CardSource &&
         mimeType !== SupportedMimeType.CardJson
       ) {
-        let discovery = async () => {
-          let requestContext = await this.createRequestContext();
-          return realmIdentityResponse(requestContext);
-        };
         this.#router
-          .head(
-            READINESS_CHECK_PATH,
-            mimeType as SupportedMimeType,
-            discovery,
-            {
-              name: 'readiness.head',
-              level: 'read',
-              posture: OPERATIONAL_ENDPOINT,
-            },
-          )
-          .head('/.*', mimeType as SupportedMimeType, discovery, {
-            name: 'discovery.head',
-            level: 'read',
-            posture: {},
-          });
+          .head(READINESS_CHECK_PATH, mimeType as SupportedMimeType, readiness)
+          .head('/.*', mimeType as SupportedMimeType, discovery);
       }
     });
     // card+json is the one bucket where a `HEAD` is a read: a caller permitted
@@ -5812,11 +6075,7 @@ export class Realm {
     this.#router.head(
       '/_search',
       SupportedMimeType.CardJson,
-      async () => {
-        let requestContext = await this.createRequestContext();
-        return realmIdentityResponse(requestContext);
-      },
-      { name: 'search.head', level: 'read', posture: {} },
+      this.serve(searchHead, realmIdentityCodec),
     );
     this.#router.head(
       '/.*',
@@ -12222,10 +12481,15 @@ export class Realm {
   // refusal's bytes are the same whether Clear decided it or a procedure
   // returned it (ADR 055 §1.4). An OAuth refusal is worded with this
   // resource's own challenge.
-  #httpRefusal(refusal: Refusal, requestContext: RequestContext): Response {
+  #httpRefusal(
+    refusal: Refusal,
+    requestContext: RequestContext,
+    mediaType?: SupportedMimeType,
+  ): Response {
     let oauth = this.#oauth;
     return httpResponseFor(refusal, {
       requestContext,
+      ...(mediaType ? { mediaType } : {}),
       ...(oauth ? { challenge: (options) => oauth.challenge(options) } : {}),
     });
   }
@@ -20852,26 +21116,6 @@ export class Realm {
       : { kind: 'not-found' };
   }
 
-  private async fileMetaDocument(
-    requestContext: RequestContext,
-    localPath: LocalPath,
-    contentType: SupportedMimeType = SupportedMimeType.CardJson,
-  ): Promise<Response | undefined> {
-    let doc = await this.#fileMetaDocumentFromDisk(localPath);
-    if (!doc) {
-      return undefined;
-    }
-    return createResponse({
-      body: JSON.stringify(doc, null, 2),
-      init: {
-        headers: {
-          'content-type': contentType,
-        },
-      },
-      requestContext,
-    });
-  }
-
   // A file's metadata document read from the bytes on disk — the answer for a
   // file the index has no row for. Content-derived values come from the
   // write-time record where there is one and are computed from the bytes
@@ -20964,11 +21208,11 @@ export class Realm {
     return doc;
   }
 
-  private async fileMetaDocumentFromIndex(
-    requestContext: RequestContext,
+  // A file's metadata document as its index row describes it.
+  async #fileMetaDocumentFromIndex(
     localPath: LocalPath,
     fileEntry: IndexedFile,
-  ): Promise<Response> {
+  ): Promise<SingleFileMetaDocument> {
     let fileURL = this.paths.fileURL(localPath).href;
     let name = localPath.split('/').pop() ?? localPath;
     let inferredContentType = inferContentType(name);
@@ -21072,15 +21316,7 @@ export class Realm {
       },
     };
     this.#serveInstanceIdsAsRRI(doc);
-    return createResponse({
-      body: JSON.stringify(doc, null, 2),
-      init: {
-        headers: {
-          'content-type': SupportedMimeType.FileMeta,
-        },
-      },
-      requestContext,
-    });
+    return doc;
   }
 
   // The file-meta document for a path that holds bytes rather than a card, as
@@ -21159,60 +21395,6 @@ export class Realm {
       return { createdAt };
     }
     return { version: await contentHashFromRanges(file), createdAt };
-  }
-
-  private async getFileMeta(
-    request: Request,
-    requestContext: RequestContext,
-  ): Promise<Response> {
-    let localPath = this.paths.local(new URL(request.url));
-    if (localPath === '') {
-      localPath = 'index';
-    }
-    // A run reads its own writes: a file it staged is described from its
-    // staged bytes, never from the realm's file or its index row.
-    let run = this.#runOverlay(requestContext);
-    if (run) {
-      let staged = await readRunOverlayFile(this.#dbAdapter, run, localPath);
-      if (staged?.kind === 'removed') {
-        return notFound(request, requestContext, `${localPath} not found`);
-      }
-      if (staged) {
-        return createResponse({
-          body: JSON.stringify(
-            await this.#stagedFileMetaDocument(localPath, staged.content),
-            null,
-            2,
-          ),
-          init: {
-            headers: {
-              'content-type': SupportedMimeType.FileMeta,
-              'cache-control': 'no-store',
-            },
-          },
-          requestContext,
-        });
-      }
-    }
-    let fileEntry = await this.#realmIndexQueryEngine.file(
-      this.paths.fileURL(localPath),
-    );
-    if (fileEntry) {
-      return await this.fileMetaDocumentFromIndex(
-        requestContext,
-        localPath,
-        fileEntry,
-      );
-    }
-    let fileResponse = await this.fileMetaDocument(
-      requestContext,
-      localPath,
-      SupportedMimeType.FileMeta,
-    );
-    if (fileResponse) {
-      return fileResponse;
-    }
-    return notFound(request, requestContext);
   }
 
   // One `realm:write-timing` line per card write, emitted from a `finally` so
@@ -24535,28 +24717,39 @@ export class Realm {
     requestContext: RequestContext,
     paths: LocalPath[],
     representation: string,
-    // What the refusal names, when the request's own URL isn't the path it
-    // reads, as for a dependency read that names its path in a parameter.
-    target?: string,
   ): Promise<Response | undefined> {
     let call = requestContext.automationRun;
     if (!call) {
       return undefined;
     }
+    let staged = await this.#stagedRendering(
+      call,
+      this.#runOverlay(requestContext),
+      paths,
+    );
+    return staged
+      ? stagedRenderingResponse(request, requestContext, staged, representation)
+      : undefined;
+  }
+
+  // What a run's read of what indexing made for `paths` meets of what the run
+  // staged (see `StagedRendering`), or undefined where it depends on nothing
+  // the run staged. `key` is the run's overlay in this realm, which a realm
+  // the run may only read has none of.
+  async #stagedRendering(
+    call: AutomationRunCall,
+    key: RunOverlayKey | undefined,
+    paths: LocalPath[],
+  ): Promise<StagedRendering | undefined> {
     // A realm the run may only read has nothing of the run's staged in it,
     // but what it indexed can still depend on what the run staged elsewhere.
-    let run = this.#runOverlay(requestContext);
-    for (let path of run ? new Set(paths) : []) {
-      let staged = await readRunOverlayFile(this.#dbAdapter, run!, path);
+    for (let path of key ? new Set(paths) : []) {
+      let staged = await readRunOverlayFile(this.#dbAdapter, key!, path);
       if (staged?.kind === 'removed') {
-        return notFound(request, requestContext, `${path} not found`);
+        return { kind: 'removed', path };
       }
       if (staged?.kind === 'file') {
-        return notAcceptable(
-          request,
-          requestContext,
-          `${representation} unavailable: this run staged ${maskLoggedURL(target ?? request.url)}, and a staged file is rendered only when the run's commit indexes it`,
-        );
+        return { kind: 'staged' };
       }
     }
     // A path the run hasn't staged is answered from the index only when
@@ -24565,14 +24758,7 @@ export class Realm {
     // so for a card linking to one the run changed or removed the index holds
     // only what the realm made from the committed version.
     let embedded = await this.#stagedDependencyOf(call, paths);
-    if (embedded) {
-      return notAcceptable(
-        request,
-        requestContext,
-        `${representation} unavailable: ${maskLoggedURL(target ?? request.url)} depends on ${maskLoggedURL(embedded)}, which this run staged, and the index holds only what the realm made from the committed version`,
-      );
-    }
-    return undefined;
+    return embedded ? { kind: 'depends', on: embedded } : undefined;
   }
 
   // The first file the run staged, or staged the removal of, in any realm it
@@ -24630,270 +24816,6 @@ export class Realm {
       }
     }
     return undefined;
-  }
-
-  // The single-instance card+html GET: one `entry` sourced by URL, carrying
-  // the card's selected rendering (`html`) plus its `item` serialization — the
-  // single-instance counterpart to `_search` and the primitive the host's
-  // selective refresh uses to update one member's HTML without re-running a
-  // whole query.
-  private async getCardHtml(
-    request: Request,
-    requestContext: RequestContext,
-  ): Promise<Response> {
-    return this.#entryHtmlResponse(request, requestContext, 'instance');
-  }
-
-  // The file counterpart of `getCardHtml`: one file's `entry` (a native
-  // rendering + its `file-meta` serialization).
-  private async getFileMetaHtml(
-    request: Request,
-    requestContext: RequestContext,
-  ): Promise<Response> {
-    return this.#entryHtmlResponse(request, requestContext, 'file');
-  }
-
-  async #entryHtmlResponse(
-    request: Request,
-    requestContext: RequestContext,
-    kind: 'instance' | 'file',
-  ): Promise<Response> {
-    let mimeType =
-      kind === 'file'
-        ? SupportedMimeType.FileMetaHtml
-        : SupportedMimeType.CardHtml;
-
-    // Read-your-writes: wait (scoped, bounded) on the requester's own
-    // in-flight incremental indexing first, exactly as the card+json read
-    // does. See drainRequestersOwnIndexing.
-    await this.drainRequestersOwnIndexing({
-      url: request.url,
-      user: requestContext.authenticatedUser,
-      anonymous: requestContext.anonymous === true,
-      duringPrerender: isDuringPrerenderRequest(request),
-    });
-
-    let htmlQuery: HtmlQuery;
-    let fieldset: SearchEntryFieldset;
-    try {
-      let { searchParams } = new URL(request.url);
-      // `?format=` (default fitted) + optional `?renderType=<module>/<name>`
-      // select the rendering; `?fields=` (html | item | html,item) is the
-      // sparse fieldset. Both mirror the html. branch, sourced from the query
-      // string rather than a request body.
-      htmlQuery = htmlQueryFromParams({
-        format: searchParams.get('format'),
-        renderType: searchParams.get('renderType'),
-      });
-      fieldset = fieldsetFromParam(searchParams.get('fields'));
-    } catch (e) {
-      if (e instanceof SearchRequestError) {
-        return createResponse({
-          body: JSON.stringify(buildSearchErrorBody(e.message)),
-          init: {
-            status: 400,
-            headers: { 'content-type': mimeType },
-          },
-          requestContext,
-        });
-      }
-      throw e;
-    }
-
-    let localPath = this.paths.local(new URL(request.url));
-    if (localPath === '') {
-      localPath = 'index';
-    }
-    // Instance rows key on their `.json` file URL; file rows on the bare path.
-    let dbUrl =
-      kind === 'file'
-        ? this.paths.fileURL(localPath)
-        : this.paths.fileURL(
-            `${localPath.replace(/\.json$/, '') || 'index'}.json`,
-          );
-    let stagedRefusal = await this.#stagedRenderingRefusal(
-      request,
-      requestContext,
-      [this.paths.local(dbUrl)],
-      'html representation',
-    );
-    if (stagedRefusal) {
-      return stagedRefusal;
-    }
-
-    // The third live read that assembles a closure. A fieldset that names no
-    // rendering falls back to an item, and the host's selective refresh asks
-    // for `item` directly, so this route serializes cards with their links as
-    // often as the other two — and a refresh here would put back exactly the
-    // closure a search left out.
-    // One entry's worth of card, so it classifies with the card read rather
-    // than with a search — the same row class, and therefore the same answer
-    // from the policy at every level.
-    let duringPrerender = isDuringPrerenderRequest(request);
-    let resolveLinksOnly =
-      this.#decideLinkShape(request, 'single-row')?.mode === 'links-only';
-    // A read rooted at this card, so the formats its type's `read` declares
-    // unshareable are served data-only here, as everywhere a read of the card
-    // serves its markup. The route answers without running the read, which is
-    // why the declaration is asked for on its own rather than learned from an
-    // assembly.
-    let { unshareableFormats } = await readPlan(
-      this.operationCore,
-      kind === 'file'
-        ? dbUrl
-        : this.paths.fileURL(localPath.replace(/\.json$/, '') || 'index'),
-      undefined,
-      this.#readPlanByURL,
-    );
-    let crossRealmReader = await this.#crossRealmReaderOf(requestContext);
-    let doc = await this.#realmIndexQueryEngine.searchEntry(
-      dbUrl,
-      { htmlQuery, fieldset, kind },
-      {
-        loadLinks: true,
-        crossRealmReader,
-        ...(duringPrerender
-          ? { cacheOnlyDefinitions: true, skipLinkAssemblyBudget: true }
-          : {}),
-        ...(resolveLinksOnly ? { resolveLinksOnly: true } : {}),
-        ...(unshareableFormats.length > 0 ? { unshareableFormats } : {}),
-      },
-    );
-    if (!doc) {
-      return notFound(request, requestContext);
-    }
-
-    // `searchEntry` ran `attachRealmInfo`, which (re)populated the realm-info
-    // cache, so the hash we fold into an item-bearing response's ETag reflects
-    // the realm info the item was just serialized with.
-    let etag = buildEntryHtmlEtag(
-      doc,
-      this.getCachedRealmInfoHash(),
-      resolveLinksOnly,
-      duringPrerender,
-      // Only the withheld formats this request selects decide its body; an
-      // htmlQuery naming no format selects among every one.
-      fieldset.html
-        ? unshareableFormats.filter((format) => {
-            let asked = htmlQueryFormats(htmlQuery);
-            return asked.length === 0 || asked.includes(format);
-          })
-        : [],
-    );
-    // An item carries the cards it reaches in another realm as this reader may
-    // read them. A pure-html body carries none, and keeps the validator a
-    // client rebuilds.
-    if (doc.data.relationships.item) {
-      etag = withCrossRealmReader(etag, crossRealmReader);
-    }
-    let ifNoneMatch = request.headers.get('if-none-match');
-    if (ifNoneMatch && ifNoneMatchMatches(ifNoneMatch, etag)) {
-      return createResponse({
-        requestContext,
-        varyOn: LINK_SHAPE_VARY,
-        body: null,
-        init: {
-          status: 304,
-          headers: { etag, 'content-type': mimeType },
-        },
-      });
-    }
-    return createResponse({
-      body: JSON.stringify(doc, null, 2),
-      init: {
-        headers: { 'content-type': mimeType, etag },
-      },
-      varyOn: LINK_SHAPE_VARY,
-      requestContext,
-    });
-  }
-
-  private async getCardMarkdown(
-    request: Request,
-    requestContext: RequestContext,
-  ): Promise<Response> {
-    let requestedLocalPath = this.paths.local(new URL(request.url));
-    let localPath = requestedLocalPath;
-    if (localPath === '') {
-      localPath = 'index';
-    }
-    let trimmedLocalPath = localPath.replace(/\.json$/, '');
-    let stagedRefusal = await this.#stagedRenderingRefusal(
-      request,
-      requestContext,
-      [`${trimmedLocalPath}.json` as LocalPath, localPath],
-      'markdown representation',
-    );
-    if (stagedRefusal) {
-      return stagedRefusal;
-    }
-    let url = this.paths.fileURL(trimmedLocalPath);
-    let instanceEntry = await this.#realmIndexQueryEngine.instance(url, {
-      includeErrors: true,
-    });
-    if (instanceEntry) {
-      if (instanceEntry.type === 'instance-error') {
-        return notAcceptable(
-          request,
-          requestContext,
-          `markdown representation unavailable: ${maskLoggedURL(request.url)} has an indexing error`,
-        );
-      }
-      // The markdown is prerendered output, so a current render error makes
-      // it unavailable even though the card's data is intact: the row holds
-      // only the last-known-good markdown, which no longer describes the card.
-      if (instanceEntry.renderError) {
-        return notAcceptable(
-          request,
-          requestContext,
-          `markdown representation unavailable: ${maskLoggedURL(request.url)} has a rendering error`,
-        );
-      }
-      if (instanceEntry.markdown == null) {
-        return notAcceptable(
-          request,
-          requestContext,
-          `markdown representation not available for ${maskLoggedURL(request.url)}`,
-        );
-      }
-      return createResponse({
-        body: instanceEntry.markdown,
-        init: {
-          headers: {
-            'content-type': 'text/markdown; charset=utf-8',
-          },
-        },
-        requestContext,
-      });
-    }
-    // No instance row — for FileDef rows (e.g. `.md`, `.csv`, `.gts`) the
-    // markdown lives on the `file` entry instead. Look the unstripped local
-    // path up against the file index before giving up. Without this branch
-    // CardsGrid's "Copy as Markdown" action 415s on any non-card file.
-    let fileURL = this.paths.fileURL(localPath);
-    let fileEntry = await this.#realmIndexQueryEngine.file(fileURL);
-    if (fileEntry) {
-      if (fileEntry.markdown == null) {
-        return notAcceptable(
-          request,
-          requestContext,
-          `markdown representation not available for ${maskLoggedURL(request.url)}`,
-        );
-      }
-      return createResponse({
-        body: fileEntry.markdown,
-        init: {
-          headers: {
-            'content-type': 'text/markdown; charset=utf-8',
-          },
-        },
-        requestContext,
-      });
-    }
-    if (await this.nonJsonFileExists(localPath)) {
-      return unsupportedMediaType(request, requestContext);
-    }
-    return notFound(request, requestContext);
   }
 
   private async removeCard(
@@ -25122,7 +25044,11 @@ export class Realm {
             // decode or the work returned was answered, as any answer the
             // route gives.
             ended = {
-              response: this.#httpRefusal(executed, requestContext),
+              response: this.#httpRefusal(
+                executed,
+                requestContext,
+                choice.kind === 'route' ? choice.route.mimeType : undefined,
+              ),
               ending:
                 this.#clearances.has(requestContext) &&
                 !this.#thrownRefusals.has(executed)
@@ -25534,6 +25460,169 @@ export class Realm {
           : this.operationCore,
       chargeAnonymous: (source, caller, cost) =>
         this.#anonymous.chargeFrom(source, caller, cost),
+      toURL: (href) => this.#virtualNetwork.toURL(href),
+      stagedRendering: (run, paths) =>
+        this.#stagedRendering(run, overlay(run), paths),
+      cardTypeSummary: () => this.#realmIndexQueryEngine.fetchCardTypeSummary(),
+      dependencyRows: async ({ url, types, errorsOnly }) => {
+        let rows = (await query(this.#dbAdapter, [
+          `SELECT url, realm_url, deps, type, has_error FROM boxel_index WHERE (url =`,
+          param(url),
+          `OR file_alias =`,
+          param(url),
+          `) AND type IN (`,
+          ...types.flatMap((type, index) =>
+            index === 0 ? [param(type)] : [',', param(type)],
+          ),
+          `) AND (is_deleted IS NULL OR is_deleted = FALSE)`,
+          ...(errorsOnly ? [`AND has_error = TRUE`] : []),
+        ])) as {
+          url: string;
+          realm_url: string;
+          deps: unknown;
+          type: string;
+          has_error: boolean | null;
+        }[];
+        return rows.map((row) => ({
+          url: row.url,
+          realmURL: row.realm_url,
+          type: row.type,
+          hasError: Boolean(row.has_error),
+          deps: parseDeps(row.deps),
+        }));
+      },
+      cardDependencies: (url) =>
+        this.#realmIndexQueryEngine.getCardDependencies(url),
+      unshareableFormatsOf: async (url) =>
+        (
+          await readPlan(
+            this.operationCore,
+            url,
+            undefined,
+            this.#readPlanByURL,
+          )
+        ).unshareableFormats,
+      searchEntry: (
+        url,
+        query,
+        {
+          crossRealmReader,
+          duringPrerender,
+          resolveLinksOnly,
+          unshareableFormats,
+        },
+      ) =>
+        this.#realmIndexQueryEngine.searchEntry(url, query, {
+          loadLinks: true,
+          crossRealmReader,
+          ...(duringPrerender
+            ? { cacheOnlyDefinitions: true, skipLinkAssemblyBudget: true }
+            : {}),
+          ...(resolveLinksOnly ? { resolveLinksOnly: true } : {}),
+          ...(unshareableFormats.length > 0 ? { unshareableFormats } : {}),
+        }),
+      realmInfoHash: () => this.getCachedRealmInfoHash(),
+      instanceMarkdown: async (url) => {
+        let entry = await this.#realmIndexQueryEngine.instance(url, {
+          includeErrors: true,
+        });
+        if (!entry) {
+          return undefined;
+        }
+        if (entry.type === 'instance-error') {
+          return { indexError: true, renderError: false, markdown: null };
+        }
+        return {
+          indexError: false,
+          renderError: Boolean(entry.renderError),
+          markdown: entry.markdown ?? null,
+        };
+      },
+      fileMarkdown: async (url) => {
+        let entry = await this.#realmIndexQueryEngine.file(url);
+        return entry ? { markdown: entry.markdown ?? null } : undefined;
+      },
+      nonJsonFileExists: (path) => this.nonJsonFileExists(path),
+      stagedFileMeta: (path, bytes) =>
+        this.#stagedFileMetaDocument(path, bytes),
+      fileMeta: async (path) => {
+        let entry = await this.#realmIndexQueryEngine.file(
+          this.paths.fileURL(path),
+        );
+        return entry
+          ? await this.#fileMetaDocumentFromIndex(path, entry)
+          : await this.#fileMetaDocumentFromDisk(path);
+      },
+    };
+  }
+
+  // The card+html or file-meta+html read's codec around `entryHtml` or
+  // `fileMetaHtml`: the query string selects the rendering and the sparse
+  // fieldset, and the entry is answered with a validator a client's
+  // `If-None-Match` is answered from with a 304.
+  #entryHtmlCodec(kind: EntryKind): RealmCodec<EntryHtmlInput, EntryHtmlRead> {
+    let mimeType =
+      kind === 'file'
+        ? SupportedMimeType.FileMetaHtml
+        : SupportedMimeType.CardHtml;
+    return {
+      target: (request) => ({ url: request.url }),
+      input: async (request) => ({
+        url: request.url,
+        query: entryHtmlQueryOf(request),
+        duringPrerender: isDuringPrerenderRequest(request),
+        resolveLinksOnly: () =>
+          this.#decideLinkShape(request, 'single-row')?.mode === 'links-only',
+      }),
+      encode: (read, { request, requestContext }) => {
+        switch (read.kind) {
+          case 'staged':
+            return stagedRenderingResponse(
+              request,
+              requestContext,
+              read.staged,
+              'html representation',
+            );
+          case 'missing':
+            return notFound(request, requestContext);
+          case 'entry': {
+            let { doc, validator } = read;
+            let etag = buildEntryHtmlEtag(
+              doc,
+              validator.realmInfoHash,
+              validator.resolveLinksOnly,
+              validator.duringPrerender,
+              validator.withheldFormats,
+            );
+            // An item carries the cards it reaches in another realm as this
+            // reader may read them. A pure-html body carries none, and keeps
+            // the validator a client rebuilds.
+            if (doc.data.relationships.item) {
+              etag = withCrossRealmReader(etag, validator.crossRealmReader);
+            }
+            let ifNoneMatch = request.headers.get('if-none-match');
+            if (ifNoneMatch && ifNoneMatchMatches(ifNoneMatch, etag)) {
+              return createResponse({
+                requestContext,
+                varyOn: LINK_SHAPE_VARY,
+                body: null,
+                init: {
+                  status: 304,
+                  headers: { etag, 'content-type': mimeType },
+                },
+              });
+            }
+            return createResponse({
+              body: JSON.stringify(doc, null, 2),
+              init: {
+                headers: { 'content-type': mimeType, etag },
+              },
+              varyOn: LINK_SHAPE_VARY,
+              requestContext,
+            });
+          }
+        }
+      },
     };
   }
 
@@ -26010,194 +26099,6 @@ export class Realm {
       body: JSON.stringify(result),
       init: {
         headers: { 'content-type': SupportedMimeType.JSON },
-      },
-      requestContext,
-    });
-  }
-
-  private async fetchCardTypeSummary(
-    _request: Request,
-    requestContext: RequestContext,
-  ): Promise<Response> {
-    let results = await this.#realmIndexQueryEngine.fetchCardTypeSummary();
-
-    let doc = makeCardTypeSummaryDoc(results);
-
-    return createResponse({
-      body: JSON.stringify(doc, null, 2),
-      init: {
-        headers: { 'content-type': SupportedMimeType.CardJson },
-      },
-      requestContext,
-    });
-  }
-
-  // A run's dependency read of a path in this realm, refused as its other
-  // reads of what indexing makes are (see `#stagedRenderingRefusal`). The
-  // path is named in a parameter, and a card is named by its URL or by its
-  // document's.
-  async #stagedDependenciesRefusal(
-    request: Request,
-    requestContext: RequestContext,
-    href: string,
-  ): Promise<Response | undefined> {
-    if (!requestContext.automationRun) {
-      return undefined;
-    }
-    let url: URL;
-    try {
-      url = this.#virtualNetwork.toURL(href);
-    } catch {
-      return undefined;
-    }
-    if (!this.paths.inRealm(url)) {
-      return undefined;
-    }
-    let local = this.paths.local(url).replace(/\.json$/, '') || 'index';
-    return await this.#stagedRenderingRefusal(
-      request,
-      requestContext,
-      [`${local}.json` as LocalPath, this.paths.local(url)],
-      'dependencies',
-      href,
-    );
-  }
-
-  private async getCardDependencies(
-    request: Request,
-    requestContext: RequestContext,
-  ): Promise<Response> {
-    let href = new URL(request.url).search.slice(1);
-    let payload = parseQuery(href);
-    if (!payload.url) {
-      return badRequest({
-        message: `The request body is missing the url parameter`,
-        requestContext,
-      });
-    }
-    let url = Array.isArray(payload.url)
-      ? String(payload.url[0])
-      : String(payload.url);
-    let stagedRefusal = await this.#stagedDependenciesRefusal(
-      request,
-      requestContext,
-      url,
-    );
-    if (stagedRefusal) {
-      return stagedRefusal;
-    }
-
-    try {
-      const deps = await this.#realmIndexQueryEngine.getCardDependencies(
-        new URL(url),
-      );
-
-      return createResponse({
-        body: JSON.stringify(deps, null, 2),
-        init: {
-          headers: { 'content-type': SupportedMimeType.CardDependencies },
-        },
-        requestContext,
-      });
-    } catch (e) {
-      if (e instanceof Error) {
-        return notFound(request, requestContext);
-      }
-      throw e;
-    }
-  }
-
-  private async getDependencies(
-    request: Request,
-    requestContext: RequestContext,
-  ): Promise<Response> {
-    let href = new URL(request.url).search.slice(1);
-    let payload = parseQuery(href);
-    if (!payload.url) {
-      return badRequest({
-        message: `The request is missing the url query parameter`,
-        requestContext,
-      });
-    }
-    let resourceUrl = Array.isArray(payload.url)
-      ? String(payload.url[0])
-      : String(payload.url);
-    let requestedType = payload.type
-      ? Array.isArray(payload.type)
-        ? String(payload.type[0])
-        : String(payload.type)
-      : undefined;
-    let wantsErrorOnly = requestedType?.endsWith('-error') ?? false;
-    let normalizedType = wantsErrorOnly
-      ? requestedType?.replace(/-error$/, '')
-      : requestedType;
-    let acceptedTypes = normalizedType
-      ? [normalizedType]
-      : ['instance', 'file'];
-    let stagedRefusal = await this.#stagedDependenciesRefusal(
-      request,
-      requestContext,
-      resourceUrl,
-    );
-    if (stagedRefusal) {
-      return stagedRefusal;
-    }
-
-    // The answer comes after the caller's own indexing settles, so a module
-    // edit that adds an import is reflected in the rows of the cards that
-    // load it, as with the publishability report. See `#drainForIndexReport`
-    // for how long it waits and what `meta.indexPending` says.
-    let { indexPending } = await this.#drainForIndexReport(
-      request,
-      requestContext,
-    );
-
-    let rows = (await query(this.#dbAdapter, [
-      `SELECT url, realm_url, deps, type, has_error FROM boxel_index WHERE (url =`,
-      param(resourceUrl),
-      `OR file_alias =`,
-      param(resourceUrl),
-      `) AND type IN (`,
-      ...acceptedTypes.flatMap((type, index) =>
-        index === 0 ? [param(type)] : [',', param(type)],
-      ),
-      `) AND (is_deleted IS NULL OR is_deleted = FALSE)`,
-      ...(wantsErrorOnly ? [`AND has_error = TRUE`] : []),
-    ])) as {
-      url: string;
-      realm_url: string;
-      deps: unknown;
-      type: string;
-      has_error: boolean | null;
-    }[];
-
-    let entries = rows.map((row) => ({
-      canonicalUrl: row.url,
-      realmUrl: ensureTrailingSlash(row.realm_url),
-      entryType: row.type,
-      hasError: Boolean(row.has_error),
-      dependencies: parseDeps(row.deps),
-    }));
-
-    let doc = {
-      ...(indexPending ? { meta: { indexPending: true } } : {}),
-      data: entries.map((entry) => ({
-        type: 'dependencies',
-        id: entry.canonicalUrl,
-        attributes: {
-          canonicalUrl: entry.canonicalUrl,
-          realmUrl: entry.realmUrl,
-          entryType: entry.entryType,
-          hasError: entry.hasError,
-          dependencies: entry.dependencies,
-        },
-      })),
-    };
-
-    return createResponse({
-      body: JSON.stringify(doc, null, 2),
-      init: {
-        headers: { 'content-type': SupportedMimeType.JSONAPI },
       },
       requestContext,
     });

@@ -34,6 +34,10 @@ export interface HttpMapping {
   // Required for an OAuth refusal the resource words; an OAuth refusal with
   // none is a programming error, not a response.
   challenge?: ChallengeWording;
+  // The media type of the route the request was routed to. A malformed query
+  // (`invalid-query`) is answered in the representation the caller asked for,
+  // and as card+json where no route is named.
+  mediaType?: SupportedMimeType;
 }
 
 // The response the realm gives for `refusal`: what Disclose shows it as,
@@ -47,7 +51,7 @@ export interface HttpMapping {
 // are JSON:API errors that say when to try again.
 export function httpResponseFor(
   refusal: Refusal,
-  { requestContext, challenge }: HttpMapping,
+  { requestContext, challenge, mediaType }: HttpMapping,
 ): Response {
   let { reason, message, shown } = refusal;
   if (shown) {
@@ -209,7 +213,13 @@ export function httpResponseFor(
     case 'invalid-query':
       return createResponse({
         body: JSON.stringify(buildSearchErrorBody(message)),
-        init: { status: 400, headers: searchErrorHeaders() },
+        init: {
+          status: 400,
+          headers: {
+            ...searchErrorHeaders(),
+            ...(mediaType ? { 'content-type': mediaType } : {}),
+          },
+        },
         requestContext,
       });
     case 'invalid-capability-check':
