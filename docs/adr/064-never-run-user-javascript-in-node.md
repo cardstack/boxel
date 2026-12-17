@@ -81,26 +81,27 @@ definition's code in Node instead.
 ## 2. Rationale
 
 Anyone who may write a realm can put code in it, an OAuth app with
-`boxel:write` among them, and the AI assistant writes some of it [1][2].
-Code in one of our Node processes can read that process's environment, files
-and network position, and with them the secrets the server holds: the key that decrypts stored credentials, the realm
-secret seed and the database credentials [2]. One realm server process
-serves every realm on it, so that code could also read other realms' data
-and stall all of them [3]; the worker runs index jobs for all of those realms
-in the same way. The prerender server already contains card code: it
-runs it in Chrome tabs, in a task apart from the realm server's secrets [2],
-and each tab serves one affinity [1].
+`boxel:write` among them, and the AI assistant writes some of it [1][2]. Code
+in one of our Node processes can read that process's environment, files and
+network position, and with them the secrets the server holds: the key that
+decrypts stored credentials, the realm secret seed and the database
+credentials [2]. One realm server process serves every realm on it, so that
+code could also read other realms' data and stall all of them [3]; the worker
+runs index jobs for all of those realms in the same way. The prerender server
+already contains card code: it runs it in Chrome tabs, in a task apart from
+the realm server's secrets [2], and each tab serves one affinity [1].
 
-Moving indexing out of the tab is what made us write this down. The index
-pass is moving into the worker, where it computes each card's row from the
-card's parsed definition and its BXL instead of loading the card's module,
-and it leaves HTML in the tab because templates are user JavaScript [4]. A
-spike reproduced production index rows this way, from parsed modules [4], so
-an index row doesn't need user code to run. The realm server already holds
-the same line elsewhere. It runs card operations from a form lowered into the definition cache, because card modules are author-written
-and the realm is a trusted context [5]. It decides routes from rules as data,
-and ADR 015 §1.1 forbids the same forms this ADR forbids, `new Function`
-included [3]. This ADR extends that line to every Node process.
+Moving indexing out of the tab is what made us write this down. The index pass
+is moving into the worker, where it computes each card's row from the card's
+parsed definition and its BXL instead of loading the card's module, and it
+leaves HTML in the tab because templates are user JavaScript [4]. A spike
+reproduced production index rows this way, from parsed modules [4], so an
+index row doesn't need user code to run. The realm server already holds the
+same line elsewhere. It runs card operations from a form lowered into the
+definition cache, because card modules are author-written and the realm is a
+trusted context [5]. It decides routes from rules as data, and ADR 015 §1.1
+forbids the same forms this ADR forbids, `new Function` included [3]. This ADR
+extends that line to every Node process.
 
 The catalog counts as user JavaScript because the project decided so [4], and
 because its code doesn't ship with the platform. Its source lives in
@@ -108,16 +109,16 @@ cardstack/boxel-catalog, and it reaches staging on every catalog merge and
 production through its own deploy workflow [6]. The base realm's source is in
 this repository and ships in the platform's build.
 
-BXL is platform code interpreting declarative input. It does no I/O and
-meters its own evaluation [3], and the `derive` profile bans clock and random
-reads [4], so evaluating it reads nothing beyond what the indexer hands it.
-Metering doesn't bound a single regular expression match, because BXL's
-`test`, `match` and `LIKE` compile authored patterns for JavaScript's
-`RegExp` [3]. So the budget is enforced from outside the evaluating thread,
-and the pool keeps a runaway formula from stalling the pass [4]. In the
-browser `bxl.with` receives helpers as values, but in Node the parser reads
-only each helper's import address, and the resolver reads the helper's `def`
-from its module's parsed form [4].
+BXL is platform code interpreting declarative input. It does no I/O and meters
+its own evaluation [3], and the `derive` profile bans clock and random reads
+[4], so evaluating it reads nothing beyond what the indexer hands it. Metering
+doesn't bound a single regular expression match, because BXL's `test`, `match`
+and `LIKE` compile authored patterns for JavaScript's `RegExp` [3]. So the
+budget is enforced from outside the evaluating thread, and the pool keeps a
+runaway formula from stalling the pass [4]. In the browser `bxl.with` receives
+helpers as values, but in Node the parser reads only each helper's import
+address, and the resolver reads the helper's `def` from its module's parsed
+form [4].
 
 ## 3. Considered options
 
