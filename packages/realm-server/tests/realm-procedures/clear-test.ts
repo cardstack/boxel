@@ -1521,6 +1521,7 @@ module(`realm-procedures/${basename(import.meta.filename)}`, function (hooks) {
       for (let code of [
         'forbidden',
         'not-a-direct-writer',
+        'run-write-not-staged',
         'archived',
       ] as const) {
         let response = await answered(refusalWith({ code }));

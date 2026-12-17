@@ -81,6 +81,7 @@ const SAMPLES: { [code in RefusalReasonCode]: RefusalReason } = {
   forbidden: { code: 'forbidden' },
   archived: { code: 'archived' },
   'not-a-direct-writer': { code: 'not-a-direct-writer' },
+  'run-write-not-staged': { code: 'run-write-not-staged' },
   'token-not-in-header': { code: 'token-not-in-header' },
   'form-body-too-large': { code: 'form-body-too-large' },
   'token-refused': { code: 'token-refused' },
@@ -171,6 +172,7 @@ const CARRIES_MESSAGE = new Set<RefusalReasonCode>([
   'archived',
   'not-a-direct-writer',
   'render-credential-unavailable',
+  'run-write-not-staged',
 ]);
 
 // The reasons the HTTP wording does not tell apart, and which one the
@@ -319,6 +321,34 @@ const tests = Object.freeze({
     });
   },
 
+  "a run's staged-write refusal is a 403 JSON:API error with its code": async (
+    assert,
+  ) => {
+    let response = httpResponseFor(
+      refusal(
+        { code: 'run-write-not-staged' },
+        'an automation run may not remove person-1.json: it may only read this realm',
+      ),
+      { requestContext: context() },
+    );
+    assert.strictEqual(response.status, 403);
+    assert.strictEqual(
+      response.headers.get('content-type'),
+      SupportedMimeType.JSONAPI,
+    );
+    assert.deepEqual(await response.json(), {
+      errors: [
+        {
+          status: '403',
+          code: 'run-write-not-staged',
+          title: 'Forbidden',
+          detail:
+            'an automation run may not remove person-1.json: it may only read this realm',
+        },
+      ],
+    });
+  },
+
   'an OAuth refusal is a JSON error with its challenge, by reason': async (
     assert,
   ) => {
@@ -329,6 +359,7 @@ const tests = Object.freeze({
         | 'forbidden'
         | 'archived'
         | 'not-a-direct-writer'
+        | 'run-write-not-staged'
         | 'invalid-input'
         | 'not-found'
         | 'conflict'
