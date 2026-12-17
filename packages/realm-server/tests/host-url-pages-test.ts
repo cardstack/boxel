@@ -93,17 +93,19 @@ const SECRET_MODULE = `
   }
 `;
 
-// A Home that links to three cards and shows each.
+// A Home that links to four cards and shows each.
 const FRONT_MODULE = `
   import { field, linksTo, CardDef, Component } from "@cardstack/base/card-api";
   import { Home } from "./home";
   export class Front extends Home {
+    @field kept = linksTo(() => CardDef);
     @field pick = linksTo(() => CardDef);
     @field vaulted = linksTo(() => CardDef);
     @field elsewhere = linksTo(() => CardDef);
     static isolated = class Isolated extends Component<typeof this> {
       <template>
         <h1 data-headline><@fields.headline /></h1>
+        <div data-kept><@fields.kept @format="isolated" /></div>
         <div data-pick><@fields.pick @format="isolated" /></div>
         <div data-vaulted><@fields.vaulted @format="isolated" /></div>
         <div data-elsewhere><@fields.elsewhere @format="isolated" /></div>
@@ -302,6 +304,8 @@ module(basename(import.meta.filename), function (hooks) {
                 type: 'card',
                 attributes: { headline: 'Front page' },
                 relationships: {
+                  // A Home, which visitors may read.
+                  kept: { links: { self: './about' } },
                   pick: { links: { self: './secret' } },
                   vaulted: { links: { self: './vault-item' } },
                   // In the Org realm, which visitors may not read.
@@ -524,6 +528,10 @@ module(basename(import.meta.filename), function (hooks) {
       /<h1 data-headline[^>]*>[\s\S]*Front page/.test(response.text),
       "the card's markup is served",
     );
+    assert.true(
+      response.text.includes('About us'),
+      'a linked card visitors may read is in it',
+    );
     assert.false(
       response.text.includes('Top secret'),
       'a linked card visitors may not read is not in it',
@@ -556,14 +564,16 @@ module(basename(import.meta.filename), function (hooks) {
       .set('Accept', SupportedMimeType.CardJson);
     assert.strictEqual(visitor.status, 200, visitor.text);
     assert.deepEqual(
-      (visitor.body.included ?? []).map((r: { id: string }) => r.id),
-      [],
-      'no linked card is side-loaded',
+      (visitor.body.included ?? []).map((r: { id: string }) =>
+        r.id.replace(/^.*\//, ''),
+      ),
+      ['about'],
+      'only the linked card they may read is side-loaded',
     );
     assert.deepEqual(
       Object.keys(visitor.body.data.relationships ?? {}).sort(),
-      [],
-      'and no relationship names one, so each link reads as empty',
+      ['kept'],
+      'and only its relationship stays, so each other link reads as empty',
     );
 
     let owner = await request
@@ -578,7 +588,7 @@ module(basename(import.meta.filename), function (hooks) {
       (owner.body.included as { id: string }[])
         .map((r) => r.id.replace(/^.*\//, ''))
         .sort(),
-      ['memo', 'secret', 'vault-item'],
+      ['about', 'memo', 'secret', 'vault-item'],
       'the owner is sent each',
     );
   });

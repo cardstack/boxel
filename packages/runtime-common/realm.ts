@@ -24525,12 +24525,52 @@ export class Realm {
     if (files.length === 0) {
       return new Set();
     }
-    let { admitted } = await checkCapabilities(
-      this.operationCore,
-      files.map((target) => ({ target, operation: 'readSource' })),
-      this.#anonymousCapabilityCaller(requestContext),
+    // Asked as the module serve asks it, so a file is refused here exactly
+    // when their browser's request for it would be. That request is admitted
+    // on its own, to a grant that opens `readSource`, where this one was
+    // admitted only to the grants that open the card's read. Nothing is
+    // counted for it here: their browser's request is.
+    let visitor = requestContext.anonymousCaller;
+    let codeCaller = visitor
+      ? await this.#anonymous.callerFor(
+          {
+            authorization: false,
+            clientIP: visitor.clientIP,
+            infra: visitor.infra,
+            loggedRoute: 'GET (code of a linked card)',
+            correlationId: null,
+          },
+          { operations: ['readSource'], counted: 'never' },
+        )
+      : undefined;
+    let refused = new Set<string>();
+    await Promise.all(
+      files.map(async (file) => {
+        let admitted: OperationSourceResult | undefined;
+        if (codeCaller) {
+          try {
+            admitted = await this.#readStoredSource(
+              { actor: '', clientRequestId: '' },
+              this.paths.local(new URL(file)),
+              {
+                coarseDeclined: true,
+                anonymousRequest: codeCaller.request,
+                route: byteRoute('module'),
+                headersOnly: true,
+                skipStoredFileMeta: true,
+              },
+            );
+          } catch (e: unknown) {
+            if (!(e instanceof CardError)) {
+              throw e;
+            }
+          }
+        }
+        if (!admitted) {
+          refused.add(file);
+        }
+      }),
     );
-    let refused = new Set(files.filter((_file, index) => !admitted[index]));
     return new Set(
       cardHrefs.filter((href) =>
         modulesOf.get(href)?.some((file) => refused.has(file)),

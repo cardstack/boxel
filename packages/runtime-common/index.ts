@@ -1618,6 +1618,12 @@ export type CardSourceVisitArgs = {
   // milliseconds since the epoch. `Reader#readFile` parses the same header into
   // seconds, so a caller holding a `FileRef` multiplies by 1000.
   lastModified: number;
+  // The stored source of cards the render links to, keyed by card id (no
+  // `.json`), which the render builds them from rather than reading them
+  // itself. Only the visitor's render carries these: it reads with no
+  // session, and such a visitor may be granted a linked card's `read`
+  // without its stored bytes.
+  linked?: Record<string, string>;
 };
 
 // Above this length a visit does not carry the card's source, and its render

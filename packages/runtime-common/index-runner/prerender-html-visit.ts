@@ -10,6 +10,7 @@ import {
   isCardResource,
   jobIdentity,
   logger,
+  MAX_STASHED_CARD_SOURCE_LENGTH,
   addExplicitParens,
   every,
   param,
@@ -1359,6 +1360,7 @@ async function visitForPrerenderedHtml({
           jobInfo,
           jobPriority,
           cardSource,
+          reader,
           renderOptions: {
             cardRender: true,
             loaderEpoch,
@@ -1606,6 +1608,7 @@ async function renderPubliclyReadablePrerender({
   jobInfo,
   jobPriority,
   cardSource,
+  reader,
   renderOptions,
   log,
 }: {
@@ -1618,6 +1621,7 @@ async function renderPubliclyReadablePrerender({
   jobInfo: JobInfo;
   jobPriority?: number;
   cardSource: ReturnType<typeof cardSourceForVisit>;
+  reader: Reader;
   renderOptions: RenderRouteOptions;
   log: ReturnType<typeof logger>;
 }): Promise<PubliclyReadablePrerender> {
@@ -1685,7 +1689,10 @@ async function renderPubliclyReadablePrerender({
       ...(renderScope !== undefined ? { renderScope } : {}),
       visitType: 'prerender-html',
       renderOptions,
-      cardSource: withLinksAsServed(cardSource, served),
+      cardSource: {
+        ...withLinksAsServed(cardSource, served),
+        linked: await linkedCardSources(served, realmURL, reader),
+      },
       ...(jobPriority !== undefined ? { priority: jobPriority } : {}),
       jobId: `${jobInfo.jobId}.${jobInfo.reservationId}`,
     });
@@ -1727,6 +1734,37 @@ async function renderPubliclyReadablePrerender({
     fittedHtml: card.fittedHTML,
     deps: card.deps ?? [],
   };
+}
+
+// The stored source of each card in this realm the visitor's card+json read
+// side-loaded, which is each linked card they may read and load, so the
+// render builds them as the realm's own render does rather than reading their
+// stored bytes with no session. A linked card in another realm is read from
+// that realm, which decides whether such a visitor may have its bytes.
+async function linkedCardSources(
+  served: unknown,
+  realmURL: URL,
+  reader: Reader,
+): Promise<Record<string, string>> {
+  let included = (served as { included?: { type?: unknown; id?: unknown }[] })
+    ?.included;
+  let ids = (Array.isArray(included) ? included : [])
+    .filter((resource) => resource?.type === 'card')
+    .map((resource) => resource.id)
+    .filter(
+      (id): id is string =>
+        typeof id === 'string' && id.startsWith(realmURL.href),
+    );
+  let linked: Record<string, string> = {};
+  await Promise.all(
+    [...new Set(ids)].map(async (id) => {
+      let file = await reader.readFile(new URL(`${id}.json`));
+      if (file && file.content.length <= MAX_STASHED_CARD_SOURCE_LENGTH) {
+        linked[id] = file.content;
+      }
+    }),
+  );
+  return linked;
 }
 
 // The card's stored source with each relationship left out that the card+json
