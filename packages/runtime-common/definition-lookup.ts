@@ -56,6 +56,10 @@ import { rri, type RealmResourceIdentifier } from './realm-identifiers.ts';
 import type { VirtualNetwork } from './virtual-network.ts';
 
 const MODULES_TABLE = 'modules';
+// Lookups read only the entries the tab builder wrote. Writes take the
+// column defaults (`builder = 'tab'`, no `indexer_version`), and
+// invalidation removes every builder's entries for a module.
+const TAB_BUILDER = 'tab';
 const PREFERRED_EXECUTABLE_EXTENSIONS = ['.gts', '.ts', '.gjs', '.js'];
 // Postgres NOTIFY channel for cross-instance module-cache invalidation
 // (CS-10952). Each invalidation path emits one or more notifications so
@@ -1943,6 +1947,7 @@ export class CachingDefinitionLookup implements DefinitionLookup {
           ['resolved_realm_url =', param(resolvedRealmURL)],
           ['cache_scope =', param(cacheScope)],
           ['auth_user_id =', param(authUserId)],
+          ['builder =', param(TAB_BUILDER)],
           any([
             ['url =', param(moduleUrl)],
             ['file_alias =', param(moduleAlias)],
@@ -2022,6 +2027,7 @@ export class CachingDefinitionLookup implements DefinitionLookup {
           ['resolved_realm_url =', param(query.resolvedRealmURL)],
           ['cache_scope =', param(query.cacheScope)],
           ['auth_user_id =', param(query.authUserId)],
+          ['builder =', param(TAB_BUILDER)],
           any([
             ['url IN', ...moduleList],
             ['file_alias IN', ...moduleList],
@@ -2275,6 +2281,7 @@ export class CachingDefinitionLookup implements DefinitionLookup {
           ['resolved_realm_url =', param(resolvedRealmURL)],
           ['cache_scope =', param(cacheScope)],
           ['auth_user_id =', param(authUserId)],
+          ['builder =', param(TAB_BUILDER)],
           any([
             ['url IN', ...depList],
             ['file_alias IN', ...depList],

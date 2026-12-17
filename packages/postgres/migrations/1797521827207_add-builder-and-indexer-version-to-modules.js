@@ -1,0 +1,41 @@
+exports.shorthands = undefined;
+
+// A definition cache entry is keyed by the builder that produced it (`tab`
+// renders the module in a prerender tab; `node` builds it in Node without
+// running user code) and by the `indexer_version` of the code that shaped it,
+// so entries from each builder and each version sit side by side. Tab entries
+// aren't versioned, so their `indexer_version` is the empty string.
+exports.up = (pgm) => {
+  pgm.addColumns('modules', {
+    builder: {
+      type: 'varchar',
+      notNull: true,
+      default: 'tab',
+      check: "builder IN ('tab', 'node')",
+    },
+    indexer_version: { type: 'varchar', notNull: true, default: '' },
+  });
+  pgm.dropConstraint('modules', 'modules_pkey');
+  pgm.addConstraint('modules', 'modules_pkey', {
+    primaryKey: [
+      'url',
+      'cache_scope',
+      'auth_user_id',
+      'builder',
+      'indexer_version',
+    ],
+  });
+};
+
+exports.down = (pgm) => {
+  // The narrower key can't hold more than one entry per module, scope and
+  // user, so only the tab entries survive.
+  pgm.sql(
+    "DELETE FROM modules WHERE builder <> 'tab' OR indexer_version <> ''",
+  );
+  pgm.dropConstraint('modules', 'modules_pkey');
+  pgm.addConstraint('modules', 'modules_pkey', {
+    primaryKey: ['url', 'cache_scope', 'auth_user_id'],
+  });
+  pgm.dropColumns('modules', ['builder', 'indexer_version']);
+};

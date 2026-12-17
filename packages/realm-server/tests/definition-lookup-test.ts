@@ -384,6 +384,42 @@ module(basename(import.meta.filename), function () {
       );
     });
 
+    test('a lookup reads only the entries the tab builder wrote', async function (assert) {
+      // Start from a cold modules cache; see lookupDefinition above.
+      await dbAdapter.execute('DELETE FROM modules');
+      let module = rri(`${realmURL}person.gts`);
+      await definitionLookup.lookupDefinition({ module, name: 'Person' });
+      assert.strictEqual(prerenderModuleCalls, 1, 'the first lookup renders');
+
+      await dbAdapter.execute(
+        `UPDATE modules SET builder = 'node', indexer_version = 'v1' WHERE url = $1`,
+        { bind: [`${realmURL}person.gts`] },
+      );
+      let definition = await definitionLookup.lookupDefinition({
+        module,
+        name: 'Person',
+      });
+      assert.strictEqual(definition?.displayName, 'Person');
+      assert.strictEqual(
+        prerenderModuleCalls,
+        2,
+        'a node entry is not served, so the lookup renders again',
+      );
+
+      let rows = (await dbAdapter.execute(
+        `SELECT builder, indexer_version FROM modules WHERE url = $1 ORDER BY builder`,
+        { bind: [`${realmURL}person.gts`] },
+      )) as { builder: string; indexer_version: string }[];
+      assert.deepEqual(
+        rows,
+        [
+          { builder: 'node', indexer_version: 'v1' },
+          { builder: 'tab', indexer_version: '' },
+        ],
+        'the tab entry is written beside the node entry without replacing it',
+      );
+    });
+
     // A populate is the one moment a definition is derived from a running
     // module rather than read back from a row, so it is the one moment the
     // tab it runs in has to be holding the current bytes. Threading the
@@ -1164,11 +1200,29 @@ module(basename(import.meta.filename), function () {
         },
       };
 
-      let entries: { url: string; deps: string[]; definitions: object }[] = [
-        { url: directModule, deps: [leafAlias], definitions: {} },
-        { url: transitiveModule, deps: [directAlias], definitions: {} },
+      // The direct entry is the node builder's, so the walk from leaf to the
+      // transitive entry passes through another builder's entry.
+      let entries: {
+        url: string;
+        builder: 'tab' | 'node';
+        deps: string[];
+        definitions: object;
+      }[] = [
+        {
+          url: directModule,
+          builder: 'node',
+          deps: [leafAlias],
+          definitions: {},
+        },
+        {
+          url: transitiveModule,
+          builder: 'tab',
+          deps: [directAlias],
+          definitions: {},
+        },
         {
           url: unrecordedModule,
+          builder: 'tab',
           deps: [
             trimExecutableExtension(rri(`${realmURL}leaf-field-helpers.gts`)),
           ],
@@ -1178,13 +1232,14 @@ module(basename(import.meta.filename), function () {
           },
         },
       ];
-      for (let { url, deps, definitions } of entries) {
+      for (let { url, builder, deps, definitions } of entries) {
         await dbAdapter.execute(
-          `INSERT INTO modules (url, file_alias, definitions, deps, created_at, resolved_realm_url, cache_scope, auth_user_id)
-           VALUES ($1, $2, $3, $4, $5, $6, 'realm-auth', $7)`,
+          `INSERT INTO modules (url, builder, file_alias, definitions, deps, created_at, resolved_realm_url, cache_scope, auth_user_id)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, 'realm-auth', $8)`,
           {
             bind: [
               url,
+              builder,
               trimExecutableExtension(rri(url)),
               JSON.stringify(definitions),
               JSON.stringify(deps),
