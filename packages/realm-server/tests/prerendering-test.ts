@@ -12,6 +12,7 @@ import type {
   CapturePrerenderResponse,
 } from '@cardstack/runtime-common';
 import type { Realm as RuntimeRealm } from '@cardstack/runtime-common';
+import { VirtualNetwork } from '@cardstack/runtime-common';
 import type { Prerenderer } from '../prerender/index.ts';
 import { toAffinityKey } from '../prerender/affinity.ts';
 import { PagePool } from '../prerender/page-pool.ts';
@@ -23,7 +24,11 @@ import Router from '@koa/router';
 import supertest from 'supertest';
 import type { Prerenderer as RuntimePrerenderer } from '@cardstack/runtime-common';
 import type { PgAdapter } from '@cardstack/postgres/pg-adapter';
-import handlePrerenderProxy from '../handlers/handle-prerender-proxy.ts';
+import handlePrerenderProxy, {
+  prerenderModuleCodec,
+} from '../handlers/handle-prerender-proxy.ts';
+import { serve } from '../realm-procedures/http.ts';
+import { prerenderModule } from '../realm-procedures/procedures/prerender-module.ts';
 import { jwtMiddleware } from '../middleware/index.ts';
 import { createJWT } from '../utils/jwt.ts';
 
@@ -926,23 +931,28 @@ module(basename(import.meta.filename), function () {
       router.post(
         '/_prerender-module',
         jwtMiddleware(realmSecretSeed, dbAdapter),
-        handlePrerenderProxy({
-          kind: 'module',
-          prerenderer: proxiedPrerenderer,
-          dbAdapter,
-          matrixServerName: 'localhost',
-          // The same origin-level session `auth()` adds for this realm.
-          createPrerenderAuth: (userId, realmPermissions) => {
-            let sessions = JSON.parse(
-              testCreatePrerenderAuth(userId, realmPermissions),
-            ) as Record<string, string>;
-            let token = sessions[realmURL];
-            if (token) {
-              sessions[new URL(realmURL).origin + '/'] = token;
-            }
-            return JSON.stringify(sessions);
+        serve(
+          prerenderModule,
+          {
+            dbAdapter,
+            matrixServerName: 'localhost',
+            serverURL: new URL(realmURL).origin + '/',
+            virtualNetwork: new VirtualNetwork(),
+            prerenderer: proxiedPrerenderer,
+            // The same origin-level session `auth()` adds for this realm.
+            createPrerenderAuth: (userId, realmPermissions) => {
+              let sessions = JSON.parse(
+                testCreatePrerenderAuth(userId, realmPermissions),
+              ) as Record<string, string>;
+              let token = sessions[realmURL];
+              if (token) {
+                sessions[new URL(realmURL).origin + '/'] = token;
+              }
+              return JSON.stringify(sessions);
+            },
           },
-        }),
+          prerenderModuleCodec,
+        ),
       );
       app.use(router.routes());
       let token = createJWT(

@@ -6,13 +6,18 @@ import supertest from 'supertest';
 import { basename } from 'path';
 import {
   query,
+  VirtualNetwork,
   type DBAdapter,
   type ExecuteOptions,
   type Prerenderer,
 } from '@cardstack/runtime-common';
 import type { RenderRouteOptions } from '@cardstack/runtime-common';
 
-import handlePrerenderProxy from '../handlers/handle-prerender-proxy.ts';
+import handlePrerenderProxy, {
+  prerenderModuleCodec,
+} from '../handlers/handle-prerender-proxy.ts';
+import { serve } from '../realm-procedures/http.ts';
+import { prerenderModule } from '../realm-procedures/procedures/prerender-module.ts';
 import { jwtMiddleware } from '../middleware/index.ts';
 import { createJWT } from '../utils/jwt.ts';
 import { realmSecretSeed } from './helpers/index.ts';
@@ -66,6 +71,23 @@ module(basename(import.meta.filename), function () {
           );
         },
       };
+    }
+
+    // The module check, served from its procedure as the route serves it,
+    // over the same database and prerenderer.
+    function moduleCheck(dbAdapter: DBAdapter, prerenderer: Prerenderer) {
+      return serve(
+        prerenderModule,
+        {
+          dbAdapter,
+          matrixServerName: 'localhost',
+          serverURL: 'http://example.test/',
+          virtualNetwork: new VirtualNetwork(),
+          prerenderer,
+          createPrerenderAuth,
+        },
+        prerenderModuleCodec,
+      );
     }
 
     function makePrerenderer() {
@@ -389,13 +411,7 @@ module(basename(import.meta.filename), function () {
       router.post(
         '/_prerender-module',
         jwtMiddleware(realmSecretSeed, dbAdapter),
-        handlePrerenderProxy({
-          kind: 'module',
-          prerenderer,
-          dbAdapter,
-          matrixServerName: 'localhost',
-          createPrerenderAuth,
-        }),
+        moduleCheck(dbAdapter, prerenderer),
       );
       app.use(router.routes());
 
@@ -483,7 +499,7 @@ module(basename(import.meta.filename), function () {
       ]);
       let app = new Koa();
       let router = new Router();
-      for (let kind of ['card', 'file-extract', 'module'] as const) {
+      for (let kind of ['card', 'file-extract'] as const) {
         router.post(
           `/_prerender-${kind}`,
           jwtMiddleware(realmSecretSeed, dbAdapter),
@@ -496,6 +512,11 @@ module(basename(import.meta.filename), function () {
           }),
         );
       }
+      router.post(
+        '/_prerender-module',
+        jwtMiddleware(realmSecretSeed, dbAdapter),
+        moduleCheck(dbAdapter, prerenderer),
+      );
       app.use(router.routes());
 
       let token = createJWT(

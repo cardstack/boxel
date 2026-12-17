@@ -54,7 +54,7 @@ export interface RealmAccessHarness<C extends McpCaller> {
   // The workspace the read cases read, holding what `READ_WORKSPACE`
   // describes, with a caller who may read it and one who may not. Where an
   // implementation serves `readCard`, `readFile` or `listDirectory`, it
-  // supplies one.
+  // supplies one. Where it serves `prerenderModule`, it supplies one too.
   readWorkspace?(): Promise<ReadWorkspace<C>>;
 }
 
@@ -718,5 +718,39 @@ export function realmAccessContract<C extends McpCaller>(
     };
   }
 
+  // The module check, where the implementation serves it. The connector's
+  // callers are all OAuth callers, and a module check runs code the caller
+  // chose under the user's permissions, which only a tab token could hold to
+  // the grant (ADR 021 §1.5): until the route has a tab-token path, a module
+  // in a workspace the caller reads is refused for the render.
+  if (served.has('prerenderModule')) {
+    let check = (caller: C, url: string) =>
+      harness.access().prerenderModule({ url }, caller);
+    tests['prerenderModule: a URL that is not one is invalid input'] = async (
+      assert,
+    ) => {
+      let { reader } = await readWorkspace();
+      await refusedAs(assert, check(reader, 'not a url'), 'invalid-input');
+    };
+    tests['prerenderModule: a URL no workspace here holds is not found'] =
+      async (assert) => {
+        let { reader } = await readWorkspace();
+        await refusedAs(
+          assert,
+          check(reader, `${unique()}nowhere/person.gts`),
+          'not-found',
+        );
+      };
+    tests[
+      'prerenderModule: a module in a workspace the caller reads is refused render-credential-unavailable'
+    ] = async (assert) => {
+      let { url, reader } = await readWorkspace();
+      await refusedAs(
+        assert,
+        check(reader, `${url}person.gts`),
+        'render-credential-unavailable',
+      );
+    };
+  }
   return tests;
 }

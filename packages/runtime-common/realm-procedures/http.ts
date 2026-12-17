@@ -95,12 +95,13 @@ export function httpResponseFor(
         requestContext,
       });
     case 'not-a-direct-writer':
+    case 'render-credential-unavailable':
       return createResponse({
         body: JSON.stringify({
           errors: [
             {
               status: '403',
-              code: 'not-a-direct-writer',
+              code: reason.code,
               title: 'Forbidden',
               detail: message,
             },
@@ -417,8 +418,11 @@ export async function refusalFromHttpResponse(
     ) {
       return { reason: { code: 'archived' }, message };
     }
-    if (error.code === 'not-a-direct-writer') {
-      return { reason: { code: 'not-a-direct-writer' }, message };
+    if (
+      error.code === 'not-a-direct-writer' ||
+      error.code === 'render-credential-unavailable'
+    ) {
+      return { reason: { code: error.code }, message };
     }
     return undefined;
   }

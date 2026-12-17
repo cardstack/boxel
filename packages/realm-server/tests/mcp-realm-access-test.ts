@@ -230,6 +230,7 @@ module(basename(import.meta.filename), function (hooks) {
       'indexingErrors',
       'readFile',
       'checkCapabilities',
+      'prerenderModule',
     ],
     async readWorkspace() {
       return {
@@ -438,6 +439,47 @@ module(basename(import.meta.filename), function (hooks) {
   // The procedure refuses a caller whose credential can't list, and the
   // access passes that on as the connector's code. None of these can reach
   // the tool: see the last test.
+  // A module check runs code the caller chose under the user's permissions,
+  // which only a tab token could hold to the grant (ADR 021 §1.5): Clear
+  // refuses every `/mcp` caller before the prerenderer is asked, whatever the
+  // connection's scopes.
+  test('refuses a module check for a read or a write connection, without rendering', async function (assert) {
+    let rendered: string[] = [];
+    let access = inProcessRealmAccess({
+      ...mcpHost(db, readRealm),
+      prerenderer: {
+        async prerenderModule(args) {
+          rendered.push(args.url);
+          throw new Error('a refused module check never renders');
+        },
+        async prerenderVisit() {
+          throw new Error('not used by a module check');
+        },
+        async runCommand() {
+          throw new Error('not used by a module check');
+        },
+      },
+    });
+    for (let scopes of [['boxel:read'], ['boxel:read', 'boxel:write']]) {
+      let refusal = refusalIn(
+        await access.prerenderModule(
+          { url: `${READ_REALM}person.gts` },
+          callerOf(READ_REALM_READER, scopes),
+        ),
+      );
+      assert.strictEqual(
+        refusal.refused,
+        'render-credential-unavailable',
+        scopes.join(' '),
+      );
+      assert.true(
+        refusal.message.includes('render'),
+        `the refusal says why: ${refusal.message}`,
+      );
+    }
+    assert.deepEqual(rendered, [], 'the prerenderer is never asked');
+  });
+
   test("refuses a connection whose scopes read no realm at the ceiling, naming the connector's code", async function (assert) {
     let user = await registerListUser('mcp-ceiling');
     let caller = callerOf(user.userId, []);
@@ -590,6 +632,7 @@ module(basename(import.meta.filename), function (hooks) {
       'invalid-query': 'invalid-input',
       'invalid-capability-check': 'invalid-input',
       'connect-session-dead': 'authentication-required',
+      'render-credential-unavailable': 'render-credential-unavailable',
     };
     for (let code of REFUSAL_REASON_CODES) {
       let reason = (

@@ -86,7 +86,11 @@ import {
   LIST_WORKSPACES_FAILURE,
   listWorkspaces,
 } from '../realm-procedures/procedures/list-workspaces.ts';
-import { reportFailure } from '../realm-procedures/http.ts';
+import {
+  registeredRealmTarget,
+  reportFailure,
+} from '../realm-procedures/http.ts';
+import { prerenderModule } from '../realm-procedures/procedures/prerender-module.ts';
 import type { ServerProcedure } from '../realm-procedures/procedure.ts';
 import type { Target } from '../realm-procedures/clearance.ts';
 import {
@@ -114,7 +118,8 @@ const log = logger(MCP_CHANNEL);
 export type InProcessRealmAccessHost = ClearHost &
   Pick<RealmServerDeps, 'oauthResource'> &
   ProcedureHost<typeof listWorkspaces> &
-  ProcedureHost<typeof searchEntries> & {
+  ProcedureHost<typeof searchEntries> &
+  ProcedureHost<typeof prerenderModule> & {
     realmFor(url: URL): Promise<Realm | undefined>;
     // The rate buckets every call is held to, and where they are counted.
     mcpLimits: McpLimits;
@@ -176,6 +181,12 @@ export function inProcessRealmAccess(
           log: 'read a card',
         },
       }),
+    // Through the realm server's `execute`, as `/_prerender-module` is
+    // served, for the realm that holds the module: its Clear refuses every
+    // OAuth caller (`rendersCallersCode`), so a connector's module check is
+    // refused `render-credential-unavailable` until the route has a tab-token
+    // path (ADR 021 §1.5).
+    prerenderModule: (input, caller) => runModuleCheck(host, input.url, caller),
     // Through the realm's own `execute`, as the indexing errors route is
     // served, waiting on indexing as a request that doesn't ask to skip the
     // wait does. The filter to one write's pass is not served.
@@ -444,6 +455,72 @@ async function runOnServer<I, O, H extends Partial<RealmServerDeps>>(
     limits.release();
   }
 }
+
+// A module check for the connector: the realm that holds `named` is its
+// target, found as `runInRealm` finds it, and the check runs through
+// `runOnServer`. The answer is the route's document.
+async function runModuleCheck(
+  host: InProcessRealmAccessHost,
+  named: string,
+  caller: RealmServerMcpCaller,
+): Promise<JsonApiDocument | RealmRefusal> {
+  let url: URL;
+  try {
+    url = new URL(named);
+  } catch {
+    return { refused: 'invalid-input', message: `${named} is not a URL` };
+  }
+  let notHere = {
+    refused: 'not-found',
+    message: `no workspace on this server holds ${named}`,
+  } as const;
+  let target: Target | undefined;
+  let inRealm = new URL(url.href);
+  try {
+    let realm = await host.realmFor(url);
+    // The lookup matches a realm whatever the URL's scheme, so the URL is
+    // named as the realm names itself.
+    if (realm) {
+      inRealm.protocol = new URL(realm.url).protocol;
+    }
+    if (!realm || !realm.paths.inRealm(inRealm)) {
+      return notHere;
+    }
+    target = await registeredRealmTarget(host.dbAdapter, realm.url);
+  } catch (e: unknown) {
+    reportFailure(
+      log,
+      `could not ${MODULE_CHECK_FAILURE.log} for user ${pseudonym(caller.oauthCaller.userId)}`,
+      e,
+    );
+    return { refused: 'unavailable', message: MODULE_CHECK_FAILURE.answer };
+  }
+  if (!target) {
+    return notHere;
+  }
+  let checked = await runOnServer(
+    host,
+    prerenderModule,
+    caller,
+    { target, input: { url: inRealm.href } },
+    { notFound: notHere.message, failure: MODULE_CHECK_FAILURE },
+  );
+  if (isRealmRefusal(checked)) {
+    return checked;
+  }
+  return {
+    data: {
+      type: 'prerender-module-result',
+      id: inRealm.href,
+      attributes: checked as unknown as Record<string, unknown>,
+    },
+  };
+}
+
+const MODULE_CHECK_FAILURE = {
+  answer: 'The module could not be checked. Try again.',
+  log: 'check a module',
+};
 
 // A card read's answer as the connector's: the card's document, or the
 // refusal the card+json route words as a status. An `/mcp` read is never a
@@ -746,6 +823,8 @@ function codeOf({ reason }: Refusal): RealmRefusalCode {
       return 'archived';
     case 'ceiling-exceeded':
       return 'ceiling-exceeded';
+    case 'render-credential-unavailable':
+      return 'render-credential-unavailable';
     case 'invalid-input':
       return 'invalid-input';
     case 'not-found':

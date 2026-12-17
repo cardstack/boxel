@@ -15,8 +15,10 @@
 import type { McpCaller } from './types.ts';
 
 // Why a call was refused, as a code a tool passes on to the model (ADR 057
-// §1.2). The first nine are the refusals a realm or the realm server makes,
-// named as the connector names them; `rate-limit-unavailable` is for a call
+// §1.2). The first ten are the refusals a realm or the realm server makes,
+// named as the connector names them (`render-credential-unavailable`: the call
+// would run code the caller chose in a render, which nothing the connection's
+// grant could limit exists for yet); `rate-limit-unavailable` is for a call
 // whose connection's rate could not be counted, so it was not made;
 // `not-implemented` is this contract's own, for a call the implementation
 // does not serve; `unavailable` is for a call the implementation could not
@@ -31,6 +33,7 @@ export const REALM_REFUSAL_CODES = [
   'rate-limited',
   'version-conflict',
   'invalid-input',
+  'render-credential-unavailable',
   'rate-limit-unavailable',
   'not-implemented',
   'unavailable',
@@ -351,7 +354,9 @@ export interface CaptureResult {
   bytes: Uint8Array;
 }
 
-// `/_prerender-module`.
+// `/_prerender-module`: load the module at `url` in a render of the realm
+// that holds it, and answer whether it evaluates. An OAuth caller is refused
+// `render-credential-unavailable` (ADR 021 §1.5).
 export interface PrerenderModuleInput {
   url: string;
 }
