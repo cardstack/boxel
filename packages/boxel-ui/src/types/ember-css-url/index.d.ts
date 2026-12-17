@@ -1,6 +1,6 @@
 declare module 'ember-css-url' {
-  import { HelperLike } from '@glint/template';
   import type { SafeString } from '@ember/template';
+  import { HelperLike } from '@glint/template';
 
   interface Signature {
     Args: {

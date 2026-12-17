@@ -208,14 +208,15 @@ function requireChallenge(
 // What a route reads of its request and writes as its answer, around the
 // procedure `serve` runs: the codec that is the whole of a route's own code
 // (ADR 055 §1.1).
-export interface ServeCodec<I, O, R extends Requester> {
+export interface ServeCodec<I, O, R extends Requester, D = ClearHost> {
   // What the call is about, read before Clear (`callerTarget`,
-  // `realmTarget`). A target that is malformed or that this server doesn't
-  // hold is a refusal (`invalid-input`, `not-found`), answered as the
-  // route's own 400 or 404.
+  // `realmTarget`), from the request and the deps `serve` was given (`D`,
+  // what Clear reads unless the codec asks for more). A target that is
+  // malformed or that this server doesn't hold is a refusal
+  // (`invalid-input`, `not-found`), answered as the route's own 400 or 404.
   target(
     ctxt: Koa.Context,
-    deps: ClearHost,
+    deps: D,
   ): Target | Refusal | Promise<Target | Refusal>;
   // The rest of the input, decoded only once Clear admits the call.
   input(ctxt: Koa.Context): Promise<I | Refusal>;
@@ -290,7 +291,8 @@ export function realmTarget(
   };
 }
 
-function targetRefusal(
+// A target's refusal, naming the caller the request identified.
+export function targetRefusal(
   ctxt: Koa.Context,
   reason: RefusalReason,
   message: string,
@@ -325,10 +327,14 @@ export function serve<
   O,
   C extends ServerCallers = 'user',
   H extends Partial<RealmServerDeps> = RealmServerDeps,
+  D = ClearHost,
 >(
   procedure: ServerProcedure<I, O, C, H>,
-  server: ClearHost & Pick<RealmServerDeps, 'oauthResource'> & NoInfer<H>,
-  codec: ServeCodec<I, O, AdmittedRequester<C>>,
+  server: ClearHost &
+    Pick<RealmServerDeps, 'oauthResource'> &
+    NoInfer<H> &
+    NoInfer<D>,
+  codec: ServeCodec<I, O, AdmittedRequester<C>, D>,
 ): (ctxt: Koa.Context, next: Koa.Next) => Promise<void> {
   let challenge = server.oauthResource?.challenge;
   let handler = async function (ctxt: Koa.Context, _next: Koa.Next) {

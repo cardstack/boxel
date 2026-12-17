@@ -24,6 +24,7 @@ import { resourcePath } from '../../lib/oauth-provider/resource.ts';
 import type { InProcessRealmAccessHost } from '../../lib/mcp-realm-access.ts';
 import type { McpLimits } from '../../lib/mcp-limits.ts';
 import { DEFAULT_LIMITS } from '@cardstack/mcp-server/src/limits';
+import { federatedRealms } from '../../lib/federated-realms.ts';
 import type { ClearHost } from '../../realm-procedures/clear.ts';
 import type { RealmServerDeps } from '../../realm-procedures/server.ts';
 import {
@@ -164,9 +165,9 @@ function noRealmsMounted(): SearchHost {
 
 // What `InProcessRealmAccessHost` reads for a search: the realms this server
 // has mounted, and where it finds and mounts the rest.
-export type SearchHost = Pick<
-  InProcessRealmAccessHost,
-  'realms' | 'reconciler' | 'realmsRootPath' | 'virtualNetwork'
+export type SearchHost = Omit<
+  Parameters<typeof federatedRealms>[0],
+  'dbAdapter'
 >;
 
 // What `/mcp`'s in-process access is handed on a server at `issuer`: what
@@ -193,7 +194,8 @@ export function inProcessHostFor(
   return {
     ...listWorkspacesHost(dbAdapter),
     ...clearedDepsFor(dbAdapter, issuer),
-    ...search,
+    virtualNetwork: search.virtualNetwork,
+    federatedRealms: federatedRealms({ ...search, dbAdapter }),
     oauthResource: {
       scopes: mcp.scopes,
       challenge: (options) => bearerChallenge(issuer, mcp, options),

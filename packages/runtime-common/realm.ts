@@ -1664,10 +1664,10 @@ const READINESS_CHECK_PATH = '/_readiness-check';
 //
 // The automation routes a card's view, its editor and the realm config read
 // consume it too, and resolve no operation either:
-// `_automation-status`, `_automation-runs`, `_automations` and
-// `_automation-webhooks`. Each shows what it serves only to a direct writer
-// of the realm whom its ACL admits, and tells anyone else that they aren't
-// one (see `#statusViewer`). So a caller the realm hands to its policy is told
+// `_automation-status`, `_automation-runs`, `_automations`,
+// `_automations-reading` and `_automation-webhooks`. Each shows what it
+// serves only to a direct writer of the realm whom its ACL admits, and tells
+// anyone else that they aren't one (see `#statusViewer`). So a caller the realm hands to its policy is told
 // that too, and is shown nothing about the automations, their runs or the
 // realm's webhooks, rather than refused: a 401 or 403 the host reads while it
 // renders a card a grant admits them to fails whatever else it is loading.

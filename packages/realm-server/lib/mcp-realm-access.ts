@@ -90,7 +90,7 @@ import {
   type SearchRequestFacts,
 } from '../realm-procedures/procedures/search-entries.ts';
 import { execute, type RealmServerDeps } from '../realm-procedures/server.ts';
-import { realmsNotFound, unregisteredRealms } from './realm-routing.ts';
+import { realmsNotFound } from './realm-routing.ts';
 import { withRealmsConnectionTenant } from '../middleware/index.ts';
 import { mcpCallLimits, type McpLimits } from './mcp-limits.ts';
 
@@ -105,7 +105,7 @@ const log = logger(MCP_CHANNEL);
 // for a call that names one. The routes hand it the whole `RealmServerDeps`;
 // a test hands it only this.
 export type InProcessRealmAccessHost = ClearHost &
-  Pick<RealmServerDeps, 'oauthResource' | 'realms'> &
+  Pick<RealmServerDeps, 'oauthResource'> &
   ProcedureHost<typeof listWorkspaces> &
   ProcedureHost<typeof searchEntries> & {
     realmFor(url: URL): Promise<Realm | undefined>;
@@ -539,7 +539,7 @@ async function runSearch<I>(
         throw e;
       }
     }
-    let unknown = await unregisteredRealms(realms, host);
+    let unknown = await host.federatedRealms.unregistered(realms);
     if (unknown.length > 0) {
       return { refused: 'not-found', message: realmsNotFound(unknown) };
     }

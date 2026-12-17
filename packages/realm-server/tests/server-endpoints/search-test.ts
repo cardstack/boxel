@@ -456,6 +456,23 @@ module(`server-endpoints/${basename(import.meta.filename)}`, function (_hooks) {
       );
     });
 
+    test('a credential that fails to verify is refused 401 before the realms it names are read', async function (assert) {
+      // The credential is verified before the route reads its target, as on
+      // every realm-server route, so a caller whose credential fails learns
+      // nothing of the payload or of which realms this server holds.
+      let unknown = await postSearchAs('not-a-session', {
+        filter: personFilter(),
+        realms: ['@cardstack/nope/'],
+      });
+      assert.strictEqual(unknown.status, 401, 'an unknown realm: HTTP 401');
+      let malformed = await postSearchAs('not-a-session', { realms: 5 });
+      assert.strictEqual(
+        malformed.status,
+        401,
+        'a malformed payload: HTTP 401',
+      );
+    });
+
     test('a realm that is not a string is refused with a 400', async function (assert) {
       let response = await postSearch({
         filter: personFilter(),

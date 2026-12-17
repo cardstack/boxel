@@ -2,7 +2,7 @@
 // token a request carries, checking a verified caller against the route its
 // router selected, and answering a refusal as RFC 6750 §3.1 says. The
 // controllers are `jwtMiddleware`, the federated routes' Identify
-// (`identifyFederatedCaller` and `multiRealmAuthorization`) and, in each
+// (`identifyFederatedCaller`) and, in each
 // realm, `Realm`'s request authentication. Each calls the lookup
 // (`resolveOAuthAccessToken`) itself, once per request; nothing here does,
 // so no route that checks a session token its own way (such as
