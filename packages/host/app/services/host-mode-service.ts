@@ -393,13 +393,29 @@ export default class HostModeService extends Service {
     return typeof id === 'string' && id ? id : undefined;
   }
 
+  // Whether the store's `error` for a card means the visitor has no such
+  // card: it isn't there (404), or the realm refuses it to them (401, 403).
+  // Nobody signs in on a host URL, so a refusal can't be lifted there, and a
+  // realm with a policy answers a visitor's read of a card that isn't there
+  // with 401 too, so that a refused card and a missing one look the same. A
+  // page on a host URL answers both as not found (ADR 062), and so does the
+  // app once it takes over. Off a host URL only a 404 is.
+  isNotFound(error: CardErrorJSONAPI | undefined): boolean {
+    if (!error || error.meta?.indexError) {
+      return false;
+    }
+    return this.isActive
+      ? [401, 403, 404].includes(error.status)
+      : error.status === 404;
+  }
+
   // The card the realm names for the page whose card is `cardId`, where the
   // store read that card as `error`, or loaded it when there is none. The
-  // 404 page is for a card that is not found. The 500 page is for a card
-  // that failed: one whose index row records the error, or one that loads
-  // while its current render is recorded as failed, which is what the realm
-  // server answers 500 for. Any other error is neither: a card the visitor
-  // may not read, or a read the realm server could not answer for now.
+  // 404 page is for a card the visitor can't have (`isNotFound`). The
+  // 500 page is for a card that failed: one whose index row records the
+  // error, or one that loads while its current render is recorded as failed,
+  // which is what the realm server answers 500 for. Any other error is
+  // neither: a read the realm server could not answer for now.
   statusCardIdFor(
     cardId: string | null | undefined,
     error: CardErrorJSONAPI | undefined,
@@ -408,7 +424,7 @@ export default class HostModeService extends Service {
       if (error.meta?.indexError) {
         return this.errorCardId;
       }
-      return error.status === 404 ? this.notFoundCardId : undefined;
+      return this.isNotFound(error) ? this.notFoundCardId : undefined;
     }
     return cardId && this.errorCardId && this.store.peekRenderError(cardId)
       ? this.errorCardId
