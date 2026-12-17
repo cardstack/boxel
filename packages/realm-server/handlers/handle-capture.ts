@@ -120,12 +120,25 @@ import { normalizeRealmURL } from '../utils/realm-url.ts';
  * reader of its own, and is answered with its bytes and no `url`.
  */
 
-// The body's `data.attributes`, or why the body has none. The body is read
-// once and kept on the request, so the target and the input read the same
-// one.
-async function attributesOf(
-  ctxt: Koa.Context,
-): Promise<{ attributes: Record<string, unknown> } | { invalid: string }> {
+type Attributes = { attributes: Record<string, unknown> } | { invalid: string };
+
+// Each request's body, as the target read it. The target and the input both
+// read the body, and a body that isn't text is streamed, not kept, so it can
+// be read only once.
+const readBodies = new WeakMap<Koa.Context, Promise<Attributes>>();
+
+// The body's `data.attributes`, or why the body has none, read once a
+// request.
+function attributesOf(ctxt: Koa.Context): Promise<Attributes> {
+  let read = readBodies.get(ctxt);
+  if (!read) {
+    read = readAttributes(ctxt);
+    readBodies.set(ctxt, read);
+  }
+  return read;
+}
+
+async function readAttributes(ctxt: Koa.Context): Promise<Attributes> {
   let body: any;
   try {
     body = await (await fetchRequestFromContext(ctxt)).json();
@@ -161,9 +174,11 @@ export const captureCodec: ServeCodec<
   },
 
   async input(ctxt) {
-    let { attributes } = (await attributesOf(ctxt)) as {
-      attributes: Record<string, unknown>;
-    };
+    let read = await attributesOf(ctxt);
+    if ('invalid' in read) {
+      return invalid(ctxt, read.invalid);
+    }
+    let { attributes } = read;
     // The target read this same `realmURL` to the realm Clear admitted.
     let realm = normalizeRealmURL(attributes.realmURL as string)!.href;
     let decoded = decodeCapture(

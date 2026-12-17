@@ -69,6 +69,7 @@ import {
   parseCaptureRequestSpec,
   ON_DEMAND_CAPTURE_FORMATS,
   captureURLFor,
+  logger,
   oauthCaptureReader,
   touchMediaCacheEntryOnHit,
   type CaptureIdentity,
@@ -95,6 +96,9 @@ import type { UserRequester } from '@cardstack/runtime-common/realm-procedures/r
 import type { ServerClearance } from '../clearance.ts';
 import type { ServerDescriptor, ServerProcedure } from '../procedure.ts';
 import type { RealmServerDeps } from '../server.ts';
+import * as Sentry from '@sentry/node';
+
+const log = logger('realm-server:capture');
 
 // What the work reads: the database, the queue it runs the render on, the
 // MediaCache it stores and serves captures from, how long a call waits for
@@ -144,8 +148,8 @@ export interface CaptureEntry {
 }
 
 // The route's `data.attributes`: the job's own fields (`status`, `base64`,
-// `width`, `height`, `contentType`, `error`), kept for callers of the
-// current shape, with `captures` in the one shape above. A capture served
+// `width`, `height`, `contentType`, `error`), with `captures` in the one
+// shape above. A capture served
 // from the store carries the stored row's extent and media type.
 export type CaptureAttributes = Omit<
   CapturePrerenderResponse,
@@ -160,8 +164,7 @@ export type CaptureAttributes = Omit<
 // What a capture answers: the capture, drawn or served from the store, or
 // a render still running when the call stopped waiting for it. The job goes
 // on and stores its capture, so a retry after `retryAfterSeconds` answers
-// from the store. A render that failed is a capture whose `status` says so,
-// as the route has always answered it.
+// from the store. A render that failed is a capture whose `status` says so.
 export type CaptureOutcome =
   | { kind: 'captured'; attributes: CaptureAttributes }
   | { kind: 'pending'; retryAfterSeconds: number };
@@ -504,7 +507,8 @@ async function captureRun(
     }
     return { kind: 'captured', attributes };
   } catch (error) {
-    console.error('Failed to execute capture job:', error);
+    log.error('Failed to execute capture job:', error);
+    Sentry.captureException(error);
     throw new ProcedureFailure(500, 'Capture job failed');
   }
 }
