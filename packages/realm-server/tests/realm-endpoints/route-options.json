@@ -231,7 +231,6 @@
     "coarseReadOnly": false,
     "appliesArchivedSeal": false,
     "admitsVerifiedNonReaders": false,
-    "grantableBytes": false,
     "operationalEndpoint": false,
     "aclOnly": true,
     "takesRunWrites": false
@@ -244,7 +243,6 @@
     "coarseReadOnly": false,
     "appliesArchivedSeal": false,
     "admitsVerifiedNonReaders": false,
-    "grantableBytes": false,
     "operationalEndpoint": false,
     "aclOnly": true,
     "takesRunWrites": false
@@ -1097,7 +1095,6 @@
     "coarseReadOnly": false,
     "appliesArchivedSeal": false,
     "admitsVerifiedNonReaders": false,
-    "grantableBytes": false,
     "operationalEndpoint": false,
     "aclOnly": true,
     "takesRunWrites": false

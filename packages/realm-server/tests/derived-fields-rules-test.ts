@@ -734,6 +734,11 @@ module(basename(import.meta.filename), function () {
             }));
             await realm.start();
           },
+          after: async () => {
+            // A re-read of the rules still waiting would otherwise fire into
+            // a database that is gone, in whichever module runs next.
+            realm?.stopDerivedFields();
+          },
         });
 
         test(`rules are ${enabled ? 'lowered and refusals reported' : 'not read'}`, async function (assert) {
