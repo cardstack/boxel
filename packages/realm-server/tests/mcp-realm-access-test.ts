@@ -107,6 +107,7 @@ const MCP = buildRegistry(SERVER).find(
 const READ_REALM = `${SERVER}read/`;
 const READ_REALM_READER = '@mcp-read-reader:localhost';
 const READ_REALM_STRANGER = '@mcp-read-stranger:localhost';
+const READ_REALM_WRITER = '@mcp-read-writer:localhost';
 
 const READ_REALM_FILES = {
   'person.gts': `
@@ -209,6 +210,7 @@ module(basename(import.meta.filename), function (hooks) {
       // The realm's own user, which its indexer reads it as.
       '@node-test_realm:localhost': ['read', 'write', 'realm-owner'],
       [READ_REALM_READER]: ['read'],
+      [READ_REALM_WRITER]: ['read', 'write'],
     },
     fileSystem: READ_REALM_FILES,
     onRealmSetup: ({ dbAdapter, testRealm, testRealmPath }) => {
@@ -234,6 +236,7 @@ module(basename(import.meta.filename), function (hooks) {
         url: READ_REALM,
         reader: callerOf(READ_REALM_READER, ['boxel:read']),
         stranger: callerOf(READ_REALM_STRANGER, ['boxel:read']),
+        readOnlyWriter: callerOf(READ_REALM_WRITER, ['boxel:read']),
       };
     },
     async userWith(seeds: readonly WorkspaceSeed[], { readOnly = false } = {}) {

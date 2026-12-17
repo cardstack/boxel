@@ -346,6 +346,10 @@ function harness(): RealmAccessHarness<MemoryCaller> {
           { url: readWorkspaceURL, permission: 'read' },
         ]),
         stranger: await self.userWith([]),
+        readOnlyWriter: await self.userWith(
+          [{ url: readWorkspaceURL, permission: 'write' }],
+          { readOnly: true },
+        ),
       };
     },
     async userWith(seeds: readonly WorkspaceSeed[], { readOnly = false } = {}) {

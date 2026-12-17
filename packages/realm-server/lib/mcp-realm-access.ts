@@ -202,14 +202,17 @@ export function inProcessRealmAccess(
     // served, under the clearance Clear grants the call for the workspace
     // the call names (ADR 057 §1.1). The questions reach the check as the
     // route's body carries them, so a body the route would reject is
-    // rejected here. An `/mcp` caller is always a signed-in user, so no
-    // anonymous source goes with them.
+    // rejected here. A call that asks neither kind of question asks about
+    // no pairs, as the contract's optional fields say. An `/mcp` caller is
+    // always a signed-in user, so no anonymous source goes with them.
     checkCapabilities: ({ realm, checks, grantedPaths }, caller) =>
       runInRealm(host, realm, checkCapabilities, caller, {
         input: () => ({
           body: {
             json: {
-              ...(checks !== undefined ? { checks } : {}),
+              ...(checks !== undefined || grantedPaths === undefined
+                ? { checks: checks ?? [] }
+                : {}),
               ...(grantedPaths !== undefined ? { grantedPaths } : {}),
             },
           },

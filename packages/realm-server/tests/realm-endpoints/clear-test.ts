@@ -3188,7 +3188,13 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function (hooks) {
 
       let before = evaluations();
       let readOnly = await ask('boxel:read');
-      assert.false(readOnly.allowed, 'the read-only connection may not update');
+      assert.deepEqual(
+        { allowed: readOnly.allowed, reason: readOnly.reason },
+        // A caller the ACL lists nowhere is told one thing, with no reason,
+        // however the answer was reached.
+        { allowed: false, reason: undefined },
+        'the read-only connection may not update',
+      );
       assert.strictEqual(
         evaluations(),
         before,
@@ -3204,6 +3210,35 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function (hooks) {
       assert.true(
         evaluations() > afterRead,
         "the writing connection's check did evaluate the policy's grant",
+      );
+    });
+
+    // Where the ACL lists the user, a read-only connection is told why: its
+    // user may write, so only the ceiling refused it.
+    test('a boxel:read caller whom the ACL lets write is told no, with the reason', async function (assert) {
+      let realm = started.realms.private;
+      let access = accessTo('private');
+      let card = `${realm.url}person-1`;
+      let ask = async (token: string) => {
+        let outcome = await access.checkCapabilities(
+          { realm: realm.url, checks: [{ target: card, operation: 'update' }] },
+          await connectorCaller(token),
+        );
+        if (isRealmRefusal(outcome)) {
+          throw new Error(`refused: ${outcome.refused}: ${outcome.message}`);
+        }
+        let [{ allowed, reason }] = outcome.checks;
+        return { allowed, reason };
+      };
+      assert.deepEqual(
+        await ask(tokens.oauth.read),
+        { allowed: false, reason: 'operation-not-permitted' },
+        'the owner over a read-only connection',
+      );
+      assert.deepEqual(
+        await ask(tokens.oauth.write),
+        { allowed: true, reason: undefined },
+        'the owner over a writing connection',
       );
     });
   });

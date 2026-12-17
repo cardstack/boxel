@@ -78,6 +78,9 @@ export interface ReadWorkspace<C extends McpCaller> {
   reader: C;
   // A caller whose user may not.
   stranger: C;
+  // A caller whose user may write the workspace, over a connection that may
+  // only read (`boxel:read` alone).
+  readOnlyWriter: C;
 }
 
 export type ContractTests = Record<
@@ -597,6 +600,39 @@ export function realmAccessContract<C extends McpCaller>(
           checks: [],
         });
       };
+    tests[
+      'checkCapabilities: a call that asks nothing is answered with no answers'
+    ] = async (assert) => {
+      let { url, reader } = await readWorkspace();
+      assert.deepEqual(await check(reader, {}, url), { checks: [] });
+    };
+    tests[
+      'checkCapabilities: a connection that may only read is told no about a write its user may make'
+    ] = async (assert) => {
+      let { url, readOnlyWriter } = await readWorkspace();
+      let target = `${url}${READ_WORKSPACE.card}`;
+      let outcome = await check(
+        readOnlyWriter,
+        {
+          checks: [
+            { target, operation: 'read' },
+            { target, operation: 'update' },
+          ],
+        },
+        url,
+      );
+      assert.ok(!isRealmRefusal(outcome), JSON.stringify(outcome));
+      assert.deepEqual(
+        (outcome as Capabilities).checks.map(({ operation, allowed }) => ({
+          operation,
+          allowed,
+        })),
+        [
+          { operation: 'read', allowed: true },
+          { operation: 'update', allowed: false },
+        ],
+      );
+    };
     tests['checkCapabilities: a malformed pair is invalid input'] = async (
       assert,
     ) => {

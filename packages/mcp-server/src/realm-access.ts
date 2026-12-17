@@ -246,9 +246,9 @@ export type LintReport = Record<string, unknown>;
 // ahead of the calls, as the route's body asks it. `checks` are
 // `{ target, operation }` pairs, a target being a card's URL or a type's
 // `{ module, name }`; `grantedPaths` asks under which paths the caller may
-// invoke an operation on a type. Together they carry at most 100 questions.
-// A body the route would reject, malformed or over that cap, is refused
-// `invalid-input`.
+// invoke an operation on a type. Together they carry at most 100 questions;
+// a call that asks neither is answered with no answers. Questions the route
+// would reject, malformed or over that cap, are refused `invalid-input`.
 export interface CheckCapabilitiesInput {
   realm: string;
   checks?: CapabilityQuestion[];

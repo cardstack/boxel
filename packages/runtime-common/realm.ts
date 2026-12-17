@@ -1829,12 +1829,9 @@ function sameBytes(a: Uint8Array, b: Uint8Array): boolean {
 // rather than of a request that authenticated nobody.
 function refusesVerifiedUser(
   refusal: AclDeclined | undefined,
-  requestContext: RequestContext,
+  user: string | undefined,
 ): boolean {
-  return (
-    refusal?.declined === 'acl-insufficient' &&
-    Boolean(requestContext.authenticatedUser)
-  );
+  return refusal?.declined === 'acl-insufficient' && Boolean(user);
 }
 const ROUTER_METHODS: Method[] = [
   'GET',
@@ -4203,10 +4200,11 @@ const capabilitiesCodec: RealmCodec<
 > = {
   target: (request) => ({ url: request.url }),
   input: async (request) => {
-    let text = await request.text();
+    // A body that can't be read whole, as one a client dropped mid-send,
+    // reads as one that isn't JSON.
     let body: CheckCapabilitiesInput['body'];
     try {
-      body = { json: JSON.parse(text) };
+      body = { json: JSON.parse(await request.text()) };
     } catch {
       body = 'unreadable';
     }
@@ -12934,7 +12932,10 @@ export class Realm {
     }
     if (
       dispatch.admitsVerifiedNonReaders &&
-      refusesVerifiedUser(requestContext.coarseRefusal, requestContext)
+      refusesVerifiedUser(
+        requestContext.coarseRefusal,
+        requestContext.authenticatedUser,
+      )
     ) {
       return true;
     }
@@ -13009,7 +13010,18 @@ export class Realm {
     refusal: AclDeclined | undefined,
     requestContext: RequestContext,
   ): Promise<boolean> {
-    if (!refusesVerifiedUser(refusal, requestContext)) {
+    return await this.#policyJudgesUser(
+      refusal,
+      requestContext.authenticatedUser,
+    );
+  }
+
+  // The same, for a refusal of `user`: the user a later ask judged.
+  async #policyJudgesUser(
+    refusal: AclDeclined | undefined,
+    user: string | undefined,
+  ): Promise<boolean> {
+    if (!refusesVerifiedUser(refusal, user)) {
       return false;
     }
     return (await this.getRealmPolicy()) !== undefined;
@@ -16783,13 +16795,15 @@ export class Realm {
   // run's whole overlay (see `#runStaged`).
   #runReadKey(requestContext: RequestContext): RunOverlayKey | undefined {
     let run = requestContext.automationRun;
-    return run
-      ? {
-          runId: run.runId,
-          attempt: run.attempt,
-          grantedRealm: run.ownRealm ? '' : this.url,
-        }
-      : undefined;
+    return run ? this.#runReadKeyOf(run) : undefined;
+  }
+
+  #runReadKeyOf(run: AutomationRunCall): RunOverlayKey {
+    return {
+      runId: run.runId,
+      attempt: run.attempt,
+      grantedRealm: run.ownRealm ? '' : this.url,
+    };
   }
 
   // A run's write of one file's bytes, staged in its overlay rather than
@@ -25448,21 +25462,12 @@ export class Realm {
       // does (see `#runOperationCore`), whether or not it may write here.
       capabilityCore: (run) =>
         run
-          ? this.#runOperationCore(
-              {
-                runId: run.runId,
-                attempt: run.attempt,
-                grantedRealm: run.ownRealm ? '' : this.url,
-              },
-              run,
-            )
+          ? this.#runOperationCore(this.#runReadKeyOf(run), run)
           : this.operationCore,
-      // The question `#policyJudges` asks, of the user the caller was judged
-      // as.
-      policyJudgesDeclined: async (refusal, effectiveUser) =>
-        refusal?.declined === 'acl-insufficient' &&
-        Boolean(effectiveUser) &&
-        (await this.getRealmPolicy()) !== undefined,
+      // The question the real write is asked (`#policyJudges`), of the user
+      // the caller was judged as.
+      policyJudgesDeclined: (refusal, effectiveUser) =>
+        this.#policyJudgesUser(refusal, effectiveUser),
       chargeAnonymous: (source, caller, cost) =>
         this.#anonymous.chargeFrom(source, caller, cost),
       anonymousWriteCaller: (source) =>
