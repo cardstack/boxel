@@ -18,11 +18,13 @@ scope:
 
 # 064. Never run user JavaScript in Node
 
-The index pass is moving from a Chrome tab into the worker: each card's index
-row will be computed in Node from its parsed definition and its BXL, without
-loading the card's module. Node may parse user JavaScript and evaluate BXL,
-under a budget. It never runs user JavaScript in any form. Everything that
-needs user JavaScript to run stays in a prerender tab.
+Boxel is a platform where people and AI agents write much of the code: every
+realm holds card definitions and scripts that its users and their agents
+wrote. We can't trust that code, so it never runs in our Node processes,
+which hold the platform's secrets and serve every realm. It runs only where a
+sandbox built to contain it already exists: a prerender tab, or, for BXL, an
+interpreter that does no I/O. Node may read user JavaScript by parsing it,
+but never runs it in any form.
 
 ## 1. Decision
 
@@ -79,7 +81,7 @@ definition's code in Node instead.
 ## 2. Rationale
 
 Anyone who may write a realm can put code in it, an OAuth app with
-`boxel:write` among them [1]. Code in one of our Node processes can read that
+`boxel:write` among them, and the AI assistant writes some of it [1][2]. Code in one of our Node processes can read that
 process's environment, files and network position, and with them the
 secrets the server holds: the key that decrypts stored credentials, the realm
 secret seed and the database credentials [2]. One realm server process
@@ -89,11 +91,13 @@ in the same way. The prerender server already contains card code: it
 runs it in Chrome tabs, in a task apart from the realm server's secrets [2],
 and each tab serves one affinity [1].
 
-An index row doesn't need user code to run. The project that moves indexing
-into Node computes each row from parsed definitions and BXL, and leaves HTML
-in the tab because templates are user JavaScript [4]. A spike reproduced
-production index rows this way, from parsed modules [4]. The realm server
-already holds the same line elsewhere. It runs card operations from a form
+Moving indexing out of the tab is what made us write this down. The index
+pass is moving into the worker, where it computes each card's row from the
+card's parsed definition and its BXL instead of loading the card's module,
+and it leaves HTML in the tab because templates are user JavaScript [4]. A
+spike reproduced production index rows this way, from parsed modules [4], so
+an index row doesn't need user code to run. The realm server already holds
+the same line elsewhere. It runs card operations from a form
 lowered into the definition cache, because card modules are author-written
 and the realm is a trusted context [5]. It decides routes from rules as data,
 and ADR 015 §1.1 forbids the same forms this ADR forbids, `new Function`
