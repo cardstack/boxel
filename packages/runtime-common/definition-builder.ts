@@ -34,6 +34,12 @@ export type DefinitionBuildResult = Pick<
 // through the recorded deps, error-row expiry), so an implementation answers
 // only what the module defines and does not know about the cache.
 //
+// A result's `deps` must name every module the build read. The lookup
+// invalidates an entry only when a module its recorded deps name is
+// invalidated, so a module left out of `deps` can change without the entry
+// noticing, and the lookup goes on serving definitions built from the old
+// module.
+//
 // The lookup reads two things from an error result. A candidate URL that does
 // not exist answers a `module-error` with status 404 whose deps name nothing
 // but the module itself; the lookup then tries the next extension instead of
