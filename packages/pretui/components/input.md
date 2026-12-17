@@ -26,7 +26,7 @@ The genuine improvement over both: **invalid styling travels through a token.** 
 
 ## Accessibility
 
-Native `<input>`; no APG pattern needed. The wiring that matters: `aria-invalid` when `@invalid`, `aria-errormessage` pointing at the rendered error row, and `aria-describedby` naming the `@describedBy` ids, then the error row, then the helper row, so the error is read with the field even where `aria-errormessage` isn't supported. The error row sits in a polite live region that is there from the first render, so an error that appears later is announced.
+Native `<input>`; no APG pattern needed. The wiring that matters: `aria-invalid` when `@invalid` and not `@disabled`, `aria-errormessage` pointing at the rendered error row, and `aria-describedby` naming the `@describedBy` ids, then the error row, then the helper row, so the error is read with the field even where `aria-errormessage` isn't supported. The error row sits in a polite live region that is there from the first render, so an error that appears later is announced.
 
 Honest gaps:
 

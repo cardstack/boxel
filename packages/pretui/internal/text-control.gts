@@ -63,8 +63,9 @@ export class TextControl extends Component<TextControlSignature> {
       .join(' ');
     return ids || undefined;
   }
+  // A disabled field can't be fixed, so it isn't announced as invalid.
   get ariaInvalid() {
-    return this.args.invalid ? 'true' : undefined;
+    return this.args.invalid && !this.args.disabled ? 'true' : undefined;
   }
   handleInput = (event: Event) => {
     this.args.onInput?.(
