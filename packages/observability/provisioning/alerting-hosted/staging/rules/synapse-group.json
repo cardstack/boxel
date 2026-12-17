@@ -1,0 +1,285 @@
+{
+  "apiVersion": 1,
+  "groups": [
+    {
+      "orgId": 1,
+      "name": "synapse-group",
+      "folder": "defd2d156sav4d",
+      "interval": "60s",
+      "rules": [
+        {
+          "uid": "synapse-main-process-cpu",
+          "title": "Synapse main process CPU saturated",
+          "condition": "C",
+          "data": [
+            {
+              "refId": "A",
+              "queryType": "",
+              "relativeTimeRange": {
+                "from": 600,
+                "to": 0
+              },
+              "datasourceUid": "bes7ustjf8w74b",
+              "model": {
+                "datasource": {
+                  "type": "prometheus",
+                  "uid": "bes7ustjf8w74b"
+                },
+                "editorMode": "code",
+                "expr": "max by (job) (rate(process_cpu_seconds_total{job=\"synapse\"}[2m]))",
+                "instant": true,
+                "range": false,
+                "intervalMs": 1000,
+                "maxDataPoints": 43200,
+                "refId": "A"
+              }
+            },
+            {
+              "refId": "B",
+              "queryType": "",
+              "relativeTimeRange": {
+                "from": 0,
+                "to": 0
+              },
+              "datasourceUid": "__expr__",
+              "model": {
+                "datasource": {
+                  "type": "__expr__",
+                  "uid": "__expr__"
+                },
+                "expression": "A",
+                "intervalMs": 1000,
+                "maxDataPoints": 43200,
+                "reducer": "last",
+                "refId": "B",
+                "type": "reduce"
+              }
+            },
+            {
+              "refId": "C",
+              "queryType": "",
+              "relativeTimeRange": {
+                "from": 0,
+                "to": 0
+              },
+              "datasourceUid": "__expr__",
+              "model": {
+                "conditions": [
+                  {
+                    "evaluator": {
+                      "params": [0.9],
+                      "type": "gt"
+                    }
+                  }
+                ],
+                "datasource": {
+                  "type": "__expr__",
+                  "uid": "__expr__"
+                },
+                "expression": "B",
+                "intervalMs": 1000,
+                "maxDataPoints": 43200,
+                "refId": "C",
+                "type": "threshold"
+              }
+            }
+          ],
+          "noDataState": "Alerting",
+          "execErrState": "Error",
+          "for": "5m",
+          "annotations": {
+            "summary": "{{ if $values }}The Synapse main process has used {{ printf \"%.2f\" $values.B.Value }} CPU cores for at least 5 minutes. The main process runs on one Python thread, so near one core it is saturated whatever the task's vCPU count, and sync, message sends and logins slow down for every user. ECS CPUUtilization under-reports this: one core of a 4 vCPU task reads as 25%. Find who is sending: the Synapse dashboard's Top 10 Request Counts and Total CPU Usage by Endpoint panels, and the realm server's Matrix send rate in its logs (tail-logs.sh --env staging --service synapse).{{ else }}This rule found no process_cpu_seconds_total series for job synapse, or could not run its query. Either Synapse is down, or its metrics no longer reach Prometheus: check that the Synapse task's ADOT collector sidecar is running and remote-writing, and that the synapse-prometheus data source still reaches the AMP workspace.{{ end }}"
+          },
+          "isPaused": false,
+          "notification_settings": {
+            "receiver": "Discord alarms-staging-internal"
+          }
+        },
+        {
+          "uid": "synapse-event-send-time-p90",
+          "title": "Synapse event send time p90 over 2s",
+          "condition": "C",
+          "data": [
+            {
+              "refId": "A",
+              "queryType": "",
+              "relativeTimeRange": {
+                "from": 600,
+                "to": 0
+              },
+              "datasourceUid": "bes7ustjf8w74b",
+              "model": {
+                "datasource": {
+                  "type": "prometheus",
+                  "uid": "bes7ustjf8w74b"
+                },
+                "editorMode": "code",
+                "expr": "histogram_quantile(0.9, sum by (le) (rate(synapse_http_server_response_time_seconds_bucket{job=\"synapse\",servlet=\"RoomSendEventRestServlet\",code=~\"2..\"}[2m])))",
+                "instant": true,
+                "range": false,
+                "intervalMs": 1000,
+                "maxDataPoints": 43200,
+                "refId": "A"
+              }
+            },
+            {
+              "refId": "B",
+              "queryType": "",
+              "relativeTimeRange": {
+                "from": 0,
+                "to": 0
+              },
+              "datasourceUid": "__expr__",
+              "model": {
+                "datasource": {
+                  "type": "__expr__",
+                  "uid": "__expr__"
+                },
+                "expression": "A",
+                "intervalMs": 1000,
+                "maxDataPoints": 43200,
+                "reducer": "last",
+                "refId": "B",
+                "type": "reduce"
+              }
+            },
+            {
+              "refId": "C",
+              "queryType": "",
+              "relativeTimeRange": {
+                "from": 0,
+                "to": 0
+              },
+              "datasourceUid": "__expr__",
+              "model": {
+                "conditions": [
+                  {
+                    "evaluator": {
+                      "params": [2],
+                      "type": "gt"
+                    }
+                  }
+                ],
+                "datasource": {
+                  "type": "__expr__",
+                  "uid": "__expr__"
+                },
+                "expression": "B",
+                "intervalMs": 1000,
+                "maxDataPoints": 43200,
+                "refId": "C",
+                "type": "threshold"
+              }
+            }
+          ],
+          "noDataState": "OK",
+          "execErrState": "Error",
+          "for": "5m",
+          "annotations": {
+            "summary": "{{ if $values }}For at least 5 minutes, one in ten successful Matrix message sends took longer than {{ printf \"%.1f\" $values.B.Value }} seconds (p90, the Synapse dashboard's Event Send Time Quantiles). Users see AI assistant replies and realm updates arrive late. The usual cause is a saturated Synapse main process (see the CPU alert in this group) or a slow database (the dashboard's Database row).{{ else }}Grafana could not run this rule's query against synapse-prometheus, so this alert says nothing about Synapse. Check that the synapse-prometheus data source still reaches the AMP workspace, and that the Synapse task's ADOT collector sidecar is running and remote-writing.{{ end }}"
+          },
+          "isPaused": false,
+          "notification_settings": {
+            "receiver": "Discord alarms-staging-internal"
+          }
+        },
+        {
+          "uid": "synapse-alb-504",
+          "title": "Synapse ALB 504 surge",
+          "condition": "C",
+          "data": [
+            {
+              "refId": "A",
+              "queryType": "",
+              "relativeTimeRange": {
+                "from": 300,
+                "to": 0
+              },
+              "datasourceUid": "cef5x9o3yzawwf",
+              "model": {
+                "datasource": {
+                  "type": "cloudwatch",
+                  "uid": "cef5x9o3yzawwf"
+                },
+                "id": "a",
+                "refId": "A",
+                "queryMode": "Metrics",
+                "metricQueryType": 0,
+                "metricEditorMode": 1,
+                "expression": "SEARCH('{AWS/ApplicationELB,LoadBalancer} MetricName=\"HTTPCode_ELB_504_Count\" LoadBalancer=synapse-staging', 'Sum', 60)",
+                "namespace": "",
+                "metricName": "",
+                "dimensions": {},
+                "statistic": "",
+                "period": "60",
+                "region": "default",
+                "matchExact": true,
+                "intervalMs": 1000,
+                "maxDataPoints": 43200
+              }
+            },
+            {
+              "refId": "B",
+              "queryType": "",
+              "relativeTimeRange": {
+                "from": 0,
+                "to": 0
+              },
+              "datasourceUid": "__expr__",
+              "model": {
+                "datasource": {
+                  "type": "__expr__",
+                  "uid": "__expr__"
+                },
+                "expression": "A",
+                "intervalMs": 1000,
+                "maxDataPoints": 43200,
+                "reducer": "sum",
+                "refId": "B",
+                "type": "reduce"
+              }
+            },
+            {
+              "refId": "C",
+              "queryType": "",
+              "relativeTimeRange": {
+                "from": 0,
+                "to": 0
+              },
+              "datasourceUid": "__expr__",
+              "model": {
+                "conditions": [
+                  {
+                    "evaluator": {
+                      "params": [10],
+                      "type": "gt"
+                    }
+                  }
+                ],
+                "datasource": {
+                  "type": "__expr__",
+                  "uid": "__expr__"
+                },
+                "expression": "B",
+                "intervalMs": 1000,
+                "maxDataPoints": 43200,
+                "refId": "C",
+                "type": "threshold"
+              }
+            }
+          ],
+          "noDataState": "OK",
+          "execErrState": "Error",
+          "for": "0s",
+          "annotations": {
+            "summary": "{{ if $values }}The synapse-staging ALB returned {{ printf \"%.0f\" $values.B.Value }} 504s in the last 5 minutes: Synapse did not answer requests within the ALB's idle timeout. Users' sync, sends and logins time out. Check the CPU and event send time alerts in this group and the Synapse dashboard; a Synapse whose main process is pinned near one core produces exactly this.{{ else }}Grafana could not run this rule's CloudWatch query, so this alert says nothing about the Synapse ALB: the Error annotation's text says why, usually throttling or a missing permission.{{ end }}"
+          },
+          "isPaused": false,
+          "notification_settings": {
+            "receiver": "Discord alarms-staging-internal"
+          }
+        }
+      ]
+    }
+  ]
+}
