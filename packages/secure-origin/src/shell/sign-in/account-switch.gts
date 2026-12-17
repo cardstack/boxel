@@ -8,8 +8,9 @@
 // kept session has ended, or the browser doesn't keep it, the user signs in
 // as it here first; signing in as anyone else ends that session and says so.
 //
-// An add sets the window's session aside and shows the sign-in form, unless
-// the browser already keeps as many accounts as it may. Signing in as an
+// An add shows the sign-in form, unless the browser already keeps as many
+// accounts as it may. The window keeps its session until another signs in,
+// so opening this page alone sets nothing aside. Signing in as an
 // account the browser already has switches to it and says so; signing in as
 // the account the app is on goes back to the app.
 //
@@ -37,13 +38,14 @@ import {
   beginSwitch,
   displayNameOf,
   forgetSwitchRequest,
+  isInBrowser,
   noteAlreadyHere,
   otherAccounts,
-  setCurrentAside,
   switchBegun,
   switchRequest,
   switchTo,
   switchToKept,
+  takeOtherAccount,
   wasAlreadyHere,
 } from '../../security/accounts.js';
 import {
@@ -309,6 +311,13 @@ export default class AccountSwitch extends Component {
       this.page.state = { name: 'choose' };
       return;
     }
+    // Back from a Google sign-in as another account, which the callback
+    // ended.
+    let signedInAs = takeOtherAccount();
+    if (signedInAs) {
+      this.page.state = { name: 'other-account', signedInAs, wanted };
+      return;
+    }
     if (!begun) {
       beginSwitch(storedSession()?.user);
     }
@@ -334,16 +343,24 @@ export default class AccountSwitch extends Component {
       return;
     }
     // The browser doesn't keep the account, or its kept session has ended.
-    setCurrentAside();
+    // An account it doesn't keep is one more, which a browser at its limit
+    // can't take.
+    if (!isInBrowser(wanted) && atLimit()) {
+      this.page.state = { name: 'at-limit' };
+      return;
+    }
+    // The window keeps its session until the user signs in as `wanted`:
+    // `adoptSession` sets it aside then.
     this.page.state = { name: 'sign-in-again', user: wanted };
   }
 
   private async startAdd(begun: { from?: string } | undefined) {
     if (begun) {
-      // Back from Google, or reloaded: the window is signed in as whoever
-      // signed in, or still signed out.
+      // Back from Google, or reloaded. The window is signed in as the account
+      // just added, or still as the one the add began from: that one is an
+      // add only once a sign-in has found it already here.
       let current = await liveSession(this.config);
-      if (current) {
+      if (current && (current.user !== begun.from || wasAlreadyHere())) {
         this.addedAccount(current, begun.from);
         return;
       }
@@ -354,8 +371,9 @@ export default class AccountSwitch extends Component {
       this.page.state = { name: 'at-limit' };
       return;
     }
+    // The window keeps its session until another signs in: `adoptSession`
+    // sets it aside then.
     beginSwitch(storedSession()?.user);
-    setCurrentAside();
     this.page.state = { name: 'add' };
   }
 

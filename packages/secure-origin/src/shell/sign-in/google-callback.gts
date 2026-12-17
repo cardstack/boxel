@@ -16,6 +16,7 @@ import {
   accountSwitcherOn,
   adoptSession,
   noteAlreadyHere,
+  noteOtherAccount,
   switchRequest,
 } from '../../security/accounts.js';
 import { pendingReturnUser } from '../../security/app-handoff.js';
@@ -179,16 +180,14 @@ export default class GoogleCallback extends Component {
   // A Google sign-in in the middle of switching accounts, or adding one: the
   // account joins the others this browser keeps, and the sign-in page carries
   // the switch on. One that isn't the account a switch asked for is ended,
-  // never kept.
+  // never kept, and the sign-in page says so with the same Try again and
+  // Cancel a password sign-in gets.
   private continueSwitch(request: 'switch' | 'add', session: Session) {
     let wanted = request === 'switch' ? pendingReturnUser() : undefined;
     if (wanted && session.user !== wanted) {
       void endSession(readConfig(), session).catch(() => undefined);
-      this.page.state = {
-        name: 'failed',
-        error: `You signed in as ${session.user}, not ${wanted}, so that sign-in was ended.`,
-        startAgain: pageURL('sign-in'),
-      };
+      noteOtherAccount(session.user);
+      navigation.replace(pageURL('sign-in'));
       return;
     }
     if (adoptSession(session) && request === 'add') {
