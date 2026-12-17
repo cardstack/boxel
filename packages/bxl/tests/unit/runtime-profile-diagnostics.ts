@@ -1,5 +1,5 @@
 import { deepStrictEqual, ok, strictEqual, throws } from 'node:assert';
-import { bxl, evaluateBxl, prepareBxlSafe } from '../../src/index.ts';
+import { bxl, evaluateBxl, jq, prepareBxlSafe } from '../../src/index.ts';
 import { evaluateBxlBare } from '../../src/runtime-bare.ts';
 import {
   currentRequestContext,
@@ -12,10 +12,41 @@ if (preparedDef.ok) {
   strictEqual(preparedDef.value.evaluate({}).value, 6);
 }
 
+strictEqual(
+  bxl(
+    jq`def twice(x): x * 2; def plusTwice: . + twice(.); .n | plusTwice`,
+  ).call({ n: 3 }),
+  9,
+  'computeVia accepts a non-recursive helper, including one that calls another',
+);
+
+// Preparation follows each helper call into the helper's body, so a recursive
+// helper has to be refused before the program is prepared: the assertions
+// match the profile diagnostic, which a stack overflow would not.
+for (const [source, cycle] of [
+  [
+    'def countdown: if . > 0 then . - 1 | countdown else . end; countdown',
+    /countdown\/0 calls itself/,
+  ],
+  [
+    'def isEven: if . == 0 then true else . - 1 | def isOdd: if . == 0 then false else . - 1 | isEven end; isOdd end; isEven',
+    /isEven\/0 → isOdd\/0 → isEven\/0 call each other/,
+  ],
+  ['def step(f): f; def loop: step(loop); loop', /loop\/0 calls itself/],
+] as const) {
+  throws(
+    () => bxl(source, { readableSyntax: false }),
+    (error: Error) =>
+      /derive-def-recursive:/.test(error.message) && cycle.test(error.message),
+    `computeVia refuses the recursive helper in ${source}`,
+  );
+}
+
 throws(
-  () => bxl('def twice(x): x * 2; twice(3)'),
-  /derive-def-banned:.*does not allow user-defined helpers/,
-  'computeVia rejects def with an explicit derive-profile capability diagnostic',
+  () =>
+    bxl(jq`def stamp: NOW(); def caption: "at " + (stamp | tostring); caption`),
+  /derive-call-banned:.*NOW/,
+  'a volatile call stays banned when it is reached through another helper',
 );
 
 throws(

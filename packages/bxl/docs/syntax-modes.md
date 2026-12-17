@@ -72,7 +72,7 @@ The derive profile applies to all three source forms. It allows deterministic
 record-local computation, including arrays, filters, optional access, Excel
 helpers, and object shaping. It rejects volatile calls (`NOW`, `RAND`, `now`),
 request/mutation context (`@User`, `$new`, `$old`), authored jq `try` /
-`catch`, `def`, `error`, and runtime metadata helpers.
+`catch`, recursive `def` helpers, `error`, and runtime metadata helpers.
 
 ## The decision tree
 

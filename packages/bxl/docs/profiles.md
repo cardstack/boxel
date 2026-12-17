@@ -392,9 +392,15 @@ NPV(0.1, CashFlows)
 
 A `reduce` fold for portfolio coverage bitmasks — record-local data, deterministic fold body, terminates on the materialized array. Allowed in `derive`.
 
+```bxl
+def lineTotal: .quantity * .unitPrice; def taxed: lineTotal * 1.2; .lineItems | map(taxed)
+```
+
+A user-defined helper is allowed in `derive`, including one that calls another. Its body is checked like the rest of the expression, so a helper that calls `NOW()` is refused, and so is a helper that calls such a helper.
+
 Restrictions:
 
-- no user-defined `def` helpers
+- no recursive `def` helpers: a helper that calls itself, directly or through other helpers, is refused with `derive-def-recursive` before the expression is prepared
 - no recursive descent
 - no jq assignment operators
 - no jq `try` / `catch`

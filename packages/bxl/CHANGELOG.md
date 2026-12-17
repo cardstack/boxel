@@ -65,6 +65,15 @@ versions may change syntax behavior until `1.0.0`.
 
 ### Changed
 
+- **`derive` accepts non-recursive `def` helpers.** `bxl()` / `expression()`
+  and any `derive` profile check accept a helper whose body passes the
+  profile's checks, including one that calls another helper. A helper that
+  calls itself, directly or through other helpers, is refused with
+  `derive-def-recursive`, and `bxl()` now checks the profile before it
+  prepares the program, so a recursive helper is refused instead of
+  overflowing the stack. Volatile calls such as `NOW()` stay refused when they
+  sit inside a helper. `derive-def-banned` is no longer emitted.
+
 - **jq 1.7.1 conformance.** Lookups, `has`, `getpath`, `setpath`, `del` and
   object construction use own-property semantics: `.["toString"]` is `null`,
   `has("toString")` is false, and `setpath(["__proto__", …])` no longer
