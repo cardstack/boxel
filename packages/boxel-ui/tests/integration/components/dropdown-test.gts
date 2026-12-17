@@ -1,6 +1,6 @@
 import {
-  type BoxelDropdownAPI,
   BoxelDropdown,
+  type BoxelDropdownAPI,
   BoxelSelect,
   Menu as BoxelMenu,
 } from '@cardstack/boxel-ui/components';

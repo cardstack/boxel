@@ -529,8 +529,8 @@ test.describe('Host mode routing rules', () => {
   // Deliberately a ceiling with headroom rather than a sum, because no exact
   // worst case exists to add up. `waitUntil` checks its deadline only between
   // attempts, so any poll can overshoot by one whole in-flight request — a
-  // readiness request alone can hold ~70s (`READINESS_REQUEST_BUDGET_MS` plus
-  // `awaitPublishedHtmlReady`'s wait) before answering. And realm creation's
+  // readiness request can hold up to `READINESS_REQUEST_BUDGET_MS` before
+  // answering. And realm creation's
   // navigations and `locator.waitFor()` calls have no deadline at all: the
   // config sets neither `actionTimeout` nor `navigationTimeout`, so this budget
   // is the only thing bounding them.

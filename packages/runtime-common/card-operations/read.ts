@@ -153,6 +153,12 @@ async function readDocument(
     skipQueryBackedExpansion: opts.skipQueryBackedExpansion ?? false,
     resolveLinksOnly: links === 'ids',
     skipLinkAssemblyBudget: opts.skipLinkAssemblyBudget ?? false,
+    ...(opts.crossRealmReader
+      ? { crossRealmReader: opts.crossRealmReader }
+      : {}),
+    ...(opts.onCrossRealmRead
+      ? { onCrossRealmRead: opts.onCrossRealmRead }
+      : {}),
   });
   if (result === undefined) {
     // A path with no instance row may still hold bytes: a file asked for as

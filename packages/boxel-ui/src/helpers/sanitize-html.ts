@@ -1,4 +1,4 @@
-import { type SafeString, htmlSafe } from '@ember/template';
+import { htmlSafe, type SafeString } from '@ember/template';
 import DOMPurify from 'dompurify';
 
 let domPurify: typeof DOMPurify;

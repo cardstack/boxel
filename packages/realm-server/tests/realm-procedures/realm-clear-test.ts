@@ -79,7 +79,6 @@ function route(flags: Partial<RouteFacts> = {}): RouteFacts {
     coarseReadOnly: false,
     appliesArchivedSeal: false,
     admitsVerifiedNonReaders: false,
-    grantableBytes: false,
     operationalEndpoint: false,
     aclOnly: false,
     takesRunWrites: false,

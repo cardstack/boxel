@@ -296,6 +296,11 @@ describe('realm push (integration)', () => {
     expect(checkpoints[0].source).toBe('local');
     expect(checkpoints[0].message).toContain('2 files');
     expect(checkpoints[0].message).toContain('~2');
+    // The implicit checkpoint says once that local checkpoints are going away.
+    expect(
+      res.stderr.split('Local checkpoints in .boxel-history/ are deprecated')
+        .length - 1,
+    ).toBe(1);
   });
 
   it('incremental push skips unchanged files and only checkpoints the changed one', async () => {

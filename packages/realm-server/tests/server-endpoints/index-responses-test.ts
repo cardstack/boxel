@@ -41,11 +41,10 @@ import fsExtra from 'fs-extra';
 const { copySync, ensureDirSync } = fsExtra;
 import '@cardstack/runtime-common/helpers/code-equality-assertion';
 
-// A single readiness request holds for as long as its own gates take:
-// READINESS_REQUEST_BUDGET_MS across startup / in-flight index / index-lane
-// settle, then `awaitPublishedHtmlReady`'s own budget on top. Roughly 70s
-// today. `waitUntil` tests its deadline between attempts and never abandons
-// one in flight, so a poll can overshoot its budget by a whole request.
+// A single readiness request holds for at most READINESS_REQUEST_BUDGET_MS,
+// shared across all of its gates, prerendered HTML included. `waitUntil`
+// tests its deadline between attempts and never abandons one in flight, so a
+// poll can overshoot its budget by a whole request.
 const READINESS_POLL_TIMEOUT_MS = 90_000;
 
 // Budget for a published-realm module's per-test setup hook: realm boot on

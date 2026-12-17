@@ -419,12 +419,14 @@ export interface ApprovedBinding {
 // one batch. A slot already bound is approved again: its key or share, grant
 // and fingerprint move to what this confirmation says, and it is active.
 //
-// A confirmation that names an automation (`automation`) also approves that
-// automation to use each binding it writes, at the automation's version as
-// it is now (`current`). It names the version its approver was shown
+// A confirmation that names automations (`automations`) also approves each
+// of them to use each binding it writes for an operation that automation
+// declares (`operations`, as `<module>#<name>/<operation>` with the module
+// as bindings spell it), at the automation's version as it is now
+// (`current`). It names the version its approver was shown for each
 // (`expectedVersion`, as `confirmationOf` spells it, so every cap is part of
-// it), and is refused when the automation's capability or any cap has
-// changed since.
+// it), and is refused when any automation's scope or any cap has changed
+// since.
 //
 // A slot approved again with another key or share ends the automation
 // approvals its binding had (`endAutomationKeyApprovalsIn`); the automations
@@ -441,7 +443,7 @@ export async function approveBindings(
     interactive = false,
     anonymous,
     dailyBudgets = {},
-    automation,
+    automations = [],
   }: {
     core: Pick<
       OperationCore,
@@ -458,11 +460,7 @@ export async function approveBindings(
     // for a share's first interactive approval, accepted for any share an
     // interactive approval fills, and refused otherwise.
     dailyBudgets?: Record<string, number>;
-    automation?: {
-      automationId: string;
-      expectedVersion: string;
-      current: AutomationVersion;
-    };
+    automations?: ApprovedAutomation[];
   },
 ): Promise<{
   batchId: string;
@@ -472,15 +470,16 @@ export async function approveBindings(
   if (anonymous) {
     throw new UserKeyError(403, 'anonymous use of a binding is not offered');
   }
-  if (
-    automation &&
-    confirmationOf(await versionKeyOf(automation.current)) !==
+  for (let automation of automations) {
+    if (
+      confirmationOf(await versionKeyOf(automation.current)) !==
       automation.expectedVersion
-  ) {
-    throw new UserKeyError(
-      409,
-      'the automation changed since its approval was shown; show it again',
-    );
+    ) {
+      throw new UserKeyError(
+        409,
+        'the automation changed since its approval was shown; show it again',
+      );
+    }
   }
   for (let [shareId, budget] of Object.entries(dailyBudgets)) {
     if (!interactive) {
@@ -680,16 +679,32 @@ export async function approveBindings(
         });
       }
     }
-    if (automation) {
+    for (let automation of automations) {
       await writeAutomationKeyApprovalsIn(txQuery, {
         automationId: automation.automationId,
-        bindingIds: approved.map(({ binding }) => binding.id),
+        bindingIds: approved
+          .filter(({ binding }) =>
+            automation.operations.has(
+              `${binding.type.module}#${binding.type.name}/${binding.operation}`,
+            ),
+          )
+          .map(({ binding }) => binding.id),
         approver,
         version: automation.current,
       });
     }
   });
   return { batchId, approved, affected };
+}
+
+// An automation a confirmation approves (`approveBindings`).
+export interface ApprovedAutomation {
+  automationId: string;
+  expectedVersion: string;
+  current: AutomationVersion;
+  // The operations it declares, as `<module>#<name>/<operation>` with the
+  // module as bindings spell it (`bindingType`).
+  operations: Set<string>;
 }
 
 // A card of the realm, as an operation approved per instance names it: the
@@ -1269,10 +1284,15 @@ export type BindingLookup = Omit<CallApiSlotLookup, 'instance'> & {
 // the automation the attempt that owns it read, with the run's identity as
 // payer. `automationId` is null for a run with no row, and `version` is null
 // until the attempt records it; either way no automation approval matches.
+// `matchesOn` names the approval column the version's key is compared with: a
+// run whose attempt recorded only the older capability key (an attempt that
+// started before the scope key existed, or one a worker on the previous
+// release admitted) matches the approvals that carry the same capability key.
 export interface RunApproval {
   automationId: string | null;
   manual: boolean;
   version: AutomationVersionKey | null;
+  matchesOn: 'scope_key' | 'capability_key';
 }
 
 // The run `runId` names, as its calls are checked against it.
@@ -1282,23 +1302,34 @@ export async function runApprovalOf(
 ): Promise<RunApproval> {
   let [row] = runId
     ? await query(dbAdapter, [
-        'SELECT automation_id, trigger, version_capability_key, version_caps FROM automation_runs WHERE id =',
+        'SELECT automation_id, trigger, version_scope_key, version_capability_key, version_caps FROM automation_runs WHERE id =',
         param(runId),
       ])
     : [];
   if (!row) {
-    return { automationId: null, manual: false, version: null };
+    return {
+      automationId: null,
+      manual: false,
+      version: null,
+      matchesOn: 'scope_key',
+    };
   }
+  let matchesOn: RunApproval['matchesOn'] =
+    row.version_scope_key == null && row.version_capability_key != null
+      ? 'capability_key'
+      : 'scope_key';
+  let key =
+    matchesOn === 'scope_key'
+      ? row.version_scope_key
+      : row.version_capability_key;
   return {
     automationId: String(row.automation_id),
     manual: row.trigger === MANUAL_RUN_TRIGGER,
     version:
-      row.version_capability_key == null
+      key == null
         ? null
-        : recordedVersionKey({
-            capabilityKey: row.version_capability_key,
-            caps: row.version_caps,
-          }),
+        : recordedVersionKey({ capabilityKey: key, caps: row.version_caps }),
+    matchesOn,
   };
 }
 
@@ -1311,7 +1342,7 @@ function runApprovedColumn(run: RunApproval | undefined): Expression {
     return ['FALSE'];
   }
   let matches: Expression = [
-    'a.capability_key = ',
+    `a.${run.matchesOn} = `,
     param(capability.key),
     ...AUTOMATION_CAP_NAMES.flatMap((name): Expression => {
       // A ceiling the approval leaves null or unnamed bounds nothing; a cap

@@ -2,6 +2,7 @@ import { ensureTrailingSlash } from '@cardstack/runtime-common/paths';
 import { SupportedMimeType } from '@cardstack/runtime-common/supported-mime-type';
 import type { ProfileManager } from './profile-manager.ts';
 import { resolveRealmAuthenticator } from './auth-resolver.ts';
+import type { RealmIdentifier } from '@cardstack/runtime-common/realm-identifiers';
 import { resolveRealmIdentifier } from './resolve-realm-identifier.ts';
 import type { RealmAuthenticator } from './realm-authenticator.ts';
 
@@ -126,7 +127,7 @@ export interface ReadHistoryOptions extends HistoryRequestOptions {
  * (the default) for the whole realm.
  */
 export async function readRealmHistory(
-  realmUrl: string,
+  realmUrl: RealmIdentifier,
   path = '/',
   options: ReadHistoryOptions = {},
 ): Promise<HistoryCallResult<HistoryAnswer>> {
@@ -148,7 +149,7 @@ export async function readRealmHistory(
  * directory is named with a trailing `/`; `/` is the realm's root.
  */
 export async function readRealmAtRevision(
-  realmUrl: string,
+  realmUrl: RealmIdentifier,
   revision: string,
   path: string,
   options: HistoryRequestOptions & {
@@ -173,7 +174,7 @@ const RANGE_BYTES = 4 * 1024 * 1024;
  * answered `too-large` for.
  */
 export async function readRealmFileBytesAtRevision(
-  realmUrl: string,
+  realmUrl: RealmIdentifier,
   revision: string,
   path: string,
   size: number,
@@ -225,7 +226,7 @@ const SEARCH_PAGE = 500;
  * realm's history is read from the newest revision back until it is found.
  */
 export async function findRealmRevision(
-  realmUrl: string,
+  realmUrl: RealmIdentifier,
   revision: string,
   options: HistoryRequestOptions = {},
 ): Promise<
@@ -333,10 +334,109 @@ export async function findRealmRevision(
   };
 }
 
+export interface RevertPlanEntry {
+  path: string;
+  action: 'create' | 'write' | 'delete';
+  diff?: string;
+  diffOmitted?: 'binary' | 'too-large' | 'budget';
+}
+
+export interface NotRestorable {
+  path: string;
+  size: number;
+  reason: 'content-not-kept' | 'too-large' | 'reserved';
+}
+
+export type RevertPlanAnswer =
+  | ({
+      kind: 'revert-plan';
+      path: string;
+      revision: string;
+      // Sorted by path. Empty when the path already matches the revision.
+      plan: RevertPlanEntry[];
+      diffsTruncated?: boolean;
+      warnings: {
+        // Files the revert leaves as they are, since history can't restore
+        // them.
+        notRestorable: NotRestorable[];
+        // Links the realm would hold broken once the revert is applied.
+        brokenLinks: { from: string; to: string }[];
+        // The index was behind, so links to removed cards may be missing.
+        incomplete?: boolean;
+      };
+      // Pass to `revertRealmPath` to apply exactly this plan.
+      previewToken: string;
+    } & Omit<HistoryRecording, 'pendingTruncated'> & {
+        pendingTruncated?: boolean;
+      })
+  | { kind: 'revision-not-found' }
+  | { kind: 'history-unavailable' };
+
+export type RevertAnswer =
+  | {
+      kind: 'reverted';
+      path: string;
+      revision: string;
+      forced?: boolean;
+      changes: { path: string; action: 'create' | 'write' | 'delete' }[];
+      notRestorable: NotRestorable[];
+    }
+  | { kind: 'revision-not-found' }
+  | { kind: 'history-unavailable' };
+
+/**
+ * Preview reverting `path` (a file, a directory ending in `/`, or `/` for
+ * the whole realm) to `revision`: the files it would write, create and
+ * delete, with diffs, warnings, and a token that applies exactly this plan.
+ * Writes nothing.
+ */
+export async function dryRunRealmRevert(
+  realmUrl: RealmIdentifier,
+  revision: string,
+  path = '/',
+  options: HistoryRequestOptions = {},
+): Promise<HistoryCallResult<RevertPlanAnswer>> {
+  return await invokeHistoryOperation<RevertPlanAnswer>(
+    realmUrl,
+    'dryRunRevert',
+    path,
+    { revision },
+    options,
+  );
+}
+
+/**
+ * Revert `path` to `revision` as one new revision. Needs the `previewToken`
+ * of a dry run of the same revert, which the realm refuses with a 409
+ * (`code: 'version-conflict'`) when anything under the path changed since,
+ * unless `force` is set.
+ */
+export async function revertRealmPath(
+  realmUrl: RealmIdentifier,
+  revision: string,
+  path = '/',
+  options: HistoryRequestOptions &
+    ({ previewToken: string; force?: false } | { force: true }),
+): Promise<HistoryCallResult<RevertAnswer>> {
+  return await invokeHistoryOperation<RevertAnswer>(
+    realmUrl,
+    'revertHistory',
+    path,
+    {
+      revision,
+      ...('previewToken' in options && options.previewToken
+        ? { previewToken: options.previewToken }
+        : {}),
+      ...(options.force ? { force: true } : {}),
+    },
+    options,
+  );
+}
+
 // Invokes one history operation on a path in the realm.
 async function invokeHistoryOperation<T>(
-  realmUrl: string,
-  name: 'readHistory' | 'readAtRevision',
+  realmUrl: RealmIdentifier,
+  name: 'readHistory' | 'readAtRevision' | 'dryRunRevert' | 'revertHistory',
   path: string,
   data: Record<string, unknown>,
   options: HistoryRequestOptions,
@@ -422,7 +522,24 @@ function refusalMessage(
     return `${realm} did not accept this profile's credentials. Sign in again with \`boxel profile add\`, or switch to a profile that can reach the realm.`;
   }
   if (status === 403) {
-    return `This profile may not read the history of ${realm}: reading a realm's history needs write access to it, or a policy grant for ${name}.`;
+    return name === 'revertHistory' || name === 'dryRunRevert'
+      ? `This profile may not revert ${realm}: a revert needs write access to every file it changes, or a policy grant for ${name} that covers them.`
+      : `This profile may not read the history of ${realm}: reading a realm's history needs write access to it, or a policy grant for ${name}.`;
+  }
+  if (status === 409 && error?.code === 'version-conflict') {
+    return `Something under the path changed after the revert was previewed, so nothing was reverted. Run the revert again to preview the current state, or force it (\`--force\`, or \`force: true\`) to revert over the change.`;
+  }
+  if (
+    status === 400 &&
+    name === 'revertHistory' &&
+    error?.code === 'invalid-params' &&
+    /previewToken/.test(String(error?.detail ?? '')) &&
+    /expired/.test(String(error?.detail ?? ''))
+  ) {
+    return `The revert's preview is no longer valid (a preview lasts 30 minutes), so nothing was reverted. Run the revert again to preview it.`;
+  }
+  if (status === 503 && error?.code === 'write-lock-timeout') {
+    return `Files under the path kept changing while the revert was starting, so nothing was reverted. Try again shortly.`;
   }
   let detail =
     typeof error?.detail === 'string'

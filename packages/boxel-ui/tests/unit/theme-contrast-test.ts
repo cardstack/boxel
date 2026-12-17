@@ -1,7 +1,7 @@
 import {
-  type RGB,
   calculateContrast,
   calculateLuminance,
+  type RGB,
   targetContrast,
 } from '@cardstack/boxel-ui/helpers';
 import { module, test } from 'qunit';

@@ -271,7 +271,11 @@ A verified caller MUST NOT carry `secureSession` (ADR 005 §1.2). An entry
 MUST NOT map a scope to key management, reads included, to a route that needs a
 secure session, to a route that mints a token or a signed URL other than the
 Matrix sign-in route below, or to a route that changes a realm's permissions.
-Creating a realm, which writes only its
+Reading the state of an automation's key approvals, which a realm's
+`_automation-status` shows only to a direct writer (each slot's share label,
+key owner, suspension and approval, never a key's value), is not key
+management: it changes no key or share, and shows the token no more than its
+user sees on the automation's card. Creating a realm, which writes only its
 creator's own permissions on a realm that didn't exist, doesn't change a
 realm's permissions. Nor does publishing one: it writes read for everyone
 only on the published copy, a separate read-only realm it creates, and the
