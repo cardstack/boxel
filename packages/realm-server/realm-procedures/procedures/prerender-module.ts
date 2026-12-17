@@ -58,6 +58,28 @@ export const prerenderModuleDescriptor: ServerDescriptor<'user'> = {
   },
 };
 
+// A failure the work didn't word, worded to the caller and named in the log
+// line, by the route and the connector alike.
+export const PRERENDER_MODULE_FAILURE = {
+  answer: 'The module could not be checked. Try again.',
+  log: 'check a module',
+};
+
+// The document a module check answers with, on the route and through the
+// connector.
+export function prerenderModuleDocument(
+  url: string,
+  response: ModuleRenderResponse,
+) {
+  return {
+    data: {
+      type: 'prerender-module-result',
+      id: url,
+      attributes: { ...response },
+    },
+  };
+}
+
 export const prerenderModule: ServerProcedure<
   PrerenderModuleInput,
   ModuleRenderResponse,

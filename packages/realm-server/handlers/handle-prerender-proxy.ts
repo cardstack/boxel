@@ -16,10 +16,7 @@ import {
   type Prerenderer,
   type RenderRouteOptions,
 } from '@cardstack/runtime-common';
-import {
-  isRefusal,
-  type Refusal,
-} from '@cardstack/runtime-common/realm-procedures/refusal';
+import { isRefusal } from '@cardstack/runtime-common/realm-procedures/refusal';
 import type { UserRequester } from '@cardstack/runtime-common/realm-procedures/requester';
 
 import {
@@ -32,8 +29,16 @@ import {
   setContextResponse,
 } from '../middleware/index.ts';
 import type { RealmServerTokenClaim } from '../utils/jwt.ts';
-import { realmTarget, type ServeCodec } from '../realm-procedures/http.ts';
-import type { PrerenderModuleInput } from '../realm-procedures/procedures/prerender-module.ts';
+import {
+  realmTarget,
+  targetRefusal,
+  type ServeCodec,
+} from '../realm-procedures/http.ts';
+import {
+  PRERENDER_MODULE_FAILURE,
+  prerenderModuleDocument,
+  type PrerenderModuleInput,
+} from '../realm-procedures/procedures/prerender-module.ts';
 
 export default function handlePrerenderProxy({
   kind,
@@ -239,7 +244,7 @@ export default function handlePrerenderProxy({
 }
 
 // What a prerender request's body names, as the target reader found it, for
-// `input` to read once Clear admits the call.
+// `input` and `encode` to read once Clear admits the call.
 interface PrerenderAttributes {
   realm: string;
   url: string;
@@ -248,98 +253,83 @@ interface PrerenderAttributes {
 
 const attributesOf = new WeakMap<Koa.Context, PrerenderAttributes>();
 
-// A refusal of the request before Clear runs, as the route has always worded
-// it.
-function bodyRefusal(
-  ctxt: Koa.Context,
-  code: 'invalid-input' | 'forbidden' | 'authentication-required',
-  message: string,
-): Refusal {
-  let requester = requesterOfRequest(ctxt);
-  return {
-    refusal: true,
-    kind: 'final',
-    reason: { code },
-    requester,
-    ...(requester.kind === 'user' ? { effectiveUser: requester.bearer } : {}),
-    message,
-  };
+function attributesFor(ctxt: Koa.Context): PrerenderAttributes {
+  let attrs = attributesOf.get(ctxt);
+  if (!attrs) {
+    throw new Error('the module check was read before its target');
+  }
+  return attrs;
 }
 
 // The module check's codec. The realm the call is about is in the JSON:API
 // body, beside the module's URL, so the target reader reads the whole body,
-// in the order and with the words the route has always answered a malformed
-// one. A realm this server doesn't hold is answered as one the caller has no
-// permission in, as it always was, not as a missing realm.
+// refusing a malformed one in the route's own words. A realm this server
+// doesn't hold is refused as one the caller has no permission in, in the
+// route's own words, not as a missing realm.
 export const prerenderModuleCodec: ServeCodec<
   PrerenderModuleInput,
   ModuleRenderResponse,
   UserRequester
 > = {
   async target(ctxt, deps) {
-    let requester = requesterOfRequest(ctxt);
-    if (requester.kind !== 'user') {
-      return bodyRefusal(
-        ctxt,
-        'authentication-required',
-        'Missing or invalid realm token',
-      );
-    }
     let request = await fetchRequestFromContext(ctxt);
     let rawBody = await request.text();
     let json: any;
     try {
       json = rawBody ? JSON.parse(rawBody) : undefined;
     } catch {
-      return bodyRefusal(ctxt, 'invalid-input', 'Body must be valid JSON');
+      return targetRefusal(
+        ctxt,
+        { code: 'invalid-input' },
+        'Body must be valid JSON',
+      );
     }
     let attrs = json?.data?.attributes;
     if (!attrs) {
-      return bodyRefusal(
+      return targetRefusal(
         ctxt,
-        'invalid-input',
+        { code: 'invalid-input' },
         'Request body must include data.attributes',
       );
     }
     if (!attrs.url) {
-      return bodyRefusal(ctxt, 'invalid-input', 'Missing url in attributes');
+      return targetRefusal(
+        ctxt,
+        { code: 'invalid-input' },
+        'Missing url in attributes',
+      );
     }
     if (!attrs.realm) {
-      return bodyRefusal(ctxt, 'invalid-input', 'Missing realm in attributes');
+      return targetRefusal(
+        ctxt,
+        { code: 'invalid-input' },
+        'Missing realm in attributes',
+      );
     }
     let target = await realmTarget(() => attrs.realm)(ctxt, deps);
     if (isRefusal(target) && target.reason.code === 'not-found') {
-      return bodyRefusal(
+      let requester = requesterOfRequest(ctxt);
+      let caller = requester.kind === 'user' ? requester.bearer : 'the caller';
+      return targetRefusal(
         ctxt,
-        'forbidden',
-        `${requester.bearer} does not have permissions in ${attrs.realm}`,
+        { code: 'forbidden' },
+        `${caller} does not have permissions in ${attrs.realm}`,
       );
     }
     attributesOf.set(ctxt, attrs);
     return target;
   },
   async input(ctxt) {
-    let attrs = attributesOf.get(ctxt);
-    if (!attrs) {
-      throw new Error('the module check read its input before its target');
-    }
-    return {
-      url: attrs.url,
-      ...(attrs.renderOptions ? { renderOptions: attrs.renderOptions } : {}),
-    };
+    let { url, renderOptions } = attributesFor(ctxt);
+    return { url, ...(renderOptions ? { renderOptions } : {}) };
   },
   async encode(ctxt, response) {
-    let attrs = attributesOf.get(ctxt)!;
     await setContextResponse(
       ctxt,
       new Response(
-        JSON.stringify({
-          data: {
-            type: 'prerender-module-result',
-            id: attrs.url,
-            attributes: response,
-          },
-        }),
+        JSON.stringify(
+          prerenderModuleDocument(attributesFor(ctxt).url, response),
+        ),
         {
           status: 201,
           headers: { 'content-type': 'application/vnd.api+json' },
@@ -347,8 +337,5 @@ export const prerenderModuleCodec: ServeCodec<
       ),
     );
   },
-  failure: {
-    answer: 'The module could not be checked. Try again.',
-    log: 'check a module',
-  },
+  failure: PRERENDER_MODULE_FAILURE,
 };

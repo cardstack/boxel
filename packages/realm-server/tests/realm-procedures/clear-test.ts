@@ -467,7 +467,7 @@ module(`realm-procedures/${basename(import.meta.filename)}`, function (hooks) {
       assert.deepEqual(stranger.reason, { code: 'forbidden' });
     });
 
-    test('a route that renders no caller’s code admits a token as before', async function (assert) {
+    test('a route that renders no caller’s code admits a token its ceiling reaches', async function (assert) {
       let user = person('a');
       let target = await realm({ [user]: ['read'] });
       await cleared_(

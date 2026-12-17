@@ -90,7 +90,11 @@ import {
   registeredRealmTarget,
   reportFailure,
 } from '../realm-procedures/http.ts';
-import { prerenderModule } from '../realm-procedures/procedures/prerender-module.ts';
+import {
+  PRERENDER_MODULE_FAILURE,
+  prerenderModule,
+  prerenderModuleDocument,
+} from '../realm-procedures/procedures/prerender-module.ts';
 import type { ServerProcedure } from '../realm-procedures/procedure.ts';
 import type { Target } from '../realm-procedures/clearance.ts';
 import {
@@ -338,30 +342,16 @@ async function runInRealm<I, O, T>(
     failure: { answer: string; log: string };
   },
 ): Promise<T | RealmRefusal> {
-  let url: URL;
-  try {
-    url = new URL(named);
-  } catch {
-    return { refused: 'invalid-input', message: `${named} is not a URL` };
-  }
   let { requester } = caller;
   if (requester.kind !== 'user' || !requester.oauth) {
     throw new Error('/mcp called a realm without an OAuth caller');
   }
   try {
-    let realm = await host.realmFor(url);
-    // The lookup matches a realm whatever the URL's scheme, so the URL is
-    // named as the realm names itself before anything reads it.
-    let inRealm = new URL(url.href);
-    if (realm) {
-      inRealm.protocol = new URL(realm.url).protocol;
+    let holding = await realmHolding(host, named);
+    if ('refused' in holding) {
+      return holding;
     }
-    if (!realm || !realm.paths.inRealm(inRealm)) {
-      return {
-        refused: 'not-found',
-        message: `no workspace on this server holds ${named}`,
-      };
-    }
+    let { realm, url: inRealm } = holding;
     let target = { url: inRealm.href };
     let chosen =
       typeof procedure === 'function'
@@ -398,6 +388,33 @@ async function runInRealm<I, O, T>(
     );
     return { refused: 'unavailable', message: failure.answer };
   }
+}
+
+// The realm this server serves that holds the URL `named`, with the URL as
+// that realm names it: the lookup matches a realm whatever the URL's scheme,
+// so the URL takes the realm's before anything reads it. A name that is no
+// URL is invalid input, and one no realm here holds is not found.
+async function realmHolding(
+  host: InProcessRealmAccessHost,
+  named: string,
+): Promise<{ realm: Realm; url: URL } | RealmRefusal> {
+  let url: URL;
+  try {
+    url = new URL(named);
+  } catch {
+    return { refused: 'invalid-input', message: `${named} is not a URL` };
+  }
+  let realm = await host.realmFor(url);
+  if (realm) {
+    url.protocol = new URL(realm.url).protocol;
+  }
+  if (!realm || !realm.paths.inRealm(url)) {
+    return {
+      refused: 'not-found',
+      message: `no workspace on this server holds ${named}`,
+    };
+  }
+  return { realm, url };
 }
 
 // Runs a realm-server procedure for a call: the realm server's counterpart of
@@ -457,70 +474,53 @@ async function runOnServer<I, O, H extends Partial<RealmServerDeps>>(
 }
 
 // A module check for the connector: the realm that holds `named` is its
-// target, found as `runInRealm` finds it, and the check runs through
-// `runOnServer`. The answer is the route's document.
+// target, and the check runs through `runOnServer`. The answer is the route's
+// document. Clear refuses every OAuth caller here, so its refusal is worded
+// for the model: what the check would need, not the route's words.
 async function runModuleCheck(
   host: InProcessRealmAccessHost,
   named: string,
   caller: RealmServerMcpCaller,
 ): Promise<JsonApiDocument | RealmRefusal> {
-  let url: URL;
-  try {
-    url = new URL(named);
-  } catch {
-    return { refused: 'invalid-input', message: `${named} is not a URL` };
-  }
-  let notHere = {
-    refused: 'not-found',
-    message: `no workspace on this server holds ${named}`,
-  } as const;
+  let holding: Awaited<ReturnType<typeof realmHolding>>;
   let target: Target | undefined;
-  let inRealm = new URL(url.href);
   try {
-    let realm = await host.realmFor(url);
-    // The lookup matches a realm whatever the URL's scheme, so the URL is
-    // named as the realm names itself.
-    if (realm) {
-      inRealm.protocol = new URL(realm.url).protocol;
+    holding = await realmHolding(host, named);
+    if ('refused' in holding) {
+      return holding;
     }
-    if (!realm || !realm.paths.inRealm(inRealm)) {
-      return notHere;
-    }
-    target = await registeredRealmTarget(host.dbAdapter, realm.url);
+    target = await registeredRealmTarget(host.dbAdapter, holding.realm.url);
   } catch (e: unknown) {
     reportFailure(
       log,
-      `could not ${MODULE_CHECK_FAILURE.log} for user ${pseudonym(caller.oauthCaller.userId)}`,
+      `could not ${PRERENDER_MODULE_FAILURE.log} for user ${pseudonym(caller.oauthCaller.userId)}`,
       e,
     );
-    return { refused: 'unavailable', message: MODULE_CHECK_FAILURE.answer };
+    return { refused: 'unavailable', message: PRERENDER_MODULE_FAILURE.answer };
   }
+  let notHere = `no workspace on this server holds ${named}`;
   if (!target) {
-    return notHere;
+    return { refused: 'not-found', message: notHere };
   }
+  let url = holding.url.href;
   let checked = await runOnServer(
     host,
     prerenderModule,
     caller,
-    { target, input: { url: inRealm.href } },
-    { notFound: notHere.message, failure: MODULE_CHECK_FAILURE },
+    { target, input: { url } },
+    { notFound: notHere, failure: PRERENDER_MODULE_FAILURE },
   );
   if (isRealmRefusal(checked)) {
-    return checked;
+    return checked.refused === 'render-credential-unavailable'
+      ? { refused: checked.refused, message: MODULE_CHECK_UNAVAILABLE }
+      : checked;
   }
-  return {
-    data: {
-      type: 'prerender-module-result',
-      id: inRealm.href,
-      attributes: checked as unknown as Record<string, unknown>,
-    },
-  };
+  return prerenderModuleDocument(url, checked);
 }
 
-const MODULE_CHECK_FAILURE = {
-  answer: 'The module could not be checked. Try again.',
-  log: 'check a module',
-};
+// What the model is told of a module check the connector can't make.
+const MODULE_CHECK_UNAVAILABLE =
+  'A module check runs the module in a render with all of your Boxel permissions in its workspace, which no credential this connection holds can limit, so the connector does not offer it yet.';
 
 // A card read's answer as the connector's: the card's document, or the
 // refusal the card+json route words as a status. An `/mcp` read is never a

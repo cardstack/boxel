@@ -128,6 +128,17 @@ const READ_REALM_FILES = {
     READ_WORKSPACE.fileContent,
 };
 
+// The test server mounts the read workspace without the `realm_registry` row
+// a deployment gives it; a realm-server procedure that names it as its target
+// finds it there.
+async function registerReadRealm(db: PgAdapter): Promise<void> {
+  await query(db, [
+    `INSERT INTO realm_registry (url, kind, disk_id, owner_username) VALUES (`,
+    param(READ_REALM),
+    `, 'source', 'test/read', 'test-owner') ON CONFLICT (url) DO NOTHING`,
+  ]);
+}
+
 // The read workspace is the only realm a URL names here: a call that names
 // any other is not found.
 function mcpHost(
@@ -233,6 +244,7 @@ module(basename(import.meta.filename), function (hooks) {
       'prerenderModule',
     ],
     async readWorkspace() {
+      await registerReadRealm(db);
       return {
         url: READ_REALM,
         reader: callerOf(READ_REALM_READER, ['boxel:read']),
@@ -436,14 +448,12 @@ module(basename(import.meta.filename), function (hooks) {
     }
   });
 
-  // The procedure refuses a caller whose credential can't list, and the
-  // access passes that on as the connector's code. None of these can reach
-  // the tool: see the last test.
   // A module check runs code the caller chose under the user's permissions,
   // which only a tab token could hold to the grant (ADR 021 §1.5): Clear
   // refuses every `/mcp` caller before the prerenderer is asked, whatever the
   // connection's scopes.
   test('refuses a module check for a read or a write connection, without rendering', async function (assert) {
+    await registerReadRealm(db);
     let rendered: string[] = [];
     let access = inProcessRealmAccess({
       ...mcpHost(db, readRealm),
@@ -480,6 +490,9 @@ module(basename(import.meta.filename), function (hooks) {
     assert.deepEqual(rendered, [], 'the prerenderer is never asked');
   });
 
+  // The procedure refuses a caller whose credential can't list, and the
+  // access passes that on as the connector's code. None of these can reach
+  // the tool: see the last test.
   test("refuses a connection whose scopes read no realm at the ceiling, naming the connector's code", async function (assert) {
     let user = await registerListUser('mcp-ceiling');
     let caller = callerOf(user.userId, []);

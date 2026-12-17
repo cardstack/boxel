@@ -40,8 +40,9 @@ export interface HttpMapping {
 // where it masks it, and otherwise its reason. A refusal of authentication is
 // its message as text with the realm's identity headers; a refusal of
 // authorization is its message as text and nothing else, not even the
-// realm's headers; the archived seal and a run's direct-writer refusal are
-// JSON:API errors with a stable `code`; an OAuth refusal is a JSON `{error}`
+// realm's headers; the archived seal, a run's direct-writer refusal and a
+// render no credential of the caller's can hold to its ceiling are JSON:API
+// errors with a stable `code`; an OAuth refusal is a JSON `{error}`
 // with its challenge, as RFC 6750 §3 has it; the anonymous budget's refusals
 // are JSON:API errors that say when to try again.
 export function httpResponseFor(
