@@ -1,8 +1,6 @@
 // The harness the fault-injection tests share (`realm-history-*-test.ts`): a
 // recording test realm, an in-process realm-historian that a test can crash
-// and start again from Postgres, writes that name their context the way the
-// host, the AI assistant and boxel-cli name it, and the two checks every case
-// ends with:
+// and start again from Postgres, and the two checks every case ends with:
 //
 // * every event of the realm is covered by exactly one revision's
 //   `Boxel-Journal-Seq` range, so no event was recorded twice or skipped;
@@ -19,18 +17,11 @@ import {
   param,
   query,
   SupportedMimeType,
-  type ChangeJournal,
   type Realm,
 } from '@cardstack/runtime-common';
-import {
-  Historian,
-  type HistorianOptions,
-} from '@cardstack/realm-historian/src/historian';
+import { Historian } from '@cardstack/realm-historian/src/historian';
 import { Heartbeat } from '@cardstack/realm-historian/src/health';
-import {
-  DEFAULT_GROUPING_LIMITS,
-  type GroupingLimits,
-} from '@cardstack/realm-historian/src/grouper';
+import { DEFAULT_GROUPING_LIMITS } from '@cardstack/realm-historian/src/grouper';
 import {
   parseJournalSeq,
   parseSizeOnlyMarker,
@@ -44,9 +35,7 @@ import {
 import { isSweptPath } from '@cardstack/realm-historian/src/sweeper';
 import {
   __testOnlyBefore,
-  __testOnlyClock,
   type StepHook,
-  type TickClock,
 } from '@cardstack/realm-historian/src/testing';
 import type { RecorderStep } from '@cardstack/realm-historian/src/recorder';
 import {
@@ -62,54 +51,20 @@ export const WAIT = { timeout: 20_000, interval: 50 };
 export const WRITER = '@writer:localhost';
 export const OTHER_WRITER = '@other-writer:localhost';
 
-// The write context a request names, as headers.
-export const HOST = { 'X-Boxel-Write-Channel': 'host' };
-export function aiAssistant(
-  toolCall: string,
-  room = 'room-1',
-  agent = 'agent-1',
-) {
-  return {
-    'X-Boxel-Write-Channel': 'ai-assistant',
-    'X-Boxel-Write-Agent': agent,
-    'X-Boxel-Write-Room': room,
-    'X-Boxel-Write-Tool-Call': toolCall,
-  };
-}
-export function push(id: string, final = false) {
-  return {
-    'X-Boxel-Write-Channel': 'boxel-cli',
-    'X-Boxel-Push-Id': id,
-    ...(final ? { 'X-Boxel-Push-Final': 'true' } : {}),
-  };
-}
-
 export interface JournalEvent {
   seq: number;
   xid: string;
-  author: string;
-  channel: string;
-  paths: string[];
 }
 
 export interface RecordingRealmOptions {
   realmURL: URL;
   fileSystem?: Record<string, string>;
-  journal?: ChangeJournal;
-  fileSizeLimitBytes?: number;
-  // The grouping limits and other settings every historian the test starts
-  // runs with. Background work is off unless a test asks for it.
-  historian?: Partial<Pick<HistorianOptions, 'background' | 'retention'>> & {
-    limits?: Partial<GroupingLimits>;
-    sizeOnlyThresholdBytes?: number;
-  };
 }
 
 export class RecordingRealm {
   realmURL: URL;
   realm!: Realm;
   request!: RealmRequest;
-  rootRequest!: SuperTest<Test>;
   db!: PgAdapter;
   realmsRoot!: string;
   historyRoot!: string;
@@ -118,14 +73,12 @@ export class RecordingRealm {
   // What each historian's `run()` failed with: a crash a hook caused, or a
   // failure the test didn't expect.
   failures: unknown[] = [];
-  #options: RecordingRealmOptions;
   #generation = 0;
   // How many failures there were when the current historian started.
   #failuresAtStart = 0;
 
   constructor(options: RecordingRealmOptions) {
     this.realmURL = options.realmURL;
-    this.#options = options;
   }
 
   get directory(): string {
@@ -159,14 +112,11 @@ export class RecordingRealm {
     ]);
   }
 
-  // Starts a historian, as a new task would: from Postgres and the repos.
+  // Starts a historian, as a new task would: from Postgres and the repos,
+  // with no background work, so only the realm's events change its history.
   start(
-    controls: {
-      before?: Partial<Record<RecorderStep, StepHook>>;
-      clock?: TickClock;
-    } = {},
+    controls: { before?: Partial<Record<RecorderStep, StepHook>> } = {},
   ): Historian {
-    let { historian: settings = {} } = this.#options;
     let historian = new Historian({
       db: this.db,
       historyRoot: this.historyRoot,
@@ -185,19 +135,14 @@ export class RecordingRealm {
           ...DEFAULT_GROUPING_LIMITS,
           quietPeriodMs: 100,
           maxAgeMs: 500,
-          ...settings.limits,
         },
         clockGraceMs: 0,
-        sizeOnlyThresholdBytes: settings.sizeOnlyThresholdBytes,
       },
-      background: settings.background ?? { kinds: [] },
-      retention: settings.retention ?? false,
+      background: { kinds: [] },
+      retention: false,
     });
     for (let [step, hook] of Object.entries(controls.before ?? {})) {
       __testOnlyBefore(historian, step as RecorderStep, hook);
-    }
-    if (controls.clock) {
-      __testOnlyClock(historian, controls.clock);
     }
     this.historian = historian;
     this.#failuresAtStart = this.failures.length;
@@ -239,17 +184,14 @@ export class RecordingRealm {
   async write(
     path: string,
     content: string,
-    { author = WRITER, headers = {} as Record<string, string> } = {},
+    { author = WRITER } = {},
   ): Promise<void> {
-    let req = this.request
+    let response = await this.request
       .post(`/${path}`)
       .set('Accept', SupportedMimeType.CardSource)
       .set('Content-Type', 'text/plain;charset=UTF-8')
-      .set('Authorization', this.auth(author));
-    for (let [name, value] of Object.entries(headers)) {
-      req = req.set(name, value);
-    }
-    let response = await req.send(content);
+      .set('Authorization', this.auth(author))
+      .send(content);
     if (response.status !== 204) {
       throw new Error(
         `writing ${path} answered ${response.status}: ${response.text}`,
@@ -257,64 +199,16 @@ export class RecordingRealm {
     }
   }
 
-  async remove(
-    path: string,
-    { author = WRITER, headers = {} as Record<string, string> } = {},
-  ): Promise<void> {
-    let req = this.request
-      .delete(`/${path}`)
-      .set('Accept', SupportedMimeType.CardSource)
-      .set('Authorization', this.auth(author));
-    for (let [name, value] of Object.entries(headers)) {
-      req = req.set(name, value);
-    }
-    let response = await req;
-    if (response.status !== 204) {
-      throw new Error(`removing ${path} answered ${response.status}`);
-    }
-  }
-
-  // An `/_atomic` batch of source writes, one event.
-  async batch(
-    files: Record<string, string>,
-    { author = WRITER, headers = {} as Record<string, string> } = {},
-  ): Promise<void> {
-    let req = this.request
-      .post('/_atomic')
-      .set('Accept', SupportedMimeType.JSONAPI)
-      .set('Authorization', this.auth(author));
-    for (let [name, value] of Object.entries(headers)) {
-      req = req.set(name, value);
-    }
-    let response = await req.send(
-      JSON.stringify({
-        'atomic:operations': Object.entries(files).map(([href, content]) => ({
-          op: 'add',
-          href,
-          data: { type: 'source', attributes: { content }, meta: {} },
-        })),
-      }),
-    );
-    if (response.status !== 201) {
-      throw new Error(`/_atomic answered ${response.status}: ${response.text}`);
-    }
-  }
-
   // The realm's events, in the order the journal is read.
   async events(): Promise<JournalEvent[]> {
     let rows = await query(this.db, [
-      'SELECT seq, xid::text AS xid, author, channel, changes FROM realm_change_events WHERE realm_id =',
+      'SELECT seq, xid::text AS xid FROM realm_change_events WHERE realm_id =',
       param(this.realmId),
       '::uuid ORDER BY xid, seq',
     ]);
     return rows.map((row) => ({
       seq: Number(row.seq),
       xid: String(row.xid),
-      author: String(row.author),
-      channel: String(row.channel),
-      paths: (row.changes as unknown as { path: string }[]).map(
-        (change) => change.path,
-      ),
     }));
   }
 
@@ -405,17 +299,11 @@ export class RecordingRealm {
     return covered;
   }
 
-  // Asserts that every event is covered by exactly one revision, except the
-  // events in `uncovered`, which changed nothing at HEAD and so recorded no
-  // revision; those must be covered by none.
-  async assertExactlyOnce(
-    assert: Assert,
-    { uncovered = [] as number[] } = {},
-  ): Promise<void> {
+  // Asserts that every event is covered by exactly one revision.
+  async assertExactlyOnce(assert: Assert): Promise<void> {
     let wrong: string[] = [];
     for (let [seq, revisions] of await this.coverage()) {
-      let expected = uncovered.includes(seq) ? 0 : 1;
-      if (revisions.length !== expected) {
+      if (revisions.length !== 1) {
         wrong.push(`event ${seq} is covered by ${revisions.length} revisions`);
       }
     }
@@ -501,17 +389,14 @@ export class RecordingRealm {
   }
 
   // Both checks, once recording is idle.
-  async assertRecordedExactlyOnce(
-    assert: Assert,
-    options: { uncovered?: number[] } = {},
-  ): Promise<void> {
+  async assertRecordedExactlyOnce(assert: Assert): Promise<void> {
     await this.recorded();
     assert.strictEqual(
       await readMain(this.gitDir),
       await this.head(),
       'the repo and Postgres name the same HEAD',
     );
-    await this.assertExactlyOnce(assert, options);
+    await this.assertExactlyOnce(assert);
     await this.assertDiskMatchesHead(assert);
     await runGit(this.gitDir, ['fsck', '--strict', '--no-dangling']);
   }
@@ -532,8 +417,7 @@ export function setupRecordingRealm(
       [OTHER_WRITER]: ['read', 'write'],
     },
     fileSystem: options.fileSystem ?? {},
-    fileSizeLimitBytes: options.fileSizeLimitBytes,
-    history: { journal: options.journal ?? new PostgresChangeJournal() },
+    history: { journal: new PostgresChangeJournal() },
     onRealmSetup(args: {
       testRealm: Realm;
       request: SuperTest<Test>;
@@ -541,7 +425,6 @@ export function setupRecordingRealm(
       dir: { name: string };
     }) {
       recording.realm = args.testRealm;
-      recording.rootRequest = args.request;
       recording.request = withRealmPath(args.request, options.realmURL);
       recording.db = args.dbAdapter;
       recording.realmsRoot = join(args.dir.name, 'realm_server_1');

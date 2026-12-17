@@ -287,10 +287,6 @@ export class Historian {
             await this.#loadRealms();
           }
           let readFrom = await databaseTime(db);
-          let clock = testControlsOf(this)?.clock;
-          if (clock) {
-            readFrom = clock(readFrom);
-          }
           await this.#consumer!.poll(() => {
             this.#options.heartbeat.beat();
             return this.#running();
