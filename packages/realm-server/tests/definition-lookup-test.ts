@@ -1103,6 +1103,117 @@ module(basename(import.meta.filename), function () {
       );
     });
 
+    // Invalidation depends only on the `deps` each cached entry records, not
+    // on which builder produced the entry. The rows here are written straight
+    // into the modules table and the lookup's prerenderer refuses every call,
+    // so nothing but the recorded deps can drive the fan-out.
+    test('invalidation follows the deps an entry records, whichever builder wrote it', async function (assert) {
+      await dbAdapter.execute('DELETE FROM modules');
+
+      let lookup = new CachingDefinitionLookup(
+        dbAdapter,
+        {
+          async prerenderVisit() {
+            throw new Error('Not implemented in mock');
+          },
+          async runCommand() {
+            throw new Error('Not implemented in mock');
+          },
+          async prerenderModule(args: ModulePrerenderArgs) {
+            throw new Error(`Unexpected module render: ${args.url}`);
+          },
+        },
+        virtualNetwork,
+        testCreatePrerenderAuth,
+      );
+      lookup.registerRealm({
+        url: realmURL,
+        async getRealmOwnerUserId() {
+          return testUserId;
+        },
+        async visibility() {
+          return 'private';
+        },
+      });
+
+      // `leaf` itself has no cached entry: only the entries naming it matter.
+      let leafAlias = trimExecutableExtension(rri(`${realmURL}leaf-field.gts`));
+      let directModule = `${realmURL}direct-card.gts`;
+      let transitiveModule = `${realmURL}transitive-card.gts`;
+      let unrecordedModule = `${realmURL}unrecorded-card.gts`;
+      let directAlias = trimExecutableExtension(rri(directModule));
+
+      // The unrecorded entry's definition refers to `leaf` through a field,
+      // but its recorded deps don't name it.
+      let unrecordedDefinition = buildDefinition(
+        unrecordedModule,
+        'Unrecorded',
+      );
+      if (unrecordedDefinition.type === 'definition') {
+        unrecordedDefinition.definition.fields = { leaf: 'f0' };
+        unrecordedDefinition.definition.fieldDefs = {
+          f0: {
+            type: 'contains',
+            isPrimitive: false,
+            isComputed: false,
+            fieldOrCard: { module: rri(leafAlias), name: 'LeafField' },
+            serializerName: undefined,
+          },
+        };
+      }
+
+      let entries: { url: string; deps: string[]; definitions: object }[] = [
+        { url: directModule, deps: [leafAlias], definitions: {} },
+        { url: transitiveModule, deps: [directAlias], definitions: {} },
+        {
+          url: unrecordedModule,
+          deps: [],
+          definitions: {
+            [`${trimExecutableExtension(rri(unrecordedModule))}/Unrecorded`]:
+              unrecordedDefinition,
+          },
+        },
+      ];
+      for (let { url, deps, definitions } of entries) {
+        await dbAdapter.execute(
+          `INSERT INTO modules (url, file_alias, definitions, deps, created_at, resolved_realm_url, cache_scope, auth_user_id)
+           VALUES ($1, $2, $3, $4, $5, $6, 'realm-auth', $7)`,
+          {
+            bind: [
+              url,
+              trimExecutableExtension(rri(url)),
+              JSON.stringify(definitions),
+              JSON.stringify(deps),
+              Date.now(),
+              realmURL,
+              testUserId,
+            ],
+          },
+        );
+      }
+
+      let invalidated = await lookup.invalidate(`${realmURL}leaf-field.gts`);
+
+      let remaining = (
+        (await dbAdapter.execute(
+          `SELECT url FROM modules WHERE resolved_realm_url = $1 ORDER BY url`,
+          { bind: [realmURL] },
+        )) as { url: string }[]
+      ).map((row) => row.url);
+      assert.deepEqual(
+        remaining,
+        [unrecordedModule],
+        'entries whose recorded deps reach leaf, directly or through another entry, are removed and the rest stay',
+      );
+      assert.deepEqual(
+        [directModule, transitiveModule, unrecordedModule].map((url) =>
+          invalidated.includes(url),
+        ),
+        [true, true, false],
+        'invalidate reports the entries reached through recorded deps, and not the one that refers to leaf only in its definitions',
+      );
+    });
+
     test('propagates module errors to dependents and recovers after missing modules are added', async function (assert) {
       await dbAdapter.execute('DELETE FROM modules');
 
