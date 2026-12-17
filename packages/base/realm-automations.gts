@@ -1559,7 +1559,7 @@ export class RealmAutomationNotices extends GlimmerComponent<RealmAutomationNoti
     {{#if @noticed.length}}
       <Alert
         class={{if @leadsView 'leads-view'}}
-        @tone='warning'
+        @tone='danger'
         @title={{if
           (eq @noticed.length 1)
           'An automation needs attention'
