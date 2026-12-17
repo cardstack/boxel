@@ -352,20 +352,19 @@ module(`server-endpoints/${basename(import.meta.filename)}`, function () {
       );
     }
 
-    async function lastCaptureJobOAuth() {
+    async function lastCaptureJob() {
       let [row] = (await context.dbAdapter.execute(
         `SELECT args FROM jobs WHERE job_type = 'capture-oauth' ORDER BY id DESC LIMIT 1`,
-      )) as { args: { oauth: Record<string, unknown> } }[];
-      return row?.args.oauth;
+      )) as { args: { oauth: Record<string, unknown>; format: string } }[];
+      return row?.args;
     }
 
-    test('an /mcp caller with boxel:read draws the card from the private realm, as bytes', async function (assert) {
+    test('an /mcp caller with boxel:read draws the card from the private realm, as bytes, isolated where no format is named', async function (assert) {
       let caller = await mcpCaller();
       let outcome = await mcpAccess().capture(
         {
           realm: testRealmURL.href,
           cardId: `${testRealmURL.href}Framed/red`,
-          format: 'isolated',
         },
         caller,
       );
@@ -380,8 +379,10 @@ module(`server-endpoints/${basename(import.meta.filename)}`, function () {
         coverage > 0.33,
         `the image draws (${Math.round(coverage * 100)}% of the capture)`,
       );
+      let job = await lastCaptureJob();
+      assert.strictEqual(job?.format, 'isolated', 'the format defaults');
       assert.deepEqual(
-        await lastCaptureJobOAuth(),
+        job?.oauth,
         {
           user: captureReaderUserId,
           grantId: caller.oauthCaller.grantId,
@@ -411,7 +412,7 @@ module(`server-endpoints/${basename(import.meta.filename)}`, function () {
       );
     });
 
-    test('a card that cannot be drawn is render-failed for /mcp, and a 201 that says so over HTTP', async function (assert) {
+    test('a card that does not exist is not-found for /mcp, and a 201 that says the render failed over HTTP', async function (assert) {
       let cardId = `${testRealmURL.href}Framed/missing`;
       let outcome = await mcpAccess().capture(
         { realm: testRealmURL.href, cardId, format: 'isolated' },
@@ -420,7 +421,7 @@ module(`server-endpoints/${basename(import.meta.filename)}`, function () {
       assert.ok(isRealmRefusal(outcome), JSON.stringify(outcome));
       assert.strictEqual(
         (outcome as { refused: string }).refused,
-        'render-failed',
+        'not-found',
         JSON.stringify(outcome),
       );
 

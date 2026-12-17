@@ -338,8 +338,10 @@ export interface CreateWorkspaceInput {
 }
 
 // `/_capture`: a card, or a file, rendered to an image or a document, by the
-// route's `data.attributes` (`realm` is its `realmURL`). The result is the
-// capture's bytes: a batch's first, as the route's top-level `base64` is.
+// route's `data.attributes` (`realm` is its `realmURL`), with `format`
+// `isolated` where the call names none. The result is the capture's bytes: a
+// batch's first, as the route's top-level `base64` is. A capture of a card or
+// file that isn't there is `not-found`.
 export interface CaptureInput {
   realm: string;
   cardId?: string;

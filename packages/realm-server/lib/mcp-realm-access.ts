@@ -24,10 +24,14 @@
 
 import {
   logger,
+  param,
   parseRealmsFromPayload,
+  query,
   registeredRealmURL,
   SearchBoundError,
   SearchRequestError,
+  type DBAdapter,
+  type Expression,
   type Query,
 } from '@cardstack/runtime-common';
 import {
@@ -95,6 +99,7 @@ import {
 import {
   capture as captureProcedure,
   decodeCapture,
+  type CaptureInput as CaptureCallInput,
   type CaptureOutcome,
 } from '../realm-procedures/procedures/capture.ts';
 import {
@@ -300,10 +305,12 @@ export function inProcessRealmAccess(
     // Through the realm server's `execute`, as `/_capture` is served: the
     // realm the input names is the call's target, read as the route reads
     // it, and the rest of the input, which mirrors the route's attributes, is
-    // decoded only once Clear admits the caller. The capture's bytes are the
-    // answer; a render that failed is `render-failed`, in the words the route
-    // gives that caller, and one still running when the wait ran out is
-    // `unavailable`, since a retry answers from the store.
+    // decoded only once Clear admits the caller, with `format` defaulting to
+    // `isolated` where the call names none. The capture's bytes are the
+    // answer. A render that failed is `not-found` where the index holds no
+    // card or file by the name the call gave, and `render-failed` otherwise,
+    // in the words the route gives that caller; one still running when the
+    // wait ran out is `unavailable`, since a retry answers from the store.
     async capture(input, caller) {
       try {
         let target = await registeredRealm(host.dbAdapter, input.realm);
@@ -317,6 +324,7 @@ export function inProcessRealmAccess(
           };
         }
         let { realm: _realm, ...attributes } = input;
+        let named = undefined as CaptureCallInput | undefined;
         let outcome = await runOnServer(
           host,
           captureProcedure,
@@ -325,13 +333,18 @@ export function inProcessRealmAccess(
             target,
             input: async () => {
               let decoded = decodeCapture(
-                { ...attributes } as Record<string, unknown>,
+                {
+                  ...attributes,
+                  format: attributes.format ?? 'isolated',
+                } as Record<string, unknown>,
                 target.realm,
                 null,
               );
-              return 'invalid' in decoded
-                ? invalidInput(caller, decoded.invalid)
-                : decoded;
+              if ('invalid' in decoded) {
+                return invalidInput(caller, decoded.invalid);
+              }
+              named = decoded;
+              return decoded;
             },
           },
           { failure: CAPTURE_FAILURE },
@@ -339,7 +352,19 @@ export function inProcessRealmAccess(
         if (isRealmRefusal(outcome)) {
           return outcome;
         }
-        return capturedBytes(outcome);
+        let answer = capturedBytes(outcome);
+        if (
+          isRealmRefusal(answer) &&
+          answer.refused === 'render-failed' &&
+          named &&
+          !(await sourceIsIndexed(host.dbAdapter, target.realm, named))
+        ) {
+          return {
+            refused: 'not-found',
+            message: `there is no ${named.kind} at ${named.target}`,
+          };
+        }
+        return answer;
       } catch (e: unknown) {
         reportFailure(
           log,
@@ -790,6 +815,29 @@ const CAPTURE_FAILURE = {
   answer: 'The capture could not be made. Try again.',
   log: 'make a capture',
 };
+
+// Whether the index holds the source a capture named, rendered or not, and
+// not deleted: a card by its id or its URL, a file by its own URL. Read only
+// once a render has failed, to tell a source that isn't there from one that
+// couldn't be drawn, so a source that is there but not yet indexed reads as
+// missing only when its render failed too.
+async function sourceIsIndexed(
+  dbAdapter: DBAdapter,
+  realmURL: string,
+  { kind, sourceURL }: CaptureCallInput,
+): Promise<boolean> {
+  let rows = await query(dbAdapter, [
+    `SELECT 1 FROM boxel_index WHERE (url =`,
+    param(sourceURL),
+    ...(kind === 'card' ? [`OR file_alias =`, param(sourceURL)] : []),
+    `) AND realm_url =`,
+    param(realmURL),
+    `AND type =`,
+    param(kind === 'card' ? 'instance' : 'file'),
+    `AND (is_deleted = FALSE OR is_deleted IS NULL) LIMIT 1`,
+  ] as Expression);
+  return rows.length > 0;
+}
 
 // A capture's answer as the connector's: its bytes, or why there are none.
 function capturedBytes(outcome: CaptureOutcome): CaptureResult | RealmRefusal {
