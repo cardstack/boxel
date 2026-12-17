@@ -286,6 +286,9 @@ type Options = {
   // without one, as the realm's owner. The document then holds what that realm
   // let that reader have, so a cache must not hand it to anyone else.
   onCrossRealmRead?: () => void;
+  // Fires for each linked card in another realm that realm would not give
+  // `crossRealmReader`. The link is left naming it, without `data`.
+  onCrossRealmLinkWithheld?: (url: string) => void;
 } & QueryOptions;
 
 // A reader a served read fetches cross-realm cards as: a signed-in user, or a
@@ -1979,6 +1982,7 @@ export class RealmIndexQueryEngine {
           this.#log.debug(
             `[loadLinks ${invocationId}] layer=${layerIndex} cross-realm fetch for ${url} not available to this reader status=${response.status}`,
           );
+          opts.onCrossRealmLinkWithheld?.(url);
           return undefined;
         }
         if (!response.ok) {

@@ -1703,10 +1703,9 @@ async function renderPubliclyReadablePrerender({
   if (cardError || !card) {
     let status = cardError?.error?.status;
     // The card's own read was admitted above and its source handed to the
-    // render, and a link in its realm that such a visitor may not follow was
-    // left out of that source, so a refusal here is of the code the card
-    // itself runs, or of a linked card in another realm, which a refusal
-    // also leaves with no copy (see remediation 062).
+    // render, and a link such a visitor may not follow, in its realm or
+    // withheld by another, was left out of that source, so a refusal here is
+    // of the code the card itself runs.
     let unloadable = status === 401 || status === 403;
     return {
       status: unloadable ? 'unloadable-code' : 'error',

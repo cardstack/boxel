@@ -93,18 +93,20 @@ const SECRET_MODULE = `
   }
 `;
 
-// A Home that links to two cards and shows both.
+// A Home that links to three cards and shows each.
 const FRONT_MODULE = `
   import { field, linksTo, CardDef, Component } from "@cardstack/base/card-api";
   import { Home } from "./home";
   export class Front extends Home {
     @field pick = linksTo(() => CardDef);
     @field vaulted = linksTo(() => CardDef);
+    @field elsewhere = linksTo(() => CardDef);
     static isolated = class Isolated extends Component<typeof this> {
       <template>
         <h1 data-headline><@fields.headline /></h1>
         <div data-pick><@fields.pick @format="isolated" /></div>
         <div data-vaulted><@fields.vaulted @format="isolated" /></div>
+        <div data-elsewhere><@fields.elsewhere @format="isolated" /></div>
       </template>
     };
   }
@@ -302,6 +304,8 @@ module(basename(import.meta.filename), function (hooks) {
                 relationships: {
                   pick: { links: { self: './secret' } },
                   vaulted: { links: { self: './vault-item' } },
+                  // In the Org realm, which visitors may not read.
+                  elsewhere: { links: { self: `${ORG}memo` } },
                 },
                 meta: { adoptsFrom: { module: './front', name: 'Front' } },
               },
@@ -352,6 +356,9 @@ module(basename(import.meta.filename), function (hooks) {
           fileSystem: {
             'realm.json': realmConfigCardJSON({ name: 'Org' }),
             'policies/governed-site.json': GOVERNED_POLICY_CARD,
+            'memo.json': card(`${GOVERNED}secret`, 'Secret', {
+              note: 'Org memo',
+            }),
           },
           permissions: { ...ownerOnly },
         },
@@ -525,6 +532,10 @@ module(basename(import.meta.filename), function (hooks) {
       response.text.includes('Vault content'),
       'nor is a linked card whose code they may not load',
     );
+    assert.false(
+      response.text.includes('Org memo'),
+      'nor a linked card in another realm they may not read',
+    );
     let [row] = (await query(db, [
       `SELECT isolated_html FROM prerendered_html WHERE url =`,
       param(`${GOVERNED}front.json`),
@@ -532,9 +543,10 @@ module(basename(import.meta.filename), function (hooks) {
     ])) as { isolated_html: string }[];
     assert.true(
       row.isolated_html.includes('Top secret'),
-      "the markup rendered with the realm's own access still shows both",
+      "the markup rendered with the realm's own access still shows each",
     );
     assert.true(row.isolated_html.includes('Vault content'));
+    assert.true(row.isolated_html.includes('Org memo'));
   });
 
   test("a visitor's card+json read leaves out the linked cards they may not read or load, and a signed-in reader's keeps them", async function (assert) {
@@ -566,8 +578,8 @@ module(basename(import.meta.filename), function (hooks) {
       (owner.body.included as { id: string }[])
         .map((r) => r.id.replace(/^.*\//, ''))
         .sort(),
-      ['secret', 'vault-item'],
-      'the owner is sent both',
+      ['memo', 'secret', 'vault-item'],
+      'the owner is sent each',
     );
   });
 

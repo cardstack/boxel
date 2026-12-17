@@ -159,6 +159,9 @@ async function readDocument(
     ...(opts.onCrossRealmRead
       ? { onCrossRealmRead: opts.onCrossRealmRead }
       : {}),
+    ...(opts.onCrossRealmLinkWithheld
+      ? { onCrossRealmLinkWithheld: opts.onCrossRealmLinkWithheld }
+      : {}),
   });
   if (result === undefined) {
     // A path with no instance row may still hold bytes: a file asked for as

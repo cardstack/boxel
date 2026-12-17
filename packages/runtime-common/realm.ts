@@ -24185,13 +24185,18 @@ export class Realm {
     }
     servedAnonymous(requestContext);
     // A caller who isn't signed in, admitted by the realm's policy, is sent
-    // only the linked cards they may read themselves (ADR 062 §1.5). The
-    // document is theirs alone, as a run's is.
-    if (requestContext.anonymousCaller) {
+    // only the linked cards they may read themselves, and any caller reading
+    // other realms as nobody gets no link to a card another realm withheld
+    // from them (ADR 062 §1.5). The document is theirs alone, as a run's is.
+    let reader = await this.#crossRealmReaderOf(requestContext);
+    let withheldLinks =
+      reader && 'anonymous' in reader ? (assembly.withheldLinks ?? []) : [];
+    if (requestContext.anonymousCaller || withheldLinks.length > 0) {
       runBody =
         (await this.#withoutLinksAnonymousCannotRead(
           assembly.body,
           requestContext,
+          withheldLinks,
         )) ?? runBody;
     }
     // A run that has staged anything is sent its own copy of the document,
@@ -24372,46 +24377,53 @@ export class Realm {
   // A card+json document as a caller who isn't signed in is sent it: each card
   // in this realm it side-loads that they may not read, or whose code they may
   // not load, is left out, and so is every relationship naming one, so a field
-  // that links to it reads as empty (ADR 062 §1.5). Undefined where the
-  // document side-loads nothing of the kind, so it is sent as assembled. A
-  // linked card in another realm is read from that realm as the reader, so it
-  // is not judged here.
+  // that links to it reads as empty (ADR 062 §1.5). A linked card in another
+  // realm is read from that realm as the reader, so it is not judged here,
+  // but a relationship naming one that realm withheld from them
+  // (`withheldLinks`) is left out too, so its field reads as empty rather
+  // than as a card they are refused. Undefined where nothing is left out, so
+  // the document is sent as assembled.
   async #withoutLinksAnonymousCannotRead(
     body: string,
     requestContext: RequestContext,
+    withheldLinks: string[],
   ): Promise<string | undefined> {
     let doc = JSON.parse(body) as {
-      data?: { relationships?: Record<string, unknown> };
+      data?: { id?: unknown; relationships?: Record<string, unknown> };
       included?: { type?: unknown; id?: unknown; relationships?: unknown }[];
     };
-    if (!Array.isArray(doc.included) || doc.included.length === 0) {
-      return undefined;
-    }
-    let linked = [
-      ...new Set(
-        doc.included
-          .filter((resource) => resource?.type === 'card')
-          .map((resource) => this.#servedHref(resource.id))
-          .filter(
-            (href): href is string =>
-              href !== undefined && this.paths.inRealm(new URL(href)),
+    let included = Array.isArray(doc.included) ? doc.included : [];
+    let unreadable = new Set(withheldLinks);
+    let linked = requestContext.anonymousCaller
+      ? [
+          ...new Set(
+            included
+              .filter((resource) => resource?.type === 'card')
+              .map((resource) => this.#servedHref(resource.id))
+              .filter(
+                (href): href is string =>
+                  href !== undefined && this.paths.inRealm(new URL(href)),
+              ),
           ),
-      ),
-    ];
-    if (linked.length === 0) {
-      return undefined;
-    }
-    let { admitted } = await checkCapabilities(
-      this.operationCore,
-      linked.map((target) => ({ target, operation: 'read' })),
-      this.#anonymousCapabilityCaller(requestContext),
-    );
-    let unreadable = new Set(linked.filter((_href, index) => !admitted[index]));
-    for (let href of await this.#cardsWithCodeAnonymousCannotLoad(
-      linked.filter((href) => !unreadable.has(href)),
-      requestContext,
-    )) {
-      unreadable.add(href);
+        ]
+      : [];
+    if (linked.length > 0) {
+      let { admitted } = await checkCapabilities(
+        this.operationCore,
+        linked.map((target) => ({ target, operation: 'read' })),
+        this.#anonymousCapabilityCaller(requestContext),
+      );
+      linked.forEach((href, index) => {
+        if (!admitted[index]) {
+          unreadable.add(href);
+        }
+      });
+      for (let href of await this.#cardsWithCodeAnonymousCannotLoad(
+        linked.filter((href) => !unreadable.has(href)),
+        requestContext,
+      )) {
+        unreadable.add(href);
+      }
     }
     if (unreadable.size === 0) {
       return undefined;
@@ -24420,9 +24432,28 @@ export class Realm {
       let href = this.#servedHref((target as { id?: unknown } | null)?.id);
       return href !== undefined && unreadable.has(href);
     };
+    // A withheld link carries no `data`, only its `links.self`, which is
+    // relative to the resource holding it.
+    let isWithheldLink = (relationship: unknown, holderId: unknown) => {
+      let self = (relationship as { links?: { self?: unknown } } | null)?.links
+        ?.self;
+      if (typeof self !== 'string') {
+        return false;
+      }
+      try {
+        let base =
+          typeof holderId === 'string'
+            ? this.#virtualNetwork.toURL(holderId)
+            : new URL(this.url);
+        return unreadable.has(this.#virtualNetwork.resolveURL(self, base).href);
+      } catch {
+        return false;
+      }
+    };
+    let changed = false;
     // A relationship naming one card goes; one naming several, as a query
     // field's does, keeps the ones they may read.
-    let withoutUnreadable = (relationships: unknown) => {
+    let withoutUnreadable = (relationships: unknown, holderId: unknown) => {
       if (!relationships || typeof relationships !== 'object') {
         return;
       }
@@ -24430,25 +24461,35 @@ export class Realm {
       for (let [field, relationship] of Object.entries(record)) {
         let data = relationship?.data;
         if (Array.isArray(data)) {
-          relationship!.data = data.filter((target) => !isUnreadable(target));
-        } else if (isUnreadable(data)) {
+          let kept = data.filter((target) => !isUnreadable(target));
+          changed ||= kept.length !== data.length;
+          relationship!.data = kept;
+        } else if (
+          data == null
+            ? isWithheldLink(relationship, holderId)
+            : isUnreadable(data)
+        ) {
           delete record[field];
+          changed = true;
         }
       }
     };
-    doc.included = doc.included.filter((resource) => {
-      let href = this.#servedHref(resource?.id);
-      return !(
-        resource?.type === 'card' &&
-        href !== undefined &&
-        unreadable.has(href)
-      );
-    });
-    withoutUnreadable(doc.data?.relationships);
-    for (let resource of doc.included) {
-      withoutUnreadable(resource?.relationships);
+    if (included.length > 0) {
+      doc.included = included.filter((resource) => {
+        let href = this.#servedHref(resource?.id);
+        return !(
+          resource?.type === 'card' &&
+          href !== undefined &&
+          unreadable.has(href)
+        );
+      });
+      changed ||= doc.included.length !== included.length;
     }
-    return JSON.stringify(doc, null, 2);
+    withoutUnreadable(doc.data?.relationships, doc.data?.id);
+    for (let resource of doc.included ?? []) {
+      withoutUnreadable(resource?.relationships, resource?.id);
+    }
+    return changed ? JSON.stringify(doc, null, 2) : undefined;
   }
 
   // Of `cardHrefs`, cards in this realm, the ones whose code a caller who
@@ -24575,6 +24616,7 @@ export class Realm {
     // document for everyone permitted to ask for it.
     let result: OperationResult;
     let readOtherRealm = false;
+    let withheldLinks: string[] = [];
     try {
       // The read runs `attachRealmInfo()`, which (re)populates the realm-info
       // cache, so the hash the ETag below folds in reflects the post-assembly
@@ -24602,6 +24644,9 @@ export class Realm {
             : {}),
           onCrossRealmRead: () => {
             readOtherRealm = true;
+          },
+          onCrossRealmLinkWithheld: (linkURL) => {
+            withheldLinks.push(linkURL);
           },
         },
       );
@@ -24677,6 +24722,7 @@ export class Realm {
       queryBacked,
       projected,
       readOtherRealm,
+      ...(withheldLinks.length > 0 ? { withheldLinks } : {}),
       keyEtag: keyEtag ?? '',
       // Off the row for a projected body: an `output` decides what the
       // document holds, so a projection that drops `meta` would otherwise take

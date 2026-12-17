@@ -15,8 +15,6 @@ scope:
   - packages/realm-server/lib/index-html-injection.ts
   - packages/realm-server/lib/retrieve-scoped-css.ts
   - packages/realm-server/realm-procedures/procedures/search-entries.ts
-  - packages/host/app/routes/render.ts
-  - packages/host/app/services/store.ts
   - packages/postgres/migrations/*publicly-readable-prerender*
 ---
 
@@ -72,7 +70,8 @@ the realm that the caller may not `read`, or whose class, or a class it
 descends from, they may not load. A relationship to such a card MUST be left
 out, so the field reads as empty rather than as an error. This holds for card
 reads and for search rows. A linked card in another realm SHOULD be read from
-that realm as the caller. A signed-in caller keeps the full link closure ADR
+that realm as the caller, and a relationship to one that realm withholds from
+them MUST be left out the same way. A signed-in caller keeps the full link closure ADR
 024 §1.5 describes; this section narrows that description only for callers
 who aren't signed in and breaks none of ADR 024's requirements.
 
