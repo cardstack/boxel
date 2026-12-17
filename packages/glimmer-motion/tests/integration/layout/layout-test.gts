@@ -125,8 +125,8 @@ const CHILD_VARIANTS = {
   visible: { opacity: 1, ...COMMON },
   hidden: { opacity: 0, ...COMMON },
 };
-/** when the parent's layout animation completed, relative to the test's click (performance.now()) */
-const dependencyChildCompletions: number[] = [];
+/** the parent's layout animation starts and completions, as [event, performance.now()] */
+const dependencyChildLayoutEvents: [string, number][] = [];
 
 const round = (n: number) => Math.round(n * 1000) / 1000;
 const describeBox = (box: Box | undefined) =>
@@ -177,8 +177,13 @@ class DependencyChild extends Component {
   get items() {
     return this.divState ? [] : [{ key: 'child' }];
   }
+  onLayoutStart = () => {
+    dependencyChildLayoutEvents.push(['start', performance.now()]);
+  };
+  onLayoutComplete = () => {
+    dependencyChildLayoutEvents.push(['complete', performance.now()]);
+  };
   onComplete = () => {
-    dependencyChildCompletions.push(performance.now());
     this.animating = false;
   };
   animate = () => {
@@ -193,6 +198,8 @@ class DependencyChild extends Component {
         layoutDependency=this.dep
         layout=true
         onAnimationComplete=this.onComplete
+        onLayoutAnimationStart=this.onLayoutStart
+        onLayoutAnimationComplete=this.onLayoutComplete
         transition=this.transition
       }}
     >
@@ -642,28 +649,33 @@ module('Integration | motion | cypress | Layout animation', function (hooks) {
     );
     await wait(50);
     const initial = $('#child').getBoundingClientRect();
-    dependencyChildCompletions.length = 0;
+    dependencyChildLayoutEvents.length = 0;
     const clickedAt = performance.now();
     await click('button');
     await wait(100);
     // Cypress asserts exact equality; the exiting child's projection transform leaves ~1e-6px of float
-    // noise in the rect here, so the port allows 0.01px. Each message carries both projection nodes'
-    // state and when the parent's layout animation completed (its onComplete changes the
-    // layoutDependency again), since a rect off by a few pixels says nothing about which step left it there.
+    // noise in the rect here, so the port allows 0.01px. A failing check's message carries both
+    // projection nodes' state and the parent's layout animation events, at the first failing attempt
+    // and at the last, since a rect off by a few pixels says nothing about which step left it there,
+    // or whether it was wrong from the first measurement or drifted later.
+    let firstFailure: string | undefined;
     await should(assert, (a) => {
       const child = $('#child');
       const after = child.getBoundingClientRect();
       const state = () =>
-        `| completions(ms after click)=[${dependencyChildCompletions.map((t) => round(t - clickedAt)).join(', ')}]` +
+        `at ${round(performance.now() - clickedAt)}ms after click:` +
+        ` parent layout animation=[${dependencyChildLayoutEvents.map(([event, t]) => `${event} ${round(t - clickedAt)}ms`).join(', ')}]` +
         ` | child: ${describeProjection(child)}` +
         ` | parent: ${describeProjection(child.parentElement)}`;
-      const near = (actual: number, expected: number, label: string) =>
-        a.closeTo(
-          actual,
-          expected,
-          0.01,
-          Math.abs(actual - expected) > 0.01 ? `${label} ${state()}` : label,
-        );
+      const near = (actual: number, expected: number, label: string) => {
+        let message = label;
+        if (Math.abs(actual - expected) > 0.01) {
+          const now = state();
+          firstFailure ??= now;
+          message = `${label} | first failing attempt ${firstFailure} | last attempt ${now} |`;
+        }
+        a.closeTo(actual, expected, 0.01, message);
+      };
       near(after.top, initial.top, 'top');
       near(after.left, initial.left, 'left');
       near(after.width, initial.width, 'width');
