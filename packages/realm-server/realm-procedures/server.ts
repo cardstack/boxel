@@ -15,6 +15,7 @@ import type { ChallengeWording } from '@cardstack/runtime-common/realm-procedure
 import type { ReportRunChange } from '@cardstack/runtime-common';
 import type { CreateRoutesArgs } from '../routes.ts';
 import { clear, type ClearHost } from './clear.ts';
+import type { FederatedRealms } from './federated-realms.ts';
 import type { ServerClearance } from './clearance.ts';
 import type {
   AdmittedRequester,
@@ -40,6 +41,8 @@ export type RealmServerDeps = CreateRoutesArgs & {
   // Told when a call changes an automation run: Clear stopping a run whose
   // person is no longer a direct writer, or a run's call ending it at a cap.
   reportRunChange?: ReportRunChange;
+  // The realms the federated reads read, mounted on demand.
+  federatedRealms: FederatedRealms;
 };
 
 // Runs a realm-server procedure for a call: cleared by the realm server's
