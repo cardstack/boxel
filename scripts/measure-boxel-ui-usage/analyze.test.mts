@@ -882,3 +882,62 @@ test('a type use beside a value use the compiler keeps is a value use', async ()
     assert.match(compiled, /boxel-ui\/components/, body);
   }
 });
+
+test('a cssVar renamed from another module is not a setter, a copy is', async () => {
+  let knobs = async (imports: string) => {
+    let source = `${imports}
+<template><div style={{cssVar boxel-pill-gap='1px'}}></div></template>
+`;
+    let compiled = await transpileJS(source, '/x.gts');
+    return [
+      plain(analyzeModule(source, 'x.gts', inventory, 'source')).knobs,
+      plain(analyzeModule(compiled, 'x.gts', inventory, 'compiled')).knobs,
+    ];
+  };
+  let set = { '--boxel-pill-gap': ['set'] };
+  for (let imports of [
+    `import { hash as cssVar } from '@ember/helper';`,
+    `import { concat as cssVar } from '@ember/helper';`,
+  ]) {
+    assert.deepEqual(await knobs(imports), [{}, {}], imports);
+  }
+  // a realm's own copy of the helper still sets the knob
+  for (let imports of [
+    `import { cssVar } from './utils/css-var';`,
+    `import cssVar from './helpers/css-var';`,
+    `import { cssVar as cssVar } from './utils/css-var';`,
+    `import { default as cssVar } from './helpers/css-var';`,
+    `import { boxelCssVar as cssVar } from './helpers/css-var';`,
+    `import { boxelCssVar as cssVar } from '/helpers/css-var';`,
+    `import { boxelCssVar as cssVar } from 'https://realm.example/r/helpers/css-var';`,
+    `import { boxelCssVar as cssVar } from '@cardstack/catalog/helpers/css-var';`,
+    // a package's export under its own name
+    `import { cssVar } from 'some-package';`,
+    `import { cssVar as cssVar } from 'some-package';`,
+  ]) {
+    assert.deepEqual(await knobs(imports), [set, set], imports);
+  }
+});
+
+test('a value import only re-exported as a type is a type use', async () => {
+  let kind = (body: string) =>
+    plain(
+      analyzeModule(
+        `import { Pill } from '@cardstack/boxel-ui/components';\n${body}`,
+        'x.ts',
+        inventory,
+        'source',
+      ),
+    ).exports['components#Pill'];
+  for (let body of [`export type { Pill };`, `export { type Pill as P };`]) {
+    assert.deepEqual(kind(body), ['type'], body);
+    let compiled = await transpileJS(
+      `import { Pill } from '@cardstack/boxel-ui/components';\n${body}`,
+      '/x.ts',
+    );
+    assert.doesNotMatch(compiled, /boxel-ui\/components/, body);
+  }
+  // a plain re-export keeps it a value
+  assert.deepEqual(kind(`export { Pill };`), ['value']);
+  assert.deepEqual(kind(`export { Pill as P };`), ['value']);
+});

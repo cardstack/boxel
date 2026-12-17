@@ -509,9 +509,9 @@ function onlyTypeUses(
 }
 
 // Whether a reference is one the TypeScript transform erases, by Babel's
-// rule: a type name, a `typeof` operand, or an `implements` or interface
-// `extends` target, each possibly qualified. Anything else, such as a computed
-// key inside a type, is kept as a value.
+// rule: a type name, a `typeof` operand, an `implements` or interface
+// `extends` target, each possibly qualified, or a type-only export. Anything
+// else, such as a computed key inside a type, is kept as a value.
 function inTypePosition(node: ts.Node, ancestors: ts.Node[]): boolean {
   let child = node;
   let i = ancestors.length - 1;
@@ -536,6 +536,16 @@ function inTypePosition(node: ts.Node, ancestors: ts.Node[]): boolean {
   }
   if (ts.isTypeQueryNode(parent)) {
     return parent.exprName === child;
+  }
+  if (ts.isExportSpecifier(parent)) {
+    // specifier -> named exports -> the export declaration
+    let declaration = ancestors[i - 2];
+    return (
+      parent.isTypeOnly ||
+      (declaration !== undefined &&
+        ts.isExportDeclaration(declaration) &&
+        declaration.isTypeOnly)
+    );
   }
   if (ts.isExpressionWithTypeArguments(parent) && parent.expression === child) {
     let clause = ancestors[i - 1];
@@ -605,6 +615,9 @@ function classifyTemplateHashKeys(
   inventory: Inventory,
   usage: ModuleUsage,
   bindings: Map<string, string>,
+  // local names a package's differently named export was given, as in
+  // `import { hash as cssVar } from '@ember/helper'`: not a copy of a setter
+  renamedImports: Set<string>,
 ) {
   let invocation = (node: { path: ASTv1.Expression; hash: ASTv1.Hash }) => {
     if (node.path.type !== 'PathExpression') {
@@ -613,7 +626,9 @@ function classifyTemplateHashKeys(
     let callee = node.path.original;
     let property =
       CSS_VAR_SETTERS.get(bindings.get(callee) ?? '') ??
-      CSS_VAR_SETTERS.get(LOCAL_CSS_VAR_SETTERS.get(callee) ?? '');
+      (renamedImports.has(callee)
+        ? undefined
+        : CSS_VAR_SETTERS.get(LOCAL_CSS_VAR_SETTERS.get(callee) ?? ''));
     if (!property) {
       return;
     }
@@ -728,6 +743,8 @@ export function analyzeModule(
 
   // local binding -> export key, for template invocations
   let bindings = new Map<string, string>();
+  // local names given to a package's differently named export
+  let renamedImports = new Set<string>();
   // namespace binding -> boxel-ui path
   let namespaces = new Map<string, { path: string; typeOnly: boolean }>();
   // value imports, classified once the templates are parsed
@@ -752,6 +769,21 @@ export function analyzeModule(
       ) {
         let path = boxelUiPath(statement.moduleSpecifier.text);
         if (path === undefined) {
+          let named = statement.importClause?.namedBindings;
+          // Realm files are imported by relative path, URL, or a realm
+          // prefix such as `@cardstack/catalog/`; a copy of a setter there
+          // may have any name.
+          let fromPackage = !/^(\.|\/|https?:|@cardstack\/)/.test(
+            statement.moduleSpecifier.text,
+          );
+          if (fromPackage && named && ts.isNamedImports(named)) {
+            for (let element of named.elements) {
+              let imported = element.propertyName?.text;
+              if (imported && imported !== element.name.text) {
+                renamedImports.add(element.name.text);
+              }
+            }
+          }
           continue;
         }
         usage.paths.add(path);
@@ -926,7 +958,7 @@ export function analyzeModule(
         addCssImports(css, usage);
       }
       classifyKnobs(templateKnobText(ast), inventory, usage);
-      classifyTemplateHashKeys(ast, inventory, usage, bindings);
+      classifyTemplateHashKeys(ast, inventory, usage, bindings, renamedImports);
     } else {
       let stripped = stripTemplate(template);
       classifyKnobs(stripped, inventory, usage);
