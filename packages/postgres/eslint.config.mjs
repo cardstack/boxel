@@ -24,8 +24,8 @@ export default defineConfig([
   ),
   qunitTests(['tests/**/*-test.{js,ts}']),
   // Lint config for migrations lives in this file, not in the migration
-  // directories, because the migration runners treat every file there as a
-  // migration.
+  // directories, because the migration runners load every file there except
+  // dotfiles and package.json as a migration.
   {
     files: MIGRATIONS.map((dir) => `${dir}/*.js`),
     extends: [n.configs['flat/recommended-script']],
