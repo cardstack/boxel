@@ -38,7 +38,12 @@ export type DefinitionBuildResult = Pick<
 // invalidates an entry only when a module its recorded deps name is
 // invalidated, so a module left out of `deps` can change without the entry
 // noticing, and the lookup goes on serving definitions built from the old
-// module.
+// module. The lookup matches recorded deps by exact string. It canonicalizes
+// the result's own `deps` (resolved against the module URL, executable
+// extension trimmed), so those may use any spelling of a module's URL. The
+// `deps` on an error entry are recorded as the builder wrote them, so those
+// must already be canonical: `trimExecutableExtension(rri(url))` for an
+// executable module.
 //
 // The lookup reads two things from an error result. A candidate URL that does
 // not exist answers a `module-error` with status 404 whose deps name nothing
