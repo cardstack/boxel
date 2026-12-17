@@ -5,26 +5,9 @@ import { module, test } from 'qunit';
 import { identify } from '@cardstack/runtime-common';
 
 import { BUNDLED_BASE_MODULES } from '@cardstack/host/lib/bundled-base';
+import { scopedCSSRegistry } from '@cardstack/host/lib/bundled-scoped-css';
 
 import { setupRenderingTest } from '../helpers/setup';
-
-// What the `bundled-base-scoped-css` vite plugin writes as each base module is
-// evaluated: the stylesheet specifiers in its compiled source, and the sibling
-// base modules it imports. The second is what the closure check reads.
-interface BundledBaseModuleImports {
-  css: string[];
-  imports: string[];
-}
-
-function scopedCSSRegistry(): Record<string, BundledBaseModuleImports> {
-  return (
-    (
-      globalThis as {
-        __boxelBundledBaseScopedCSS?: Record<string, BundledBaseModuleImports>;
-      }
-    ).__boxelBundledBaseScopedCSS ?? {}
-  );
-}
 
 module('Integration | bundled base modules', function (hooks) {
   setupRenderingTest(hooks);
@@ -78,7 +61,7 @@ module('Integration | bundled base modules', function (hooks) {
       // after every entry has been.
       await BUNDLED_BASE_MODULES[name]();
     }
-    let registry = scopedCSSRegistry();
+    let registry = scopedCSSRegistry('base');
     assert.ok(
       Object.keys(registry).length > 0,
       'the vite plugin registered the base modules it compiled',
@@ -87,7 +70,11 @@ module('Integration | bundled base modules', function (hooks) {
     let violations: string[] = [];
     for (let name of Object.keys(BUNDLED_BASE_MODULES)) {
       for (let imported of registry[name]?.imports ?? []) {
-        if (imported in BUNDLED_BASE_MODULES) {
+        // A Pret UI import, which the bundled Pret UI module test covers.
+        if (
+          imported.startsWith('@cardstack/') ||
+          imported in BUNDLED_BASE_MODULES
+        ) {
           continue;
         }
         violations.push(`${name} -> ${imported}`);

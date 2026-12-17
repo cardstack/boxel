@@ -464,7 +464,7 @@ const tests = Object.freeze({
         verdict(
           await decideAccess(delegated(WRITER), 'read', ROWS, call(), host()),
         ),
-        allowed({ authenticatedUser: WRITER }),
+        allowed({ authenticatedUser: WRITER, delegatedSession: true }),
       );
       assert.deepEqual(
         verdict(

@@ -437,6 +437,23 @@ module(`server-endpoints/${basename(import.meta.filename)}`, function (_hooks) {
       );
     });
 
+    test('a credential that fails to verify is refused 401 before the realms it names are read', async function (assert) {
+      // The credential is verified before the route reads its target, as on
+      // every realm-server route, so a caller whose credential fails learns
+      // nothing of the payload or of which realms this server holds.
+      let unknown = await postSearchAs('not-a-session', {
+        filter: personFilter(),
+        realms: ['@cardstack/nope/'],
+      });
+      assert.strictEqual(unknown.status, 401, 'an unknown realm: HTTP 401');
+      let malformed = await postSearchAs('not-a-session', { realms: 5 });
+      assert.strictEqual(
+        malformed.status,
+        401,
+        'a malformed payload: HTTP 401',
+      );
+    });
+
     test('a realm that is not a string is refused with a 400', async function (assert) {
       let response = await postSearch({
         filter: personFilter(),
@@ -520,6 +537,7 @@ module(`server-endpoints/${basename(import.meta.filename)}`, function (_hooks) {
     test('cache/ETag segregates by query, fields, and htmlQuery', async function (assert) {
       let post = (body: Record<string, unknown>) =>
         postSearch(body)
+          .set('x-boxel-during-prerender', 'true')
           .set('x-boxel-job-id', '42.1')
           .set('x-boxel-consuming-realm', testRealm.url);
       let baseBody = {
@@ -629,6 +647,7 @@ module(`server-endpoints/${basename(import.meta.filename)}`, function (_hooks) {
     test('the _search ETag advances when either the index or the prerendered-HTML channel does', async function (assert) {
       let cacheable = (body: Record<string, unknown>) =>
         postSearch(body)
+          .set('x-boxel-during-prerender', 'true')
           .set('x-boxel-job-id', '77.1')
           .set('x-boxel-consuming-realm', testRealm.url);
       let body = { filter: personFilter(), realms: [testRealm.url] };
@@ -1681,6 +1700,7 @@ module(`server-endpoints/${basename(import.meta.filename)}`, function (_hooks) {
       };
       let asJob = (correlationId: string) =>
         postSearchCorrelated(correlationId, searchBody)
+          .set('x-boxel-during-prerender', 'true')
           .set('x-boxel-job-id', '42.1')
           .set('x-boxel-consuming-realm', testRealm.url);
 
@@ -1699,7 +1719,27 @@ module(`server-endpoints/${basename(import.meta.filename)}`, function (_hooks) {
           etag!,
         );
         assert.strictEqual(revalidated.status, 304);
+
+        // The job headers alone, which any caller can send, reach no
+        // job-scoped entry: only a render's search is filed there.
+        let notARender = await postSearchCorrelated(
+          'shape-job-not-render',
+          searchBody,
+        )
+          .set('x-boxel-job-id', '42.1')
+          .set('x-boxel-consuming-realm', testRealm.url)
+          .set('If-None-Match', etag!);
+        assert.strictEqual(notARender.status, 200);
+        assert.notOk(
+          notARender.headers['etag'],
+          'a search that is not a render carries no job-scoped ETag',
+        );
       });
+      let [notARenderShape] = shapesFor(events, 'shape-job-not-render');
+      assert.false(
+        String(notARenderShape.cache).startsWith('job-'),
+        `a search that is not a render never touches the job-scoped cache, got ${notARenderShape.cache}`,
+      );
 
       let [populate] = shapesFor(events, 'shape-job-miss');
       let [hit] = shapesFor(events, 'shape-job-hit');

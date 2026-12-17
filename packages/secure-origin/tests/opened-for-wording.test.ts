@@ -46,3 +46,14 @@ test('a reason loses other invisible format characters too', () => {
     'Forecasts need your key',
   );
 });
+
+test('automation ids each encoded before joining keep a comma in a card URL', () => {
+  let ids = [
+    'https://realm.example/team/automations/nightly,sync',
+    'https://realm.example/team/automations/weekly',
+  ];
+  let hash = `#${new URLSearchParams({
+    automations: ids.map(encodeURIComponent).join(','),
+  })}`;
+  assert.deepEqual(openedFor(hash).automations, ids);
+});

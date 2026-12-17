@@ -33,6 +33,7 @@ import {
   type RealmAccess,
   type RealmRefusal,
   type RealmRefusalCode,
+  type SourceFile,
   type Workspace,
 } from '@cardstack/mcp-server/src/realm-access';
 import {
@@ -58,6 +59,16 @@ import {
   indexingErrors,
   type IndexingErrorsReport,
 } from '@cardstack/runtime-common/realm-procedures/procedures/indexing-errors';
+import {
+  connectorReadFor,
+  type FileRead,
+  type ReadFileInput,
+  type ScopedCSSRead,
+} from '@cardstack/runtime-common/realm-procedures/procedures/read-file';
+import { computeContentHash } from '@cardstack/runtime-common/content-hash';
+import type { OperationSourceBody } from '@cardstack/runtime-common/card-operations/types';
+import { inferContentType } from '@cardstack/runtime-common/infer-content-type';
+import type { LocalPath } from '@cardstack/runtime-common/paths';
 import { MCP_CHANNEL, type RealmServerMcpCaller } from './mcp-telemetry.ts';
 import { pseudonym } from './oauth-provider/events.ts';
 import type { ClearHost } from '../realm-procedures/clear.ts';
@@ -76,7 +87,7 @@ import {
   type SearchRequestFacts,
 } from '../realm-procedures/procedures/search-entries.ts';
 import { execute, type RealmServerDeps } from '../realm-procedures/server.ts';
-import { realmsNotFound, unregisteredRealms } from './realm-routing.ts';
+import { realmsNotFound } from './realm-routing.ts';
 import {
   SEARCH_SHED_RETRY_AFTER_SECONDS,
   withRealmsConnectionTenant,
@@ -98,7 +109,7 @@ const log = logger(MCP_CHANNEL);
 // for a call that names one. The routes hand it the whole `RealmServerDeps`;
 // a test hands it only this.
 export type InProcessRealmAccessHost = ClearHost &
-  Pick<RealmServerDeps, 'oauthResource' | 'realms'> &
+  Pick<RealmServerDeps, 'oauthResource'> &
   ProcedureHost<typeof listWorkspaces> &
   ProcedureHost<typeof searchEntries> & {
     realmFor(url: URL): Promise<Realm | undefined>;
@@ -182,6 +193,47 @@ export function inProcessRealmAccess(
         },
       });
     },
+    // Through the realm's own `execute`, as the card+source route is served,
+    // under the procedure that serves the path (`connectorReadFor`), so a
+    // path's posture and level are the route's, but at the permissions path,
+    // which a call never names as an endpoint (ADR 057 §1.1). A name the
+    // route redirects a reader
+    // to another file is followed once, as a client following the route's 302
+    // reads it, and cleared again for the file it resolved to. No run, no
+    // source cache and no validator reach an `/mcp` read.
+    readFile: async (input, caller) => {
+      let { maxBytes } = input;
+      if (
+        maxBytes !== undefined &&
+        !(Number.isSafeInteger(maxBytes) && maxBytes > 0)
+      ) {
+        return {
+          refused: 'invalid-input',
+          message: `maxBytes must be a positive whole number, not ${maxBytes}`,
+        };
+      }
+      let read = (url: string) =>
+        runInRealm(host, url, sourceReadOf, caller, {
+          input: ({ url }) => ({ url, clientRequestId: '' }),
+          answer: (result, url, realm) =>
+            sourceFileOf(result, url, realm, maxBytes),
+          failure: {
+            answer: 'The file could not be read. Try again.',
+            log: 'read a file',
+          },
+        });
+      let answer = await read(input.url);
+      if (!isRealmRefusal(answer) && 'follow' in answer) {
+        answer = await read(answer.follow);
+      }
+      if (!isRealmRefusal(answer) && 'follow' in answer) {
+        return {
+          refused: 'not-found',
+          message: `there is no file at ${input.url}`,
+        };
+      }
+      return answer;
+    },
     async listWorkspaces(_input, caller) {
       // Through the realm server's `execute`, as the route is served.
       let list = await runOnServer(
@@ -223,7 +275,11 @@ export function inProcessRealmAccess(
 async function runInRealm<I, O, T>(
   host: InProcessRealmAccessHost,
   named: string,
-  procedure: RealmProcedure<I, O>,
+  // The procedure, or how to pick it from the path the URL names in the realm
+  // that holds it, as route choice picks a route's variant for the path.
+  procedure:
+    | RealmProcedure<I, O>
+    | ((localPath: LocalPath) => RealmProcedure<I, O>),
   caller: RealmServerMcpCaller,
   {
     input,
@@ -231,7 +287,11 @@ async function runInRealm<I, O, T>(
     failure,
   }: {
     input: (target: RealmTarget) => I;
-    answer: (result: O, url: string) => T | RealmRefusal;
+    answer: (
+      result: O,
+      url: string,
+      realm: Realm,
+    ) => T | RealmRefusal | Promise<T | RealmRefusal>;
     failure: { answer: string; log: string };
   },
 ): Promise<T | RealmRefusal> {
@@ -260,7 +320,11 @@ async function runInRealm<I, O, T>(
       };
     }
     let target = { url: inRealm.href };
-    let executed = await realm.execute(procedure, {
+    let chosen =
+      typeof procedure === 'function'
+        ? procedure(realm.paths.local(inRealm))
+        : procedure;
+    let executed = await realm.execute(chosen, {
       requester,
       target,
       input: async () => input(target),
@@ -269,7 +333,7 @@ async function runInRealm<I, O, T>(
     if (isRefusal(executed)) {
       return connectorRefusal(executed);
     }
-    return answer(executed.result, target.url);
+    return await answer(executed.result, target.url, realm);
   } catch (e: unknown) {
     if (e instanceof ProcedureFailure) {
       return failureRefusal(e);
@@ -455,7 +519,7 @@ async function runSearch<I>(
         throw e;
       }
     }
-    let unknown = await unregisteredRealms(realms, host);
+    let unknown = await host.federatedRealms.unregistered(realms);
     if (unknown.length > 0) {
       return { refused: 'not-found', message: realmsNotFound(unknown) };
     }
@@ -647,4 +711,196 @@ function codeOfStatus(status: number): RealmRefusalCode {
     default:
       return 'unavailable';
   }
+}
+
+// The source read that serves a path for `/mcp` (`connectorReadFor`). The
+// stylesheet serve takes a narrower input and host than the file reads, which
+// `ReadFileInput` and the realm's host both satisfy, so the two are run as one.
+function sourceReadOf(
+  localPath: LocalPath,
+): RealmProcedure<ReadFileInput, FileRead | ScopedCSSRead> {
+  return connectorReadFor(localPath) as RealmProcedure<
+    ReadFileInput,
+    FileRead | ScopedCSSRead
+  >;
+}
+
+// The contract's answer for what a source read found: the file, read whole or
+// up to `maxBytes`; another file to read instead, which a reader is
+// redirected to; nothing there, worded as the route's 404; or a policy that
+// did not compile, worded as the route's 500.
+async function sourceFileOf(
+  read: FileRead | ScopedCSSRead,
+  url: string,
+  realm: Realm,
+  maxBytes: number | undefined,
+): Promise<SourceFile | { follow: string } | RealmRefusal> {
+  let notThere: RealmRefusal = {
+    refused: 'not-found',
+    message: `there is no file at ${url}`,
+  };
+  if (!read) {
+    return notThere;
+  }
+  switch (read.kind) {
+    case 'stylesheet':
+      // A module built for the request, which no write names in `ifMatch`.
+      return sourceFileFrom(url, 'text/javascript', read.source, {
+        maxBytes,
+        unversioned: true,
+      });
+    case 'staged':
+      return sourceFileFrom(url, inferContentType(read.path), read.content, {
+        maxBytes,
+      });
+    case 'missing':
+    case 'run-missing':
+      return notThere;
+    case 'redirect':
+    case 'run-redirect':
+      return { follow: realm.paths.fileURL(read.to).href };
+    case 'policy-unavailable':
+      return {
+        refused: 'unavailable',
+        message: "the workspace's policy could not be loaded",
+      };
+    case 'cached':
+      throw new Error(`bug: an /mcp read of ${url} was answered from a cache`);
+    case 'file': {
+      // The `readSource` operation's own bytes, as the route sends them, so
+      // the content comes from the same open as the media type and version.
+      // Opened before it is read, as the route opens it, so a file the stat
+      // still lists but another host has deleted is not there rather than a
+      // read that fails.
+      let { source } = read;
+      let opened:
+        | { body: OperationSourceBody | undefined; size?: number }
+        | undefined = source.openBody
+        ? await source.openBody()
+        : { body: source.body };
+      if (!opened) {
+        return notThere;
+      }
+      if (opened.body === undefined) {
+        throw new Error(`bug: a source read of ${url} for /mcp read no bytes`);
+      }
+      let { bytes, truncated } = await bytesOf(opened.body, maxBytes);
+      // The read reports a version only where the realm recorded one for
+      // these bytes, and the body, when the read took all of it, is here to
+      // hash otherwise.
+      return sourceFileFrom(url, source.contentType, bytes, {
+        maxBytes,
+        truncated,
+        version: source.version ?? undefined,
+        size: opened.size ?? source.size ?? undefined,
+      });
+    }
+  }
+}
+
+// A file's bytes as the contract carries them: as text where they decode as
+// UTF-8, and as base64 where they don't. Content longer than `maxBytes` is
+// cut to it, and `truncated` says the read stopped short of the file's end
+// (`bytesOf`). A read of the whole file carries its version, the one the
+// realm recorded or the hash of these bytes; a truncated read carries none.
+function sourceFileFrom(
+  url: string,
+  contentType: string,
+  content: string | Uint8Array,
+  opts: {
+    maxBytes?: number;
+    truncated?: boolean;
+    version?: string;
+    size?: number;
+    unversioned?: true;
+  },
+): SourceFile {
+  let bytes = typeof content === 'string' ? Buffer.from(content) : content;
+  // Content handed over whole is as long as it is; a stream `bytesOf` cut
+  // short is as long as the realm says, where it knows.
+  let size = opts.size ?? (opts.truncated ? undefined : bytes.byteLength);
+  let truncated = opts.truncated ?? false;
+  if (opts.maxBytes !== undefined && bytes.byteLength > opts.maxBytes) {
+    truncated = true;
+    bytes = bytes.subarray(0, opts.maxBytes);
+  }
+  let file: Omit<SourceFile, 'content'> = {
+    url,
+    contentType,
+    ...(truncated
+      ? { truncated: true as const, ...(size !== undefined ? { size } : {}) }
+      : opts.unversioned
+        ? {}
+        : { version: opts.version ?? computeContentHash(bytes) }),
+  };
+  if (typeof content === 'string' && !truncated) {
+    return { ...file, content };
+  }
+  try {
+    // A byte-order mark is kept, so the text is the file's bytes exactly. A
+    // truncated read may end inside a character, which is left out.
+    return {
+      ...file,
+      content: new TextDecoder('utf-8', {
+        fatal: true,
+        ignoreBOM: true,
+      }).decode(truncated ? wholeCharacters(bytes) : bytes),
+    };
+  } catch {
+    return {
+      ...file,
+      content: Buffer.from(bytes).toString('base64'),
+      encoding: 'base64',
+    };
+  }
+}
+
+// `bytes` without a UTF-8 character its end cuts short, so a read truncated
+// inside a character still decodes as text.
+function wholeCharacters(bytes: Uint8Array): Uint8Array {
+  let lead = bytes.byteLength - 1;
+  while (
+    lead >= 0 &&
+    bytes.byteLength - lead < 4 &&
+    (bytes[lead] & 0xc0) === 0x80
+  ) {
+    lead--;
+  }
+  if (lead < 0) {
+    return bytes;
+  }
+  let byte = bytes[lead];
+  let length = byte >= 0xf0 ? 4 : byte >= 0xe0 ? 3 : byte >= 0xc0 ? 2 : 1;
+  return bytes.byteLength - lead < length ? bytes.subarray(0, lead) : bytes;
+}
+
+// A file's content, whatever form the realm's file adapter produced it in, up
+// to `maxBytes`: a stream is read only until it has given more than that, so
+// a long file is never read whole, and `truncated` says there was more.
+async function bytesOf(
+  body: OperationSourceBody,
+  maxBytes: number | undefined,
+): Promise<{ bytes: Uint8Array; truncated: boolean }> {
+  let whole =
+    typeof body === 'string'
+      ? Buffer.from(body)
+      : body instanceof Uint8Array
+        ? body
+        : undefined;
+  if (!whole) {
+    let chunks: Uint8Array[] = [];
+    let read = 0;
+    for await (let chunk of body as AsyncIterable<Uint8Array | string>) {
+      let bytes = typeof chunk === 'string' ? Buffer.from(chunk) : chunk;
+      chunks.push(bytes);
+      read += bytes.byteLength;
+      if (maxBytes !== undefined && read > maxBytes) {
+        break;
+      }
+    }
+    whole = Buffer.concat(chunks);
+  }
+  return maxBytes !== undefined && whole.byteLength > maxBytes
+    ? { bytes: whole.subarray(0, maxBytes), truncated: true }
+    : { bytes: whole, truncated: false };
 }

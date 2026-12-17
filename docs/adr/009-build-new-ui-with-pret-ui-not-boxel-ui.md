@@ -105,12 +105,15 @@ the team does each of those twice.
 
 Pret UI is the better place to consolidate. It has several times as many
 components, including forms, data display, media, structure and motion
-components that boxel-ui does not have. It is served as the realm
-`@cardstack/pretui/`, so cards import it through the realm loader and the
-index tracks the dependency, while the host imports the same source as a
-workspace package (`packages/pretui/README.md`). Card code will also reach
-Pret UI through a host shim, as it reaches boxel-ui, so prerendered and live
-markup come from the same bundle. Each component has a Spec
+components that boxel-ui does not have. Host serves Pret UI's library
+modules to card code from its bundle, as it serves base, so host, base, card
+code, and Pret UI's own relative imports share one instance of each module,
+and prerendered and live markup come from the same code. A library change
+reaches card code with a host deploy, and reaches a card's stored HTML when
+that card is prerendered again. The library source is also served as the
+realm `@cardstack/pretui/`, for `boxel parse` and code mode, beside the
+realm-only showcase, usage pages, and examples (`packages/pretui/README.md`).
+Each component has a Spec
 card in the catalog, with usage pages and examples, so it is documented and
 found the same way as any other Boxel definition. boxel-ui is an Ember addon
 built outside the realm system, documented in a separate docs app.

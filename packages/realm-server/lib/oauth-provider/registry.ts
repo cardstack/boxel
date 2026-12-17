@@ -57,8 +57,8 @@ export { MCP_RESOURCE_PATH };
 
 // The Boxel API: the realm and realm-server routes Boxel's own apps call,
 // starting with boxel-cli. Its controllers are `jwtMiddleware`, the
-// federated routes' Identify (`identifyFederatedCaller` and
-// `multiRealmAuthorization`) and `Realm.#admitOAuthToken` (ADR 021 §1.5).
+// federated routes' Identify (`identifyFederatedCaller`) and
+// `Realm.#admitOAuthToken` (ADR 021 §1.5).
 //
 // A scope maps only what boxel-cli calls and a realm's reads; every
 // other route refuses its tokens, so a route added later refuses them until
@@ -113,6 +113,20 @@ const TAB_READ_ROUTES: readonly OAuthRoute[] = [
   realm('POST', '/_capabilities', SupportedMimeType.JSON),
   realm('QUERY', '/_operations', SupportedMimeType.BoxelOperations),
   realm('QUERY', '/_operations', SupportedMimeType.JSONAPI),
+  // The automation views: what an Automation card's view, its editor and the
+  // realm config read while they render. Each only reads, and shows what it
+  // serves only to a direct writer of the realm, telling any other caller the
+  // realm lets read that they aren't one, so a token sees there no more than
+  // its user does. A refusal would fail the card's render. The status's key
+  // approvals (`keyApprovals=true`) come with it: they name each slot's share
+  // and its state but no key, which is not key management (§1.6).
+  ...[
+    '/_automation-status',
+    '/_automation-runs',
+    '/_automations',
+    '/_automations-reading',
+    '/_automation-webhooks',
+  ].map((path) => realm('GET', path, SupportedMimeType.JSON)),
   ...[
     SupportedMimeType.CardJson,
     SupportedMimeType.CardHtml,

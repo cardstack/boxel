@@ -46,6 +46,7 @@ import {
   type GoogleAccountLookups,
   type GoogleIdentity,
 } from './google-account.ts';
+import { deleteHandoffTokens } from './handoff-tokens.ts';
 import { revokeUserOAuthGrants } from './oauth-provider/grants.ts';
 import { GOOGLE_CALLBACK_PATH } from './secure-origin.ts';
 import {
@@ -539,6 +540,8 @@ export async function changePassword(
           WHERE user_id = $1 AND ${UNENDED}`,
         { bind: [user] },
       );
+      // Nothing minted before the change may sign in after it (ADR 005 §1.6).
+      await deleteHandoffTokens(deps.dbAdapter, { user });
       // Only once the rows are expired, so no secure session can mint a
       // login token that outlives the sweep.
       try {
@@ -1661,7 +1664,7 @@ export interface RealmServerSession {
 //
 // The CLI's sessions are never bound: the CLI keeps its own secure session
 // beside the device its login token makes, for as long as that session lasts.
-async function bindAppDevice(
+export async function bindAppDevice(
   dbAdapter: DBAdapter,
   token: RealmServerTokenClaim,
 ): Promise<string | undefined> {
@@ -1827,6 +1830,7 @@ export async function endSecureSession(
       RETURNING id`,
     { bind: [id, token.user] },
   );
+  await deleteHandoffTokens(dbAdapter, { secureSessionIds: [id] });
   return rows.length > 0;
 }
 
@@ -1855,21 +1859,29 @@ export async function endWindowSessions(
   appDeviceId?: string,
 ): Promise<void> {
   if (appDeviceId !== undefined) {
-    await dbAdapter.execute(
+    let ended = (await dbAdapter.execute(
       `UPDATE secure_sessions
           SET expires_at = LEAST(expires_at, NOW()), app_device_id = NULL
         WHERE user_id = $1 AND client = 'window'
-          AND (app_device_id = $2 OR (app_device_id IS NULL AND ${UNENDED}))`,
+          AND (app_device_id = $2 OR (app_device_id IS NULL AND ${UNENDED}))
+        RETURNING id`,
       { bind: [user, appDeviceId] },
-    );
+    )) as { id: string }[];
+    await deleteHandoffTokens(dbAdapter, {
+      secureSessionIds: ended.map((row) => row.id),
+    });
     return;
   }
-  await dbAdapter.execute(
+  let ended = (await dbAdapter.execute(
     `UPDATE secure_sessions
         SET expires_at = LEAST(expires_at, NOW()), app_device_id = NULL
-      WHERE user_id = $1 AND client = 'window' AND ${UNENDED}`,
+      WHERE user_id = $1 AND client = 'window' AND ${UNENDED}
+      RETURNING id`,
     { bind: [user] },
-  );
+  )) as { id: string }[];
+  await deleteHandoffTokens(dbAdapter, {
+    secureSessionIds: ended.map((row) => row.id),
+  });
 }
 
 function isUUID(value: string): boolean {

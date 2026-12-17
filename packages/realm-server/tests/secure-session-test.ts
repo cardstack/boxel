@@ -2388,6 +2388,23 @@ module(basename(import.meta.filename), function () {
       let otherDevice = await matrixLogin(userId, password);
       let secureWindow = await secureSessionAuth(dbAdapter, userId);
       let cli = await secureSessionAuth(dbAdapter, userId, { client: 'cli' });
+      // An unredeemed hand-off token, which must not sign in after the change.
+      await dbAdapter.execute(
+        `INSERT INTO handoff_tokens
+           (token_hash, user_id, device_id, secure_session_id, expires_at)
+         VALUES ('a-hash', $1, 'DEVICE', $2, NOW() + interval '2 minutes')`,
+        { bind: [userId, randomUUID()] },
+      );
+      let handoffTokens = async () =>
+        Number(
+          (
+            (await dbAdapter.execute(
+              `SELECT COUNT(*)::int AS count FROM handoff_tokens
+                WHERE user_id = $1`,
+              { bind: [userId] },
+            )) as { count: number }[]
+          )[0].count,
+        );
 
       let wrong = await passwordChange({
         accessToken: appToken,
@@ -2401,6 +2418,7 @@ module(basename(import.meta.filename), function () {
         "a wrong current password gets the Matrix server's refusal",
       );
       assert.strictEqual((await mint(cli)).status, 201, 'and ends nothing');
+      assert.strictEqual(await handoffTokens(), 1, 'nor deletes a token');
 
       let notAToken = await passwordChange({
         accessToken: 'not-a-token',
@@ -2416,6 +2434,11 @@ module(basename(import.meta.filename), function () {
         newPassword: `pw-${randomBytes(12).toString('hex')}`,
       });
       assert.strictEqual(changed.status, 200, changed.text);
+      assert.strictEqual(
+        await handoffTokens(),
+        0,
+        'hand-off tokens minted before the change are deleted',
+      );
       for (let [auth, name] of [
         [secureWindow, 'window'],
         [cli, 'CLI'],

@@ -362,6 +362,21 @@ export function httpLogging(ctxt: Koa.Context, next: Koa.Next) {
 // handler can hand the slot back before the response ends.
 const SEARCH_ADMISSION_RELEASE = 'searchAdmissionRelease';
 
+// Where `searchAdmission` leaves the way to take a slot again (see
+// `reacquireSearchSlot`).
+const SEARCH_REACQUIRE_SLOT = 'searchReacquireSlot';
+
+// Take a slot again for a search that handed its slot back to join another
+// request's computation and then has to compute after all: the live-search
+// cache's joiner that was handed a body made for another reader. It waits for
+// a slot as an arriving search does. Answers false when none freed in time,
+// having answered the request as shed, and true for a request that already
+// holds a slot or that the gate never saw.
+export async function reacquireSearchSlot(ctxt: Koa.Context): Promise<boolean> {
+  let reacquire = ctxt.state[SEARCH_REACQUIRE_SLOT];
+  return typeof reacquire === 'function' ? await reacquire() : true;
+}
+
 // Hand back the admission slot a search request holds, if it holds one. A
 // request that the live-search cache satisfies from another request's
 // computation — a `join` or a `hit` — builds no result document of its own, so
@@ -506,6 +521,25 @@ export async function searchAdmission(ctxt: Koa.Context, next: Koa.Next) {
     searchRequest = undefined;
   };
   ctxt.state[SEARCH_ADMISSION_RELEASE] = releaseSlot;
+  ctxt.state[SEARCH_REACQUIRE_SLOT] = async () => {
+    if (release) {
+      return true;
+    }
+    let waitedFrom = Date.now();
+    let admitted = isIndexing
+      ? admitSearchUnconditionally()
+      : await admitSearch();
+    if (!admitted) {
+      await shedSearch(ctxt, Date.now() - waitedFrom);
+      return false;
+    }
+    if (closed) {
+      admitted();
+    } else {
+      release = admitted;
+    }
+    return true;
+  };
   // `finish` fires on a fully-sent response; `close` covers a connection
   // torn down before that, so neither count can leak on an abort.
   ctxt.res.on('finish', end);
@@ -952,7 +986,7 @@ const REQUESTER_STATE = 'requester';
 
 // The requester a request's credential names, as the middleware that
 // verified it built it (`realm-procedures/requester.ts`): on a route behind
-// `jwtMiddleware` or `multiRealmAuthorization`, the one shape that says who
+// `jwtMiddleware` or `identifyFederatedCaller`, the one shape that says who
 // is calling. It is distinct from runtime-common's `requesterOf`, which
 // reads a realm's own request context. Throws on a route whose middleware
 // builds none, since a route that reads a requester it was never given has a

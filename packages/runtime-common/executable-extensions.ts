@@ -11,6 +11,17 @@ import type { RealmResourceIdentifier } from './realm-identifiers.ts';
 // declared there is still in temporal dead zone at that point.
 export const executableExtensions = ['.js', '.gjs', '.ts', '.gts'];
 
+// Whether `path` names a module the realm compiles, by its extension. A
+// declaration file (`.d.ts`) is not one.
+export function hasExecutableExtension(path: string): boolean {
+  for (let extension of executableExtensions) {
+    if (path.endsWith(extension) && !path.endsWith('.d.ts')) {
+      return true;
+    }
+  }
+  return false;
+}
+
 // Trimming preserves the form of what it is given: an identifier stays an
 // identifier, and a plain string — a URL href, say — stays a plain string
 // rather than acquiring a brand it does not warrant.

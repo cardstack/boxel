@@ -125,7 +125,7 @@ export const AUTOMATION_CAP_NAMES: readonly (keyof AutomationCaps)[] = [
 ];
 
 // Each limit as the automation card labels it, for messages a person reads.
-const CAP_LABELS: Record<keyof AutomationCaps, string> = {
+export const CAP_LABELS: Record<keyof AutomationCaps, string> = {
   callApiCalls: 'Outside calls',
   responseBytes: 'Data received',
   resolveCalls: 'AI requests',

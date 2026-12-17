@@ -749,6 +749,91 @@ module(
         );
       });
 
+      test<TestContextWithSave>('a card a grant creates shows its save while the realm answers, and a create the realm refuses links nothing', async function (assert) {
+        answerGrantsInTestRealm({ create: ['blog/'] });
+        let createAnswered = new Deferred<void>();
+        getService('network').mount(
+          async (req) => {
+            if (
+              req.method !== 'POST' ||
+              !req.url.startsWith(testRealmURL) ||
+              req.url.includes('/_')
+            ) {
+              return null;
+            }
+            await createAnswered.promise;
+            return new Response(
+              JSON.stringify({
+                errors: [{ status: '403', title: 'Forbidden' }],
+              }),
+              {
+                status: 403,
+                headers: { 'content-type': 'application/vnd.api+json' },
+              },
+            );
+          },
+          { prepend: true },
+        );
+        let saved: SingleCardDocument[] = [];
+        this.onSave((url, doc) => {
+          if (
+            typeof doc !== 'string' &&
+            url.href.startsWith(`${testRealm2URL}Person/hassan`)
+          ) {
+            saved.push(doc);
+          }
+        });
+        await visitOperatorMode({
+          stacks: [
+            [
+              {
+                id: `${testRealm2URL}Person/hassan`,
+                format: 'isolated',
+              },
+            ],
+          ],
+        });
+
+        await click('[data-test-stack-card-index="0"] [data-test-edit-button]');
+        await click('[data-test-add-new="friends"]');
+        await waitFor(`[data-test-item-button-create-new="${testRealmURL}"]`);
+        // The click settles only once the realm answers the create, which
+        // this test holds back.
+        let created = click(
+          `[data-test-item-button-create-new="${testRealmURL}"]`,
+        );
+
+        await waitFor(
+          '[data-test-stack-card-index="1"] [data-test-auto-save-indicator]',
+        );
+        assert
+          .dom(
+            '[data-test-stack-card-index="1"] [data-test-auto-save-indicator]',
+          )
+          .hasText('Saving…', 'the new card is on the stack while it saves');
+
+        createAnswered.fulfill();
+        await created;
+        await waitFor(
+          '[data-test-stack-card-index="1"] [data-test-card-error]',
+        );
+        assert
+          .dom('[data-test-stack-card-index="1"] [data-test-card-error]')
+          .exists('the new card stays open, showing the refused create');
+
+        // Hassan already has one friend.
+        assert
+          .dom(
+            '[data-test-stack-card-index="0"] [data-test-links-to-many="friends"] [data-test-remove-card]',
+          )
+          .exists({ count: 1 }, 'the friends field gains no link');
+        assert.deepEqual(
+          saved.filter((doc) => doc.data.relationships?.['friends.1']),
+          [],
+          'and no save of Hassan links a second friend',
+        );
+      });
+
       test('a card edited through an update grant links a card a grant creates, which opens to edit', async function (assert) {
         answerGrantsInTestRealm({
           create: ['blog/'],
@@ -763,6 +848,34 @@ module(
           url: string;
           doc: SingleCardDocument;
         }[] = [];
+        // Holds back the realm's answer to the new card's create, then to the
+        // question whether a grant lets the user edit it.
+        let createAnswered = new Deferred<void>();
+        let editAnswered = new Deferred<void>();
+        getService('network').mount(
+          async (req) => {
+            if (
+              req.method === 'POST' &&
+              req.url === `${testRealmURL}_capabilities`
+            ) {
+              let { checks } = (await req.clone().json()) as {
+                checks?: { operation: string; target: unknown }[];
+              };
+              if (
+                checks?.some(
+                  ({ operation, target }) =>
+                    operation === 'update' &&
+                    typeof target === 'string' &&
+                    target.startsWith(`${testRealmURL}blog/`),
+                )
+              ) {
+                await editAnswered.promise;
+              }
+            }
+            return null;
+          },
+          { prepend: true },
+        );
         getService('network').mount(
           async (req) => {
             if (
@@ -775,6 +888,9 @@ module(
                 url: req.url,
                 doc: (await req.clone().json()) as SingleCardDocument,
               });
+              if (req.method === 'POST' && !writes.at(-1)!.doc.data.id) {
+                await createAnswered.promise;
+              }
             }
             return null;
           },
@@ -794,15 +910,30 @@ module(
         await click('[data-test-stack-card-index="0"] [data-test-edit-button]');
         await click('[data-test-add-new="friends"]');
         await waitFor(`[data-test-item-button-create-new="${testRealmURL}"]`);
-        await click(`[data-test-item-button-create-new="${testRealmURL}"]`);
+        // The click settles only once the realm has answered both questions.
+        let created = click(
+          `[data-test-item-button-create-new="${testRealmURL}"]`,
+        );
 
         await waitFor(
-          '[data-test-stack-card-index="1"] [data-test-card-format="edit"]',
+          '[data-test-stack-card-index="1"] [data-test-auto-save-indicator]',
         );
-        let petCreate = writes.find(
-          ({ method, doc }) => method === 'POST' && !doc.data.id,
-        );
-        assert.ok(petCreate, 'the new card is created on its own');
+        assert
+          .dom(
+            '[data-test-stack-card-index="1"] [data-test-card-format="isolated"]',
+          )
+          .exists('the new card opens to read while its create runs');
+        assert
+          .dom(
+            '[data-test-stack-card-index="1"] [data-test-auto-save-indicator]',
+          )
+          .hasText('Saving…');
+
+        let petCreate = () =>
+          writes.find(({ method, doc }) => method === 'POST' && !doc.data.id);
+        await waitUntil(() => petCreate());
+        assert.ok(petCreate(), 'the new card is created on its own');
+        createAnswered.fulfill();
         let fadhlanLink = () =>
           writes
             .filter(
@@ -810,7 +941,31 @@ module(
             )
             .map(({ doc }) => doc)
             .pop();
-        await waitUntil(() => fadhlanLink()?.data.relationships?.['friends.1']);
+        await waitUntil(
+          () => fadhlanLink()?.data.relationships?.['friends.1'],
+          {
+            timeout: 5000,
+          },
+        );
+        assert
+          .dom(
+            '[data-test-stack-card-index="1"] [data-test-card-format="isolated"]',
+          )
+          .exists(
+            'the card is linked before the realm says whether a grant lets the user edit it',
+          );
+
+        editAnswered.fulfill();
+        await created;
+        await waitFor(
+          '[data-test-stack-card-index="1"] [data-test-card-format="edit"]',
+        );
+        assert
+          .dom(
+            '[data-test-stack-card-index="1"] [data-test-card-format="edit"]',
+          )
+          .exists('and it switches to edit once the realm answers');
+
         let doc = fadhlanLink()!;
         let petId = (
           doc.data.relationships!['friends.1'] as {

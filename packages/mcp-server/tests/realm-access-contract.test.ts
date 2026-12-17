@@ -5,6 +5,7 @@
 // server. The realm server runs the same suite against its in-process
 // implementation.
 
+import { createHash } from 'node:crypto';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
@@ -63,6 +64,56 @@ function memoryRealmAccess(
       }
       let { data } = JSON.parse(stored) as { data: JsonApiResource };
       return { data: { ...data, id: url } };
+    },
+    async readFile({ url, maxBytes }, caller) {
+      if (
+        maxBytes !== undefined &&
+        !(Number.isSafeInteger(maxBytes) && maxBytes > 0)
+      ) {
+        return {
+          refused: 'invalid-input',
+          message: `maxBytes must be a positive whole number, not ${maxBytes}`,
+        };
+      }
+      let found = workspaceOf(store, files, url, caller);
+      if ('refused' in found) {
+        return found;
+      }
+      // A name with no extension resolves as the realm resolves it; this
+      // workspace holds only a card's document to resolve one to.
+      let { path } = found;
+      let resolved = found.files.has(path)
+        ? path
+        : !path.includes('.') && found.files.has(`${path}.json`)
+          ? `${path}.json`
+          : undefined;
+      if (resolved === undefined) {
+        return { refused: 'not-found', message: `there is no file at ${url}` };
+      }
+      let content = found.files.get(resolved)!;
+      let bytes = Buffer.from(content);
+      let file = {
+        url: `${url.slice(0, url.length - path.length)}${resolved}`,
+        contentType: resolved.endsWith('.md')
+          ? 'text/markdown'
+          : resolved.endsWith('.json')
+            ? 'application/json'
+            : 'application/octet-stream',
+      };
+      // This workspace holds only ASCII text, so a cut is a whole character.
+      if (maxBytes !== undefined && bytes.byteLength > maxBytes) {
+        return {
+          ...file,
+          content: bytes.subarray(0, maxBytes).toString('utf8'),
+          truncated: true,
+          size: bytes.byteLength,
+        };
+      }
+      return {
+        ...file,
+        content,
+        version: createHash('md5').update(content).digest('hex'),
+      };
     },
     async listDirectory({ url }, caller) {
       let found = workspaceOf(store, files, url, caller);
@@ -234,12 +285,21 @@ function harness(): RealmAccessHarness<MemoryCaller> {
           },
         }),
       ],
-      [`${READ_WORKSPACE.directory}/${READ_WORKSPACE.file}`, '# Notes\n'],
+      [
+        `${READ_WORKSPACE.directory}/${READ_WORKSPACE.file}`,
+        READ_WORKSPACE.fileContent,
+      ],
     ]),
   );
   let self: RealmAccessHarness<MemoryCaller> = {
     access: () => access,
-    served: ['searchCards', 'searchEntries', 'readCard', 'listDirectory'],
+    served: [
+      'searchCards',
+      'searchEntries',
+      'readCard',
+      'readFile',
+      'listDirectory',
+    ],
     async readWorkspace() {
       return {
         url: readWorkspaceURL,
