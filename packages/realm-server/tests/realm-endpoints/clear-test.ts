@@ -1,6 +1,7 @@
 import QUnit from 'qunit';
 const { module, test } = QUnit;
 import { basename } from 'path';
+import { md5 } from 'super-fast-md5';
 import {
   SupportedMimeType,
   archiveRealm,
@@ -2206,6 +2207,357 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function (hooks) {
     });
   });
 
+  module('reading a file through /mcp', function () {
+    // The card+source route and `/mcp`'s `readFile` run the procedure that
+    // serves the path under one Clear, so for one user they give one answer:
+    // the file's stored bytes, or the refusal the route words as a status.
+    // A name with no extension is redirected to the file it resolves to by
+    // the route, and read as that file through `/mcp`.
+    test('answers as the source route does, for every kind of path', async function (assert) {
+      let origin = new URL(realmURLOf('private')).origin;
+      let mcp = buildRegistry(origin).find(
+        (resource) => resourcePath(resource) === MCP_RESOURCE_PATH,
+      ) as OAuthResource;
+      let boxelApi = oauthIssuer(origin);
+      // Each caller's OAuth token, and the realm session the same user would
+      // present over HTTP.
+      let callers: [string, string, string][] = [
+        ['owner, boxel:read', tokens.oauth.read, 'realm session: owner'],
+      ];
+      for (let [label, user] of [
+        ['reader', READER],
+        ['stranger', STRANGER],
+      ] as const) {
+        let { token } = await insertBoxelApiAccessToken(
+          started.dbAdapter,
+          user,
+          'boxel:read',
+          { origin },
+        );
+        callers.push([
+          `${label}, boxel:read`,
+          token,
+          `realm session: ${label}`,
+        ]);
+      }
+      let css = '.read-file-test { color: red; }';
+      let stylesheet = `_scoped-css/person.gts.md5-${md5(css)}.glimmer-scoped.css`;
+      // Bytes that are not UTF-8, which `/mcp` carries as base64.
+      let binary = new Uint8Array([0xff, 0xfe, 0x00, 0x80, 0x01]);
+      let send = async (
+        target: Realm,
+        url: string,
+        presented: Record<string, string>,
+      ) => {
+        let response = await target.handle(
+          new Request(url, {
+            headers: {
+              Accept: SupportedMimeType.CardSource,
+              [CLIENT_IP_HEADER]: '127.0.0.1',
+              ...presented,
+            },
+          }),
+        );
+        if (!response) {
+          throw new Error(`${url} is not in ${target.url}`);
+        }
+        return response;
+      };
+      // The route's answer: the file read, its bytes (as base64, to compare
+      // whatever their encoding) and media type, with a redirect followed
+      // once, as a client follows it; or the refusal, by the connector's
+      // code.
+      let routeAnswer = async (
+        target: Realm,
+        url: string,
+        presented: Record<string, string>,
+        requester: Parameters<typeof connectorRefusal>[0]['requester'],
+      ): Promise<unknown> => {
+        let response = await send(target, url, presented);
+        let read = url;
+        if (response.status === 302) {
+          read = new URL(response.headers.get('Location')!, url).href;
+          response = await send(target, read, presented);
+        }
+        if (response.status === 200) {
+          return {
+            url: read,
+            bytes: Buffer.from(await bodyOf(response)).toString('base64'),
+            contentType: response.headers.get('content-type'),
+          };
+        }
+        if (response.status === 404) {
+          return { refused: 'not-found' };
+        }
+        let worded = await refusalFromHttpResponse(response);
+        if (!worded) {
+          throw new Error(
+            `${url}: no refusal reads from the route's ${response.status}`,
+          );
+        }
+        return {
+          refused: connectorRefusal({
+            refusal: true,
+            kind: 'final',
+            reason: worded.reason,
+            ...(worded.shown ? { shown: worded.shown } : {}),
+            requester,
+            message: '',
+          }).refused,
+        };
+      };
+      for (let kind of REALM_KINDS) {
+        let target = started.realms[kind];
+        await started.dbAdapter.execute(
+          `INSERT INTO scoped_css (realm_url, hash, css, last_interned_at) VALUES ($1, $2, $3, $4)`,
+          { bind: [target.url, md5(css), css, Date.now()] },
+        );
+        await target.write('read-file-test.bin', binary);
+        try {
+          let access = inProcessRealmAccess(
+            inProcessHostFor(started.dbAdapter, origin, async () => target),
+          );
+          for (let [label, token, session] of callers) {
+            let lookup = await resolveOAuthAccessToken(
+              started.dbAdapter,
+              token,
+              boxelApi,
+            );
+            if (!lookup.ok) {
+              throw new Error(`${label}: the token did not resolve`);
+            }
+            let caller = {
+              scopes: lookup.caller.scopes,
+              oauthCaller: lookup.caller,
+              requester: requesterFromOAuthCaller(lookup.caller, mcp),
+            };
+            for (let [path, what] of [
+              ['person.gts', 'a module'],
+              ['person-1.json', "a card's document"],
+              ['read-file-test.bin', 'a binary file'],
+              [stylesheet, 'a hashed stylesheet'],
+              ['person-1', 'a name with no extension'],
+              ['no-such-file.gts', 'a file that is not there'],
+              ['', "the realm's root"],
+            ]) {
+              let url = `${target.url}${path}`;
+              // Over HTTP an OAuth token is admitted only to a route its
+              // scopes map, and the stylesheet serve, chosen on its path
+              // alone, is none (ADR 021 §1.3). `/mcp` maps its own tools, so
+              // its read is judged as the same user's session is over HTTP.
+              let presented =
+                path === stylesheet
+                  ? (
+                      await credential(session).present!(target, {
+                        url: new URL(url),
+                        body: undefined,
+                      })
+                    ).headers
+                  : { Authorization: `Bearer ${token}` };
+              let route = await routeAnswer(
+                target,
+                url,
+                presented,
+                caller.requester,
+              );
+              let connector = await access.readFile({ url }, caller);
+              let at = `${kind} | ${label} | ${what}`;
+              if (isRealmRefusal(connector)) {
+                assert.deepEqual({ refused: connector.refused }, route, at);
+                continue;
+              }
+              assert.deepEqual(
+                {
+                  url: connector.url,
+                  bytes:
+                    connector.encoding === 'base64'
+                      ? connector.content
+                      : Buffer.from(connector.content).toString('base64'),
+                  contentType: connector.contentType,
+                },
+                route,
+                at,
+              );
+              // Only bytes that aren't text are carried as base64, and every
+              // stored file carries the version a write names in `ifMatch`.
+              assert.strictEqual(
+                connector.encoding,
+                path === 'read-file-test.bin' ? 'base64' : undefined,
+                `${at}: encoding`,
+              );
+              assert.strictEqual(
+                typeof connector.version,
+                path === stylesheet ? 'undefined' : 'string',
+                `${at}: version`,
+              );
+            }
+          }
+        } finally {
+          await target.delete('read-file-test.bin');
+        }
+      }
+    });
+
+    // A read given `maxBytes` takes no more of the file than that, and says
+    // what it left out: a text file is cut back to a whole character, other
+    // bytes are cut where the limit falls, and `size` is the file's full
+    // length from the realm's own stat.
+    test('stops at maxBytes, at a whole character for text, with the size of the whole file', async function (assert) {
+      let target = started.realms.private;
+      let origin = new URL(target.url).origin;
+      let mcp = buildRegistry(origin).find(
+        (resource) => resourcePath(resource) === MCP_RESOURCE_PATH,
+      ) as OAuthResource;
+      let access = inProcessRealmAccess(
+        inProcessHostFor(started.dbAdapter, origin, async () => target),
+      );
+      let lookup = await resolveOAuthAccessToken(
+        started.dbAdapter,
+        tokens.oauth.read,
+        oauthIssuer(origin),
+      );
+      if (!lookup.ok) {
+        throw new Error('the token did not resolve');
+      }
+      let caller = {
+        scopes: lookup.caller.scopes,
+        oauthCaller: lookup.caller,
+        requester: requesterFromOAuthCaller(lookup.caller, mcp),
+      };
+      // `é` and `ö` are two bytes each in UTF-8, so the text is 13 bytes and
+      // a limit of 2 ends inside the `é`.
+      let text = 'héllo wörld';
+      let binary = new Uint8Array([0xff, 0xfe, 0x00, 0x80, 0x01]);
+      await target.write('truncate-test.txt', text);
+      await target.write('truncate-test.bin', binary);
+      try {
+        let read = async (path: string, maxBytes?: number) => {
+          let outcome = await access.readFile(
+            {
+              url: `${target.url}${path}`,
+              ...(maxBytes !== undefined ? { maxBytes } : {}),
+            },
+            caller,
+          );
+          if (isRealmRefusal(outcome)) {
+            throw new Error(`${path} was refused: ${outcome.refused}`);
+          }
+          let { url: _url, contentType: _contentType, ...answer } = outcome;
+          return answer;
+        };
+        assert.deepEqual(
+          await read('truncate-test.txt', 2),
+          { content: 'h', truncated: true, size: 13 },
+          'text cut inside a character keeps only the whole characters',
+        );
+        assert.deepEqual(
+          await read('truncate-test.txt', 3),
+          { content: 'hé', truncated: true, size: 13 },
+          'a limit that ends on a character boundary keeps every byte',
+        );
+        assert.deepEqual(
+          await read('truncate-test.bin', 2),
+          {
+            content: Buffer.from([0xff, 0xfe]).toString('base64'),
+            encoding: 'base64',
+            truncated: true,
+            size: 5,
+          },
+          'other bytes are cut where the limit falls',
+        );
+        let whole = await read('truncate-test.txt');
+        assert.deepEqual(
+          await read('truncate-test.txt', 13),
+          whole,
+          'a file no longer than the limit is read whole, with its version',
+        );
+        assert.strictEqual(typeof whole.version, 'string');
+      } finally {
+        await target.delete('truncate-test.txt');
+        await target.delete('truncate-test.bin');
+      }
+    });
+
+    // Over HTTP a source read of the permissions path asks for administer,
+    // as every request to it the permissions routes don't answer does. `/mcp`
+    // names a file, never that URL, so its read asks for its own level there,
+    // as for any file (ADR 057 §1.1).
+    test('keeps the permissions path for an administrator over HTTP, and reads it at read through /mcp', async function (assert) {
+      let target = started.realms.private;
+      let origin = new URL(target.url).origin;
+      let url = `${target.url}_permissions`;
+      let send = async (method: 'GET' | 'HEAD', token: string) =>
+        await target.handle(
+          new Request(url, {
+            method,
+            headers: {
+              Accept: SupportedMimeType.CardSource,
+              Authorization: `Bearer ${token}`,
+              [CLIENT_IP_HEADER]: '127.0.0.1',
+            },
+          }),
+        );
+      let reader = realmSession(target, READER, ['read']);
+      let owner = realmSession(target, OWNER, ['read', 'write', 'realm-owner']);
+      assert.deepEqual(
+        {
+          readerGET: (await send('GET', reader))?.status,
+          readerHEAD: (await send('HEAD', reader))?.status,
+          ownerGET: (await send('GET', owner))?.status,
+          ownerHEAD: (await send('HEAD', owner))?.status,
+        },
+        { readerGET: 403, readerHEAD: 403, ownerGET: 404, ownerHEAD: 404 },
+        'a reader is refused either, which asks for administer; the owner is admitted, and the realm holds no such file',
+      );
+
+      let mcp = buildRegistry(origin).find(
+        (resource) => resourcePath(resource) === MCP_RESOURCE_PATH,
+      ) as OAuthResource;
+      let access = inProcessRealmAccess(
+        inProcessHostFor(started.dbAdapter, origin, async () => target),
+      );
+      let { token } = await insertBoxelApiAccessToken(
+        started.dbAdapter,
+        READER,
+        'boxel:read',
+        { origin },
+      );
+      let lookup = await resolveOAuthAccessToken(
+        started.dbAdapter,
+        token,
+        oauthIssuer(origin),
+      );
+      if (!lookup.ok) {
+        throw new Error('the token did not resolve');
+      }
+      let response = await send('GET', token);
+      assert.strictEqual(
+        response?.status,
+        403,
+        "a reader's token is refused the read by the route",
+      );
+      assert.true(
+        response?.headers
+          .get('WWW-Authenticate')
+          ?.includes('insufficient_scope'),
+        'past what its scopes reach, which is never administer',
+      );
+      let connector = await access.readFile(
+        { url },
+        {
+          scopes: lookup.caller.scopes,
+          oauthCaller: lookup.caller,
+          requester: requesterFromOAuthCaller(lookup.caller, mcp),
+        },
+      );
+      assert.strictEqual(
+        isRealmRefusal(connector) ? connector.refused : 'read',
+        'not-found',
+        "a reader's token is admitted to the read through /mcp, and the realm holds no such file",
+      );
+    });
+  });
+
   module('listing a directory through /mcp', function () {
     test('answers as the directory route does', async function (assert) {
       let origin = new URL(realmURLOf('private')).origin;
@@ -2704,3 +3056,18 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function (hooks) {
     });
   });
 });
+
+// A response's whole body: a byte route sends a file's bytes as a stream
+// beside the response, which its body doesn't carry.
+async function bodyOf(response: Response): Promise<Uint8Array> {
+  let stream = (response as { nodeStream?: AsyncIterable<Uint8Array | string> })
+    .nodeStream;
+  if (!stream) {
+    return new Uint8Array(await response.arrayBuffer());
+  }
+  let chunks: Uint8Array[] = [];
+  for await (let chunk of stream) {
+    chunks.push(typeof chunk === 'string' ? Buffer.from(chunk) : chunk);
+  }
+  return Buffer.concat(chunks);
+}

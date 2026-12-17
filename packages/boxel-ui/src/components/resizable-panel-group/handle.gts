@@ -5,8 +5,8 @@ import { tracked } from '@glimmer/tracking';
 import { modifier } from 'ember-modifier';
 
 import {
-  type ResizeHandlerAction,
   registerResizeHandle,
+  type ResizeHandlerAction,
 } from './utils/panel-resize-handle-registry.ts';
 import type {
   Orientation,

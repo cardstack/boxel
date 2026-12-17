@@ -101,7 +101,10 @@ import type {
 } from '../document-types.ts';
 import type { LooseCardResource, FileMetaResource } from '../resource-types.ts';
 import type { InstanceOrError, IndexedFile } from '../index-query-engine.ts';
-import type { SearchResult } from '../realm-index-query-engine.ts';
+import type {
+  CrossRealmReader,
+  SearchResult,
+} from '../realm-index-query-engine.ts';
 import type { SearchEntryQuery } from '../search-entry.ts';
 
 // ============================================================================
@@ -312,6 +315,8 @@ export interface OperationIndexQueryEngine {
       skipQueryBackedExpansion?: boolean;
       resolveLinksOnly?: boolean;
       skipLinkAssemblyBudget?: boolean;
+      crossRealmReader?: CrossRealmReader;
+      onCrossRealmRead?: () => void;
     },
   ): Promise<SearchResult | undefined>;
   instance(
@@ -371,6 +376,11 @@ export interface RunOperationOptions {
   // `skipQueryBackedExpansion`, which is already part of the response cache's
   // key — so the two shapes never share a cache entry.
   skipLinkAssemblyBudget?: boolean;
+  // Who a read's document is served to, which a card it carries from another
+  // realm is fetched as, and what fires when one was (see
+  // `CrossRealmReader`). Absent, another realm is read as this realm's owner.
+  crossRealmReader?: CrossRealmReader;
+  onCrossRealmRead?: () => void;
   // The request this invocation arrived in is part of a render, which a
   // `callApi` refuses: a render is replayed and its output shared, so it may
   // not send requests on anyone's behalf. The realm sets it for a request

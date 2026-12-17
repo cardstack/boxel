@@ -107,7 +107,8 @@ const READ_REALM_FILES = {
       meta: { adoptsFrom: { module: './person', name: 'Person' } },
     },
   }),
-  [`${READ_WORKSPACE.directory}/${READ_WORKSPACE.file}`]: '# Notes\n',
+  [`${READ_WORKSPACE.directory}/${READ_WORKSPACE.file}`]:
+    READ_WORKSPACE.fileContent,
 };
 
 // The read workspace is the only realm a URL names here: a call that names
@@ -200,6 +201,7 @@ module(basename(import.meta.filename), function (hooks) {
       'searchEntries',
       'readCard',
       'indexingErrors',
+      'readFile',
     ],
     async readWorkspace() {
       return {

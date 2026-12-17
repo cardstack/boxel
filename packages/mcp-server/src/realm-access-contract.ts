@@ -15,6 +15,7 @@ import {
   isRealmRefusal,
   type RealmAccess,
   type RealmAccessCall,
+  type SourceFile,
   type Workspace,
 } from './realm-access.ts';
 
@@ -50,19 +51,22 @@ export interface RealmAccessHarness<C extends McpCaller> {
   served?: readonly RealmAccessCall[];
   // The workspace the read cases read, holding what `READ_WORKSPACE`
   // describes, with a caller who may read it and one who may not. Where an
-  // implementation serves `readCard` or `listDirectory`, it supplies one.
+  // implementation serves `readCard`, `readFile` or `listDirectory`, it
+  // supplies one.
   readWorkspace?(): Promise<ReadWorkspace<C>>;
 }
 
 // What the read workspace holds, which the harness seeds however its
 // implementation stores a realm's files: one card, stored as
 // `<card>.json` and adopting from a definition whose field `firstName` it
-// sets, and one directory holding one file.
+// sets, and one directory holding one Markdown file, which holds
+// `fileContent`.
 export const READ_WORKSPACE = {
   card: 'person-1',
   firstName: 'Mango',
   directory: 'notes',
   file: 'readme.md',
+  fileContent: '# Notes\n',
 } as const;
 
 export interface ReadWorkspace<C extends McpCaller> {
@@ -364,6 +368,8 @@ export function realmAccessContract<C extends McpCaller>(
   let reads = {
     readCard: (caller: C, url: string) =>
       harness.access().readCard({ url }, caller),
+    readFile: (caller: C, url: string) =>
+      harness.access().readFile({ url }, caller),
     listDirectory: (caller: C, url: string) =>
       harness.access().listDirectory({ url }, caller),
   };
@@ -382,7 +388,9 @@ export function realmAccessContract<C extends McpCaller>(
     }
     return await harness.readWorkspace();
   };
-  for (let call of ['readCard', 'listDirectory'] as const) {
+  let fileIn = (url: string) =>
+    `${url}${READ_WORKSPACE.directory}/${READ_WORKSPACE.file}`;
+  for (let call of ['readCard', 'readFile', 'listDirectory'] as const) {
     if (!served.has(call)) {
       continue;
     }
@@ -406,7 +414,12 @@ export function realmAccessContract<C extends McpCaller>(
     tests[`${call}: a caller who may not read the workspace is refused`] =
       async (assert) => {
         let { url, stranger } = await readWorkspace();
-        let target = call === 'readCard' ? `${url}${READ_WORKSPACE.card}` : url;
+        let target =
+          call === 'readCard'
+            ? `${url}${READ_WORKSPACE.card}`
+            : call === 'readFile'
+              ? fileIn(url)
+              : url;
         await refusedAs(assert, read(stranger, target), 'forbidden');
       };
   }
@@ -431,6 +444,100 @@ export function realmAccessContract<C extends McpCaller>(
       await refusedAs(
         assert,
         reads.readCard(reader, `${url}no-such-card`),
+        'not-found',
+      );
+    };
+  }
+  if (served.has('readFile')) {
+    tests[
+      'readFile: a file the caller may read is its text, with its media type and version'
+    ] = async (assert) => {
+      let { url, reader } = await readWorkspace();
+      let file = fileIn(url);
+      let outcome = await reads.readFile(reader, file);
+      assert.ok(!isRealmRefusal(outcome), JSON.stringify(outcome));
+      let read = outcome as SourceFile;
+      assert.strictEqual(read.url, file);
+      assert.strictEqual(read.content, READ_WORKSPACE.fileContent);
+      assert.strictEqual(read.encoding, undefined);
+      assert.ok(read.contentType.startsWith('text/markdown'), read.contentType);
+      assert.ok(
+        typeof read.version === 'string' && read.version !== '',
+        `version: ${read.version}`,
+      );
+    };
+    tests[
+      'readFile: a name with no extension is read as the file it resolves to'
+    ] = async (assert) => {
+      let { url, reader } = await readWorkspace();
+      let outcome = await reads.readFile(
+        reader,
+        `${url}${READ_WORKSPACE.card}`,
+      );
+      assert.ok(!isRealmRefusal(outcome), JSON.stringify(outcome));
+      let read = outcome as SourceFile;
+      assert.strictEqual(read.url, `${url}${READ_WORKSPACE.card}.json`);
+      let { data } = JSON.parse(read.content) as {
+        data: { attributes: Record<string, unknown> };
+      };
+      assert.strictEqual(data.attributes.firstName, READ_WORKSPACE.firstName);
+    };
+    tests[
+      'readFile: a file longer than maxBytes is its first bytes, truncated, with no version'
+    ] = async (assert) => {
+      let { url, reader } = await readWorkspace();
+      let file = fileIn(url);
+      let outcome = await harness
+        .access()
+        .readFile({ url: file, maxBytes: 3 }, reader);
+      assert.ok(!isRealmRefusal(outcome), JSON.stringify(outcome));
+      let read = outcome as SourceFile;
+      assert.strictEqual(read.url, file);
+      assert.strictEqual(read.content, READ_WORKSPACE.fileContent.slice(0, 3));
+      assert.strictEqual(read.truncated, true);
+      assert.strictEqual(read.version, undefined, 'no base for a write');
+      assert.ok(
+        read.size === undefined ||
+          read.size === Buffer.byteLength(READ_WORKSPACE.fileContent),
+        `size, where known, is the whole file's: ${read.size}`,
+      );
+    };
+    tests['readFile: a file within maxBytes is read whole'] = async (
+      assert,
+    ) => {
+      let { url, reader } = await readWorkspace();
+      let outcome = await harness.access().readFile(
+        {
+          url: fileIn(url),
+          maxBytes: Buffer.byteLength(READ_WORKSPACE.fileContent),
+        },
+        reader,
+      );
+      assert.ok(!isRealmRefusal(outcome), JSON.stringify(outcome));
+      let read = outcome as SourceFile;
+      assert.strictEqual(read.content, READ_WORKSPACE.fileContent);
+      assert.strictEqual(read.truncated, undefined);
+      assert.ok(typeof read.version === 'string' && read.version !== '');
+    };
+    tests[
+      'readFile: a maxBytes that is not a positive whole number is invalid input'
+    ] = async (assert) => {
+      let { url, reader } = await readWorkspace();
+      for (let maxBytes of [0, -1, 1.5]) {
+        await refusedAs(
+          assert,
+          harness.access().readFile({ url: fileIn(url), maxBytes }, reader),
+          'invalid-input',
+        );
+      }
+    };
+    tests['readFile: a file the workspace does not hold is not found'] = async (
+      assert,
+    ) => {
+      let { url, reader } = await readWorkspace();
+      await refusedAs(
+        assert,
+        reads.readFile(reader, `${url}no-such-file.md`),
         'not-found',
       );
     };

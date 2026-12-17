@@ -54,6 +54,7 @@ import {
   searchShapeLinkMode,
   type AnonymousCaller,
   type CodeRef,
+  type CrossRealmReader,
   type Filter,
   type LinkShapeMode,
   type PrerenderedHtmlFormat,
@@ -161,7 +162,10 @@ export interface PreparedSearch {
   // telemetry read.
   request: Pick<
     SearchRequestFacts,
-    'loggingCorrelationId' | 'prerenderJobId' | 'consumingRealm'
+    | 'loggingCorrelationId'
+    | 'prerenderJobId'
+    | 'consumingRealm'
+    | 'duringPrerender'
   >;
   // Filled in by `compute`, on the path that computes a body.
   counts: {
@@ -169,6 +173,11 @@ export interface PreparedSearch {
     total: number | null;
     incomplete: boolean | null;
   };
+  // Who the body is for, and whether computing it read a card in another
+  // realm as them (see `CrossRealmReader`), which the live cache keys such a
+  // body by. A realm-authority principal reads as the realm's owner, and is a
+  // reader of its own.
+  reader: { key: string; readOtherRealm: () => boolean };
   // Runs the search and serializes its document, cut off at the live search
   // time budget unless it runs inside a render (`SearchBoundError`).
   compute(): Promise<string>;
@@ -544,6 +553,7 @@ async function searchEntriesRun(
     unshareableFormats,
     refusal,
     oauthCaller: requester.kind === 'user' && requester.oauth !== undefined,
+    principal,
     input,
     clearance,
     linkShapePolicy,
@@ -801,6 +811,7 @@ async function prepare(
     unshareableFormats,
     refusal,
     oauthCaller,
+    principal,
     input,
     clearance,
     linkShapePolicy,
@@ -817,6 +828,9 @@ async function prepare(
     // The caller was judged as an OAuth caller, by an access token or a tab
     // token.
     oauthCaller: boolean;
+    // Who the request authenticated as, which a card a result reaches in
+    // another realm is read as. Absent for a caller who presented none.
+    principal: SearchPrincipal | undefined;
     input: SearchRequestFacts;
     clearance: Clearance;
     linkShapePolicy: LinkShapePolicy;
@@ -1029,10 +1043,25 @@ async function prepare(
   // `loggingCorrelationId` / `timings` deliberately stay OUT of the
   // cache-key opts (per-request values would make every key unique) and
   // ride the run-time opts instead.
+  // Who the results are served to: a card a result reaches in another realm
+  // is read from it as them (see `CrossRealmReader`). A realm-authority
+  // principal is a realm rendering its own cards, which reads as the realm's
+  // owner.
+  let crossRealmReader: CrossRealmReader | undefined =
+    principal?.kind === 'user'
+      ? { user: principal.user }
+      : principal?.kind === 'realm-authority'
+        ? undefined
+        : { anonymous: true };
+  let readOtherRealm = false;
   let runSearchOpts = {
     ...searchOpts,
     ...(loggingCorrelationId !== null ? { loggingCorrelationId } : {}),
     ...(timings ? { timings } : {}),
+    ...(crossRealmReader ? { crossRealmReader } : {}),
+    onCrossRealmRead: () => {
+      readOtherRealm = true;
+    },
   };
 
   // Built from the query the search will actually run — the page ceiling
@@ -1136,6 +1165,10 @@ async function prepare(
     working,
     itemQuery,
     cacheKeyOpts,
+    reader: {
+      key: JSON.stringify(crossRealmReader ?? { realmAuthority: true }),
+      readOtherRealm: () => readOtherRealm,
+    },
     typeAnchors: refusal ? refusal.typeAnchors : parsed.typeAnchors,
     shape,
     timings,
@@ -1144,6 +1177,7 @@ async function prepare(
       loggingCorrelationId: input.loggingCorrelationId,
       prerenderJobId: input.prerenderJobId,
       consumingRealm: input.consumingRealm,
+      duringPrerender: input.duringPrerender,
     },
     counts,
     // Cut an over-budget live search off (408) rather than run it to

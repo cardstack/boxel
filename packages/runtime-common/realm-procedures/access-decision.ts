@@ -81,6 +81,7 @@ export type DecisionRecord = Partial<
     | 'authenticatedUser'
     | 'realmAuthority'
     | 'unvouchedSession'
+    | 'delegatedSession'
     | 'diagnosticSession'
     | 'principal'
   >
@@ -433,6 +434,7 @@ async function decide(
       );
     }
     record.authenticatedUser = user;
+    record.delegatedSession = true;
     return allowed;
   }
 

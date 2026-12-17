@@ -4518,19 +4518,21 @@ async function approveRunForRealmBindings(
   // the operations its card declares as the realm reads them.
   await dbAdapter.execute(
     `UPDATE automation_runs
-        SET version_capability_key = $1, version_caps = $2::jsonb
+        SET version_scope_key = $1, version_capability_key = $1,
+            version_caps = $2::jsonb
       WHERE id = $3`,
     {
       bind: [TEST_RUN_VERSION.capabilityKey, TEST_RUN_VERSION.caps, run.id],
     },
   );
   await dbAdapter.execute(
-    `INSERT INTO automation_key_approvals (automation_id, binding_id, approved_by, version, capability_key, caps)
-     SELECT $1, b.id, b.approved_by, '{"caps": {}}'::jsonb, $2, $3::jsonb
+    `INSERT INTO automation_key_approvals (automation_id, binding_id, approved_by, version, scope_key, capability_key, caps)
+     SELECT $1, b.id, b.approved_by, '{"caps": {}}'::jsonb, $2, $2, $3::jsonb
        FROM key_bindings b
       WHERE b.realm_url = $4
      ON CONFLICT (automation_id, binding_id) DO UPDATE
-       SET capability_key = EXCLUDED.capability_key, caps = EXCLUDED.caps`,
+       SET scope_key = EXCLUDED.scope_key,
+           capability_key = EXCLUDED.capability_key, caps = EXCLUDED.caps`,
     {
       bind: [
         run.automationId,

@@ -119,17 +119,36 @@ export interface ReadCardInput {
   url: string;
 }
 
-// Source `GET`, by the file's URL.
+// Source `GET`, by the file's URL. `maxBytes`, a positive whole number,
+// bounds how much of the file the read takes: a tool keeps its result within
+// the connector's size limit by truncating (ADR 057 §1.5), and the bound has
+// to reach the read itself, since a tool that cut the result afterwards would
+// already have had the whole file read and encoded for it.
 export interface ReadFileInput {
   url: string;
+  maxBytes?: number;
 }
 
-// What source `GET` answers: the file's text, and the version header it
-// carries, which a write names in `ifMatch`.
+// What source `GET` answers: the file's stored bytes, as text where they are
+// text (a module, a card's document, a stylesheet's module) and as base64
+// where they are not (an image, say); the media type they are stored as; and
+// their version, the content hash a write names in `ifMatch`. `url` is the
+// file read, which a name with no extension resolves to as the route
+// redirects it.
+//
+// A file longer than the read's `maxBytes` is `truncated`: `content` holds
+// its first `maxBytes` bytes, cut back to a whole character where they are
+// text, and `size` is the file's full length where the realm knows it without
+// reading the rest. A truncated read carries no `version`, since it holds
+// only part of the file and is no base for a write.
 export interface SourceFile {
   url: string;
   content: string;
+  encoding?: 'base64';
+  contentType: string;
   version?: string;
+  truncated?: true;
+  size?: number;
 }
 
 // Directory `GET`, by the directory's URL (ending in `/`).
