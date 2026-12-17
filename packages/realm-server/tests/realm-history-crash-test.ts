@@ -14,9 +14,17 @@ import {
 // and before the transaction that moves the cursor. A crash is a hook that
 // throws, which fails the task; a new task then starts from Postgres and the
 // repo. However the crash falls, every event ends up in exactly one
-// revision, and disk matches HEAD.
+// revision, and disk matches HEAD. A realm with no HEAD records an initial
+// snapshot first, which walks the realm and commits through the same steps,
+// so the crash falls there too.
 
 const STEPS: RecorderStep[] = ['capture', 'commit', 'update-ref', 'cursor'];
+const SNAPSHOT_STEPS: RecorderStep[] = [
+  'walk',
+  'commit',
+  'update-ref',
+  'cursor',
+];
 
 module(basename(import.meta.filename), function (hooks) {
   let realm = setupRecordingRealm(hooks, {
@@ -57,6 +65,49 @@ module(basename(import.meta.filename), function (hooks) {
       await realm.write('a.txt', 'three\n');
       realm.start();
       await realm.assertRecordedExactlyOnce(assert);
+    });
+  }
+
+  // With no HEAD, the first write waits on the snapshot, so each step fires
+  // first on the snapshot's revision, before Postgres names any HEAD.
+  for (let step of SNAPSHOT_STEPS) {
+    test(`a crash before ${step} on the initial snapshot records it once`, async function (assert) {
+      let armed = true;
+      let headAtCrash: string | undefined = 'not reached';
+      realm.start({
+        before: {
+          [step]: async () => {
+            if (armed) {
+              armed = false;
+              headAtCrash = await realm.head();
+              throw new Error(`crash before ${step}`);
+            }
+          },
+        },
+      });
+      await realm.write('a.txt', 'one\n');
+      await realm.write('b.txt', 'two\n', { author: OTHER_WRITER });
+      await realm.crashed(step);
+      assert.strictEqual(
+        headAtCrash,
+        undefined,
+        `the task crashed before ${step} with no HEAD recorded`,
+      );
+
+      await realm.write('a.txt', 'three\n');
+      realm.start();
+      await realm.assertRecordedExactlyOnce(assert);
+      let subjects = await realm.subjects();
+      assert.strictEqual(
+        subjects[0],
+        'Initial snapshot',
+        'the snapshot is the first revision',
+      );
+      assert.strictEqual(
+        subjects.filter((subject) => subject === 'Initial snapshot').length,
+        1,
+        'the snapshot is recorded once',
+      );
     });
   }
 
