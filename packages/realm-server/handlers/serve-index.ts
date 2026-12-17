@@ -164,6 +164,18 @@ async function visitorMayReadPage(
 // host URL does not serve it. The placeholder is the whole markup, a
 // prerender section whose one element is the index shell, so a card that
 // only mentions or embeds the shell's attribute is still served.
+function isDefaultIndexPlaceholder(html: string, doc: Document): boolean {
+  let fragment = doc.createRange().createContextualFragment(html);
+  let section = fragment.firstElementChild;
+  let shell = section?.firstElementChild;
+  return (
+    fragment.childElementCount === 1 &&
+    section?.matches('section[data-prerender]') === true &&
+    section.childElementCount === 1 &&
+    shell?.matches('div[data-boxel-realm-index]') === true
+  );
+}
+
 // The Vite dev server injects the host's own stylesheets from JavaScript, so a
 // prerendered page links them as one file the dev server serves
 // (`devHostStyles` in the host's vite.config.mjs), which a module from the dev
@@ -180,18 +192,6 @@ export function devHostStylesLinks(
   return [
     `<link rel="stylesheet" data-boxel-dev-host-styles href="${new URL('_dev-host-styles.css', assetsURL).href}" />`,
   ];
-}
-
-function isDefaultIndexPlaceholder(html: string, doc: Document): boolean {
-  let fragment = doc.createRange().createContextualFragment(html);
-  let section = fragment.firstElementChild;
-  let shell = section?.firstElementChild;
-  return (
-    fragment.childElementCount === 1 &&
-    section?.matches('section[data-prerender]') === true &&
-    section.childElementCount === 1 &&
-    shell?.matches('div[data-boxel-realm-index]') === true
-  );
 }
 
 function escapeAttribute(value: string): string {
