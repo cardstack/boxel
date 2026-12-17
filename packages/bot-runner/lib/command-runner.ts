@@ -9,6 +9,7 @@ import {
   type RunCommandResponse,
 } from '@cardstack/runtime-common';
 import { enqueueRunCommandJob } from '@cardstack/runtime-common/jobs/run-command';
+import { parseNamedRealms } from '@cardstack/runtime-common/run-command-request';
 import type { BotTriggerContent as BotTriggerEventContent } from '@cardstack/base/matrix-event';
 import { isSubmissionRejection } from './submission-rejected-error.ts';
 
@@ -66,6 +67,14 @@ export function makeEnqueueRunCommand(
     );
     return await job.done;
   };
+}
+
+interface BotCommandRegistration {
+  type: string;
+  command: string;
+  // The realms the registration names, which its runs hold a session for
+  // besides the trigger's realm.
+  realms: string[] | null;
 }
 
 export class CommandRunner {
@@ -132,6 +141,11 @@ export class CommandRunner {
         realmURL,
         command,
         commandInput: eventContent.input as Record<string, unknown>,
+        realms: await this.realmsForRunner(
+          commandRegistration?.realms ?? null,
+          registrationId,
+          runAs,
+        ),
       });
     } catch (error) {
       let level = isSubmissionRejection(error)
@@ -146,15 +160,35 @@ export class CommandRunner {
     }
   }
 
+  // The realms a registration names are its owner's to name: a run holds a
+  // session for each, so they reach a run only when the owner is the one
+  // running the command. A trigger another user sends runs with the realm it
+  // names alone, so the registration's command never holds that user's
+  // sessions for realms the user didn't choose.
+  private async realmsForRunner(
+    realms: string[] | null,
+    registrationId: string,
+    runAs: string,
+  ): Promise<string[] | null> {
+    if (!realms) {
+      return null;
+    }
+    let rows = await query(this.dbAdapter, [
+      `SELECT username FROM bot_registrations WHERE id = `,
+      param(registrationId),
+    ]);
+    return rows[0]?.username === runAs ? realms : null;
+  }
+
   private async getCommandsForRegistration(
     registrationId: string,
-  ): Promise<{ type: string; command: string }[]> {
+  ): Promise<BotCommandRegistration[]> {
     let rows = await query(this.dbAdapter, [
-      `SELECT command_filter, command FROM bot_commands WHERE bot_id = `,
+      `SELECT command_filter, command, realms FROM bot_commands WHERE bot_id = `,
       param(registrationId),
     ]);
 
-    let commands: { type: string; command: string }[] = [];
+    let commands: BotCommandRegistration[] = [];
     for (let row of rows) {
       let filter = row.command_filter;
       if (!isBotCommandFilter(filter)) {
@@ -163,7 +197,20 @@ export class CommandRunner {
       if (typeof row.command !== 'string' || !row.command.trim()) {
         continue;
       }
-      commands.push({ type: filter.content_type, command: row.command });
+      let namedRealms = parseNamedRealms(row.realms);
+      if (!namedRealms.ok) {
+        log.warn('bot command names realms that cannot be read, skipping', {
+          registrationId,
+          command: row.command,
+          error: namedRealms.error,
+        });
+        continue;
+      }
+      commands.push({
+        type: filter.content_type,
+        command: row.command,
+        realms: namedRealms.realms,
+      });
     }
     return commands;
   }

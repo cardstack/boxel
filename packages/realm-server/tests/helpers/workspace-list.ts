@@ -6,6 +6,7 @@ import {
   insertPermissions,
   param,
   query,
+  VirtualNetwork,
   type DBAdapter,
   type RealmPermissions,
 } from '@cardstack/runtime-common';
@@ -14,11 +15,15 @@ import { APP_BOXEL_REALMS_EVENT_TYPE } from '@cardstack/runtime-common/matrix-co
 import { fetchAccountData, registerUser } from '../../synapse.ts';
 import { sha256Hex } from '../../lib/oauth-provider/objects.ts';
 import {
+  MCP_RESOURCE_PATH,
   boxelApiResource,
   buildRegistry,
 } from '../../lib/oauth-provider/registry.ts';
-import type { ListWorkspacesHost } from '../../realm-procedures/procedures/list-workspaces.ts';
-import type { ClearedDeps } from '../../middleware/cleared.ts';
+import { resourcePath } from '../../lib/oauth-provider/resource.ts';
+import type { InProcessRealmAccessHost } from '../../lib/mcp-realm-access.ts';
+import { federatedRealms } from '../../lib/federated-realms.ts';
+import type { ClearHost } from '../../realm-procedures/clear.ts';
+import type { RealmServerDeps } from '../../realm-procedures/server.ts';
 import {
   matrixRegistrationSecret,
   matrixURL,
@@ -113,26 +118,81 @@ export function testMatrixClient(serverName = 'localhost'): MatrixClient {
 }
 
 // The host the route's adapter hands `listWorkspaces`.
-export function listWorkspacesHost(dbAdapter: DBAdapter): ListWorkspacesHost {
+export function listWorkspacesHost(
+  dbAdapter: DBAdapter,
+): Pick<RealmServerDeps, 'dbAdapter' | 'matrixClient'> {
   return { dbAdapter, matrixClient: testMatrixClient() };
 }
 
-// What the route's `cleared` middleware hands the realm server's Clear on a
-// server at `issuer`: the database, the test homeserver's name, and the Boxel
-// API's scopes and challenge.
+// What a served route hands the realm server's Clear on a server at
+// `issuer`: the database, the test homeserver's name, a virtual network that
+// maps no realm, and the Boxel API's scopes and challenge.
 export function clearedDepsFor(
   dbAdapter: DBAdapter,
   issuer: string,
-): ClearedDeps {
+): ClearHost & Pick<RealmServerDeps, 'oauthResource'> {
   let resource = boxelApiResource(buildRegistry(issuer), issuer);
   return {
     dbAdapter,
     matrixServerName: testMatrixClient().serverName,
     serverURL: issuer,
+    virtualNetwork: new VirtualNetwork(),
     oauthResource: {
       scopes: resource.scopes,
       challenge: (options) => bearerChallenge(issuer, resource, options),
     },
+  };
+}
+
+// What a search reads of the realm server where no realm is mounted: every
+// realm is a registry row, which the realm server finds in the database.
+function noRealmsMounted(): SearchHost {
+  return {
+    realms: [],
+    // A registered realm this server holds no files for: it never mounts.
+    reconciler: {
+      knownByUrl: new Map(),
+      mounted: new Map(),
+      lookupOrMount: async () => undefined,
+    } as unknown as RealmServerDeps['reconciler'],
+    realmsRootPath: '/nonexistent',
+    virtualNetwork: new VirtualNetwork(),
+  };
+}
+
+// What `InProcessRealmAccessHost` reads for a search: the realms this server
+// has mounted, and where it finds and mounts the rest.
+export type SearchHost = Omit<
+  Parameters<typeof federatedRealms>[0],
+  'dbAdapter'
+>;
+
+// What `/mcp`'s in-process access is handed on a server at `issuer`: what
+// the realm server's Clear and the procedures the access serves read, with
+// `/mcp` as the OAuth resource, and `realmFor`. A search reads `search`'s
+// realms, or with none, finds no realm mounted.
+export function inProcessHostFor(
+  dbAdapter: DBAdapter,
+  issuer: string,
+  realmFor: InProcessRealmAccessHost['realmFor'],
+  search: SearchHost = noRealmsMounted(),
+): InProcessRealmAccessHost {
+  let mcp = buildRegistry(issuer).find(
+    (resource) => resourcePath(resource) === MCP_RESOURCE_PATH,
+  );
+  if (!mcp) {
+    throw new Error(`no /mcp resource on ${issuer}`);
+  }
+  return {
+    ...listWorkspacesHost(dbAdapter),
+    ...clearedDepsFor(dbAdapter, issuer),
+    virtualNetwork: search.virtualNetwork,
+    federatedRealms: federatedRealms({ ...search, dbAdapter }),
+    oauthResource: {
+      scopes: mcp.scopes,
+      challenge: (options) => bearerChallenge(issuer, mcp, options),
+    },
+    realmFor,
   };
 }
 

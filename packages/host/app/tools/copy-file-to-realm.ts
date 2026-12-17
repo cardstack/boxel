@@ -1,5 +1,7 @@
 import { service } from '@ember/service';
 
+import { v4 as uuidv4 } from 'uuid';
+
 import { RealmPaths, ri, rri } from '@cardstack/runtime-common';
 
 import HostBaseTool from '../lib/host-base-tool';
@@ -66,7 +68,12 @@ export default class CopyFileToRealmTool extends HostBaseTool<
       );
     }
 
-    let result = await this.cardService.copySource(sourceId, destinationId);
+    let result = await this.cardService.copySource(sourceId, destinationId, {
+      clientRequestId: this.aiWriteClientRequestId(
+        'copy-file-to-realm',
+        `copy:${uuidv4()}`,
+      ),
+    });
     if (!result.ok) {
       throw new Error(
         `Failed to copy file from ${input.sourceFileIdentifier} to ${destinationId}`,

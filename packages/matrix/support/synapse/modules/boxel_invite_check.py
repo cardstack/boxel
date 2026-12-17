@@ -46,7 +46,7 @@ Configuration, under `modules:` in homeserver.yaml:
     - module: boxel_invite_check.BoxelInviteCheck
       config:
         realm_server_url: "https://realm-server.example"
-        shared_secret: "<the realm server's MATRIX_INVITE_CHECK_SECRET>"
+        shared_secret: "<the realm server's MATRIX_MODULE_SECRET>"
 
 References:
   - Synapse spam checker callbacks: docs/modules/spam_checker_callbacks.md

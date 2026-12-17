@@ -27,6 +27,7 @@ import {
   setupIntegrationTestRealm,
   setupOperatorModeStateCleanup,
 } from '../../helpers';
+import { setupFeatureFlag } from '../../helpers/feature-flags';
 import { setupMockMatrix } from '../../helpers/mock-matrix';
 import { renderCard, renderComponent } from '../../helpers/render-component';
 import { setupRenderingTest } from '../../helpers/setup';
@@ -1649,289 +1650,325 @@ module(
         .exists('the card chooser opens');
     });
 
-    test('the not found page is chosen with the card chooser, and removed', async function (assert) {
-      let { adapter } = await renderRealmConfigEdit([
+    test('without Host Mode v2, the status pages are hidden and do not show as routes', async function (assert) {
+      await renderRealmConfigEdit([
         { path: '/docs', redirectTo: '/a' },
-      ]);
-      let storedRules = async () => {
-        let file = await adapter.openFile('realm.json');
-        return JSON.parse(file!.content as string).data.attributes
-          .hostRoutingRules;
-      };
-
-      assert
-        .dom('[data-test-status-page="404"]')
-        .containsText('Not found page');
-      assert.dom('[data-test-status-page="500"]').containsText('Error page');
-      assert
-        .dom('[data-test-status-page="404"] [data-test-status-page-remove]')
-        .doesNotExist('a page with no card has nothing to remove');
-
-      await click(
-        '[data-test-status-page="404"] [data-test-status-page-choose]',
-      );
-      await waitFor('[data-test-card-chooser-modal]');
-      await waitFor(
-        `[data-test-card-chooser-modal] [data-test-item-button="${testRealmURL}Pet/mango"]`,
-      );
-      assert
-        .dom(
-          `[data-test-card-chooser-modal] [data-test-realm-url="${baseRealm.url}"]`,
-        )
-        .doesNotExist('the chooser offers only the cards of this realm');
-      await click(
-        `[data-test-card-chooser-modal] [data-test-item-button="${testRealmURL}Pet/mango"]`,
-      );
-      await click('[data-test-card-chooser-go-button]');
-
-      await waitForAsync(async () => (await storedRules()).length === 2);
-      assert.deepEqual(
-        await storedRules(),
-        [
-          { path: '/docs', redirectTo: '/a' },
-          { path: '404', card: './Pet/mango' },
-        ],
-        'the page is saved as a rule with the path 404 and the id of the card',
-      );
-      await waitFor(
-        '[data-test-status-page="404"] [data-test-status-page-card]',
-      );
-      assert
-        .dom('[data-test-status-page="404"] [data-test-status-page-card]')
-        .containsText('Pet', 'the field shows the chosen card');
-      assert
-        .dom('[data-test-route-item]')
-        .exists({ count: 1 }, 'the page is not in the list of routes');
-      assert.dom('[data-test-routes-count]').hasText('1 route');
-
-      await click(
-        '[data-test-status-page="404"] [data-test-status-page-remove]',
-      );
-      await waitForAsync(async () => (await storedRules()).length === 1);
-      assert.deepEqual(
-        await storedRules(),
-        [{ path: '/docs', redirectTo: '/a' }],
-        'removing the card removes the rule',
-      );
-      assert
-        .dom('[data-test-status-page="404"] [data-test-status-page-card]')
-        .doesNotExist();
-    });
-
-    test('a new card for a status page keeps what else the rule holds', async function (assert) {
-      let { adapter } = await renderRealmConfigEdit([
-        {
-          path: '404',
-          card: './Pet/gone',
-          name: 'lost',
-          routes: [{ path: '/more', redirectTo: '/a' }],
-        },
-        { path: '500' },
-      ]);
-      let storedRules = async () => {
-        let file = await adapter.openFile('realm.json');
-        return JSON.parse(file!.content as string).data.attributes
-          .hostRoutingRules;
-      };
-
-      assert
-        .dom(
-          '[data-test-status-page="404"] [data-test-status-page-other-fields]',
-        )
-        .containsText(
-          'name, routes',
-          'the field names what the rule holds besides its card',
-        );
-      assert
-        .dom('[data-test-status-page="500"] [data-test-status-page-no-card]')
-        .exists('a rule with no card says so');
-      assert
-        .dom('[data-test-status-page="500"] [data-test-status-page-missing]')
-        .doesNotExist('a rule with no card has no card that cannot be loaded');
-      assert
-        .dom(
-          '[data-test-status-page="500"] [data-test-status-page-other-fields]',
-        )
-        .doesNotExist();
-
-      await click(
-        '[data-test-status-page="404"] [data-test-status-page-choose]',
-      );
-      await waitFor(
-        `[data-test-card-chooser-modal] [data-test-item-button="${testRealmURL}Pet/mango"]`,
-      );
-      await click(
-        `[data-test-card-chooser-modal] [data-test-item-button="${testRealmURL}Pet/mango"]`,
-      );
-      await click('[data-test-card-chooser-go-button]');
-
-      await waitForAsync(
-        async () => (await storedRules())[0]?.card === './Pet/mango',
-      );
-      assert.deepEqual(
-        (await storedRules())[0],
-        {
-          path: '404',
-          card: './Pet/mango',
-          name: 'lost',
-          routes: [{ path: '/more', redirectTo: '/a' }],
-        },
-        'only the card of the rule changes',
-      );
-    });
-
-    test('removing a status page removes every rule that names it, and keeps the focus', async function (assert) {
-      let { adapter } = await renderRealmConfigEdit([
         { path: '404', card: './Pet/mango' },
-        { path: '/docs', redirectTo: '/a' },
-        { path: '404', card: './Pet/gone' },
-      ]);
-      let storedRules = async () => {
-        let file = await adapter.openFile('realm.json');
-        return JSON.parse(file!.content as string).data.attributes
-          .hostRoutingRules;
-      };
-
-      await click(
-        '[data-test-status-page="404"] [data-test-status-page-remove]',
-      );
-      await waitForAsync(async () => (await storedRules()).length === 1);
-      assert.deepEqual(await storedRules(), [
-        { path: '/docs', redirectTo: '/a' },
-      ]);
-      await waitUntil(
-        () =>
-          document.activeElement ===
-          document.querySelector(
-            '[data-test-status-page="404"] [data-test-status-page-choose]',
-          ),
-      );
-      assert.ok(true, 'the focus is on the button that is left');
-    });
-
-    test('a status page rule shows in its field, not as a route', async function (assert) {
-      let { adapter } = await renderRealmConfigEdit([
-        { path: '404', card: './Pet/mango' },
-        { path: '/docs', redirectTo: '/a' },
         { path: '500', card: './Pet/gone' },
       ]);
-      let storedRules = async () => {
-        let file = await adapter.openFile('realm.json');
-        return JSON.parse(file!.content as string).data.attributes
-          .hostRoutingRules;
-      };
 
+      await waitFor('[data-test-route-item]');
       assert
         .dom('[data-test-route-item]')
         .exists({ count: 1 }, 'only the route is in the list of routes');
-      assert.dom('[data-test-route-full-path]').hasText('/docs');
-      assert.dom('[data-test-route-number]').hasText('1');
       assert.dom('[data-test-routes-count]').hasText('1 route');
       assert
-        .dom('[data-test-routes-dropped]')
-        .doesNotExist('a status page is not counted as a route not served');
+        .dom('[data-test-status-pages]')
+        .doesNotExist('status pages are part of Host Mode v2');
+    });
 
-      await waitFor(
-        '[data-test-status-page="404"] [data-test-status-page-card]',
-      );
-      assert
-        .dom('[data-test-status-page="404"] [data-test-status-page-card]')
-        .containsText('Pet');
-      await waitFor(
-        '[data-test-status-page="500"] [data-test-status-page-missing]',
-      );
-      assert
-        .dom('[data-test-status-page="500"] [data-test-status-page-card-id]')
-        .hasText('./Pet/gone', 'a card that cannot be loaded shows by its id');
+    module('with Host Mode v2', function (hooks) {
+      setupFeatureFlag(hooks, 'hostModeV2');
 
-      // A change to the routes keeps the status pages.
-      await fillIn('[data-test-route-name-input]', 'docs');
-      await waitForAsync(async () =>
-        (await storedRules()).some(
-          (rule: { name?: string }) => rule.name === 'docs',
-        ),
-      );
-      await click('[data-test-remove-route="0"]');
-      await waitForAsync(async () => (await storedRules()).length === 2);
-      assert.deepEqual(
-        await storedRules(),
-        [
+      test('the not found page is chosen with the card chooser, and removed', async function (assert) {
+        let { adapter } = await renderRealmConfigEdit([
+          { path: '/docs', redirectTo: '/a' },
+        ]);
+        let storedRules = async () => {
+          let file = await adapter.openFile('realm.json');
+          return JSON.parse(file!.content as string).data.attributes
+            .hostRoutingRules;
+        };
+
+        assert
+          .dom('[data-test-status-page="404"]')
+          .containsText('Not found page');
+        assert.dom('[data-test-status-page="500"]').containsText('Error page');
+        assert
+          .dom('[data-test-status-page="404"] [data-test-status-page-remove]')
+          .doesNotExist('a page with no card has nothing to remove');
+
+        await click(
+          '[data-test-status-page="404"] [data-test-status-page-choose]',
+        );
+        await waitFor('[data-test-card-chooser-modal]');
+        await waitFor(
+          `[data-test-card-chooser-modal] [data-test-item-button="${testRealmURL}Pet/mango"]`,
+        );
+        assert
+          .dom(
+            `[data-test-card-chooser-modal] [data-test-realm-url="${baseRealm.url}"]`,
+          )
+          .doesNotExist('the chooser offers only the cards of this realm');
+        await click(
+          `[data-test-card-chooser-modal] [data-test-item-button="${testRealmURL}Pet/mango"]`,
+        );
+        await click('[data-test-card-chooser-go-button]');
+
+        await waitForAsync(async () => (await storedRules()).length === 2);
+        assert.deepEqual(
+          await storedRules(),
+          [
+            { path: '/docs', redirectTo: '/a' },
+            { path: '404', card: './Pet/mango' },
+          ],
+          'the page is saved as a rule with the path 404 and the id of the card',
+        );
+        await waitFor(
+          '[data-test-status-page="404"] [data-test-status-page-card]',
+        );
+        assert
+          .dom('[data-test-status-page="404"] [data-test-status-page-card]')
+          .containsText('Pet', 'the field shows the chosen card');
+        assert
+          .dom('[data-test-route-item]')
+          .exists({ count: 1 }, 'the page is not in the list of routes');
+        assert.dom('[data-test-routes-count]').hasText('1 route');
+
+        await click(
+          '[data-test-status-page="404"] [data-test-status-page-remove]',
+        );
+        await waitForAsync(async () => (await storedRules()).length === 1);
+        assert.deepEqual(
+          await storedRules(),
+          [{ path: '/docs', redirectTo: '/a' }],
+          'removing the card removes the rule',
+        );
+        assert
+          .dom('[data-test-status-page="404"] [data-test-status-page-card]')
+          .doesNotExist();
+      });
+
+      test('a new card for a status page keeps what else the rule holds', async function (assert) {
+        let { adapter } = await renderRealmConfigEdit([
+          {
+            path: '404',
+            card: './Pet/gone',
+            name: 'lost',
+            routes: [{ path: '/more', redirectTo: '/a' }],
+          },
+          { path: '500' },
+        ]);
+        let storedRules = async () => {
+          let file = await adapter.openFile('realm.json');
+          return JSON.parse(file!.content as string).data.attributes
+            .hostRoutingRules;
+        };
+
+        assert
+          .dom(
+            '[data-test-status-page="404"] [data-test-status-page-other-fields]',
+          )
+          .containsText(
+            'name, routes',
+            'the field names what the rule holds besides its card',
+          );
+        assert
+          .dom('[data-test-status-page="500"] [data-test-status-page-no-card]')
+          .exists('a rule with no card says so');
+        assert
+          .dom('[data-test-status-page="500"] [data-test-status-page-missing]')
+          .doesNotExist(
+            'a rule with no card has no card that cannot be loaded',
+          );
+        assert
+          .dom(
+            '[data-test-status-page="500"] [data-test-status-page-other-fields]',
+          )
+          .doesNotExist();
+
+        await click(
+          '[data-test-status-page="404"] [data-test-status-page-choose]',
+        );
+        await waitFor(
+          `[data-test-card-chooser-modal] [data-test-item-button="${testRealmURL}Pet/mango"]`,
+        );
+        await click(
+          `[data-test-card-chooser-modal] [data-test-item-button="${testRealmURL}Pet/mango"]`,
+        );
+        await click('[data-test-card-chooser-go-button]');
+
+        await waitForAsync(
+          async () => (await storedRules())[0]?.card === './Pet/mango',
+        );
+        assert.deepEqual(
+          (await storedRules())[0],
+          {
+            path: '404',
+            card: './Pet/mango',
+            name: 'lost',
+            routes: [{ path: '/more', redirectTo: '/a' }],
+          },
+          'only the card of the rule changes',
+        );
+      });
+
+      test('removing a status page removes every rule that names it, and keeps the focus', async function (assert) {
+        let { adapter } = await renderRealmConfigEdit([
+          { path: '404', card: './Pet/mango' },
+          { path: '/docs', redirectTo: '/a' },
+          { path: '404', card: './Pet/gone' },
+        ]);
+        let storedRules = async () => {
+          let file = await adapter.openFile('realm.json');
+          return JSON.parse(file!.content as string).data.attributes
+            .hostRoutingRules;
+        };
+
+        await click(
+          '[data-test-status-page="404"] [data-test-status-page-remove]',
+        );
+        await waitForAsync(async () => (await storedRules()).length === 1);
+        assert.deepEqual(await storedRules(), [
+          { path: '/docs', redirectTo: '/a' },
+        ]);
+        await waitUntil(
+          () =>
+            document.activeElement ===
+            document.querySelector(
+              '[data-test-status-page="404"] [data-test-status-page-choose]',
+            ),
+        );
+        assert.ok(true, 'the focus is on the button that is left');
+      });
+
+      test('a status page rule shows in its field, not as a route', async function (assert) {
+        let { adapter } = await renderRealmConfigEdit([
+          { path: '404', card: './Pet/mango' },
+          { path: '/docs', redirectTo: '/a' },
+          { path: '500', card: './Pet/gone' },
+        ]);
+        let storedRules = async () => {
+          let file = await adapter.openFile('realm.json');
+          return JSON.parse(file!.content as string).data.attributes
+            .hostRoutingRules;
+        };
+
+        assert
+          .dom('[data-test-route-item]')
+          .exists({ count: 1 }, 'only the route is in the list of routes');
+        assert.dom('[data-test-route-full-path]').hasText('/docs');
+        assert.dom('[data-test-route-number]').hasText('1');
+        assert.dom('[data-test-routes-count]').hasText('1 route');
+        assert
+          .dom('[data-test-routes-dropped]')
+          .doesNotExist('a status page is not counted as a route not served');
+
+        await waitFor(
+          '[data-test-status-page="404"] [data-test-status-page-card]',
+        );
+        assert
+          .dom('[data-test-status-page="404"] [data-test-status-page-card]')
+          .containsText('Pet');
+        await waitFor(
+          '[data-test-status-page="500"] [data-test-status-page-missing]',
+        );
+        assert
+          .dom('[data-test-status-page="500"] [data-test-status-page-card-id]')
+          .hasText(
+            './Pet/gone',
+            'a card that cannot be loaded shows by its id',
+          );
+
+        // A change to the routes keeps the status pages.
+        await fillIn('[data-test-route-name-input]', 'docs');
+        await waitForAsync(async () =>
+          (await storedRules()).some(
+            (rule: { name?: string }) => rule.name === 'docs',
+          ),
+        );
+        await click('[data-test-remove-route="0"]');
+        await waitForAsync(async () => (await storedRules()).length === 2);
+        assert.deepEqual(
+          await storedRules(),
+          [
+            { path: '404', card: './Pet/mango' },
+            { path: '500', card: './Pet/gone' },
+          ],
+          'removing the last route keeps the status pages',
+        );
+        assert.dom('[data-test-routes-empty]').exists();
+
+        await click(
+          '[data-test-status-page="500"] [data-test-status-page-remove]',
+        );
+        await waitForAsync(async () => (await storedRules()).length === 1);
+        assert.deepEqual(await storedRules(), [
+          { path: '404', card: './Pet/mango' },
+        ]);
+      });
+
+      test('a status page warns when visitors who are not signed in cannot read its card', async function (assert) {
+        await renderRealmConfigEdit([
           { path: '404', card: './Pet/mango' },
           { path: '500', card: './Pet/gone' },
-        ],
-        'removing the last route keeps the status pages',
-      );
-      assert.dom('[data-test-routes-empty]').exists();
+        ]);
 
-      await click(
-        '[data-test-status-page="500"] [data-test-status-page-remove]',
-      );
-      await waitForAsync(async () => (await storedRules()).length === 1);
-      assert.deepEqual(await storedRules(), [
-        { path: '404', card: './Pet/mango' },
-      ]);
-    });
-
-    test('a status page warns when visitors who are not signed in cannot read its card', async function (assert) {
-      await renderRealmConfigEdit([
-        { path: '404', card: './Pet/mango' },
-        { path: '500', card: './Pet/gone' },
-      ]);
-
-      await waitFor(
-        '[data-test-status-page="404"] [data-test-status-page-not-public="no"]',
-      );
-      assert
-        .dom('[data-test-status-page="404"] [data-test-status-page-not-public]')
-        .containsText(
-          'Visitors who aren’t signed in can’t see this card',
-          'the realm has no public read, so the field says visitors cannot see the card',
+        await waitFor(
+          '[data-test-status-page="404"] [data-test-status-page-not-public="no"]',
         );
-      assert
-        .dom('[data-test-status-page="404"] [data-test-status-page-card]')
-        .exists('the chosen card still shows');
-      await waitFor(
-        '[data-test-status-page="500"] [data-test-status-page-missing]',
-      );
-      assert
-        .dom('[data-test-status-page="500"] [data-test-status-page-not-public]')
-        .doesNotExist('a card that cannot be loaded has its own warning only');
-    });
-
-    test('a status page does not warn when the realm has public read', async function (assert) {
-      await renderRealmConfigEdit(
-        [{ path: '404', card: './Pet/mango' }],
-        undefined,
-        { publicRead: true },
-      );
-
-      await waitFor(
-        '[data-test-status-page="404"] [data-test-status-page-card]',
-      );
-      assert
-        .dom('[data-test-status-page-not-public]')
-        .doesNotExist('visitors can read every card of the realm');
-      assert
-        .dom('[data-test-status-page="500"] [data-test-status-page-not-public]')
-        .doesNotExist('a page with no card has no warning');
-    });
-
-    test('a status page says the policy decides when the realm has a policy and no public read', async function (assert) {
-      await renderRealmConfigEdit(
-        [{ path: '404', card: './Pet/mango' }],
-        undefined,
-        { policy: `${testRealmURL}policies/site` },
-      );
-
-      await waitFor(
-        '[data-test-status-page="404"] [data-test-status-page-not-public="unknown"]',
-      );
-      assert
-        .dom('[data-test-status-page="404"] [data-test-status-page-not-public]')
-        .containsText(
-          'only if the workspace’s policy lets them read it',
-          'the editor cannot tell what the policy opens, so it says the policy decides',
+        assert
+          .dom(
+            '[data-test-status-page="404"] [data-test-status-page-not-public]',
+          )
+          .containsText(
+            'Visitors who aren’t signed in can’t see this card',
+            'the realm has no public read, so the field says visitors cannot see the card',
+          );
+        assert
+          .dom('[data-test-status-page="404"] [data-test-status-page-card]')
+          .exists('the chosen card still shows');
+        await waitFor(
+          '[data-test-status-page="500"] [data-test-status-page-missing]',
         );
+        assert
+          .dom(
+            '[data-test-status-page="500"] [data-test-status-page-not-public]',
+          )
+          .doesNotExist(
+            'a card that cannot be loaded has its own warning only',
+          );
+      });
+
+      test('a status page does not warn when the realm has public read', async function (assert) {
+        await renderRealmConfigEdit(
+          [{ path: '404', card: './Pet/mango' }],
+          undefined,
+          { publicRead: true },
+        );
+
+        await waitFor(
+          '[data-test-status-page="404"] [data-test-status-page-card]',
+        );
+        assert
+          .dom('[data-test-status-page-not-public]')
+          .doesNotExist('visitors can read every card of the realm');
+        assert
+          .dom(
+            '[data-test-status-page="500"] [data-test-status-page-not-public]',
+          )
+          .doesNotExist('a page with no card has no warning');
+      });
+
+      test('a status page says the policy decides when the realm has a policy and no public read', async function (assert) {
+        await renderRealmConfigEdit(
+          [{ path: '404', card: './Pet/mango' }],
+          undefined,
+          { policy: `${testRealmURL}policies/site` },
+        );
+
+        await waitFor(
+          '[data-test-status-page="404"] [data-test-status-page-not-public="unknown"]',
+        );
+        assert
+          .dom(
+            '[data-test-status-page="404"] [data-test-status-page-not-public]',
+          )
+          .containsText(
+            'only if the workspace’s policy lets them read it',
+            'the editor cannot tell what the policy opens, so it says the policy decides',
+          );
+      });
     });
 
     test('a card by file path route shows an example address and card', async function (assert) {

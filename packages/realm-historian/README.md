@@ -207,14 +207,17 @@ revision with a `Boxel-Gap: true` trailer, which `readHistory` reports as
 differs. The recorder runs that pass before it commits the realm's next
 revision, so no revision is built on the HEAD from before recording was turned
 off, and the trigger notifies the task, so a realm with no writes since gets a
-pass at once.
+pass at once. A sweep or scan revision recorded while the flag is set holds
+the gap's changes, so it carries `Boxel-Gap: true` too, and leaves the flag for
+the gap pass, since its walk may have begun before recording was turned off.
 
 The task that holds shard 0 deletes expired journal events and their path
 rows every hour, in batches of 1000 (`src/journal-retention.ts`).
-`--journalRetentionHours` sets the period, 168 (7 days) by default until Gate 2
-sets it. An event is deleted once it is older than that and its realm's cursor
-has passed it, or its realm doesn't record: recording off, published, or gone
-from the registry. An enabled realm's unrecorded events are never deleted,
+`--journalRetentionHours` sets the period, 168 (7 days) by default, which is
+provisional, pending production measurements of journal growth. An event is
+deleted once it is older than that and its realm's cursor has passed it, or
+its realm doesn't record: recording off, published, or gone from the
+registry. An enabled realm's unrecorded events are never deleted,
 a stalled realm's included, and neither is a `delete-realm` event while its
 realm still has history to remove.
 
@@ -351,7 +354,22 @@ A pass runs four steps:
 `git repack --geometric` isn't used: it packs loose objects whether or not
 anything reaches them, and prune never removes an object once it is packed.
 A pack left under a temporary name, as a killed repack leaves one, is
-replaced by the next pass once it is an hour old.
+replaced by the next pass once it is an hour old. So is a pack whose index
+alone is left under one: the pass removes the pack too, since git can't read
+it.
+
+A pass stops as soon as it is aborted, as when its realm's events fill the
+recorder queue or the task shuts down. Each git it runs has a process group
+of its own, and the abort sends the group SIGTERM, so `git repack` stops
+together with the `git pack-objects` it runs, and SIGKILL five seconds later
+if any of it still runs. A git stopped by SIGKILL while it writes the
+commit-graph leaves its lock, which the pass removes as it ends. A stopped `pack-objects` leaves its `tmp_pack_*`
+file behind. The next pass's prune removes it once it passes the prune
+expiry, and a pass that finds a younger one runs again once it has. A task killed outright, by SIGKILL, can't stop
+its git. In the container that can't happen: the task is the container's
+first process, and when it dies every process in the container dies with
+it. Run on a host, an orphaned git runs to its end, and leaves at most the
+temporary files above.
 
 On one host, a reader never misses an object during a pass: repack removes
 a loose copy only once its pack is in place, and prune removes only objects

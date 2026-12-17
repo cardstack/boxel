@@ -219,6 +219,9 @@ export interface OperationPolicyAccess {
   // its script (ADR 028 §1.2). A realm without it has no switched-on
   // automations.
   namesAutomationScript?(url: URL): Promise<boolean>;
+  // The files every switched-on automation in the realm names as its script,
+  // by their path in the realm, for a caller that checks many files at once.
+  automationScripts?(): Promise<ReadonlySet<string>>;
 }
 
 // The target as the gate judges it. It holds what the realm resolved, and

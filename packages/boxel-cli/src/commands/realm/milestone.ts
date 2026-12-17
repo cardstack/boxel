@@ -1,5 +1,6 @@
 import * as fs from 'fs';
 import type { Command } from 'commander';
+import { warnLocalCheckpointsDeprecated } from '../../lib/local-checkpoints-deprecation.ts';
 import {
   CheckpointManager,
   type Checkpoint,
@@ -305,7 +306,7 @@ export function registerMilestoneCommand(realm: Command): void {
   realm
     .command('milestone')
     .description(
-      'List, mark, or remove milestones in the local .boxel-history/ checkpoint log',
+      'Deprecated. List, mark, or remove milestones in the local .boxel-history/ checkpoint log',
     )
     .argument('<local-dir>', 'The local workspace directory')
     .option(
@@ -323,6 +324,7 @@ export function registerMilestoneCommand(realm: Command): void {
     )
     .option('--json', 'Output result as JSON')
     .action(async (localDir: string, opts: MilestoneCliOptions) => {
+      warnLocalCheckpointsDeprecated();
       if (opts.mark !== undefined && opts.remove !== undefined) {
         bailout('Only one of --mark or --remove may be specified.');
       }

@@ -27,8 +27,10 @@
 // trailer, which clears the flag in the same transaction, or the flag is
 // cleared on its own when nothing differs. A gap pass checks every mismatch,
 // the remembered ones too. The recorder runs it before it commits any group
-// while the flag is set, so no revision is built on the HEAD from before
-// recording was turned off (`recorder.ts`); the trigger also notifies the
+// while the flag is set, and marks a sweep's or scan's revision as a gap
+// revision too, so no revision is built on the HEAD from before recording
+// was turned off without the marker (`recorder.ts`); the trigger also
+// notifies the
 // task, which loads a realm it hasn't, or asks for a pass now, so a realm
 // with no writes since gets its gap recorded too (`historian.ts`).
 //

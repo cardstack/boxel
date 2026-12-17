@@ -8,6 +8,7 @@ import {
   type PgPrimitive,
   uuidv4,
 } from '@cardstack/runtime-common';
+import { parseNamedRealms } from '@cardstack/runtime-common/run-command-request';
 import {
   sendResponseForBadRequest,
   sendResponseForForbiddenRequest,
@@ -30,6 +31,9 @@ interface WebhookCommandJSON {
       incomingWebhookId: string;
       command: string;
       filter?: Record<string, unknown> | null;
+      // Realms the command's runs hold a session for besides the realm each
+      // run is against, each held to the webhook owner's permissions there.
+      realms?: string[] | null;
     };
   };
 }
@@ -79,6 +83,13 @@ export function handleCreateWebhookCommandRequest({
 
     let filter = json.data.attributes.filter ?? null;
 
+    let parsedRealms = parseNamedRealms(json.data.attributes.realms);
+    if (!parsedRealms.ok) {
+      await sendResponseForBadRequest(ctxt, parsedRealms.error);
+      return;
+    }
+    let { realms } = parsedRealms;
+
     let owner = await checkIncomingWebhookOwner(ctxt, dbAdapter, {
       incomingWebhookId,
       requestingUserId: createdBy,
@@ -95,7 +106,7 @@ export function handleCreateWebhookCommandRequest({
     try {
       rows = await query(dbAdapter, [
         `INSERT INTO webhook_commands`,
-        `(id, incoming_webhook_id, command, command_filter, created_at, updated_at) VALUES (`,
+        `(id, incoming_webhook_id, command, command_filter, realms, created_at, updated_at) VALUES (`,
         param(uuidv4()),
         `,`,
         param(incomingWebhookId),
@@ -104,11 +115,13 @@ export function handleCreateWebhookCommandRequest({
         `,`,
         filter !== null ? param(filter as unknown as PgPrimitive) : `NULL`,
         `,`,
+        realms !== null ? param(realms as unknown as PgPrimitive) : `NULL`,
+        `,`,
         dbExpression({ pg: 'NOW()', sqlite: 'CURRENT_TIMESTAMP' }),
         `,`,
         dbExpression({ pg: 'NOW()', sqlite: 'CURRENT_TIMESTAMP' }),
         `) `,
-        `RETURNING id, incoming_webhook_id, command, command_filter, created_at, updated_at`,
+        `RETURNING id, incoming_webhook_id, command, command_filter, realms, created_at, updated_at`,
       ]);
     } catch (_error) {
       await sendResponseForSystemError(ctxt, 'failed to add webhook command');
@@ -133,6 +146,7 @@ export function handleCreateWebhookCommandRequest({
                 incomingWebhookId: row.incoming_webhook_id,
                 command: row.command,
                 filter: row.command_filter,
+                realms: row.realms ?? null,
                 createdAt: row.created_at,
                 updatedAt: row.updated_at,
               },
@@ -184,7 +198,7 @@ export function handleListWebhookCommandsRequest({
     let rows;
     try {
       rows = await query(dbAdapter, [
-        `SELECT wc.id, wc.incoming_webhook_id, wc.command, wc.command_filter, wc.created_at, wc.updated_at`,
+        `SELECT wc.id, wc.incoming_webhook_id, wc.command, wc.command_filter, wc.realms, wc.created_at, wc.updated_at`,
         `FROM webhook_commands wc`,
         `JOIN incoming_webhooks iw ON iw.id = wc.incoming_webhook_id`,
         `WHERE iw.username = `,
@@ -213,6 +227,7 @@ export function handleListWebhookCommandsRequest({
                 incomingWebhookId: row.incoming_webhook_id,
                 command: row.command,
                 filter: row.command_filter,
+                realms: row.realms ?? null,
                 createdAt: row.created_at,
                 updatedAt: row.updated_at,
               },

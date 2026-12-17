@@ -310,6 +310,49 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function () {
         .set('Accept', 'application/vnd.card+json');
       assert.strictEqual(get.status, 400);
       assert.true(get.body.errors[0].message.includes('method must be QUERY'));
+
+      // Written as text: serializing a value this deep overflows the stack.
+      let depth = 50000;
+      let tooDeep = await request
+        .post(searchPath)
+        .set('Accept', 'application/vnd.card+json')
+        .set('Content-Type', 'application/json')
+        .set('X-HTTP-Method-Override', 'QUERY')
+        .send(
+          `{"filter":${'{"not":'.repeat(depth)}{"eq":{"item.firstName":"John"}}${'}'.repeat(depth)}}`,
+        );
+      assert.strictEqual(tooDeep.status, 400);
+      assert.true(
+        tooDeep.body.errors[0].message.includes(
+          'Request body may nest at most 64 levels deep',
+        ),
+      );
+
+      // A filter as deep as a request may nest it is searched; one level
+      // deeper is refused before it reaches the engine.
+      let nested = (levels: number) => {
+        let filter: Record<string, unknown> = personFilter({
+          'item.firstName': 'John',
+        });
+        for (let level = 2; level <= levels; level++) {
+          filter = { every: [filter] };
+        }
+        return filter;
+      };
+      let atBound = await postSearch({ filter: nested(10) });
+      assert.strictEqual(atBound.status, 200, 'a filter 10 levels deep');
+      assert.strictEqual(
+        atBound.body.meta.page.total,
+        1,
+        'it matches as its innermost filter does',
+      );
+      let pastBound = await postSearch({ filter: nested(11) });
+      assert.strictEqual(pastBound.status, 400, 'a filter 11 levels deep');
+      assert.true(
+        pastBound.body.errors[0].message.includes(
+          'a filter may nest at most 10 levels deep',
+        ),
+      );
     });
 
     test('the item-leg page size is bounded server-side', async function (assert) {

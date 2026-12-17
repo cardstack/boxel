@@ -9,7 +9,7 @@ import Component from '@glimmer/component';
 import { tracked } from '@glimmer/tracking';
 
 import { gt } from '@cardstack/pretui/helpers';
-import { dropTask, restartableTask, timeout } from 'ember-concurrency';
+import { dropTask, restartableTask, task, timeout } from 'ember-concurrency';
 import perform from 'ember-concurrency/helpers/perform';
 import onKeyMod from 'ember-keyboard/modifiers/on-key';
 import { modifier } from 'ember-modifier';
@@ -286,11 +286,24 @@ export default class InteractSubmode extends Component {
       cardModeAfterCreation?: Format;
     },
   ): Promise<string | undefined> => {
+    let addOpts = { realm: opts?.realmURL?.href, localDir: opts?.localDir };
+    // A realm known to be readable and not writable takes the card only
+    // through a grant to create it. Such a card is created on its own and
+    // waited for: the realm refuses a card created as a side-load of another
+    // write from a caller it admits by a grant, as a field linking to the card
+    // would send it while it has no id. The id also says whether a grant lets
+    // the user edit it. A realm whose permissions aren't known yet reads as
+    // neither, and the card is created without waiting, as before.
+    let realmHref = addOpts.realm;
+    let throughPolicy =
+      !!realmHref &&
+      this.realm.canRead(realmHref) &&
+      !this.realm.canWrite(realmHref);
     let instance: CardDef;
     if (opts?.doc) {
-      instance = await this.store.addWithoutWaiting(opts.doc, {
-        realm: opts?.realmURL?.href,
-      });
+      instance = throughPolicy
+        ? await this.store.addWithoutPersisting(opts.doc, addOpts)
+        : await this.store.addWithoutWaiting(opts.doc, addOpts);
     } else {
       let CardKlass = await loadCardDef(
         codeRefWithAbsoluteIdentifier(
@@ -304,22 +317,54 @@ export default class InteractSubmode extends Component {
         },
       );
       instance = new CardKlass() as CardDef;
-      await this.store.addWithoutWaiting(instance, {
-        realm: opts?.realmURL?.href,
-        localDir: opts?.localDir,
-      });
+      await (throughPolicy
+        ? this.store.addWithoutPersisting(instance, addOpts)
+        : this.store.addWithoutWaiting(instance, addOpts));
     }
     let localId = instance[localIdSymbol];
+    // A card created through a grant opens to read while its create runs,
+    // so the stack shows it saving rather than nothing, and to edit only
+    // once the realm says a grant lets the user save edits to it.
     let newItem = new StackItem({
       id: localId,
-      format: opts?.cardModeAfterCreation ?? 'edit',
+      format:
+        opts?.cardModeAfterCreation ?? (throughPolicy ? 'isolated' : 'edit'),
       request: new Deferred(),
       stackIndex,
       type: 'card',
     });
     this.addToStack(newItem);
+    if (!throughPolicy) {
+      return localId;
+    }
+    let saved = await this.store.add(instance, addOpts);
+    // A create the realm refused stays open, showing its error, but names no
+    // card for a field to link.
+    if (!isCardInstance(saved) || !saved.id) {
+      return undefined;
+    }
+    // The field links the card as soon as it has an id; whether it opens to
+    // edit waits on one more question to the realm.
+    if (!opts?.cardModeAfterCreation) {
+      this.openToEditOnceGranted.perform(newItem, saved.id);
+    }
     return localId;
   };
+
+  private openToEditOnceGranted = task(
+    async (item: StackItem, cardId: string) => {
+      await this.withTestWaiters(async () => {
+        if (
+          (await this.operatorModeStateService.canEditCardOnceAnswered(
+            cardId,
+          )) &&
+          this.allStackItems.includes(item)
+        ) {
+          this.operatorModeStateService.setItemFormat(item, 'edit');
+        }
+      });
+    },
+  );
 
   private viewCard = (
     stackIndex: number,

@@ -48,7 +48,7 @@ import { currentPricing, type Pricing } from './pricing.ts';
 //    check comes first, so a refusal for a cap means the balance was enough,
 //    and admission can tell the automation is no longer waiting for credits.
 // 2. The automation's credit caps. For a run of the automation's own (a
-//    trigger's or a batch's follow-up, not a Preview or a Run now, which are
+//    run its triggers started, not a Preview or a Run now, which are
 //    charged to whoever clicked), what the automation was charged this UTC
 //    day and this UTC month, plus what its other runs in flight and its
 //    unsettled batches hold, must be under its daily and monthly caps: the

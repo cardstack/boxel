@@ -93,7 +93,7 @@ export interface AutomationRealmDeclaration {
 }
 
 // The realms every run reads, whatever its card declares: the base and
-// catalog realms its cards' modules load from (ADR 026 §1.2).
+// catalog realms (ADR 026 §1.2).
 export const ALWAYS_READABLE_REALMS: readonly RealmIdentifier[] = [
   ri('@cardstack/base/'),
   ri('@cardstack/catalog/'),
@@ -125,7 +125,7 @@ export const AUTOMATION_CAP_NAMES: readonly (keyof AutomationCaps)[] = [
 ];
 
 // Each limit as the automation card labels it, for messages a person reads.
-const CAP_LABELS: Record<keyof AutomationCaps, string> = {
+export const CAP_LABELS: Record<keyof AutomationCaps, string> = {
   callApiCalls: 'Outside calls',
   responseBytes: 'Data received',
   resolveCalls: 'AI requests',

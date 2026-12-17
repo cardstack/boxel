@@ -307,6 +307,148 @@ module(basename(import.meta.filename), function (hooks) {
     await updater.incrementalIndexing();
   });
 
+  test("a writer's pass over cards holds their reads only until it has outlived the hold", async function (assert) {
+    let { queue, waiters } = makeStubQueue();
+    let updater = new RealmIndexUpdater({
+      realm: makeStubRealm(),
+      dbAdapter: {} as DBAdapter,
+      queue,
+    });
+    let writer = '@test-writer:localhost';
+    let holdsForMs = 300;
+
+    let { settled } = await updater.enqueueUpdate(
+      [new URL(`${realmURL}Person/mango.json`)],
+      { initiatedBy: writer },
+    );
+    settled.catch(() => {});
+
+    let held = updater.incrementalIndexingInitiatedBy(writer, { holdsForMs });
+    assert.notStrictEqual(
+      held,
+      undefined,
+      'a pass younger than the hold holds',
+    );
+    let outcome = await Promise.race([
+      held!.then(() => 'released'),
+      new Promise((resolve) =>
+        setTimeout(() => resolve('still held'), holdsForMs * 10),
+      ),
+    ]);
+    assert.strictEqual(
+      outcome,
+      'released',
+      'the hold ends once the pass is as old as the hold, though the pass has not landed',
+    );
+    // Clear of the hold's own deadline, which a timer can reach a millisecond
+    // before the clock does.
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    assert.notStrictEqual(
+      updater.incrementalIndexingInitiatedBy(writer),
+      undefined,
+      'the pass is still in flight',
+    );
+    assert.strictEqual(
+      updater.incrementalIndexingInitiatedBy(writer, { holdsForMs }),
+      undefined,
+      'a pass older than the hold holds no later read',
+    );
+
+    waiters[0].rejectFromResult(serializedWorkerError);
+    await updater.incrementalIndexing();
+  });
+
+  test("a save queued behind a writer's long pass holds no read, while a pass in their other lane keeps its own hold", async function (assert) {
+    let { queue, waiters } = makeStubQueue();
+    let updater = new RealmIndexUpdater({
+      realm: makeStubRealm(),
+      dbAdapter: {} as DBAdapter,
+      queue,
+      definitionPhase: async () => {},
+    });
+    let writer = '@test-writer:localhost';
+    let holdsForMs = 300;
+
+    let first = await updater.enqueueUpdate(
+      [new URL(`${realmURL}Person/mango.json`)],
+      { initiatedBy: writer },
+    );
+    first.settled.catch(() => {});
+    await new Promise((resolve) => setTimeout(resolve, holdsForMs + 50));
+
+    let second = await updater.enqueueUpdate(
+      [new URL(`${realmURL}Person/van-gogh.json`)],
+      { initiatedBy: writer },
+    );
+    second.settled.catch(() => {});
+    assert.strictEqual(
+      updater.incrementalIndexingInitiatedBy(writer, { holdsForMs }),
+      undefined,
+      'a save queued behind a pass already past its hold holds no read',
+    );
+
+    let modulePass = await updater.enqueueUpdate(
+      [new URL(`${realmURL}person.gts`)],
+      { initiatedBy: writer },
+    );
+    modulePass.settled.catch(() => {});
+    let held = updater.incrementalIndexingInitiatedBy(writer, { holdsForMs });
+    assert.notStrictEqual(
+      held,
+      undefined,
+      "a pass in the writer's fan-out lane, which runs beside their own lane, holds for its own budget",
+    );
+    assert.false(
+      await held!,
+      'and reports that its hold ended before it landed',
+    );
+
+    for (let waiter of waiters) {
+      waiter.rejectFromResult(serializedWorkerError);
+    }
+    await updater.incrementalIndexing();
+  });
+
+  test('a hold reports its passes landed when they do, whatever the writer registers during it', async function (assert) {
+    let { queue, waiters } = makeStubQueue();
+    let updater = new RealmIndexUpdater({
+      realm: makeStubRealm(),
+      dbAdapter: {} as DBAdapter,
+      queue,
+    });
+    let writer = '@test-writer:localhost';
+    let holdsForMs = 10_000;
+
+    let first = await updater.enqueueUpdate(
+      [new URL(`${realmURL}Person/mango.json`)],
+      { initiatedBy: writer },
+    );
+    first.settled.catch(() => {});
+    let held = updater.incrementalIndexingInitiatedBy(writer, { holdsForMs });
+    assert.notStrictEqual(held, undefined, 'the pending pass holds');
+
+    let second = await updater.enqueueUpdate(
+      [new URL(`${realmURL}Person/van-gogh.json`)],
+      { initiatedBy: writer },
+    );
+    second.settled.catch(() => {});
+    waiters[0].rejectFromResult(serializedWorkerError);
+
+    // A hold still open after the wait counts as a failure, as does one that
+    // reports its pass did not land.
+    let landed = await Promise.race([
+      held!,
+      new Promise<boolean>((resolve) => setTimeout(() => resolve(false), 2000)),
+    ]);
+    assert.true(
+      landed,
+      'the hold ends when the pass it waited on lands, and reports it landed, though a later pass of the writer is still pending',
+    );
+
+    waiters[1].rejectFromResult(serializedWorkerError);
+    await updater.incrementalIndexing();
+  });
+
   test('an instance-only pass is outside the write-path gate', async function (assert) {
     let { queue, waiters } = makeStubQueue();
     let updater = new RealmIndexUpdater({
@@ -462,6 +604,69 @@ module(basename(import.meta.filename), function (hooks) {
       undefined,
       'the gate drains once the module pass settles',
     );
+
+    waiters[0].rejectFromResult(serializedWorkerError);
+    await updater.incrementalIndexing();
+  });
+
+  test('a write narrowed to its modules waits for every module pass registered after its read', async function (assert) {
+    let { queue, waiters } = makeStubQueue();
+    let { definitionPhase, runs } = makeControlledDefinitionPhase();
+    let updater = new RealmIndexUpdater({
+      realm: makeStubRealm(),
+      dbAdapter: {} as DBAdapter,
+      queue,
+      definitionPhase,
+    });
+
+    let unrelated = updater.enqueueChanges([
+      { url: new URL(`${realmURL}pet.gts`), operation: 'update' },
+    ]);
+    await settleMicrotasks();
+    runs[0].done.fulfill();
+    (await unrelated).settled.catch(() => {});
+    await updater.incrementalIndexingAffectingStaging();
+
+    // The cards the write reads were built from person.gts alone, as read
+    // with the pass over pet.gts already registered.
+    let { asOf } = updater.modulePassesPending();
+    let dependsOnModules = {
+      modules: new Set([`${realmURL}person`]),
+      asOf,
+    };
+    assert.strictEqual(
+      updater.incrementalIndexingAffectingIndexedValues({ dependsOnModules }),
+      undefined,
+      "a pass the read saw, over a module the cards don't use, holds nothing once its definitions are in force",
+    );
+
+    // A pass registered after the read can be over an import the read could
+    // not see, so it is waited for whatever module it names.
+    let later = updater.enqueueChanges([
+      { url: new URL(`${realmURL}toy.gts`), operation: 'update' },
+    ]);
+    await settleMicrotasks();
+    runs[1].done.fulfill();
+    (await later).settled.catch(() => {});
+    await updater.incrementalIndexingAffectingStaging();
+
+    let gate = updater.incrementalIndexingAffectingIndexedValues({
+      dependsOnModules,
+    });
+    assert.notStrictEqual(
+      gate,
+      undefined,
+      'the write waits for the pass registered after its read',
+    );
+
+    waiters[1].rejectFromResult(serializedWorkerError);
+    await gate;
+    assert.strictEqual(
+      updater.incrementalIndexingAffectingIndexedValues({ dependsOnModules }),
+      undefined,
+      'the gate drains once that pass settles, with the earlier unrelated pass still running',
+    );
+    assert.notStrictEqual(updater.incrementalIndexing(), undefined);
 
     waiters[0].rejectFromResult(serializedWorkerError);
     await updater.incrementalIndexing();

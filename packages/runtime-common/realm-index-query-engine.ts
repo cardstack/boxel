@@ -269,7 +269,21 @@ type Options = {
   // cards other than this one. Reporting from the one choke point every
   // application passes through is exact where sniffing the output is not.
   onQueryFieldApplied?: () => void;
+  // Who this read is served to. A card in another realm, reached by a link or
+  // found by a query field, is fetched from that realm as this reader, so the
+  // other realm decides what they may receive. Absent for a read nobody is
+  // served, such as an indexing pass, and for a render, which reads as the
+  // realm's owner (ADR 051): those fetch as the owner.
+  crossRealmReader?: CrossRealmReader;
+  // Fires when this pass fetched from another realm, as `crossRealmReader` or,
+  // without one, as the realm's owner. The document then holds what that realm
+  // let that reader have, so a cache must not hand it to anyone else.
+  onCrossRealmRead?: () => void;
 } & QueryOptions;
+
+// A reader a served read fetches cross-realm cards as: a signed-in user, or a
+// caller who isn't signed in, whose fetch carries no credential.
+export type CrossRealmReader = { user: string } | { anonymous: true };
 
 export type SearchResult = SearchResultDoc | SearchResultError;
 
@@ -369,7 +383,7 @@ function absolutizeInstanceURL(
 export class RealmIndexQueryEngine {
   #realm: Realm;
   #realmURL: URL | undefined;
-  #fetch: typeof globalThis.fetch;
+  #fetchFor: (reader?: CrossRealmReader) => typeof globalThis.fetch;
   #indexQueryEngine: IndexQueryEngine;
   #definitionLookup: DefinitionLookup;
   #log = logger('realm:index-query-engine');
@@ -377,12 +391,14 @@ export class RealmIndexQueryEngine {
   constructor({
     realm,
     dbAdapter,
-    fetch,
+    fetchFor,
     definitionLookup,
   }: {
     realm: Realm;
     dbAdapter: DBAdapter;
-    fetch: typeof globalThis.fetch;
+    // The fetch that reads another realm as `reader`, or as the realm's owner
+    // when there is none.
+    fetchFor: (reader?: CrossRealmReader) => typeof globalThis.fetch;
     definitionLookup: DefinitionLookup;
   }) {
     if (!dbAdapter) {
@@ -397,7 +413,20 @@ export class RealmIndexQueryEngine {
     );
     this.#definitionLookup = definitionLookup;
     this.#realm = realm;
-    this.#fetch = fetch;
+    this.#fetchFor = fetchFor;
+  }
+
+  // The fetch a cross-realm read in this pass makes, reporting each read.
+  #crossRealmFetch(opts: Options | undefined): typeof globalThis.fetch {
+    let fetch = this.#fetchFor(opts?.crossRealmReader);
+    let onCrossRealmRead = opts?.onCrossRealmRead;
+    if (!onCrossRealmRead) {
+      return fetch;
+    }
+    return (input, init) => {
+      onCrossRealmRead();
+      return fetch(input, init);
+    };
   }
 
   private get realmURL() {
@@ -989,7 +1018,9 @@ export class RealmIndexQueryEngine {
       return undefined;
     }
     if (instance.type === 'instance-error') {
-      let scopedCssUrls = (instance.deps ?? [])
+      // The stylesheets come from the same `prerendered_html` row as
+      // `lastKnownGoodHtml`, so they are the ones that HTML was rendered with.
+      let scopedCssUrls = (await this.instanceRenderDeps(url, opts))
         .filter(isScopedCSSRequest)
         .map((dep) => scopedCSSServingHref(dep, this.realmURL.href));
       return {
@@ -1504,7 +1535,11 @@ export class RealmIndexQueryEngine {
           );
         }
       } else {
-        let remoteResult = await this.fetchRemoteQueryResults(realm, query);
+        let remoteResult = await this.fetchRemoteQueryResults(
+          realm,
+          query,
+          this.#crossRealmFetch(opts),
+        );
         if (remoteResult.error) {
           errors.push(remoteResult.error);
           this.#log.debug(
@@ -1711,6 +1746,7 @@ export class RealmIndexQueryEngine {
   private async fetchRemoteQueryResults(
     realmHref: string,
     query: Query,
+    fetch: typeof globalThis.fetch,
   ): Promise<{
     cards: (CardResource<Saved> | FileMetaResource)[];
     error?: QueryFieldErrorDetail;
@@ -1735,7 +1771,7 @@ export class RealmIndexQueryEngine {
           fields: ['item'],
         },
       );
-      let response = await this.#fetch(searchURL, {
+      let response = await fetch(searchURL, {
         method: 'QUERY',
         headers: {
           Accept: SupportedMimeType.CardJson,
@@ -1878,8 +1914,10 @@ export class RealmIndexQueryEngine {
     urls: string[],
     invocationId: string,
     layerIndex: number,
+    opts: Options | undefined,
     linkContext?: Map<string, { fieldName: string }>,
   ): Promise<Map<string, CardResource<Saved> | FileMetaResource>> {
+    let fetch = this.#crossRealmFetch(opts);
     let entries = await Promise.all(
       urls.map(async (url) => {
         let response: Response;
@@ -1892,7 +1930,7 @@ export class RealmIndexQueryEngine {
           ? SupportedMimeType.FileMeta
           : SupportedMimeType.CardJson;
         try {
-          response = await this.#fetch(url, {
+          response = await fetch(url, {
             headers: { Accept: accept },
           });
         } catch (err: unknown) {
@@ -1902,6 +1940,20 @@ export class RealmIndexQueryEngine {
             `[loadLinks ${invocationId}] layer=${layerIndex} cross-realm fetch threw for ${url}: ${message}`,
           );
           throw err;
+        }
+        // The linked realm won't give this reader the card. The link is left
+        // naming it, as a link whose target this reader can't have, and the
+        // rest of the document is still theirs. A realm with a policy tells a
+        // caller it refuses that nothing is there, so a 404 is read the same
+        // way for a served reader.
+        if (
+          opts?.crossRealmReader &&
+          [401, 403, 404].includes(response.status)
+        ) {
+          this.#log.debug(
+            `[loadLinks ${invocationId}] layer=${layerIndex} cross-realm fetch for ${url} not available to this reader status=${response.status}`,
+          );
+          return undefined;
         }
         if (!response.ok) {
           this.#log.warn(
@@ -1966,7 +2018,14 @@ export class RealmIndexQueryEngine {
         );
       }),
     );
-    return new Map(entries);
+    return new Map(
+      entries.filter(
+        (
+          entry,
+        ): entry is readonly [string, CardResource<Saved> | FileMetaResource] =>
+          entry !== undefined,
+      ),
+    );
   }
 
   // Level-order BFS: each layer issues at most one batched DB query for
@@ -2443,6 +2502,7 @@ export class RealmIndexQueryEngine {
                 [...crossRealmURLs],
                 invocationId,
                 currentLayerIndex,
+                opts,
                 crossRealmFieldNames,
               )
             : Promise.resolve(

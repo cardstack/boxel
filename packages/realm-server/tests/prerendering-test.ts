@@ -10690,6 +10690,19 @@ module(basename(import.meta.filename), function () {
       assert.ok(index.card?.searchDoc, 'index visit builds the search doc');
       assert.ok(index.card?.types?.length, 'index visit reports types');
       assert.ok(index.card?.deps?.length, 'index visit reports deps');
+      // The index visit's deps go to the index row, which keeps no scoped CSS;
+      // the prerender-html visit reports the stylesheets its renders loaded.
+      assert.deepEqual(
+        index.card?.deps?.filter((dep) => dep.endsWith('.glimmer-scoped.css')),
+        [],
+        'index visit reports no scoped CSS deps',
+      );
+      assert.true(
+        (html.card?.deps ?? []).some((dep) =>
+          dep.endsWith('.glimmer-scoped.css'),
+        ),
+        'prerender-html visit reports scoped CSS deps',
+      );
       assert.ok(index.card?.iconHTML, 'index visit renders the card icon');
       assert.ok(
         index.fileRender?.iconHTML,

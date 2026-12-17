@@ -98,6 +98,7 @@ export default class AiAssistantToast extends Component<Signature> {
           var(--boxel-sp) + var(--container-button-size) + var(--boxel-sp)
         );
         right: var(--boxel-sp);
+        z-index: var(--host-ai-assistant-toast-z-index);
 
         opacity: 0;
         height: 0;

@@ -182,9 +182,9 @@ const automationReconcile: Task<
               `${tag}: automation ${outcome.automationId} is overdue but its card can't be read${outcome.paused ? ', so it is paused with invalid-declaration' : ''}: ${outcome.message}`,
             );
             break;
-          case 'caps-raised':
+          case 'agreement-exceeded':
             log.warn(
-              `${tag}: automation ${outcome.automationId} is overdue but its card asks for more than its caps snapshot (${outcome.reason})`,
+              `${tag}: automation ${outcome.automationId} is overdue but its card asks for more than its caps snapshot (${outcome.reason})${outcome.paused ? `, so it is paused with ${outcome.reason}` : ''}`,
             );
             break;
           case 'failed':

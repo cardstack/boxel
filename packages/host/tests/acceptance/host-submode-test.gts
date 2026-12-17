@@ -53,6 +53,7 @@ import {
 // resolve to the same value, so one const covers both.
 const publishedSpaceHost = ENV.publishedRealmBoxelSpaceDomain;
 
+import { assertAiToastButtonOnTop } from '../helpers/ai-assistant-toast';
 import { viewCardDemoCardSource } from '../helpers/cards/view-card-demo';
 import { setupMockMatrix } from '../helpers/mock-matrix';
 import { setupApplicationTest } from '../helpers/setup';
@@ -525,6 +526,41 @@ module('Acceptance | host submode', function (hooks) {
       // also be satisfied by realm info that never loaded at all.
       await click('[data-test-default-domain-checkbox]');
       assert.dom('[data-test-publish-button]').isNotDisabled();
+    });
+
+    test('the publish modal warns while the workspace is still indexing and checks again on request', async function (assert) {
+      let realm = getService('realm') as RealmService;
+      let original = realm.fetchPrivateDependencyReport;
+      let checks = 0;
+      realm.fetchPrivateDependencyReport = async (realmURL: string) => ({
+        realmURL,
+        violations: [],
+        ...(checks++ === 0
+          ? { publishable: false, warningTypes: ['index-pending'] }
+          : { publishable: true, warningTypes: [] }),
+      });
+      try {
+        await visitOperatorMode({
+          submode: 'host',
+          trail: [`${testRealmURL}Person/1.json`],
+        });
+        await click('[data-test-publish-realm-button]');
+        await waitFor('[data-test-index-pending-warning]');
+        assert
+          .dom('[data-test-index-pending-warning]')
+          .containsText('still indexing');
+
+        await click('[data-test-index-pending-recheck]');
+        assert
+          .dom('[data-test-index-pending-warning]')
+          .doesNotExist('a report from a settled index clears the warning');
+        assert
+          .dom('[data-test-recheck-clean]')
+          .containsText('Indexing finished', 'the clean result is stated')
+          .isFocused('focus moves to the stated result');
+      } finally {
+        realm.fetchPrivateDependencyReport = original;
+      }
     });
 
     test('an empty selection reports itself as empty, not as unpublishable', async function (assert) {
@@ -1042,6 +1078,22 @@ module('Acceptance | host submode', function (hooks) {
 
         await click('[data-test-workspace-chooser-toggle]');
         assert.dom('[data-test-ai-assistant-panel]').exists();
+      });
+
+      test("a reply's toast shows over the dashboard", async function (assert) {
+        let roomId = mockMatrixUtils.createAndJoinRoom({
+          sender: '@testuser:localhost',
+          name: 'Background Room',
+        });
+        await openDashboardOverHostSubmode();
+        mockMatrixUtils.simulateRemoteMessage(roomId, '@aibot:localhost', {
+          body: 'A reply that arrived while the dashboard was open.',
+          msgtype: 'm.text',
+          format: 'org.matrix.custom.html',
+          isStreamingFinished: true,
+        });
+
+        await assertAiToastButtonOnTop(assert);
       });
 
       test("a new session from the dashboard's Agents flyout opens the panel on it", async function (assert) {

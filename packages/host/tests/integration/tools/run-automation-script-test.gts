@@ -22,7 +22,10 @@ import type {
   RunBatchSubmit,
   SubmitRunBatch,
 } from '@cardstack/host/lib/realm-runner/run-batching';
-import { JOURNAL_TEXT_METHOD } from '@cardstack/host/lib/realm-runner/run-journal';
+import {
+  JOURNAL_TEXT_METHOD,
+  RunJournal,
+} from '@cardstack/host/lib/realm-runner/run-journal';
 import runRealmCode, {
   RealmCallFailure,
   RealmScriptError,
@@ -40,9 +43,12 @@ import {
   MAX_TRANSFORMS_PER_RUN,
 } from '@cardstack/host/lib/realm-runner/transform-limits';
 import type { AutomationRunContext } from '@cardstack/host/lib/realm-runner/types';
-import { watchedScriptOutcome } from '@cardstack/host/tools/run-automation';
+import RunAutomationTool, {
+  watchedScriptOutcome,
+} from '@cardstack/host/tools/run-automation';
 import RunRealmCodeTool, {
   BatchNotReadableYet,
+  JournalNotReachable,
   clickRequiredCallsIn,
   runAutomationScript,
   type AutomationRealmIO,
@@ -1661,6 +1667,98 @@ return 'done';`);
     await assert.rejects(done, /took another path/);
   });
 
+  test('a later pass drops a line its script made before the answer to its last journaled call reached it', async function (assert) {
+    let script = `
+      const pending = Promise.all(
+        ['one', 'two'].map((ticket) =>
+          realm.resolve({ ...${JSON.stringify(CLASSIFY)}, input: { ticket } }),
+        ),
+      );
+      console.log('asked');
+      const answers = await pending;
+      console.log('got ' + answers.map((answer) => answer.output.label).join(','));
+      return 'done';
+    `;
+    let first = batchingPass(script);
+    await first.done;
+    let [batch] = first.submitted;
+    assert.deepEqual(
+      first.events.flatMap((event) =>
+        event.kind === 'console' ? [event.message] : [],
+      ),
+      ['asked'],
+      'the first pass logs its line before its batch',
+    );
+
+    let { events, done } = batchingPass(script, {
+      replayFrom: '2026-11-13T11:30:00.000Z',
+      read: async () => ({
+        entries: batch.journal,
+        batch: {
+          id: 'batch_1',
+          late: false,
+          state: 'completed',
+          requests: [
+            {
+              customId: '0',
+              body: bodyFor('one'),
+              answer: chatAnswer('{"label":"bug"}'),
+            },
+            {
+              customId: '1',
+              body: bodyFor('two'),
+              answer: chatAnswer('{"label":"idea"}'),
+            },
+          ],
+        },
+      }),
+    });
+    await done;
+
+    assert.deepEqual(
+      events.flatMap((event) =>
+        event.kind === 'console' ? [event.message] : [],
+      ),
+      ['got bug,idea'],
+      'the line the first pass logged is not logged again',
+    );
+  });
+
+  test('a later pass whose script takes another path and then throws fails the run as having taken another path', async function (assert) {
+    let first = batchingPass(LABELS_SCRIPT);
+    await first.done;
+    let [batch] = first.submitted;
+
+    let { done } = batchingPass(
+      `await realm.fs.readText('cursor.txt'); throw new Error('boom');`,
+      {
+        replayFrom: '2026-11-13T11:30:00.000Z',
+        read: async () => ({
+          entries: batch.journal,
+          batch: {
+            id: 'batch_1',
+            late: false,
+            state: 'completed',
+            requests: [
+              {
+                customId: '0',
+                body: bodyFor('one'),
+                answer: chatAnswer('{"label":"bug"}'),
+              },
+              {
+                customId: '1',
+                body: bodyFor('two'),
+                answer: chatAnswer('{"label":"idea"}'),
+              },
+            ],
+          },
+        }),
+      },
+    );
+
+    await assert.rejects(done, /took another path/);
+  });
+
   test("a later pass's script reads the time the run's first pass started", async function (assert) {
     let { done } = batchingPass(
       `return { day: new Date().toISOString().slice(0, 10), now: Date.now(), called: Date().length > 0, given: new Date('2020-02-02T00:00:00Z').toISOString() };`,
@@ -1782,6 +1880,127 @@ return 'done';`);
 
     assert.strictEqual(tries, 2);
     assert.deepEqual(JSON.parse(result.scriptResult), ['bug', 'bug']);
+  });
+
+  test('the automation tool answers waiting for a journal read that never gets an answer, and a script error once a retried read succeeds', async function (assert) {
+    let realm = getService('realm');
+    let network = getService('network');
+    let claims = btoa(
+      JSON.stringify({
+        run: { id: 'run-1' },
+        realmServerURL: 'http://journal.test/',
+      }),
+    );
+    let runToken = `header.${claims}.signature`;
+    let originalToken = realm.token;
+    realm.token = () => runToken;
+    let failures = 0;
+    let reads = 0;
+    let handler = async (request: Request) => {
+      if (request.url === 'http://journal.test/_run-journal') {
+        reads++;
+        if (reads <= failures) {
+          throw new TypeError('Failed to fetch');
+        }
+        return new Response(JSON.stringify({ entries: [] }), { status: 200 });
+      }
+      return request.url.startsWith(`${testRealmURL}_run-`)
+        ? new Response('{}', { status: 200 })
+        : null;
+    };
+    network.virtualNetwork.mount(handler, { prepend: true });
+    let outcomeOf = async () => {
+      reads = 0;
+      let tool = new RunAutomationTool(getService('tool-service').toolContext);
+      let result = await tool.execute({
+        json: {
+          code: `throw new Error('the script failed');`,
+          realmURL: testRealmURL,
+          automation: CONTEXT,
+          secondsCap: 60,
+          endsAt: new Date(Date.now() + 60_000).toISOString(),
+          batchDeadlineMinutes: 90,
+          batching: true,
+          replayFrom: '2026-11-13T11:30:00.000Z',
+        },
+      });
+      return result.json as Record<string, unknown>;
+    };
+    try {
+      failures = 1;
+      let recovered = await outcomeOf();
+      assert.strictEqual(reads, 2, 'the dropped read is asked again');
+      assert.deepEqual(
+        [recovered.state, recovered.journalUnreachable],
+        ['error', undefined],
+        'a script that fails after the retried read ends the run',
+      );
+
+      failures = Infinity;
+      let unreachable = await outcomeOf();
+      assert.strictEqual(reads, 2, 'it asks once more, then gives up');
+      assert.deepEqual(
+        [unreachable.state, unreachable.journalUnreachable],
+        ['waiting', true],
+        'a read that never gets an answer leaves the run waiting',
+      );
+    } finally {
+      network.virtualNetwork.unmount(handler);
+      realm.token = originalToken;
+    }
+  });
+
+  test("a journal read the run stopped fails as it was stopped, and one whose answer's body breaks off is a read that got no answer", async function (assert) {
+    let network = getService('network');
+    let claims = btoa(
+      JSON.stringify({
+        run: { id: 'run-1' },
+        realmServerURL: 'http://journal.test/',
+      }),
+    );
+    let controller = new AbortController();
+    let answer: 'stopped' | 'broken body' = 'stopped';
+    let handler = async (request: Request) => {
+      if (request.url !== 'http://journal.test/_run-journal') {
+        return null;
+      }
+      if (answer === 'stopped') {
+        controller.abort();
+        throw new TypeError('Failed to fetch');
+      }
+      return new Response(
+        new ReadableStream({
+          pull(stream) {
+            stream.error(new TypeError('network error'));
+          },
+        }),
+        { status: 200 },
+      );
+    };
+    network.virtualNetwork.mount(handler, { prepend: true });
+    try {
+      let tool = new RunAutomationTool(getService('tool-service').toolContext);
+      let read = tool['runTokenJournalRead'](`header.${claims}.signature`);
+
+      let stopped = await read(controller.signal).then(
+        () => undefined,
+        (error: unknown) => error,
+      );
+      assert.true(stopped instanceof TypeError, 'the stop rethrows as it was');
+      assert.false(
+        stopped instanceof JournalNotReachable,
+        'a stopped read is no read to ask again',
+      );
+
+      answer = 'broken body';
+      await assert.rejects(
+        read(new AbortController().signal),
+        (error: unknown) => error instanceof JournalNotReachable,
+        'a body that breaks off is asked again like a dropped connection',
+      );
+    } finally {
+      network.virtualNetwork.unmount(handler);
+    }
   });
 
   test('a later pass that can’t read its completed batch within its share of the time limit fails with that, for the worker to put the run back to waiting', async function (assert) {
@@ -2246,6 +2465,66 @@ return 'done';`);
     assert.deepEqual(
       [line?.calls, line?.failed],
       [MAX_TRANSFORMS_IN_FLIGHT + 5, refused.length],
+    );
+  });
+
+  test('calls alike that are answered out of order are journaled, and replayed, in the order the script made them', async function (assert) {
+    let code = `
+      return await Promise.all([
+        realm.operations.invoke('Pet/mango.json', 'consult'),
+        realm.operations.invoke('Pet/mango.json', 'consult'),
+      ]);
+    `;
+    let request = {
+      code,
+      realmURL: testRealmURL,
+      timeoutMs: 5_000,
+      surface: 'automation' as const,
+      automation: CONTEXT,
+    };
+    // The first call is answered only after the second.
+    let answerSecond!: () => void;
+    let secondAnswered = new Promise<void>(
+      (resolve) => (answerSecond = resolve),
+    );
+    let sent = 0;
+    let journal = new RunJournal();
+    let first = await runRealmCode(
+      request,
+      async (method) => {
+        if (method !== 'operations.invoke') {
+          return null;
+        }
+        sent += 1;
+        if (sent === 1) {
+          await secondAnswered;
+          return 'first';
+        }
+        answerSecond();
+        return 'second';
+      },
+      undefined,
+      undefined,
+      { journal },
+    );
+    assert.deepEqual(JSON.parse(first.scriptResult), ['first', 'second']);
+
+    let replayed = await runRealmCode(
+      request,
+      async (method) => {
+        if (method === 'operations.invoke') {
+          throw new Error('a journaled call is not sent again');
+        }
+        return null;
+      },
+      undefined,
+      undefined,
+      { journal: new RunJournal(journal.entries) },
+    );
+    assert.deepEqual(
+      JSON.parse(replayed.scriptResult),
+      ['first', 'second'],
+      'each call gets its own answer back on replay',
     );
   });
 

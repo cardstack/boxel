@@ -52,6 +52,7 @@ import * as InviteUserToRoomToolModule from './invite-user-to-room';
 import * as InvokeCardOperationToolModule from './invoke-card-operation';
 import * as LintAndFixToolModule from './lint-and-fix';
 import * as ListRealmKeySharesToolModule from './list-realm-key-shares';
+import * as ListWaitingAutomationApprovalsToolModule from './list-waiting-automation-approvals';
 import * as ListingBuildToolModule from './listing-action-build';
 import * as MigrateSkillToolModule from './migrate-skill';
 import * as MountHostURLToolModule from './mount-host-url';
@@ -360,6 +361,11 @@ export function shimHostTools(virtualNetwork: VirtualNetwork) {
   );
   shimHostToolModule(
     virtualNetwork,
+    'list-waiting-automation-approvals',
+    ListWaitingAutomationApprovalsToolModule,
+  );
+  shimHostToolModule(
+    virtualNetwork,
     'get-key-share-usage',
     GetKeyShareUsageToolModule,
   );
@@ -571,6 +577,7 @@ export const HostToolClasses: (typeof HostBaseTool<any, any>)[] = [
   InvokeCardOperationToolModule.default,
   LintAndFixToolModule.default,
   ListRealmKeySharesToolModule.default,
+  ListWaitingAutomationApprovalsToolModule.default,
   GetKeyShareUsageToolModule.default,
   ListingBuildToolModule.default,
   CreateListingPRRequestToolModule.default,

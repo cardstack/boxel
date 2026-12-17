@@ -7,7 +7,9 @@ import {
   fetchRealmPermissions,
   param,
   query,
+  separatedByCommas,
   type DBAdapter,
+  type Expression,
   type RealmPermissions,
 } from './index.ts';
 import { isAutomationCommand } from './automation-run-command.ts';
@@ -15,6 +17,63 @@ import { isAutomationCommand } from './automation-run-command.ts';
 // The most realms a caller may name for one command. Each named realm costs a
 // permission lookup, and each distinct set of realms gets tabs of its own.
 export const MAX_NAMED_REALMS = 32;
+
+export type ParseNamedRealmsResult =
+  | { ok: true; realms: string[] | null }
+  | { ok: false; error: string };
+
+/**
+ * Reads the realms a stored command registration (a webhook command or a bot
+ * command) names for its runs: an array of at most `MAX_NAMED_REALMS` http(s)
+ * realm URLs, each given its trailing slash, with repeats dropped. A missing,
+ * null or empty value names no realm and reads as `null`. Whether the
+ * registration's owner may reach each realm is judged when a command runs
+ * (`prepareRunCommand`), against the permissions the owner holds then.
+ */
+export function parseNamedRealms(value: unknown): ParseNamedRealmsResult {
+  if (value == null) {
+    return { ok: true, realms: null };
+  }
+  if (!Array.isArray(value)) {
+    return { ok: false, error: 'realms must be an array of realm URLs' };
+  }
+  let realms: string[] = [];
+  for (let realm of value) {
+    if (typeof realm !== 'string') {
+      return { ok: false, error: 'realms must be an array of realm URLs' };
+    }
+    let url: URL;
+    try {
+      url = new URL(realm.trim());
+    } catch {
+      return { ok: false, error: `invalid realm URL: ${realm}` };
+    }
+    if (url.protocol !== 'http:' && url.protocol !== 'https:') {
+      return { ok: false, error: `invalid realm URL: ${realm}` };
+    }
+    // A realm URL is an origin and a path. Anything else could never match a
+    // realm, and a user name or password would be a credential stored with
+    // the registration and listed back, so the error doesn't repeat it.
+    if (url.username || url.password || url.search || url.hash) {
+      return {
+        ok: false,
+        error:
+          'invalid realm URL: a realm URL has no user name, password, query or fragment',
+      };
+    }
+    let normalized = ensureTrailingSlash(url.href);
+    if (!realms.includes(normalized)) {
+      realms.push(normalized);
+    }
+  }
+  if (realms.length > MAX_NAMED_REALMS) {
+    return {
+      ok: false,
+      error: `realms names at most ${MAX_NAMED_REALMS} realms`,
+    };
+  }
+  return { ok: true, realms: realms.length > 0 ? realms : null };
+}
 
 // Everything a run-command invocation needs to reach the prerenderer.
 export interface PreparedRunCommand {
@@ -210,14 +269,20 @@ async function realmServingModule(
   if (moduleURL.protocol !== 'http:' && moduleURL.protocol !== 'https:') {
     return undefined;
   }
+  // Each prefix of the module's URL that ends in a slash, from its origin
+  // down, so the lookup uses the permission table's key.
+  let prefixes: string[] = [];
+  let segments = moduleURL.pathname.split('/');
+  for (let i = 1; i < segments.length; i++) {
+    prefixes.push(`${moduleURL.origin}${segments.slice(0, i).join('/')}/`);
+  }
   let rows = (await query(dbAdapter, [
-    `SELECT DISTINCT realm_url FROM realm_user_permissions WHERE starts_with(`,
-    param(moduleURL.href),
-    `, realm_url)`,
-  ])) as { realm_url: string }[];
+    `SELECT DISTINCT realm_url FROM realm_user_permissions WHERE realm_url IN (`,
+    ...separatedByCommas(prefixes.map((prefix) => [param(prefix)])),
+    `)`,
+  ] as Expression)) as { realm_url: string }[];
   return rows
     .map((row) => row.realm_url)
-    .filter((realmURL) => moduleURL.href.startsWith(realmURL))
     .sort((a, b) => b.length - a.length)[0];
 }
 

@@ -32,11 +32,22 @@ export function resolveCorner(value: string | undefined): CornerPlacement {
 export const TONE_HUES: Record<PretuiTone, string> = {
   neutral: 'var(--muted-foreground)',
   primary: 'var(--primary)',
-  info: 'var(--pretui-info)',
+  info: 'var(--info)',
   success: 'var(--success)',
   warning: 'var(--warning)',
   danger: 'var(--destructive)',
-  attention: 'var(--pretui-attention)',
+  attention: 'var(--attention)',
+};
+
+/** A tone as ink on a surface: the readable form of each hue, for strokes and bars. */
+export const TONE_INKS: Record<PretuiTone, string> = {
+  neutral: 'var(--muted-foreground)',
+  primary: 'var(--primary-ink)',
+  info: 'var(--info-ink)',
+  success: 'var(--success-ink)',
+  warning: 'var(--warning-ink)',
+  danger: 'var(--destructive-ink)',
+  attention: 'var(--attention-ink)',
 };
 
 export function resolveCornerTone(tone: PretuiToneArg | string | undefined, fallback: PretuiTone): PretuiTone {

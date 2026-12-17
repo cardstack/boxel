@@ -234,9 +234,13 @@ export default class Card extends Route {
       // through to booting the stored session — the behavior this block removes.
       await this.matrixService.ready;
     }
-    if (loginToken && this.matrixService.persistedUserId) {
-      // single-use: strip up front so a refresh can't retry
-      let handoff = consumeLoginTokenFromUrl() ?? { token: loginToken };
+    // Single-use: stripped up front so a refresh can't retry. A hand-off
+    // missing its account or device comes back null and switches nothing.
+    let handoff =
+      loginToken && this.matrixService.persistedUserId
+        ? consumeLoginTokenFromUrl()
+        : null;
+    if (handoff) {
       let didStart = this.didMatrixServiceStart;
       let controller = this.operatorModeStateService.operatorModeController;
       controller.accountSwitchFailed = false;

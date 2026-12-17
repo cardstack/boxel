@@ -1,3 +1,4 @@
+import { readConnectEnabled } from '../../lib/boxel-connect.ts';
 import fsExtra from 'fs-extra';
 const {
   writeFileSync,
@@ -638,6 +639,7 @@ export function makeTestReconciler(
           ...(dynamicMountDeps.history
             ? { history: dynamicMountDeps.history }
             : {}),
+          connectEnabled: readConnectEnabled,
         },
         // Mounted as the server mounts a realm from its registry row.
         publishedMount.realm,
@@ -1960,6 +1962,7 @@ export async function createRealm({
       mediaCacheAdapter,
       cardDocumentCache,
       ...(history ? { history } : {}),
+      connectEnabled: readConnectEnabled,
       ...(realmFor
         ? {
             realmFor,
@@ -2036,6 +2039,7 @@ export async function runTestRealmServer({
   linkShapePolicy,
   secureOriginURL,
   googleSignIn,
+  connectEnabled,
   oauthProvider,
   oauthTestResources,
   oauthTestDocumentOrigins,
@@ -2047,6 +2051,8 @@ export async function runTestRealmServer({
   oauthDeviceCodeLimit,
   oauthLoopbackNetworkCheck,
   secureOriginAppOrigins,
+  accountSwitcherEnabled,
+  matrixModuleSecret,
   clientAddress,
   cardDocumentCache,
   published,
@@ -2085,6 +2091,8 @@ export async function runTestRealmServer({
   // Gives the server a secure origin (see `lib/secure-origin.ts`).
   secureOriginURL?: URL;
   googleSignIn?: ConstructorParameters<typeof RealmServer>[0]['googleSignIn'];
+  // Turns Boxel Connect on (see `lib/boxel-connect.ts`).
+  connectEnabled?: boolean;
   // Turns on the OAuth provider (see `lib/oauth-provider/`); needs
   // `secureOriginURL` too.
   oauthProvider?: ConstructorParameters<typeof RealmServer>[0]['oauthProvider'];
@@ -2127,6 +2135,8 @@ export async function runTestRealmServer({
   >[0]['oauthLoopbackNetworkCheck'];
   // App origins listed for the secure origin, as `--secureOriginAppOrigin`.
   secureOriginAppOrigins?: string[];
+  accountSwitcherEnabled?: boolean;
+  matrixModuleSecret?: string;
   // How the server works out a caller's address. Omit for none in front of
   // it, which makes every supertest request the same loopback caller.
   clientAddress?: ConstructorParameters<typeof RealmServer>[0]['clientAddress'];
@@ -2269,6 +2279,7 @@ export async function runTestRealmServer({
     ...(linkShapePolicy ? { linkShapePolicy } : {}),
     ...(secureOriginURL ? { secureOriginURL } : {}),
     ...(googleSignIn ? { googleSignIn } : {}),
+    ...(connectEnabled ? { connectEnabled } : {}),
     ...(oauthProvider ? { oauthProvider } : {}),
     ...(oauthTestResources
       ? { __testOnlyOAuthResources: oauthTestResources }
@@ -2284,6 +2295,8 @@ export async function runTestRealmServer({
     ...(oauthDeviceCodeLimit ? { oauthDeviceCodeLimit } : {}),
     ...(oauthLoopbackNetworkCheck ? { oauthLoopbackNetworkCheck } : {}),
     ...(secureOriginAppOrigins ? { secureOriginAppOrigins } : {}),
+    ...(accountSwitcherEnabled ? { accountSwitcherEnabled } : {}),
+    ...(matrixModuleSecret ? { matrixModuleSecret } : {}),
     ...(clientAddress ? { clientAddress } : {}),
     ...(matrixAdmin
       ? {
@@ -2343,7 +2356,7 @@ export async function runTestRealmServerWithRealms({
   secureOriginURL,
   googleSignIn,
   oauthProvider,
-  matrixInviteCheckSecret,
+  matrixModuleSecret,
 }: {
   realmsRootPath: string;
   realms: {
@@ -2351,6 +2364,9 @@ export async function runTestRealmServerWithRealms({
     fileSystem?: Record<string, string | LooseSingleCardDocument>;
     permissions?: RealmPermissions;
     matrixConfig?: MatrixConfig;
+    // The change journal and history reader the realm's writes and history
+    // operations use; absent, the realm records no history.
+    history?: RealmHistory;
   }[];
   virtualNetwork: VirtualNetwork;
   publisher: QueuePublisher;
@@ -2384,9 +2400,10 @@ export async function runTestRealmServerWithRealms({
   // `secureOriginURL` and `clientAddress` too.
   oauthProvider?: ConstructorParameters<typeof RealmServer>[0]['oauthProvider'];
   googleSignIn?: ConstructorParameters<typeof RealmServer>[0]['googleSignIn'];
-  // The secret the homeserver's invite check signs with. Omit and
-  // `/_invite-check` answers that it isn't configured.
-  matrixInviteCheckSecret?: string;
+  // The secret every Boxel Synapse module presents to the realm server. Omit
+  // and the module endpoints, such as `/_invite-check`, answer that they
+  // aren't configured.
+  matrixModuleSecret?: string;
 }) {
   stripTlsEnvVars();
   ensureDirSync(realmsRootPath);
@@ -2442,6 +2459,7 @@ export async function runTestRealmServerWithRealms({
       enableFileWatcher,
       definitionLookup,
       mediaCacheAdapter,
+      ...(realmConfig.history ? { history: realmConfig.history } : {}),
       // Each realm is one of the Boxel API's controllers whenever the server
       // runs the OAuth provider, as in production.
       ...(oauthProvider
@@ -2525,7 +2543,7 @@ export async function runTestRealmServerWithRealms({
     ...(secureOriginURL ? { secureOriginURL } : {}),
     ...(googleSignIn ? { googleSignIn } : {}),
     ...(oauthProvider ? { oauthProvider } : {}),
-    ...(matrixInviteCheckSecret ? { matrixInviteCheckSecret } : {}),
+    ...(matrixModuleSecret ? { matrixModuleSecret } : {}),
   });
   let testRealmHttpServer = await awaitListening(
     testRealmServer.listen(parseInt(serverURL.port)),
@@ -3095,6 +3113,7 @@ type InternalPermissionedRealmSetupOptions = {
   secureOriginURL?: URL;
   cardDocumentCache?: CardDocumentCache;
   oauthProvider?: ConstructorParameters<typeof RealmServer>[0]['oauthProvider'];
+  connectEnabled?: boolean;
 };
 
 async function startPermissionedRealmFixture(
@@ -3120,6 +3139,7 @@ async function startPermissionedRealmFixture(
     secureOriginURL,
     cardDocumentCache,
     oauthProvider,
+    connectEnabled,
   }: InternalPermissionedRealmSetupOptions,
 ): Promise<{
   testRealmServer: Awaited<ReturnType<typeof runTestRealmServer>>;
@@ -3195,6 +3215,7 @@ async function startPermissionedRealmFixture(
     secureOriginURL,
     cardDocumentCache,
     ...(oauthProvider ? { oauthProvider } : {}),
+    ...(connectEnabled ? { connectEnabled } : {}),
     ...(published ? { published: true as const } : {}),
     ...(history ? { history } : {}),
   });
@@ -3272,6 +3293,7 @@ export function setupPermissionedRealm(
     secureOriginURL,
     cardDocumentCache,
     oauthProvider,
+    connectEnabled,
   }: {
     permissions: RealmPermissions;
     realmURL?: URL;
@@ -3313,6 +3335,8 @@ export function setupPermissionedRealm(
     oauthProvider?: ConstructorParameters<
       typeof RealmServer
     >[0]['oauthProvider'];
+    // Turns Boxel Connect on (see `lib/boxel-connect.ts`).
+    connectEnabled?: boolean;
     // Inject a cache configured for the test (e.g. one that holds its
     // computation open, so a second request is guaranteed to join rather than
     // race). Omit for the production default.
@@ -3355,6 +3379,7 @@ export function setupPermissionedRealm(
         secureOriginURL,
         cardDocumentCache,
         oauthProvider,
+        connectEnabled,
         history,
       });
       testRealmServer = server;
@@ -3410,8 +3435,8 @@ function permissionedRealmTemplateCacheKey(
     fileSizeLimitBytes: options.fileSizeLimitBytes ?? null,
     audioSizeLimitBytes: options.audioSizeLimitBytes ?? null,
     videoSizeLimitBytes: options.videoSizeLimitBytes ?? null,
-    // `readIndexDrainBudgetMs`, `linkShapePolicy` and `secureOriginURL` are
-    // deliberately absent: each tunes request-time behavior on the live realm
+    // `readIndexDrainBudgetMs`, `linkShapePolicy`, `secureOriginURL` and
+    // `connectEnabled` are deliberately absent: each tunes request-time behavior on the live realm
     // or server and leaves no trace in the template database, so keying on
     // any of them would only fragment the template cache.
     prerenderer: prerendererCacheKeyPart(options.prerenderer),
@@ -4165,6 +4190,8 @@ export async function startSimpleRealmServer({
   domainsForPublishedRealms,
   secureOriginURL,
   googleSignIn,
+  accountSwitcherEnabled,
+  matrixModuleSecret,
 }: {
   dbAdapter: PgAdapter;
   publisher: QueuePublisher;
@@ -4176,6 +4203,8 @@ export async function startSimpleRealmServer({
   >[0]['domainsForPublishedRealms'];
   secureOriginURL?: URL;
   googleSignIn?: Parameters<typeof runTestRealmServer>[0]['googleSignIn'];
+  accountSwitcherEnabled?: boolean;
+  matrixModuleSecret?: string;
 }): Promise<Server> {
   let realmsRootPath = join(dirSync().name, 'realm_server_simple');
   let testRealmDir = join(realmsRootPath, 'test');
@@ -4193,6 +4222,8 @@ export async function startSimpleRealmServer({
     domainsForPublishedRealms,
     secureOriginURL,
     googleSignIn,
+    accountSwitcherEnabled,
+    matrixModuleSecret,
   });
   return testRealmHttpServer;
 }
@@ -4487,19 +4518,21 @@ async function approveRunForRealmBindings(
   // the operations its card declares as the realm reads them.
   await dbAdapter.execute(
     `UPDATE automation_runs
-        SET version_capability_key = $1, version_caps = $2::jsonb
+        SET version_scope_key = $1, version_capability_key = $1,
+            version_caps = $2::jsonb
       WHERE id = $3`,
     {
       bind: [TEST_RUN_VERSION.capabilityKey, TEST_RUN_VERSION.caps, run.id],
     },
   );
   await dbAdapter.execute(
-    `INSERT INTO automation_key_approvals (automation_id, binding_id, approved_by, version, capability_key, caps)
-     SELECT $1, b.id, b.approved_by, '{"caps": {}}'::jsonb, $2, $3::jsonb
+    `INSERT INTO automation_key_approvals (automation_id, binding_id, approved_by, version, scope_key, capability_key, caps)
+     SELECT $1, b.id, b.approved_by, '{"caps": {}}'::jsonb, $2, $2, $3::jsonb
        FROM key_bindings b
       WHERE b.realm_url = $4
      ON CONFLICT (automation_id, binding_id) DO UPDATE
-       SET capability_key = EXCLUDED.capability_key, caps = EXCLUDED.caps`,
+       SET scope_key = EXCLUDED.scope_key,
+           capability_key = EXCLUDED.capability_key, caps = EXCLUDED.caps`,
     {
       bind: [
         run.automationId,

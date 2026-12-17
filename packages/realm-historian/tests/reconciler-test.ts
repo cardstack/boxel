@@ -450,6 +450,52 @@ module('reconciler', (hooks) => {
     assert.false(await gapPending());
   });
 
+  test("a sweep or scan that records a gap's changes marks its revision as a gap, and leaves the flag to the gap pass", async function (assert) {
+    let target = recorder();
+    await recordStart(target);
+    let commitPending = async () => {
+      target.tick(Date.now() + 2 * DEFAULT_GROUPING_LIMITS.maxAgeMs);
+      await target.settled();
+    };
+
+    await setEnabled(false);
+    await put('a.json', '{"a":"while off"}');
+    await setMeta('a.json', '{"a":"while off"}');
+    await setEnabled(true);
+    assert.strictEqual(
+      await target.runBackground({
+        kind: 'sweep',
+        outsideQueue: true,
+        run: (context) => context.sweep(),
+      }),
+      'ran',
+    );
+    await commitPending();
+    let [swept] = await history();
+    assert.deepEqual(swept.changedPaths, ['a.json']);
+    assert.deepEqual(swept.trailers.gap, ['true'], 'the sweep marks the gap');
+    assert.true(await gapPending(), 'and leaves the flag');
+    assert.strictEqual(await reconcile(target), 'ran');
+    assert.strictEqual((await history())[0].id, swept.id, 'nothing left');
+    assert.false(await gapPending(), 'the gap pass clears the flag');
+
+    await setEnabled(false);
+    await put('b.json', '{"b":"while off"}');
+    await setMeta('b.json', '{"b":"while off"}');
+    await setEnabled(true);
+    await target.record(
+      await appendEvent(database.db, realm, {
+        channel: 'system',
+        intent: { kind: 'scan' },
+        changes: [],
+      }),
+    );
+    await commitPending();
+    let [scanned] = await history();
+    assert.deepEqual(scanned.changedPaths, ['b.json']);
+    assert.deepEqual(scanned.trailers.gap, ['true'], 'the scan marks the gap');
+  });
+
   test('file meta an out-of-band edit left stale, and meta with no hash, are the sweep’s', async function (assert) {
     let target = recorder();
     await recordStart(target);
@@ -661,18 +707,13 @@ module('journal retention', (hooks) => {
     for (let i = 0; i < 3; i++) {
       expired.push(String((await event(recorded, `r${i}.json`, OLD)).seq));
     }
-    let lastRecorded = await event(recorded, 'r3.json', OLD);
-    expired.push(String(lastRecorded.seq));
-    // Recorded but young: kept.
-    let young = await event(recorded, 'young.json', new Date());
-    kept.push(String(young.seq));
-    await database.db.execute(
-      `UPDATE realm_history_state SET cursor_xid = $2::xid8, cursor_seq = $3
-       WHERE realm_id = $1`,
-      { bind: [recorded.id, young.xid, young.seq] },
-    );
+    expired.push(String((await event(recorded, 'r3.json', OLD)).seq));
     // Old and unrecorded on an enabled realm: kept.
-    kept.push(String((await event(recorded, 'pending.json', OLD)).seq));
+    let behind = await insertRealm(database.db, {
+      url: 'http://localhost:4201/test-user/behind/',
+      diskId: 'behind',
+    });
+    kept.push(String((await event(behind, 'pending.json', OLD)).seq));
     // A stalled realm's unrecorded events: kept.
     await database.db.execute(
       `UPDATE realm_history_state SET status = 'stalled' WHERE realm_id = $1`,
@@ -691,6 +732,18 @@ module('journal retention', (hooks) => {
     kept.push(
       String((await event(disabled, '', OLD, { kind: 'delete-realm' })).seq),
     );
+    // Recorded but young: kept.
+    let young = await event(recorded, 'young.json', new Date());
+    kept.push(String(young.seq));
+    await database.db.execute(
+      `UPDATE realm_history_state SET cursor_xid = $2::xid8, cursor_seq = $3
+       WHERE realm_id = $1`,
+      { bind: [recorded.id, young.xid, young.seq] },
+    );
+    // Expired but above the first unexpired event, which bounds the run:
+    // kept until a later run.
+    let late = String((await event(published, 'late.json', OLD)).seq);
+    kept.push(late);
 
     let records: RealmHistoryRecord[] = [];
     setRealmHistorySink((record) => records.push(record));
@@ -719,10 +772,11 @@ module('journal retention', (hooks) => {
       left.events,
       [...kept].sort((a, b) => Number(a) - Number(b)),
     );
+    let deleteRealm = kept[kept.length - 3];
     assert.deepEqual(
       left.paths,
       kept
-        .filter((seq) => seq !== kept[kept.length - 1])
+        .filter((seq) => seq !== deleteRealm)
         .sort((a, b) => Number(a) - Number(b)),
       'the path rows of the deleted events go with them',
     );

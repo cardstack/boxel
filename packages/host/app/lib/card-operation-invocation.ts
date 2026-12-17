@@ -256,15 +256,22 @@ export async function invokeOnType(
     realm: string;
     relationships?: Record<string, unknown>;
     skipIndexWait?: boolean;
+    clientRequestId?: string;
+    // Called with the operation's base once it has passed these checks, and
+    // awaited before its request is sent.
+    beforeSend?: (base: BaseOperation) => Promise<void>;
   },
 ): Promise<{ base: BaseOperation; answer: unknown }> {
   let declarations = operationsModule.getDeclaredOperations(type);
   let bucket = (
     operationsModule.operations as (
       target: unknown,
-      opts?: { skipIndexWait?: boolean },
+      opts?: { skipIndexWait?: boolean; clientRequestId?: string },
     ) => OperationsBucket
-  )(type, opts.skipIndexWait ? { skipIndexWait: true } : undefined);
+  )(type, {
+    ...(opts.skipIndexWait ? { skipIndexWait: true } : {}),
+    ...(opts.clientRequestId ? { clientRequestId: opts.clientRequestId } : {}),
+  });
   let base = baseOf(name, declarations);
   if (declarations[name] && base === 'query') {
     throw new Error(
@@ -300,6 +307,7 @@ export async function invokeOnType(
     payload?: unknown,
     opts?: unknown,
   ) => Promise<unknown>;
+  await opts.beforeSend?.(base);
   let answer = await member(payload, {
     realm: opts.realm,
     ...(opts.relationships ? { relationships: opts.relationships } : {}),

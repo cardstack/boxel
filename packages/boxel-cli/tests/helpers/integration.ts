@@ -38,6 +38,7 @@ import type {
   Prerenderer,
   LooseSingleCardDocument,
   Realm,
+  RealmHistory,
   RealmPermissions,
 } from '@cardstack/runtime-common';
 import type { Server } from 'http';
@@ -185,6 +186,12 @@ export interface RealmConfig {
   realmURL: URL;
   fileSystem?: Record<string, string | LooseSingleCardDocument>;
   permissions: RealmPermissions;
+  /**
+   * The change journal and history reader the realm records its writes with
+   * and reads its history from (see `tests/helpers/realm-history.ts`).
+   * Absent, the realm records no history.
+   */
+  history?: RealmHistory;
 }
 
 export interface StartTestRealmServerOptions {
@@ -395,6 +402,15 @@ async function bootTestRealmServer(
  */
 export function getTestDbAdapter(): PgAdapter | undefined {
   return dbAdapter;
+}
+
+/**
+ * The directory the test realm server keeps its realms' files under, one
+ * `realm_<index>` directory per realm in the order `startTestRealmServer` was
+ * given them. Undefined before the server starts.
+ */
+export function getTestRealmsRootPath(): string | undefined {
+  return realmsRootDir ? path.join(realmsRootDir, 'realm_server_1') : undefined;
 }
 
 // The two budgeted steps below both wait on the same thing: index work this

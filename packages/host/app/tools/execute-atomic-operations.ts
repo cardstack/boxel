@@ -32,6 +32,11 @@ export default class ExecuteAtomicOperationsTool extends HostBaseTool<
     const results = await this.cardService.executeAtomicOperations(
       input.operations as AtomicOperation[],
       ri(input.realmIdentifier),
+      {
+        clientRequestId: this.aiWriteClientRequestId(
+          'execute-atomic-operations',
+        ),
+      },
     );
     const atomicResults = results['atomic:results'];
     if (!Array.isArray(atomicResults)) {

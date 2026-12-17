@@ -44,9 +44,7 @@ export const MEDIA_CACHE_STALE_WHILE_REVALIDATE_SECONDS = 3600;
 export function mediaCacheVisibility(
   requestContext: RequestContext,
 ): 'public' | 'private' {
-  return requestContext.permissions['*']?.includes('read')
-    ? 'public'
-    : 'private';
+  return requestContext.disclosure.publicReadable ? 'public' : 'private';
 }
 
 // A capture drawn as one user is that user's view of the card, so no shared

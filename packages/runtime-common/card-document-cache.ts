@@ -76,6 +76,11 @@ export type CardJsonAssembly =
       // between the two cannot leave a projection filed under a card's
       // ordinary validator.
       projected: boolean;
+      // Whether assembling it read a card from another realm, as the reader it
+      // is served to or as the realm's owner (see `CrossRealmReader`). The body then holds what that
+      // realm let this reader have, so it is never retained, and a request
+      // that joined its assembly assembles its own.
+      readOtherRealm: boolean;
       // The validator the lookup was keyed on, so retention can check that
       // the assembly agrees with it.
       keyEtag: string;
@@ -173,7 +178,7 @@ export type CardDocumentCacheSummary = ResponseCacheSummary;
 //     own key doesn't describe.
 //
 // Sharing across users is safe for the same reason the live-search cache's
-// is: read permission is realm-scoped and `checkPermission` has already
+// is: read permission is realm-scoped and the realm's permission decision has already
 // validated the caller against this realm before the handler runs, so a
 // caller who reaches the cache would have assembled byte-identical bytes.
 // Per-request headers that *do* vary by caller (`cache-control`'s
@@ -213,6 +218,7 @@ export class CardDocumentCache {
         assembly.kind === 'document' &&
         assembly.etag !== undefined &&
         !assembly.queryBacked &&
+        !assembly.readOtherRealm &&
         // A projected body is not a function of its own index row either: the
         // projection comes from the type's declaration, which can change
         // without the row moving, and it may differ per caller. The handler

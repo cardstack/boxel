@@ -2,6 +2,7 @@ import './instrument.ts';
 import './setup-logger.ts'; // This should be first
 import './lib/wtfnode-on-signal.ts';
 import { DEFAULT_GOOGLE_ISSUER } from './lib/google-sign-in.ts';
+import { readConnectEnabled } from './lib/boxel-connect.ts';
 import {
   readAuthorizationLimit,
   readDeviceCodeLimit,
@@ -193,11 +194,20 @@ const MATRIX_REGISTRATION_SHARED_SECRET =
 // provisioned (and rotated, CS-11567) alongside ai-bot.
 const AI_BOT_DELEGATION_SECRET = process.env.AI_BOT_DELEGATION_SECRET;
 
-// Shared secret the homeserver's invite module presents when it asks
-// `/_invite-check` whether one user may invite another (ADR 011 §1.6). The
-// module reads the same value from its config in homeserver.yaml. Optional:
-// when unset the endpoint responds 503, which the module treats as a denial.
-const MATRIX_INVITE_CHECK_SECRET = process.env.MATRIX_INVITE_CHECK_SECRET;
+// Shared secret every Boxel Synapse module presents when it calls the realm
+// server, such as the invite module asking `/_invite-check` whether one user
+// may invite another (ADR 011 §1.6, ADR 061 §1.4). Each module reads the same
+// value from its config in homeserver.yaml. The old name is read while
+// deployments move to the new one. Optional: when unset those endpoints
+// respond 503, which the modules treat as a denial.
+const MATRIX_MODULE_SECRET =
+  process.env.MATRIX_MODULE_SECRET || process.env.MATRIX_INVITE_CHECK_SECRET;
+
+// Keeps other accounts on the secure origin and switches between them
+// (ADR 061 §1.5). Off unless `true`: a deployment turns it on only once its
+// homeserver loads the `boxel_handoff` module.
+const ACCOUNT_SWITCHER_ENABLED =
+  process.env.ACCOUNT_SWITCHER_ENABLED === 'true';
 
 // Synapse admin credentials. Optional: only consumed by operator-action
 // endpoints that need to admin-impersonate a target user to read or write
@@ -524,6 +534,9 @@ const oauthDeviceCodeLimit = oauthProvider
 const oauthLoopbackNetworkCheck = oauthProvider
   ? readLoopbackNetworkCheck(process.env)
   : undefined;
+
+// Boxel Connect, on only where BOXEL_CONNECT_ENABLED is `true`.
+const connectEnabled = readConnectEnabled(process.env);
 
 let hrefs = urlMappings.map(([from, to]) => [from.href, to.href]);
 let publishableRealms = publishableRealmURLs.map((url) => new URL(String(url)));
@@ -1012,6 +1025,7 @@ const reportHostShellToManager = async (dbAdapter: PgAdapter) => {
               : {}),
           }),
           policyWriteAuditor,
+          connectEnabled: readConnectEnabled,
           ...(realmOAuth ? { oauth: realmOAuth } : {}),
           ...(changeJournal
             ? {
@@ -1073,7 +1087,7 @@ const reportHostShellToManager = async (dbAdapter: PgAdapter) => {
     grafanaSecret: GRAFANA_SECRET,
     grafanaURL: GRAFANA_URL,
     aiBotDelegationSecret: AI_BOT_DELEGATION_SECRET,
-    matrixInviteCheckSecret: MATRIX_INVITE_CHECK_SECRET,
+    matrixModuleSecret: MATRIX_MODULE_SECRET,
     dbAdapter,
     queue,
     searchCache,
@@ -1097,7 +1111,9 @@ const reportHostShellToManager = async (dbAdapter: PgAdapter) => {
     linkShapePolicy,
     ...(secureOriginURL ? { secureOriginURL: new URL(secureOriginURL) } : {}),
     secureOriginAppOrigins: (secureOriginAppOrigin ?? []).map(String),
+    accountSwitcherEnabled: ACCOUNT_SWITCHER_ENABLED,
     ...(googleSignIn ? { googleSignIn } : {}),
+    connectEnabled,
     ...(oauthProvider
       ? {
           oauthProvider,

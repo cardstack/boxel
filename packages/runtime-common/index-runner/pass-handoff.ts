@@ -325,18 +325,28 @@ export class PassHandoff {
     }
     let args = row.args as {
       changes?: unknown;
+      dependents?: unknown;
       runIndexing?: unknown;
     } | null;
     if (!args || !Array.isArray(args.changes) || args.runIndexing) {
       return undefined;
     }
-    let changes = args.changes
-      .map((change) =>
-        change && typeof change === 'object'
-          ? (change as { url?: unknown }).url
-          : undefined,
-      )
-      .filter((url): url is string => typeof url === 'string');
+    // A queued pass visits its dependents as it visits its changes, so its
+    // fan-out starts from both.
+    let changes = [
+      ...args.changes
+        .map((change) =>
+          change && typeof change === 'object'
+            ? (change as { url?: unknown }).url
+            : undefined,
+        )
+        .filter((url): url is string => typeof url === 'string'),
+      ...(Array.isArray(args.dependents)
+        ? args.dependents.filter(
+            (url): url is string => typeof url === 'string',
+          )
+        : []),
+    ];
     return { id: Number(row.id), changes };
   }
 }

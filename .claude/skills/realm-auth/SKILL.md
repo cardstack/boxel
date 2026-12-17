@@ -1,6 +1,6 @@
 ---
 name: realm-auth
-description: Architecture of realm and realm-server authentication — the token families (matrix access token, realm-server session, per-realm session, delegated, prerender, and the OAuth access token outside apps call with), what each verification path actually enforces, the lifetimes and who else reasons about them, and the operator runbook for revoking a user's sessions (deactivate the matrix device FIRST, then revoke, or the client just re-mints). Use when touching any auth path — minting or verifying a JWT, changing a token lifetime or claim, adding an endpoint behind jwtMiddleware / multiRealmAuthorization, editing the permission-match or revocation checks — and when responding to a suspected leaked or misissued session. Triggers on `createJWT`, `verifyJWT`, `retrieveTokenClaim`, `isSessionRevoked`, `SESSION_TOKEN_TTL`, `_server-session`, `_realm-auth`, `_delegate-session`, "revoke sessions", "token expired", "PermissionMismatch", or a 401 whose cause isn't obvious.
+description: Architecture of realm and realm-server authentication — the token families (matrix access token, realm-server session, per-realm session, delegated, prerender, and the OAuth access token outside apps call with), what each verification path actually enforces, the lifetimes and who else reasons about them, and the operator runbook for revoking a user's sessions (deactivate the matrix device FIRST, then revoke, or the client just re-mints). Use when touching any auth path — minting or verifying a JWT, changing a token lifetime or claim, adding an endpoint behind jwtMiddleware / identifyFederatedCaller, editing the permission-match or revocation checks — and when responding to a suspected leaked or misissued session. Triggers on `createJWT`, `verifyJWT`, `retrieveTokenClaim`, `isSessionRevoked`, `SESSION_TOKEN_TTL`, `_server-session`, `_realm-auth`, `_delegate-session`, "revoke sessions", "token expired", "PermissionMismatch", or a 401 whose cause isn't obvious.
 ---
 
 # Realm auth — token families and their invariants
@@ -72,7 +72,7 @@ judges its read as the named user's (the realm's own Matrix account reads the
 realm its session names, and is judged by its permissions elsewhere), refuses
 it for anything more before any assume-user indirection and without
 the permission match, and never reads its `permissions` claim, which is only
-what the host reads to decide what it shows. `multiRealmAuthorization` accepts
+what the host reads to decide what it shows. `identifyFederatedCaller` accepts
 it as its user; every other realm-server route refuses it on its signature, so
 it can't be exchanged at `/_realm-auth`. `renderSession.scope` is
 `owner-read-set` (any realm the user may read when it is used). It lasts as
@@ -97,8 +97,8 @@ find what the realm ACL grants it and nothing more — no policy scopes them, an
 `policyQueryScope` throws `RealmAuthorityPolicyScopeError` if handed one. The
 claim is read on the search paths only: a single-card read is judged by the
 gate on its `user` like any other caller's. Both verification paths expose it —
-`RequestContext.realmAuthority` on a realm, the `principal` in
-`multiRealmAuthorization`'s state on the federated endpoints.
+`RequestContext.realmAuthority` on a realm, the `principal` of the `realms`
+clearance (`clearRealms`) on the federated endpoints.
 
 The two lifetimes a browser holds live in `packages/runtime-common/session-token.ts`
 — a **leaf module with no imports**, so the CLI can read them without pulling the
@@ -111,8 +111,8 @@ realm `prepareRunCommand` gives the command (ADR 026 §1.2;
 every realm the command was given. A realm admits one only when its `realm`
 claim names that realm (`Realm.#commandSessionIsForThisRealm`), and then
 judges it as an ordinary session: revocation, the exact permission match.
-`multiRealmAuthorization` accepts it as its user (`retrieveCommandSessionClaim`)
-for the realms it names, and reads any other realm only as a caller who isn't
+`identifyFederatedCaller` accepts it as its user (`retrieveCommandSessionClaim`)
+for the realms it names, and Clear reads any other realm only as a caller who isn't
 signed in would (`commandRealms` in `authorize-realms.ts`): one anyone may
 read, never through the user's own rows or a policy. Every other realm-server
 route refuses it on its signature, so a command's tab can't exchange a session
@@ -130,7 +130,7 @@ was checked against (the Boxel API, or `/mcp` for a connector's), never the
 access token. A token naming no resource is the Boxel API's. Its
 `permissions` claim is only what the host reads; a realm reads the user's
 permissions fresh. A realm (`Realm.#admitOAuthToken`) and
-`multiRealmAuthorization` verify it under `oauthTabTokenSecret(seed)`, check
+`identifyFederatedCaller` verify it under `oauthTabTokenSecret(seed)`, check
 its grant with `resolveOAuthGrant` (the access-token lookup's grant checks, by
 grant id, against the resource the token names), and judge the call as the
 same `oauthCaller` an access token gives, on that resource's route map and
@@ -178,7 +178,7 @@ signed under `diagnosticSessionSecret(seed)`, the render session, signed under
 `oauthTabTokenSecret(seed)`, each the seed with a family suffix.
 Because of that, every verifier that doesn't ask for one of them by name
 refuses it on its signature; a realm (`Realm.#verifySession`) and
-`multiRealmAuthorization` pick the key from the token's own `diagnostic`,
+`identifyFederatedCaller` pick the key from the token's own `diagnostic`,
 `renderSession` or `commandSession` claim, and a token that claims one falsely fails verification. Don't confuse it with
 `REALM_SERVER_SECRET_SEED`, a separate env var that signs the monitoring
 auth token and no session token.
@@ -210,7 +210,7 @@ tools.
 The **Boxel API** is the resource boxel-cli calls realm and realm-server routes
 with. Its identifier is the issuer itself, and only pre-registered clients get
 its tokens. Its controllers are the three session checks: `jwtMiddleware`,
-`multiRealmAuthorization` and a realm's request authentication
+`identifyFederatedCaller` and a realm's request authentication
 (`Realm.#admitOAuthToken`, with the lookup and the realm-route part of the map
 handed to the realm as its `oauth` option). Each tells an OAuth token from a
 session JWT by its shape (`isOAuthAccessTokenShaped`: anything that isn't three
@@ -266,7 +266,7 @@ path). In order:
    otherwise, which no policy turns into an admission), and the user it reads
    as must still have read, unless it is the realm's own Matrix account;
    otherwise it is refused as that user's read would be
-   (`CoarsePermissionInsufficient`), so a declined search answers with no rows.
+   (the `acl-insufficient` decline), so a declined search answers with no rows.
    The
    public path refuses a write presented with a render session the same way it
    refuses a diagnostic session's, and never takes one as a principal.
@@ -313,18 +313,21 @@ realm, so neither counts either. Never answer this question with the effective
 set.
 
 **Realm-server session**: `retrieveTokenClaim` (signature + `exp`) plus the same
-revocation check, at each of `jwtMiddleware`, `multiRealmAuthorization`, and
+revocation check, at each of `jwtMiddleware`, `identifyFederatedCaller`, and
 `handle-download-realm`. There is **no** permission claim on this token, so the
 permission-match invariant does not apply to it at all. A delegated session
 verifies here too, since it is signed with the same seed, so each verifier also
 decides what it may do. `jwtMiddleware` and `handle-download-realm` act as the
 user in full and refuse it outright (401 `TokenInvalid`) through
-`retrieveUserSessionClaim`. `multiRealmAuthorization` holds it to the one realm
-it names. A diagnostic session verifies only at `multiRealmAuthorization`
-(`retrieveDiagnosticSessionClaim`): a `realm`-scoped session only for a
-request naming its realm alone, an `owner-read-set` session as the owner,
-whose unreadable realms are judged as for any of the owner's sessions. Every
-`jwtMiddleware` route refuses it. A render session verifies only there too
+`retrieveUserSessionClaim`. The realm server's Clear (`clearRealms`) holds it
+to the one realm it is bound to. A diagnostic session verifies only at `identifyFederatedCaller`
+(`retrieveDiagnosticSessionClaim`), and the realm server's Clear holds it to
+what its scope allows: a `realm`-scoped session to a request naming its realm
+alone (`clearRealms` refuses any other 401 `TokenInvalid`), an
+`owner-read-set` session as the owner, whose unreadable realms are judged as
+for any of the owner's sessions. Each use whose scope covers the realms named
+is logged on the diagnostic channel with its mint, whether or not Clear then
+admits it. Every `jwtMiddleware` route refuses it. A render session verifies only there too
 (`retrieveRenderSessionClaim`), as the user it names.
 
 Permissions and revocation state are both read **fresh from Postgres on every
@@ -443,7 +446,7 @@ re-mint, while a legitimate device recovers without the user noticing.
 
 ## When changing any of this
 
-- Add a new endpoint behind `jwtMiddleware` or `multiRealmAuthorization` and the
+- Add a new endpoint behind `jwtMiddleware` or `identifyFederatedCaller` and the
   revocation check comes with it. It refuses OAuth tokens until a Boxel API
   scope maps it in `lib/oauth-provider/registry.ts`; a handler a scope maps
   reads its user through `requestUser(ctxt)`, since an OAuth caller has no

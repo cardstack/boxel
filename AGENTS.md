@@ -57,7 +57,7 @@
 
 ### packages/boxel-icons
 
-- No tests
+- The icons have no tests. The build scripts in `bin/` have unit tests that need no stack: `pnpm test:unit`
 
 ### packages/boxel-ui, packages/boxel-ui/docs-app
 
@@ -70,6 +70,7 @@
 
 ### packages/host
 
+- Unless a test module tests indexing from an empty realm, it indexes its test realm once per module with `withCachedRealmSetup` and `setupRealmCacheTeardown`, and restores that index for each later test, not from scratch before every test. A fixture that only one nested module uses goes in that nested module's `beforeEach`, which caches under its own key, not in the shared top-level `beforeEach`, where every test pays to index it. Load the `host-test-setup` skill before writing or copying a module that calls `setupAcceptanceTestRealm` or `setupIntegrationTestRealm`: it says what to cache, what stays per test, and when to stay uncached.
 - `pnpm start` to start a process that will watch files and automatically rebuild
 - Tests require the realm-server to be running (must be run after `pnpm start`):
   `cd ../realm-server && pnpm start:all`
@@ -112,6 +113,8 @@ mise exec -- pnpm install     # links workspace packages added since the last in
 mise exec -- pnpm build-common-deps   # builds @cardstack/boxel-icons `dist` (consumed via its exports map, so needed even though boxel-ui is read from source)
 ```
 
+`build-common-deps` builds boxel-icons through a cache that every checkout on the machine shares, in `~/.cache/boxel/boxel-icons/`. When another worktree has already built the same icons sources and lockfile, it copies that build instead of building again, and when two worktrees build together, one waits for the other. It doesn't use the cache when `packages/boxel-icons` has uncommitted changes, in CI, or with `BOXEL_ICONS_CACHE=off`. To clear the cache, delete its directory. `packages/boxel-icons/bin/build-cached.mjs` has the details.
+
 Diagnosing a stuck test page fast (do this FIRST, before assuming it's a slow build):
 
 - The blocker is almost always a single unresolved import breaking the whole test module graph. Read the Vite error overlay directly instead of polling for QUnit — it names the exact import in seconds:
@@ -130,6 +133,7 @@ Prefer the headless `vite build --mode development && pnpm exec ember test --pat
 - Use scalable units such as rem
   - Exception: hairline values stay in px — border widths (`1px`), focus outline widths and offsets (`2px`), box-shadow offsets, blurs and spreads, and similar small strokes. They should stay crisp rather than scale with font size.
 - Use the shared design tokens, never literals: the semantic theme tokens for color (`--background`/`--foreground`, `--card`/`--card-foreground`, `--primary`/`--primary-foreground`, `--muted`/`--muted-foreground`, `--accent`/`--accent-foreground`, `--destructive`, `--border`, `--ring`), and the `--boxel-*` tokens for spacing (`--boxel-sp-*`), type (`--boxel-font-*`, `--boxel-font-size-*`, `--boxel-line-height-*`, `--boxel-lsp-*`), radii (`--boxel-border-radius*`), shadows (`--boxel-box-shadow*`) and motion (`--boxel-transition`). The `gts-component-conventions` skill (§3) says how to choose between them.
+- Use `:deep()` only as a last resort. It reaches into markup another component renders, so it breaks silently when that component changes. Before writing new styles, find the Pret UI component that fits the job (a host component, for UI only host uses) and try its existing variants and arguments (such as `@tone`, `@appearance`, and `@size`). If it still needs styling, use theme tokens, then the component's custom properties, then a `class` on the component or on a card or compound field, which lands on its root element. When none of those reach the element, put a comment directly above the rule saying why `:deep()` is needed.
 
 #### Iterating on host tests with the Chrome MCP server
 
