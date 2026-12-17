@@ -347,6 +347,18 @@ export function isCaptureServingPath(localPath: LocalPath): boolean {
   return captureServingPrefixOf(localPath) !== undefined;
 }
 
+// The subtree where a realm serves each of its automations' runs as a
+// read-only AutomationRun card, `_automation-runs/<run id>`, built from the
+// run's server row rather than from a file. A run records what happened, so
+// nothing may edit it: every write surface refuses the subtree, as it does
+// capture serving's, and the host offers no edit or delete for a card under
+// it.
+export const AUTOMATION_RUN_CARD_PREFIX = '_automation-runs/';
+
+export function isAutomationRunCardPath(localPath: LocalPath): boolean {
+  return localPath.startsWith(AUTOMATION_RUN_CARD_PREFIX);
+}
+
 // Which prefix a capture-serving path came in under, or undefined when it is
 // not one. Callers that need the addressed instance path use
 // `withoutCaptureServingPrefix` rather than slicing a fixed width.

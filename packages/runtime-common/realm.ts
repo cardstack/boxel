@@ -181,7 +181,9 @@ import {
 import type { StoredHostRoutes } from './index-structure.ts';
 import type { LocalPath } from './paths.ts';
 import {
+  AUTOMATION_RUN_CARD_PREFIX,
   CAPTURE_SERVING_PREFIX,
+  isAutomationRunCardPath,
   PARTIAL_WRITE_SUFFIX,
   RealmPaths,
   sameResourceIn,
@@ -3109,6 +3111,12 @@ function reservedWriteDestination(localPath: LocalPath): string | undefined {
       `cannot be written to`
     );
   }
+  if (isAutomationRunCardPath(localPath)) {
+    return (
+      `'${AUTOMATION_RUN_CARD_PREFIX}' is reserved for serving automation ` +
+      `runs and cannot be written to`
+    );
+  }
   if (isPartialWritePath(localPath)) {
     return (
       `'${PARTIAL_WRITE_SUFFIX}' names a file the realm is part-way through ` +
@@ -5381,6 +5389,21 @@ export class Realm {
         this.automationRunList.bind(this),
         {
           name: 'automation-runs.read',
+          level: 'read',
+          posture: AUTOMATION_VIEW_ROUTE,
+        },
+      )
+      // One run of an automation as a read-only AutomationRun card, for
+      // the realm's direct writers; anyone else is told there is no such
+      // card (see `answerAutomationRunCard`). Registered before the card
+      // read below, which would otherwise claim the path. Every write under
+      // the path is refused (see `reservedWriteDestination`).
+      .get(
+        `/${AUTOMATION_RUN_CARD_PREFIX}[^/]+`,
+        SupportedMimeType.CardJson,
+        this.automationRunCard.bind(this),
+        {
+          name: 'automation-run-card.read',
           level: 'read',
           posture: AUTOMATION_VIEW_ROUTE,
         },
@@ -27023,6 +27046,48 @@ export class Realm {
         headers: {
           'content-type': SupportedMimeType.JSON,
           // Runs start, move and end without the realm hearing of it.
+          'cache-control': 'no-store',
+        },
+      },
+      requestContext,
+    });
+  }
+
+  private async automationRunCard(
+    request: Request,
+    requestContext: RequestContext,
+  ): Promise<Response> {
+    // Loaded on first use, like the run list it answers beside.
+    let { answerAutomationRunCard } = await import('./automation-run-list.ts');
+    let localPath = this.paths.local(new URL(request.url));
+    let answer = await answerAutomationRunCard({
+      dbAdapter: this.#dbAdapter,
+      realmURL: new URL(this.url),
+      matrixServerName: this.#matrixClient.serverName,
+      virtualNetwork: this.#virtualNetwork,
+      viewer: await this.#statusViewer(requestContext),
+      runId: decodeURIComponent(
+        localPath.slice(AUTOMATION_RUN_CARD_PREFIX.length),
+      ),
+    });
+    if (answer.status !== 200) {
+      return createResponse({
+        body: JSON.stringify({
+          errors: [{ status: String(answer.status), detail: answer.message }],
+        }),
+        init: {
+          status: answer.status,
+          headers: { 'content-type': SupportedMimeType.JSONAPI },
+        },
+        requestContext,
+      });
+    }
+    return createResponse({
+      body: JSON.stringify(answer.document),
+      init: {
+        headers: {
+          'content-type': SupportedMimeType.CardJson,
+          // A run moves and ends without the realm hearing of it.
           'cache-control': 'no-store',
         },
       },

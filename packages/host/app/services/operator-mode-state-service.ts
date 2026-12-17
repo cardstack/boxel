@@ -29,6 +29,7 @@ import {
   isCardDocumentString,
   isCardInstance,
   isRealmIndexCardId,
+  isAutomationRunCardPath,
   isLocalId,
   localId as localIdSymbol,
   logger,
@@ -640,6 +641,9 @@ export default class OperatorModeStateService extends Service {
   // which only the permissions admit. Advisory, like every capability answer:
   // the realm decides again when the delete is sent.
   canDeleteCard(cardId: string): boolean {
+    if (this.servedByRealm(cardId)) {
+      return false;
+    }
     if (this.realm.canWrite(cardId)) {
       return true;
     }
@@ -658,7 +662,28 @@ export default class OperatorModeStateService extends Service {
   // it names a policy is asked. The store saves the card's edits on this same
   // answer, and the realm judges each save against the grant.
   canEditCard(cardId: string): boolean {
+    if (this.servedByRealm(cardId)) {
+      return false;
+    }
     return this.realm.canWrite(cardId) || this.hasUpdateGrant(cardId);
+  }
+
+  // Whether the realm builds the card from its own records rather than from
+  // a file, such as an automation run, which records what happened. The
+  // realm refuses every write to such a card, so nobody edits or deletes it,
+  // whatever they may write.
+  private servedByRealm(cardId: string): boolean {
+    if (!URL.canParse(cardId)) {
+      return false;
+    }
+    let realm = this.realm.realmOf(new URL(cardId));
+    if (!realm) {
+      return false;
+    }
+    let realmURL = this.network.virtualNetwork.toURL(realm);
+    let paths = new RealmPaths(realmURL);
+    let url = new URL(cardId);
+    return paths.inRealm(url) && isAutomationRunCardPath(paths.local(url));
   }
 
   // Whether the realm's policy grants this session an `update` on the card,

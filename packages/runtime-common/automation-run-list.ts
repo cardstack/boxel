@@ -10,7 +10,7 @@
 // Who a run acts as and who canceled it are Matrix ids, so they follow ADR 011
 // §1.2 like the payer on `_automation-status` (see `automation-identities.ts`).
 
-import { MANUAL_RUN_TRIGGER } from './automation-declaration.ts';
+import { automationRef, MANUAL_RUN_TRIGGER } from './automation-declaration.ts';
 import {
   identityShower,
   withHiddenIdentities,
@@ -26,7 +26,9 @@ import {
 } from './automation-run-milestones.ts';
 import {
   capInErrorText,
+  getAutomationRun,
   HIT_A_CAP_REASON,
+  isAutomationRunId,
   listActiveRuns,
   listAutomationRuns,
   pageOfAutomationRun,
@@ -43,7 +45,9 @@ import {
   type Expression,
   type Querier,
 } from './expression.ts';
-import { RealmPaths } from './paths.ts';
+import { AUTOMATION_RUN_CARD_PREFIX, RealmPaths } from './paths.ts';
+import { ri } from './realm-identifiers.ts';
+import type { LooseSingleCardDocument } from './index.ts';
 import type { VirtualNetwork } from './virtual-network.ts';
 
 export const AUTOMATION_RUN_LIST_PATH = '_automation-runs';
@@ -318,6 +322,83 @@ export async function answerAutomationRunList({
         page: pageNumber,
         pages: Math.max(1, Math.ceil(total / pageSize)),
         total,
+      },
+    },
+  };
+}
+
+// The name of the catalog card a run is served as: an export of the module
+// that defines Automation.
+export const AUTOMATION_RUN_CARD_NAME = 'AutomationRun';
+
+export type AutomationRunCardAnswer =
+  | { status: 200; document: LooseSingleCardDocument }
+  | { status: 404; message: string };
+
+// Answers `GET <realm>_automation-runs/<run id>` (card+json) for `viewer`:
+// the run as an AutomationRun card, which links to its automation and names
+// the run, and whose view reads the rest live from the run list. Only a
+// direct writer of the realm is shown the run, as only a direct writer is
+// listed the runs. Anyone else, and a run of another realm or no run at all,
+// is told there is no such card, so a reader of one realm learns nothing of
+// its runs.
+export async function answerAutomationRunCard({
+  dbAdapter,
+  realmURL,
+  matrixServerName,
+  virtualNetwork,
+  viewer,
+  runId,
+}: {
+  dbAdapter: DBAdapter;
+  realmURL: URL;
+  matrixServerName: string;
+  virtualNetwork: VirtualNetwork;
+  viewer: string | undefined;
+  runId: string;
+}): Promise<AutomationRunCardAnswer> {
+  let notFound = {
+    status: 404 as const,
+    message: `${realmURL.href}${AUTOMATION_RUN_CARD_PREFIX}${runId} not found`,
+  };
+  if (
+    !viewer ||
+    !isAutomationRunId(runId) ||
+    !(await isDirectWriter(dbAdapter, realmURL, viewer, matrixServerName))
+  ) {
+    return notFound;
+  }
+  let run = await getAutomationRun(dbAdapter, runId);
+  if (!run) {
+    return notFound;
+  }
+  let automationURL = virtualNetwork.toURL(run.automationId);
+  if (!new RealmPaths(realmURL).inRealm(automationURL)) {
+    return notFound;
+  }
+  let { startedBy: by, trigger } = startedBy(run);
+  let name =
+    by === 'preview' ? 'Preview' : by === 'run-now' ? 'Run now' : trigger;
+  return {
+    status: 200,
+    document: {
+      data: {
+        type: 'card',
+        id: `${realmURL.href}${AUTOMATION_RUN_CARD_PREFIX}${run.id}`,
+        attributes: {
+          runId: run.id,
+          cardInfo: { name: `${name} run` },
+        },
+        relationships: {
+          automation: { links: { self: automationURL.href } },
+        },
+        meta: {
+          adoptsFrom: {
+            module: automationRef.module,
+            name: AUTOMATION_RUN_CARD_NAME,
+          },
+          realmURL: ri(realmURL.href),
+        },
       },
     },
   };

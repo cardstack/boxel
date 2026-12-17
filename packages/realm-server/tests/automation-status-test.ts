@@ -2306,6 +2306,87 @@ module(basename(import.meta.filename), function (hooks) {
           .set('Accept', SupportedMimeType.JSON);
         assert.strictEqual(anonymous.status, 401);
       });
+
+      test("each run is served as a read-only AutomationRun card to the realm's direct writers alone", async function (assert) {
+        await writeAutomation();
+        let run = await made('manual', randomUUID(), 10, { dryRun: true });
+        let other = await createAutomationRun(dbAdapter, {
+          automationId: rri(`${ELSEWHERE}automations/nightly`),
+          realm: ri(ELSEWHERE),
+          trigger: 'manual',
+          slot: randomUUID(),
+          actsAs: ADMIN,
+        });
+        let card = (
+          runId: string,
+          user: string,
+          permissions: ('read' | 'write')[],
+        ) =>
+          request
+            .get(`/_automation-runs/${runId}`)
+            .set('Accept', SupportedMimeType.CardJson)
+            .set(
+              'Authorization',
+              `Bearer ${createJWT(testRealm, user, permissions)}`,
+            );
+
+        let response = await card(run.id, ADMIN, ['read', 'write']);
+        assert.strictEqual(response.status, 200, 'HTTP 200');
+        assert.strictEqual(response.headers['cache-control'], 'no-store');
+        assert.deepEqual(response.body, {
+          data: {
+            type: 'card',
+            id: `${testRealm.url}_automation-runs/${run.id}`,
+            attributes: {
+              runId: run.id,
+              cardInfo: { name: 'Preview run' },
+            },
+            relationships: {
+              automation: { links: { self: automationURL() } },
+            },
+            meta: {
+              adoptsFrom: {
+                module: '@cardstack/catalog/automation/automation',
+                name: 'AutomationRun',
+              },
+              realmURL: testRealm.url,
+            },
+          },
+        });
+
+        assert.deepEqual(
+          [
+            (await card(run.id, READER, ['read'])).status,
+            (await card(other.id, ADMIN, ['read', 'write'])).status,
+            (await card(randomUUID(), ADMIN, ['read', 'write'])).status,
+            (await card('not-a-run', ADMIN, ['read', 'write'])).status,
+          ],
+          [404, 404, 404, 404],
+          "a reader, another realm's run, a missing run and a malformed id are each no such card",
+        );
+
+        let patch = await request
+          .patch(`/_automation-runs/${run.id}`)
+          .set('Accept', SupportedMimeType.CardJson)
+          .set(
+            'Authorization',
+            `Bearer ${createJWT(testRealm, ADMIN, ['read', 'write'])}`,
+          )
+          .send({ data: { type: 'card', attributes: { runId: 'x' } } });
+        let stored = await request
+          .post(`/_automation-runs/${run.id}.json`)
+          .set('Accept', SupportedMimeType.CardSource)
+          .set(
+            'Authorization',
+            `Bearer ${createJWT(testRealm, ADMIN, ['read', 'write'])}`,
+          )
+          .send('{}');
+        assert.deepEqual(
+          [patch.status, stored.status],
+          [400, 400],
+          'nothing may be written where the realm serves runs',
+        );
+      });
     });
 
     // The route the realm config's Automations entry and the automations
