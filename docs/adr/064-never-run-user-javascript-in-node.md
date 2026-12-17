@@ -23,7 +23,7 @@ wrote. We can't trust that code, so it doesn't run in our Node processes,
 which hold the platform's secrets and serve every realm. It runs only inside a
 sandbox built to contain it: a prerender tab, BXL's interpreter, which does no
 I/O, or a QuickJS sandbox in Node for a use a later ADR approves. Node may
-read user JavaScript by parsing it, and runs it in no other way.
+validate or parse user JavaScript with a parser, and runs it in no other way.
 
 ## 1. Decision
 
@@ -50,8 +50,9 @@ when the compiled result is never called, as in a syntax check.
 
 ### 1.3. Node reads user JavaScript only by parsing it
 
-A Node process MAY read user JavaScript as text and parse it with a parser
-into data, such as a syntax tree or the module IR. A parser MUST record an
+A Node process MAY read user JavaScript as text and validate or parse it
+with a parser, into data such as a syntax tree or the module IR, or into a
+verdict such as a syntax error. A parser MUST record an
 import as an address and MUST NOT load the module it names. Code that a Node
 process generates from user JavaScript, such as a transpiled module, MUST run
 only in a browser.
