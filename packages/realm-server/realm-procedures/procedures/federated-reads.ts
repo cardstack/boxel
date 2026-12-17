@@ -12,8 +12,7 @@
 //
 // A realm that won't mount, or whose answer fails, is left out of the answer
 // rather than failing the call, so one realm can't keep the rest from being
-// read. Reading `Realm` to mount and read each realm is these procedures' gap
-// against ADR 055 §1.3, which its remediation lists.
+// read. Each realm is read through `FederatedRealms`, never `Realm`.
 
 import {
   logger,
@@ -23,11 +22,11 @@ import {
 } from '@cardstack/runtime-common';
 import type { FederatedCardTypeSummaryEntry } from '@cardstack/runtime-common/document-types';
 import { defineProcedure } from '@cardstack/runtime-common/realm-procedures/contract';
-import { resolveRealmsForFederatedRequest } from '../../lib/realm-routing.ts';
 import { hostURLsOfRealms } from '../../lib/realm-host-urls.ts';
 import { getPublicReadableRealms } from '../../utils/realm-readability.ts';
 import { isAnonymousPending } from '../authorize-realms.ts';
 import type { ServerClearance } from '../clearance.ts';
+import type { FederatedRealm } from '../federated-realms.ts';
 import type {
   AdmittedRequester,
   ServerDescriptor,
@@ -110,7 +109,10 @@ export const readCardTypeSummariesDescriptor: ServerDescriptor<'user-or-anonymou
     posture,
   };
 
-type Reads = Pick<RealmServerDeps, 'dbAdapter' | 'reconciler' | 'serverURL'>;
+type Reads = Pick<
+  RealmServerDeps,
+  'dbAdapter' | 'federatedRealms' | 'serverURL'
+>;
 
 export const readRealmInfo: ServerProcedure<
   FederatedReadInput,
@@ -123,14 +125,14 @@ export const readRealmIndexCounts: ServerProcedure<
   FederatedReadInput,
   FederatedRead<RealmIndexCountsEntry>,
   'user-or-anonymous',
-  Pick<Reads, 'reconciler'>
+  Pick<Reads, 'federatedRealms'>
 > = defineProcedure(readRealmIndexCountsDescriptor, readRealmIndexCountsRun);
 
 export const readCardTypeSummaries: ServerProcedure<
   CardTypeSummariesInput,
   CardTypeSummaries,
   'user-or-anonymous',
-  Pick<Reads, 'dbAdapter' | 'reconciler'>
+  Pick<Reads, 'dbAdapter' | 'federatedRealms'>
 > = defineProcedure(readCardTypeSummariesDescriptor, readCardTypeSummariesRun);
 
 // The realms Clear found the caller reads, in the order the call named them.
@@ -144,22 +146,16 @@ function readableRealms(clearance: Clearance): string[] {
   return subject.readable;
 }
 
-type MountedRealm = NonNullable<
-  Awaited<ReturnType<typeof resolveRealmsForFederatedRequest>>[number]
->;
-
 // Mounts each realm, or finds it already mounted, keeping each one that
 // mounted beside the URL the call named it by, in the call's order.
 async function mountRealms(
   realmList: string[],
-  reconciler: Reads['reconciler'],
+  federatedRealms: Reads['federatedRealms'],
   consumingRealm: string | null,
-): Promise<{ url: string; realm: MountedRealm }[]> {
-  let realmInstances = await resolveRealmsForFederatedRequest(
-    reconciler,
-    realmList,
-    { consumingRealm },
-  );
+): Promise<{ url: string; realm: FederatedRealm }[]> {
+  let realmInstances = await federatedRealms.mount(realmList, {
+    consumingRealm,
+  });
   return realmList.flatMap((url, i) => {
     let realm = realmInstances[i];
     return realm ? [{ url, realm }] : [];
@@ -169,9 +165,9 @@ async function mountRealms(
 // Reads each mounted realm in turn. A realm whose read fails is logged and
 // left out, so one realm can't keep the rest from being read.
 async function readEach<T>(
-  mounted: { url: string; realm: MountedRealm }[],
+  mounted: { url: string; realm: FederatedRealm }[],
   what: string,
-  read: (realm: MountedRealm, url: string) => Promise<T>,
+  read: (realm: FederatedRealm, url: string) => Promise<T>,
 ): Promise<T[]> {
   let results: T[] = [];
   for (let { url, realm } of mounted) {
@@ -187,12 +183,12 @@ async function readEach<T>(
 async function readRealmInfoRun(
   { consumingRealm }: FederatedReadInput,
   clearance: Clearance,
-  { dbAdapter, reconciler, serverURL }: Reads,
+  { dbAdapter, federatedRealms, serverURL }: Reads,
 ): Promise<PublicFederatedRead<RealmInfoEntry>> {
   let realmList = readableRealms(clearance);
   let [publicReadableRealms, mounted] = await Promise.all([
     getPublicReadableRealms(dbAdapter, realmList),
-    mountRealms(realmList, reconciler, consumingRealm),
+    mountRealms(realmList, federatedRealms, consumingRealm),
   ]);
 
   // Anyone who may read a realm's info may see its host URLs: a realm is
@@ -216,7 +212,7 @@ async function readRealmInfoRun(
   let entries = await readEach(mounted, 'realm info', async (realm, url) => ({
     realm: url,
     info: {
-      ...(await realm.getDetailedRealmInfo()),
+      ...(await realm.detailedInfo()),
       hostURLs: hostURLs.get(realm.url) ?? [],
     },
   }));
@@ -233,16 +229,16 @@ async function readRealmInfoRun(
 async function readRealmIndexCountsRun(
   { consumingRealm }: FederatedReadInput,
   clearance: Clearance,
-  { reconciler }: Pick<Reads, 'reconciler'>,
+  { federatedRealms }: Pick<Reads, 'federatedRealms'>,
 ): Promise<FederatedRead<RealmIndexCountsEntry>> {
   let mounted = await mountRealms(
     readableRealms(clearance),
-    reconciler,
+    federatedRealms,
     consumingRealm,
   );
   let entries = await readEach(mounted, 'index counts', async (realm, url) => ({
     realm: url,
-    counts: await realm.getIndexCounts(),
+    counts: await realm.indexCounts(),
   }));
   return { entries };
 }
@@ -250,12 +246,12 @@ async function readRealmIndexCountsRun(
 async function readCardTypeSummariesRun(
   { consumingRealm, searchKey, page }: CardTypeSummariesInput,
   clearance: Clearance,
-  { dbAdapter, reconciler }: Pick<Reads, 'dbAdapter' | 'reconciler'>,
+  { dbAdapter, federatedRealms }: Pick<Reads, 'dbAdapter' | 'federatedRealms'>,
 ): Promise<CardTypeSummaries> {
   let realmList = readableRealms(clearance);
   let [publicReadableRealms, mounted] = await Promise.all([
     getPublicReadableRealms(dbAdapter, realmList),
-    mountRealms(realmList, reconciler, consumingRealm),
+    mountRealms(realmList, federatedRealms, consumingRealm),
   ]);
 
   // Each realm's summaries come partitioned, `{ instances, files }`. Both
@@ -266,7 +262,7 @@ async function readCardTypeSummariesRun(
     mounted,
     'card type summary',
     async (realm, realmURL) => {
-      let summaries = await realm.realmIndexQueryEngine.fetchCardTypeSummary();
+      let summaries = await realm.cardTypeSummary();
       return (
         [
           ['instance', summaries.instances],

@@ -143,6 +143,7 @@ import { realmIndexCountsCodec } from './handlers/handle-realm-index-counts.ts';
 import { realmInfoCodec } from './handlers/handle-realm-info.ts';
 import { cardTypeSummariesCodec } from './handlers/handle-federated-types.ts';
 import { identifyFederatedCaller } from './middleware/identify-federated-caller.ts';
+import { federatedRealms } from './lib/federated-realms.ts';
 import { searchEntries } from './realm-procedures/procedures/search-entries.ts';
 import {
   readCardTypeSummaries,
@@ -468,6 +469,7 @@ export function createRoutes(args: CreateRoutesArgs) {
   let server: RealmServerDeps = {
     ...args,
     matrixServerName: args.matrixClient.serverName,
+    federatedRealms: federatedRealms(args.reconciler),
     reportRunChange: realmServerRunChangeReporter({
       ...args,
       background: true,
