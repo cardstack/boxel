@@ -476,7 +476,7 @@
         },
         "type": "timeseries",
         "title": "Lost writes and partial entries (5m)",
-        "description": "Superseded writes are those a newer write replaced before capture: the lost-write rate.",
+        "description": "Paths whose writes a newer write replaced before capture: the lost-write rate, counted in paths.",
         "gridPos": {
           "h": 8,
           "w": 12,
@@ -516,7 +516,7 @@
               "uid": "loki"
             },
             "expr": "sum(sum_over_time({service=\"realm-historian\", env=\"$env\"} |= \"boxel:realm-history\" | json | line_format \"{{ if .log }}{{ .log }}{{ else }}{{ __line__ }}{{ end }}\" | json | channel=\"boxel:realm-history\" | kind=\"revision\" | realm=~\".*${realm}.*\" | unwrap superseded [5m]))",
-            "legendFormat": "superseded writes",
+            "legendFormat": "superseded paths",
             "queryType": "range",
             "refId": "A"
           },

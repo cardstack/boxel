@@ -621,13 +621,15 @@ module('background scheduler', (hooks) => {
     assert.deepEqual(ran(), { 'id-a': ['polled'], 'id-b': ['polled'] });
   });
 
-  test('a kind skipped on a realm for an hour on end warns, and again an hour later', async (assert) => {
+  test('a kind skipped on a realm for an hour on end warns, and again an hour later, and writes a record only when it runs', async (assert) => {
     let warnings: string[] = [];
+    let records: RealmHistoryRecord[] = [];
     let backgroundLog = logger('realm-historian:background');
     let original = backgroundLog.warn;
     backgroundLog.warn = (...args: unknown[]) => {
       warnings.push(args.map(String).join(' '));
     };
+    setRealmHistorySink((record) => records.push(record));
     try {
       let target = scheduler([
         { name: 'busy', atStart: true, everyMs: MINUTE, run: async () => {} },
@@ -664,8 +666,19 @@ module('background scheduler', (hooks) => {
         2,
         'a run starts the hour again',
       );
+      assert.deepEqual(
+        records
+          .filter(
+            (record): record is BackgroundRecord =>
+              record.kind === 'background',
+          )
+          .map(({ outcome }) => outcome),
+        ['ran'],
+        'the skips write no record',
+      );
     } finally {
       backgroundLog.warn = original;
+      setRealmHistorySink(undefined);
     }
   });
 

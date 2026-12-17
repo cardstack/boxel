@@ -1,6 +1,6 @@
-// Liveness read from Postgres, so an alert or a person can judge whether
-// recording works even when no realm-historian process is running to say
-// so. The README quotes both queries; keep them in step.
+// Liveness read from Postgres, so a person can judge whether recording
+// works even when no realm-historian process is running to say so. The
+// README quotes both queries, and a test checks that they match.
 
 import type { DBAdapter } from '@cardstack/runtime-common';
 

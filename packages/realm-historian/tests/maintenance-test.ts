@@ -45,6 +45,7 @@ import {
   maintainRepo,
   passLogLine,
   pruneRerunAt,
+  revisionsPastCommitGraph,
   writeCommitGraph,
 } from '../src/maintenance.ts';
 import { BackgroundScheduler } from '../src/background.ts';
@@ -512,6 +513,69 @@ module('maintenance', (hooks) => {
     assert.true(
       withGraph.bestMs < without.bestMs,
       `git log -- ${path}: ${withGraph.bestMs.toFixed(1)} ms with the commit-graph, ${without.bestMs.toFixed(1)} ms without (commit-graph written in ${result.durations.commitGraph.toFixed(0)} ms)`,
+    );
+  });
+
+  test('the revisions past the commit-graph count a readable single graph file over the chain, and the chain only up to its first missing layer', async (assert) => {
+    let info = join(gitDir, 'objects', 'info');
+    let single = join(info, 'commit-graph');
+    // A single graph file of 2 revisions, set aside while the chain is
+    // written.
+    let ids = await writeLooseHistory(gitDir, 2);
+    await git(gitDir, 'commit-graph', 'write', '--reachable');
+    let singleBytes = await readFile(single);
+    await rm(single);
+    // A chain of three layers of 3, 2 and 1 revisions, and one revision
+    // past it.
+    let parent = ids[1];
+    let from = 2;
+    for (let count of [1, 2, 1, 1]) {
+      parent = (await writeLooseHistory(gitDir, count, { from, parent })).at(
+        -1,
+      )!;
+      from += count;
+      if (from < 7) {
+        await git(
+          gitDir,
+          'commit-graph',
+          'write',
+          '--reachable',
+          '--split=no-merge',
+        );
+      }
+    }
+    let directory = join(info, 'commit-graphs');
+    let layers = (await readFile(join(directory, 'commit-graph-chain'), 'utf8'))
+      .trim()
+      .split('\n');
+    assert.strictEqual(layers.length, 3, 'the chain has three layers');
+    assert.strictEqual(await revisionsPastCommitGraph(gitDir), 1);
+
+    await writeFile(single, singleBytes);
+    assert.strictEqual(
+      await revisionsPastCommitGraph(gitDir),
+      5,
+      'a readable single file is the graph git reads, though the chain holds more',
+    );
+    await writeFile(single, 'not a commit-graph');
+    assert.strictEqual(
+      await revisionsPastCommitGraph(gitDir),
+      1,
+      'an unreadable single file leaves the chain',
+    );
+    await rm(single);
+
+    await rm(join(directory, `graph-${layers[1]}.graph`));
+    assert.strictEqual(
+      await revisionsPastCommitGraph(gitDir),
+      4,
+      'only the layer before the missing one counts',
+    );
+    await rm(join(directory, `graph-${layers[0]}.graph`));
+    assert.strictEqual(
+      await revisionsPastCommitGraph(gitDir),
+      7,
+      'a chain whose first layer is missing holds nothing',
     );
   });
 

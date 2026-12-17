@@ -513,16 +513,21 @@ export class BackgroundScheduler {
   ): void {
     let now = this.#now();
     due.running = false;
-    emitRealmHistory({
-      kind: 'background',
-      job: kind.name,
-      realm: realm.url,
-      dueBy: started.dueBy,
-      outcome: ending.outcome,
-      durationMs: msSince(started.at),
-      dueMs: started.dueMs,
-      ...(ending.outcome === 'failed' ? { error: String(ending.error) } : {}),
-    });
+    // A skipped job is tried again a second later, so a record per skip
+    // would be one a second for as long as the realm stays busy. The `due`
+    // sample and the skip warning show a kind kept waiting.
+    if (ending.outcome !== 'skipped') {
+      emitRealmHistory({
+        kind: 'background',
+        job: kind.name,
+        realm: realm.url,
+        dueBy: started.dueBy,
+        outcome: ending.outcome,
+        durationMs: msSince(started.at),
+        dueMs: started.dueMs,
+        ...(ending.outcome === 'failed' ? { error: String(ending.error) } : {}),
+      });
+    }
     let retryAfterMs = kind.retryAfterMs ?? DEFAULT_RETRY_AFTER_MS;
     if (ending.outcome !== 'ran') {
       due.requestedAt = Math.min(due.requestedAt, started.request);

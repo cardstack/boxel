@@ -380,13 +380,14 @@ channel (`src/telemetry.ts`), which Loki ships and the Realm History dashboard
 reads with `| json`. There is no metrics endpoint: rates, counters and
 percentiles are taken over the lines. Each line has a `kind`:
 
-- `start`, once per task start, for the restart alert.
+- `start`, once per task start, so restarts can be counted.
 - `revision`, per revision: realm, revision, `seq` range, operation IDs, what
   it records (`subject`), events, paths, size-only entries, paths whose
   writes were superseded, partial events, commit time, recording lag and capture latency.
 - `stalled`, when a realm's recorder stalls.
-- `background`, per background job: kind, why it was due, outcome, duration
-  and how long it had been due.
+- `background`, per background job that ran, failed or couldn't run (a
+  skipped one writes none): kind, why it was due, outcome, duration and how
+  long it had been due.
 - `maintenance`, per pass: trigger, outcome, each step's duration, objects
   pruned, whether the packs were consolidated, loose and packed counts and
   sizes after the pass, and the revisions the commit-graph lacked before it.
@@ -399,8 +400,8 @@ percentiles are taken over the lines. Each line has a `kind`:
 A kind due on a realm for 3 hours without running also logs a warning, every
 3 hours while it still is.
 
-Liveness doesn't depend on the process: the alerts read Postgres
-(`src/liveness.ts`). Every shard's lease, with `$1` the shard count; a row
+Liveness doesn't depend on the process: these queries read it from Postgres
+(`src/liveness.ts`), for a person to run. No alert uses them yet. Every shard's lease, with `$1` the shard count; a row
 with a null `holder` is a shard no task records:
 
 ```sql

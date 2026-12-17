@@ -1,8 +1,12 @@
 import QUnit from 'qunit';
 const { module, test } = QUnit;
+import { readFile } from 'node:fs/promises';
+import { join } from 'node:path';
 import {
   horizonAgeMs,
+  SHARD_LEASES_SQL,
   shardLeases,
+  UNRECORDED_EVENTS_SQL,
   unrecordedEvents,
 } from '../src/liveness.ts';
 import {
@@ -15,6 +19,24 @@ import {
 
 module('liveness', (hooks) => {
   let database = setupTestDatabase(hooks);
+
+  test('the README quotes the liveness queries as they run', async (assert) => {
+    let readme = await readFile(
+      join(import.meta.dirname, '..', 'README.md'),
+      'utf8',
+    );
+    let start = readme.indexOf('## Telemetry and liveness');
+    let section = readme.slice(start, readme.indexOf('\n## ', start + 1));
+    let normalize = (sql: string) =>
+      sql.replace(/;\s*$/, '').replace(/\s+/g, ' ').trim();
+    let quoted = [...section.matchAll(/```sql\n([\s\S]*?)```/g)].map((match) =>
+      normalize(match[1]),
+    );
+    assert.deepEqual(quoted, [
+      normalize(SHARD_LEASES_SQL),
+      normalize(UNRECORDED_EVENTS_SQL),
+    ]);
+  });
 
   test("every shard's lease, with no holder for a shard nobody holds or whose lease expired", async (assert) => {
     assert.deepEqual(

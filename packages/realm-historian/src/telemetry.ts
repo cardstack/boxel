@@ -11,14 +11,14 @@
 //
 // The kinds:
 //
-// * `start`: one line when the task starts, which the restart alert matches.
+// * `start`: one line when the task starts, so restarts can be counted.
 // * `revision`: one line per revision a recorder commits, with its realm,
 //   event range, operation IDs, what it records, how long the commit took,
 //   the recording lag and the capture latency. The lost-write rate is the
 //   `superseded` count, in paths; unattributed, gap, partial and size-only
 //   revisions are counted from their fields.
 // * `stalled`: a realm's recorder stalled.
-// * `background`: a background job ended: its kind (`maintain`, `reconcile`,
+// * `background`: a background job ended, other than by being skipped: its kind (`maintain`, `reconcile`,
 //   `sweep`, ...), why it was due, how it ended, how long it ran, and how long
 //   it had been due when it started.
 // * `maintenance`: one maintenance pass's step durations and object counts,
