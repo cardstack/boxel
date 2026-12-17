@@ -7,7 +7,7 @@ import { param, query } from './expression.ts';
 // A page on a host URL is requested without a session, even by a visitor
 // connected there (ADR 052), whose app sends theirs only with its own requests.
 // So a page there, and a search by a caller who isn't signed in, is served this
-// set and never the other one (ADR 063).
+// set and never the other one (ADR 062).
 //
 // What such a visitor may read depends on the realm's permissions and policy as
 // well as on the card, so each copy records the realm's publicly readable

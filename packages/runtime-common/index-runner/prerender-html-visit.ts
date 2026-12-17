@@ -1732,7 +1732,7 @@ async function renderPubliclyReadablePrerender({
 
 // The card's stored source with each relationship left out that the card+json
 // read such a visitor sends left out, so the render links only the cards the
-// host app links once it loads the card as them (ADR 062 §1.8). Without it the
+// host app links once it loads the card as them (ADR 062 §1.5). Without it the
 // render would ask for a card the visitor may not read, and the refusal would
 // fail the whole render rather than leave its field empty.
 function withLinksAsServed(

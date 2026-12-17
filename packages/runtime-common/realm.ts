@@ -1770,7 +1770,7 @@ const INFO_READ: RouteDescriptor = {
 // the site's addresses, so a caller who isn't signed in is answered them
 // where the policy opens `read` or `query` to one, as `_info` answers them:
 // a render made as such a visitor reads them to work out its links'
-// addresses (ADR 063).
+// addresses (ADR 062).
 const HOST_ROUTES_READ: RouteDescriptor = {
   name: 'host-routes.read',
   level: 'read',
@@ -24173,7 +24173,7 @@ export class Realm {
     }
     servedAnonymous(requestContext);
     // A caller who isn't signed in, admitted by the realm's policy, is sent
-    // only the linked cards they may read themselves (ADR 062 §1.8). The
+    // only the linked cards they may read themselves (ADR 062 §1.5). The
     // document is theirs alone, as a run's is.
     if (requestContext.anonymousCaller) {
       runBody =
@@ -24360,7 +24360,7 @@ export class Realm {
   // A card+json document as a caller who isn't signed in is sent it: each card
   // in this realm it side-loads that they may not read, or whose code they may
   // not load, is left out, and so is every relationship naming one, so a field
-  // that links to it reads as empty (ADR 062 §1.8). Undefined where the
+  // that links to it reads as empty (ADR 062 §1.5). Undefined where the
   // document side-loads nothing of the kind, so it is sent as assembled. A
   // linked card in another realm is read from that realm as the reader, so it
   // is not judged here.
@@ -24442,7 +24442,7 @@ export class Realm {
   // Of `cardHrefs`, cards in this realm, the ones whose code a caller who
   // isn't signed in, admitted by this request, may not load: the module of the
   // card's class, or of a class it descends from, is one in this realm whose
-  // stored bytes the realm's policy doesn't open to them (ADR 062 §1.8). Code
+  // stored bytes the realm's policy doesn't open to them (ADR 062 §1.5). Code
   // in another realm is that realm's to decide.
   async #cardsWithCodeAnonymousCannotLoad(
     cardHrefs: string[],
