@@ -234,10 +234,34 @@ export class ClearFailed extends Error {
 }
 
 // The statuses a procedure's work may fail with: an error of the server's
-// own (500), an upstream that refused or answered badly (502), a service the
-// work needs that can't be reached or isn't configured (503), and an
-// upstream that didn't answer in time (504).
-export type ProcedureFailureStatus = 500 | 502 | 503 | 504;
+// own (500), a behavior the server doesn't implement (501), an upstream that
+// refused or answered badly (502), a service the work needs that can't be
+// reached or isn't configured (503), and an upstream that didn't answer in
+// time (504).
+export type ProcedureFailureStatus = 500 | 501 | 502 | 503 | 504;
+
+export function isProcedureFailureStatus(
+  status: number,
+): status is ProcedureFailureStatus {
+  return (
+    status === 500 ||
+    status === 501 ||
+    status === 502 ||
+    status === 503 ||
+    status === 504
+  );
+}
+
+// What a failure says beyond its message, for a transport that words it with
+// more: the resource it is about, by URL (`id`) or by the local id the
+// caller sent (`lid`); facts such as when to retry (`meta.retryAfterSeconds`);
+// and the error underneath it, such as the one an index row recorded.
+export interface ProcedureFailureDetail {
+  id?: string;
+  lid?: string;
+  meta?: Record<string, unknown>;
+  additionalError?: Error;
+}
 
 // Thrown by a procedure's work when the call fails rather than is refused
 // (ADR 055 §1.3): the work couldn't do what Clear admitted, for a reason of
@@ -249,10 +273,16 @@ export type ProcedureFailureStatus = 500 | 502 | 503 | 504;
 // the work throws is answered as the route's own failure.
 export class ProcedureFailure extends Error {
   status: ProcedureFailureStatus;
-  constructor(status: ProcedureFailureStatus, message: string) {
+  detail: ProcedureFailureDetail;
+  constructor(
+    status: ProcedureFailureStatus,
+    message: string,
+    detail: ProcedureFailureDetail = {},
+  ) {
     super(message);
     this.name = 'ProcedureFailure';
     this.status = status;
+    this.detail = detail;
   }
 }
 

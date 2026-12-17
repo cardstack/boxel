@@ -17,7 +17,12 @@ import type { RequestContext } from '../realm.ts';
 import { SupportedMimeType } from '../router.ts';
 import { buildSearchErrorBody, searchErrorHeaders } from '../search-utils.ts';
 import { shownMessage } from './disclose.ts';
-import type { Refusal, RefusalReason, ShownAs } from './refusal.ts';
+import type {
+  CardWriteError,
+  Refusal,
+  RefusalReason,
+  ShownAs,
+} from './refusal.ts';
 
 // The one mapping from a refusal to the HTTP response the realm answers it
 // with, and its inverse. The realm's pipeline answers every refusal it makes
@@ -162,7 +167,12 @@ export function httpResponseFor(
         )({ error: 'insufficient_scope', scope: reason.scope }),
       });
     case 'invalid-input':
-      return badRequest({ message, requestContext });
+      return badRequest({
+        message,
+        requestContext,
+        ...(reason.id ? { id: reason.id } : {}),
+        ...(reason.lid ? { lid: reason.lid } : {}),
+      });
     case 'not-found':
       return responseWithError(
         new CardError(message, {
@@ -186,6 +196,11 @@ export function httpResponseFor(
       // no 425.
       return responseWithError(
         new CardError(message, { status: 425, title: 'Too Early' }),
+        requestContext,
+      );
+    case 'card-write-refused':
+      return responseWithError(
+        cardWriteCardError(reason.error),
         requestContext,
       );
     case 'run-staged':
@@ -257,6 +272,30 @@ export function httpResponseFor(
       throw new Error(`unknown refusal reason ${JSON.stringify(unknown)}`);
     }
   }
+}
+
+// A card write's refusal as the `CardError` the card routes have always
+// answered it with: at its status and title, naming the card it is about. A
+// refusal about a side-loaded card carries that card's resource in its
+// `meta.included`, and names it rather than the card being written.
+export function cardWriteCardError({
+  status,
+  title,
+  detail,
+  id,
+  lid,
+  included,
+}: CardWriteError): CardError {
+  let error = new CardError(detail, {
+    status,
+    ...(title !== undefined ? { title } : {}),
+    ...(id ? { id } : {}),
+    ...(lid ? { lid } : {}),
+  });
+  if (included) {
+    error.meta = { included };
+  }
+  return error;
 }
 
 // The response a refusal Disclose masked is given (see `disclose.ts`).

@@ -157,6 +157,7 @@ export async function answerRefusal(
       await setContextResponse(ctxt, searchShedResponse(message));
       return;
     case 'run-staged':
+    case 'card-write-refused':
     case 'index-unavailable':
     case 'rate-limited':
     case 'count-unavailable':
@@ -174,6 +175,7 @@ export async function answerRefusal(
 // The reason phrase each status a procedure fails with is answered with.
 const FAILURE_STATUS_TEXT: Record<ProcedureFailureStatus, string> = {
   500: 'System Error',
+  501: 'Not Implemented',
   502: 'Bad Gateway',
   503: 'Service Unavailable',
   504: 'Gateway Timeout',

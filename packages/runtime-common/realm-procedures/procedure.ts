@@ -47,6 +47,11 @@ import type { PrerenderedHtmlFormat } from '../prerendered-html-format.ts';
 import type { HtmlQuery } from '../resource-types.ts';
 import type { SearchEntryFieldset } from '../search-entry.ts';
 import type { Refusal } from './refusal.ts';
+import type { RequestTimings } from '../request-timings.ts';
+import type {
+  CardCreateDocument,
+  CardWritten,
+} from './procedures/card-write.ts';
 
 // What a realm procedure declares about itself, beside its code: its name,
 // the level it needs, and its posture, which is how it wants clearance's
@@ -285,6 +290,26 @@ export interface RealmProcedureHost {
   // A file's metadata document as the index holds it, or as its bytes on
   // disk say where the index has no row for it; undefined for no file.
   fileMeta(path: LocalPath): Promise<SingleFileMetaDocument | undefined>;
+  // A card+json create of `write.document` under the directory `write.url`
+  // names, as the call the clearance was granted to: resolved, judged by the
+  // policy gate where the caller needs it, sealed where the realm is
+  // archived, and committed (staged in its overlay for a run). A refusal is
+  // returned; a failure (a 5xx) is thrown as a `ProcedureFailure`.
+  createCard(
+    clearance: Clearance,
+    write: {
+      url: string;
+      document: CardCreateDocument;
+      timings: RequestTimings;
+    },
+  ): Promise<CardWritten | Refusal>;
+  // A card+json update of the card `write.url` names with the document
+  // `write.body` holds, as the call the clearance was granted to, which the
+  // gate admits before the document is read. As `createCard` otherwise.
+  updateCard(
+    clearance: Clearance,
+    write: { url: string; body: string; timings: RequestTimings },
+  ): Promise<CardWritten | Refusal>;
 }
 
 // An index row as a dependency report reads it.
@@ -345,6 +370,15 @@ export interface RealmCodec<I, O> {
   // Called once for every request the route is handed, however it ends: a
   // result encoded, a refusal, or a throw. It runs before the answer is
   // charged or a throw is answered, for what the route does at the end of each
-  // request whatever its answer (a card read's serve-time line).
-  finish?(request: Request): void;
+  // request whatever its answer (a card read's serve-time line, a card
+  // write's timing line).
+  finish?(request: Request, ended: CodecEnding): void;
 }
+
+// How a served request ended, as `RealmCodec.finish` is told: with a
+// response, which answers a result, a redirect or a refusal (`refusal`
+// names it); or with a throw from the decode, the work or the encode, which
+// is answered after `finish` returns.
+export type CodecEnding =
+  | { response: Response; refusal?: Refusal }
+  | { thrown: unknown };

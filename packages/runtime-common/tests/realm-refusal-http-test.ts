@@ -97,6 +97,15 @@ const SAMPLES: { [code in RefusalReasonCode]: RefusalReason } = {
   conflict: { code: 'conflict' },
   unprocessable: { code: 'unprocessable' },
   'too-early': { code: 'too-early' },
+  'card-write-refused': {
+    code: 'card-write-refused',
+    error: {
+      status: 412,
+      title: 'Precondition Failed',
+      detail: `PATCH of ${REALM}person-1 requires the card to match If-Match: "x", and it does not`,
+      id: `${REALM}person-1`,
+    },
+  },
   'run-staged': { code: 'run-staged', id: `${REALM}_indexing-errors` },
   'index-unavailable': { code: 'index-unavailable' },
   'rate-limited': { code: 'rate-limited', retryAfterSeconds: 7 },
@@ -145,7 +154,8 @@ void noRefusalCarriesAResponse;
 
 // The reasons the inverse never reads: a malformed or missing target, worded
 // as the route words its own 400 and 404, what a procedure's work refuses of
-// the call, worded as the route words its own 409, 422 and 425, a run
+// the call, worded as the route words its own 409, 422 and 425, a card
+// write's own refusal, worded as the card routes word theirs, a run
 // refused a report for what it staged, worded as the route's own 406, and the
 // index being unavailable, worded as any failure's 500, which the inverse
 // cannot tell from a route's answer.
@@ -155,6 +165,7 @@ const NOT_READ_BACK = new Set<RefusalReasonCode>([
   'conflict',
   'unprocessable',
   'too-early',
+  'card-write-refused',
   'run-staged',
   'index-unavailable',
   'overloaded',
@@ -365,6 +376,7 @@ const tests = Object.freeze({
         | 'conflict'
         | 'unprocessable'
         | 'too-early'
+        | 'card-write-refused'
         | 'run-staged'
         | 'index-unavailable'
         | 'rate-limited'
@@ -521,6 +533,91 @@ const tests = Object.freeze({
       await bytesWithoutStacksOf(response),
       await bytesWithoutStacksOf(
         notAcceptable(new Request(url), requestContext, message),
+      ),
+    );
+  },
+
+  'a card write’s own refusal is the CardError the card routes answer': async (
+    assert,
+  ) => {
+    let requestContext = context();
+    let id = `${REALM}person-1`;
+    let detail = 'the card changed under the write';
+    let response = httpResponseFor(
+      refusal(
+        {
+          code: 'card-write-refused',
+          error: { status: 412, title: 'Precondition Failed', detail, id },
+        },
+        detail,
+      ),
+      { requestContext },
+    );
+    assert.strictEqual(response.status, 412);
+    assert.deepEqual(
+      await bytesWithoutStacksOf(response),
+      await bytesWithoutStacksOf(
+        responseWithError(
+          new CardError(detail, {
+            status: 412,
+            title: 'Precondition Failed',
+            id,
+          }),
+          requestContext,
+        ),
+      ),
+    );
+    // A refusal about a side-loaded card names it, and carries its resource.
+    let included = {
+      lid: 'pet-1',
+      adoptsFrom: { module: './pet', name: 'Pet' },
+    };
+    let sideLoaded = new CardError('the linked card conflicts', {
+      status: 409,
+      title: 'Conflict',
+    });
+    sideLoaded.meta = { included };
+    assert.deepEqual(
+      await bytesWithoutStacksOf(
+        httpResponseFor(
+          refusal(
+            {
+              code: 'card-write-refused',
+              error: {
+                status: 409,
+                title: 'Conflict',
+                detail: 'the linked card conflicts',
+                included,
+              },
+            },
+            'the linked card conflicts',
+          ),
+          { requestContext },
+        ),
+      ),
+      await bytesWithoutStacksOf(responseWithError(sideLoaded, requestContext)),
+    );
+  },
+
+  'a malformed request names the card it is about': async (assert) => {
+    let requestContext = context();
+    assert.deepEqual(
+      await bytesWithoutStacksOf(
+        httpResponseFor(
+          refusal(
+            { code: 'invalid-input', id: `${REALM}person-1`, lid: 'x' },
+            'Invalid document',
+          ),
+          { requestContext },
+        ),
+      ),
+      await bytesWithoutStacksOf(
+        badRequest({
+          message: 'Invalid document',
+          requestContext,
+          id: `${REALM}person-1`,
+          lid: 'x',
+        }),
       ),
     );
   },

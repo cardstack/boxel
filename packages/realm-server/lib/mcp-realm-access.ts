@@ -857,12 +857,13 @@ function codeOf({ reason }: Refusal): RealmRefusalCode {
     case 'invalid-capability-check':
       return 'invalid-input';
     case 'operation-refused':
+    case 'card-write-refused':
       return codeOfStatus(reason.error.status);
   }
 }
 
 // A refusal the realm words by its status alone (a named query's own
-// refusal, a search past its bounds), named by that status: the statuses the
+// refusal, a card write's, a search past its bounds), named by that status: the statuses the
 // realm's routes answer a caller's request with, and `unavailable` for any
 // other, since a status this map doesn't name is one the realm didn't choose
 // for the caller.
