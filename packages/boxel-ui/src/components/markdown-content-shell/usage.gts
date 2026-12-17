@@ -2,8 +2,8 @@ import { htmlSafe } from '@ember/template';
 import Component from '@glimmer/component';
 import FreestyleUsage from 'ember-freestyle/components/freestyle/usage';
 import {
-  type CSSVariableInfo,
   cssVariable,
+  type CSSVariableInfo,
 } from 'ember-freestyle/decorators/css-variable';
 
 import BoxelContainer from '../../components/container/index.gts';
