@@ -936,6 +936,35 @@ module(basename(import.meta.filename), function (hooks) {
       );
     });
 
+    // A capture names no card here, so it is refused once Clear admits it
+    // and before anything renders: the token is taken between the two.
+    test('a capture takes from its connection’s capture bucket once Clear admits it', async function (assert) {
+      let limits = limitsWith({ capture: ONE_CALL });
+      let access = inProcessRealmAccess(mcpHost(db, readRealm, limits));
+      let pool = (lines: { message: string }[]) =>
+        events(lines)
+          .filter(({ bucket }) => bucket === 'capture')
+          .map(({ event }) => event);
+
+      let stranger = await logLinesDuring([MCP_CHANNEL], async () => {
+        let outcome = await access.capture(
+          { realm: READ_REALM },
+          callerOf(READ_REALM_STRANGER, ['boxel:read']),
+        );
+        assert.strictEqual(refusalIn(outcome).refused, 'forbidden');
+      });
+      assert.deepEqual(pool(stranger), [], 'a refused caller takes nothing');
+
+      let reader = callerOf(READ_REALM_READER, ['boxel:read']);
+      let first = await logLinesDuring([MCP_CHANNEL], async () => {
+        let outcome = await access.capture({ realm: READ_REALM }, reader);
+        assert.strictEqual(refusalIn(outcome).refused, 'invalid-input');
+      });
+      assert.deepEqual(pool(first), ['prerender-pool-use']);
+      let second = await access.capture({ realm: READ_REALM }, reader);
+      assert.strictEqual(refusalIn(second).refused, 'rate-limited');
+    });
+
     test('a bucket for the prerender pool is counted apart from calls, and its use is logged', async function (assert) {
       let limits = limitsWith({ call: ONE_CALL, capture: ONE_CALL });
       let caller = callerOf('@mcp-pool:localhost', [

@@ -169,12 +169,15 @@ export type CaptureOutcome =
   | { kind: 'captured'; attributes: CaptureAttributes }
   | { kind: 'pending'; retryAfterSeconds: number };
 
-// One realm, at `read`, for a user: a session's or an OAuth caller's.
+// One realm, at `read`, for a user: a session's or an OAuth caller's. A
+// capture renders in the prerender pool, so through `/mcp` it takes the
+// connection's `capture` bucket too (ADR 055 §1.5).
 export const captureDescriptor = {
   name: 'capture',
   level: 'read',
   target: 'realm',
   posture: { callers: 'user' },
+  limits: { bucket: 'capture' },
 } as const satisfies ServerDescriptor<'user'>;
 
 export const capture: ServerProcedure<
