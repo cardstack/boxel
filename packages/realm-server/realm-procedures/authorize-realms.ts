@@ -2,10 +2,8 @@
 // a requester and the realms it named, which it reads outright, which it
 // reaches only through their policy, and which serve it nothing; or a
 // refusal. The realm server's Clear seeks it for a `realms` target
-// (`clearRealms`), and the federated endpoints not yet served from a
-// procedure seek it through `multiRealmAuthorization` (`authorizeRealms`). It
-// sends no request and reads no response, so a caller in process can seek it
-// too.
+// (`clearRealms`). It sends no request and reads no response, so a caller in
+// process can seek it too.
 //
 // It is a different check from a realm's own. It judges readability by the
 // caller's own rows, a published copy's, and the `*` and `users` rows a realm
@@ -31,10 +29,7 @@ import {
   type SearchPrincipal,
 } from '@cardstack/runtime-common/card-operations';
 import { isUserOfMatrixServer } from '@cardstack/runtime-common/matrix-server-name';
-import {
-  isRefusal,
-  type Refusal,
-} from '@cardstack/runtime-common/realm-procedures/refusal';
+import type { Refusal } from '@cardstack/runtime-common/realm-procedures/refusal';
 import type { Requester } from '@cardstack/runtime-common/realm-procedures/requester';
 import {
   buildReadableRealms,
@@ -48,22 +43,12 @@ import {
 // rest.
 export type UnreadableRealms = 'refuse' | 'carry';
 
-// Asks each of the given realms whether its policy admits a caller who isn't
-// signed in, answering with the caller each admitted.
-export type AdmitAnonymous = (
-  realms: string[],
-) => Promise<Map<string, AnonymousCaller>>;
-
 // The facts clearance may ask for.
 export interface RealmsClearanceHost {
   dbAdapter: DBAdapter;
   // The paired homeserver's name: a realm's `users` row admits only a user
   // of it with a Boxel account.
   matrixServerName: string;
-  // Supplied only where a realm's answer could open something to a caller
-  // who isn't signed in: on an endpoint that carries unreadable realms, for a
-  // payload a policy could open. Absent, no realm admits anyone.
-  admitAnonymous?: AdmitAnonymous;
 }
 
 // What clearance grants: the three lists partition the realms the request
@@ -117,32 +102,11 @@ export function isAnonymousPending(
   return 'anonymousPending' in value;
 }
 
-export async function authorizeRealms(
-  requester: Requester,
-  realms: string[],
-  host: RealmsClearanceHost,
-  { unreadableRealms = 'refuse' }: { unreadableRealms?: UnreadableRealms } = {},
-): Promise<RealmsClearance | Refusal> {
-  let cleared = await clearRealms(requester, realms, host, {
-    unreadableRealms,
-    deferAnonymousAdmission:
-      unreadableRealms === 'carry' && !!host.admitAnonymous,
-  });
-  if (isRefusal(cleared) || !isAnonymousPending(cleared)) {
-    return cleared;
-  }
-  return admitAnonymousCallers(
-    cleared,
-    await host.admitAnonymous!(cleared.askable),
-  );
-}
-
-// `authorizeRealms` up to the point where a realm's policy would be asked:
-// with `deferAnonymousAdmission`, a request that carried no credential and
-// named realms it can't read is not refused or scoped here, but answered as
-// `AnonymousPending`, for the work to ask those realms and finish with
-// `admitAnonymousCallers`. This is the realm server's Clear step for a
-// `realms` target, which asks no realm's policy (ADR 056 §1.5).
+// The realm server's Clear step for a `realms` target, which asks no realm's
+// policy (ADR 056 §1.5). With `deferAnonymousAdmission`, a request that
+// carried no credential and named realms it can't read is not refused or
+// scoped here, but answered as `AnonymousPending`, for the work to ask those
+// realms and finish with `admitAnonymousCallers`.
 export async function clearRealms(
   requester: Requester,
   realms: string[],
@@ -347,7 +311,7 @@ export async function clearRealms(
 // it (`admitted`, by realm, with the caller each admitted). Each realm that
 // admitted the request is scoped; nothing is served from the rest. A request
 // no realm admitted is told to authenticate, naming every realm it can't
-// read, as `authorizeRealms` tells it.
+// read, as `clearRealms` tells one it doesn't defer.
 export function admitAnonymousCallers(
   pending: AnonymousPending,
   admitted: Map<string, AnonymousCaller>,

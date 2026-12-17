@@ -75,7 +75,7 @@ export function authorizationMiddleware(
 
 // The realm server's own federated endpoints — `_federated-search`,
 // `_federated-info`, `_federated-types`, `_federated-index-counts` — are
-// authorized by `multiRealmAuthorization`, which reads a realm-server session
+// identified by `identifyFederatedCaller`, which reads a realm-server session
 // token rather than a per-realm one, and answers 401 for both a missing
 // `Authorization` header and a token it rejects (expired, revoked,
 // unparseable). Neither 401 names a realm, so `authorizationMiddleware` —

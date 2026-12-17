@@ -1,7 +1,6 @@
 import type Koa from 'koa';
 import { tagGuard } from '../lib/route-guards.ts';
 import type {
-  AnonymousCaller,
   DBAdapter,
   Realm,
   VirtualNetwork,
@@ -25,25 +24,14 @@ import {
   AuthenticationError,
   AuthenticationErrorMessages,
 } from '@cardstack/runtime-common/router';
-import type { SearchPrincipal } from '@cardstack/runtime-common/card-operations';
-import type { MatrixClient } from '@cardstack/runtime-common/matrix-client';
 import type { OAuthTabPurpose } from '@cardstack/runtime-common/oauth-tab-token';
-import { isRefusal } from '@cardstack/runtime-common/realm-procedures/refusal';
 import type { Requester } from '@cardstack/runtime-common/realm-procedures/requester';
 import type { RealmRegistryReconciler } from '../lib/realm-registry-reconciler.ts';
-import {
-  authorizeRealms,
-  type UnreadableRealms,
-} from '../realm-procedures/authorize-realms.ts';
 import {
   anonymousRequester,
   requesterFromOAuthCaller,
   requesterFromSessionClaim,
 } from '../realm-procedures/requester.ts';
-import {
-  admitAnonymousSearch,
-  opensToAnonymousSearch,
-} from '../lib/anonymous-search-admission.ts';
 import { realmsNotFound, unregisteredRealms } from '../lib/realm-routing.ts';
 import {
   admitOAuthCaller,
@@ -69,46 +57,11 @@ import {
 import {
   fetchRequestFromContext,
   sendResponseForBadRequest,
-  sendResponseForForbiddenRequest,
   sendResponseForNotFound,
   sendResponseForUnauthorizedRequest,
   setRequester,
 } from '../middleware/index.ts';
 
-export type MultiRealmAuthorizationState = {
-  // The realms this request named that the caller may read outright. These are
-  // searched as they always have been, and a policy is never consulted for
-  // one: a policy widens what the ACL refused and has nothing to add to what
-  // it allowed.
-  realmList: string[];
-  // The realms this request named that the caller may not read, on an
-  // endpoint that carries them rather than refusing. Each is reached only
-  // through its own policy, and contributes rows only where a `query` grant
-  // admits this caller — otherwise nothing. Naming one is not an error: a
-  // federated search asks several realms a question, and a realm that has no
-  // answer for this caller is a realm with no rows, exactly as a realm
-  // holding no matching card is. Always empty on an endpoint that refuses,
-  // and for a realm-authority principal or a delegated session, neither of
-  // which any policy admits.
-  grantCandidates: string[];
-  // Who the request's token was verified for: the user it names, or a
-  // realm-authority principal — a session a realm renders its own cards
-  // under. Absent for a request that carried no token, which each realm it
-  // reaches only through its policy judges by its own admission of the caller
-  // (see `anonymousCallers`).
-  principal?: SearchPrincipal;
-  // For a request that carried no token, the caller each realm it may search
-  // only through its policy admitted (see `Realm.admitAnonymousSearch`). Each
-  // counts the search against that caller's budget. These are the request's
-  // only grant candidates.
-  anonymousCallers?: Map<string, AnonymousCaller>;
-  // Set when the request was judged as an OAuth caller, by an access token or
-  // a tab token. Such a request is never a render's, whatever headers it
-  // carries.
-  oauthCaller?: true;
-};
-
-const MULTI_REALM_AUTH_STATE = 'multiRealmAuthorization';
 const log = logger('realm-server:multi-realm-authorization');
 const diagnosticLog = logger(DIAGNOSTIC_SESSION_LOG_CHANNEL);
 const SEARCH_REQUEST_PAYLOAD_STATE = 'searchRequestPayload';
@@ -120,21 +73,17 @@ export interface FederatedDeps {
   // is refused as an invalid JWT.
   boxelApi?: BoxelApi;
   dbAdapter: DBAdapter;
-  matrixClient: MatrixClient;
   realmSecretSeed: string;
   realms: Realm[];
   reconciler: RealmRegistryReconciler;
-  realmsRootPath: string;
   virtualNetwork: VirtualNetwork;
 }
 
-// What identifying a federated request finds: who is calling, the realms the
-// request names (each registered, in the URL it is registered under), and
-// whether the caller was judged as an OAuth caller.
+// What identifying a federated request finds: who is calling, and the realms
+// the request names (each registered, in the URL it is registered under).
 interface FederatedCaller {
   requester: Requester;
   realmList: string[];
-  oauthCaller: boolean;
 }
 
 const FEDERATED_CALLER_STATE = 'federatedCaller';
@@ -299,12 +248,10 @@ async function identify(
   }
 
   // The request is identified once, as the requester its verified
-  // credential names, and then cleared for the realms it names: by the
-  // realm server's Clear for `/_federated-search`, by `authorizeRealms` in
-  // `multiRealmAuthorization` for the other federated routes. This verifies
-  // each credential and
-  // answers whatever it refuses; a builder never refuses, and the clearance
-  // judges only a verified credential or none.
+  // credential names, and then cleared for the realms it names by the realm
+  // server's Clear. This verifies each credential and answers whatever it
+  // refuses; a builder never refuses, and Clear judges only a verified
+  // credential or none.
   let requester: Requester;
   let authorization = ctxt.req.headers['authorization'];
   if (oauthCaller) {
@@ -391,108 +338,7 @@ async function identify(
     // sessions, and each is scoped as its user.
     requester = requesterFromSessionClaim(session);
   }
-  return {
-    requester,
-    realmList,
-    oauthCaller: oauthCaller !== undefined,
-  };
-}
-
-export function multiRealmAuthorization(
-  deps: FederatedDeps,
-  {
-    unreadableRealms = 'refuse',
-  }: {
-    // What becomes of a realm a verified caller may not read. `refuse`
-    // answers the whole request 403. `carry` passes the realm on as a grant
-    // candidate, for an endpoint where a realm's policy can admit a caller its
-    // ACL did not, so that each realm answers for itself rather than any one
-    // of them answering for the rest.
-    unreadableRealms?: UnreadableRealms;
-  } = {},
-): (ctxt: Koa.Context, next: Koa.Next) => Promise<void> {
-  let { dbAdapter, matrixClient, reconciler, realmsRootPath, virtualNetwork } =
-    deps;
-  let guard = async function (ctxt: Koa.Context, next: Koa.Next) {
-    let identified = await identify(ctxt, deps);
-    if (!identified) {
-      return;
-    }
-    let { requester, realmList, oauthCaller } = identified;
-    let request = await fetchRequestFromContext(ctxt);
-
-    // A caller who isn't signed in can be admitted by a realm's policy only
-    // where the endpoint carries the realms the caller can't read, and only
-    // to a search some grant could open to such callers: an ad-hoc search
-    // naming a type, since a named query is granted by its own name, which
-    // no grant opens to them.
-    let payload = (ctxt.state as Record<string, unknown>)[
-      SEARCH_REQUEST_PAYLOAD_STATE
-    ];
-    let admitAnonymous =
-      unreadableRealms === 'carry' && opensToAnonymousSearch(payload)
-        ? (urls: string[]) =>
-            admitAnonymousSearch(urls, request, {
-              reconciler,
-              realmsRootPath,
-              virtualNetwork,
-            })
-        : undefined;
-    let cleared = await authorizeRealms(
-      requester,
-      realmList,
-      {
-        dbAdapter,
-        matrixServerName: matrixClient.serverName,
-        ...(admitAnonymous ? { admitAnonymous } : {}),
-      },
-      { unreadableRealms },
-    );
-    if (isRefusal(cleared)) {
-      // A refusal of a known user whose permission fell short is forbidden;
-      // every other refusal asks the caller to authenticate.
-      if (cleared.kind === 'insufficient') {
-        await sendResponseForForbiddenRequest(ctxt, cleared.message);
-      } else {
-        await sendResponseForUnauthorizedRequest(ctxt, cleared.message);
-      }
-      return;
-    }
-
-    setRequester(ctxt, requester);
-    (ctxt.state as Record<string, unknown>)[MULTI_REALM_AUTH_STATE] = {
-      realmList: cleared.readable,
-      grantCandidates: cleared.scoped,
-      ...(cleared.principal === undefined
-        ? {}
-        : { principal: cleared.principal }),
-      ...(cleared.anonymousCallers
-        ? { anonymousCallers: cleared.anonymousCallers }
-        : {}),
-      ...(oauthCaller ? { oauthCaller: true as const } : {}),
-    } satisfies MultiRealmAuthorizationState;
-
-    await next();
-  };
-  return tagGuard(guard, {
-    guard: 'multiRealmAuthorization',
-    options: {
-      unreadableRealms,
-      admitsOAuthTokens: deps.boxelApi !== undefined,
-    },
-  });
-}
-
-export function getMultiRealmAuthorization(
-  ctxt: Koa.Context,
-): MultiRealmAuthorizationState {
-  let state = (ctxt.state as Record<string, unknown>)[
-    MULTI_REALM_AUTH_STATE
-  ] as MultiRealmAuthorizationState | undefined;
-  if (!state) {
-    throw new Error('Multi-realm authorization state is missing');
-  }
-  return state;
+  return { requester, realmList };
 }
 
 export function getSearchRequestPayload(

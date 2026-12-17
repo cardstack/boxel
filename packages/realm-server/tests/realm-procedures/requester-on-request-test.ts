@@ -15,12 +15,11 @@ import {
   type Realm,
   type RealmPermissions,
 } from '@cardstack/runtime-common';
-import type { MatrixClient } from '@cardstack/runtime-common/matrix-client';
 import { jwtMiddleware, requesterOfRequest } from '../../middleware/index.ts';
 import {
-  getMultiRealmAuthorization,
-  multiRealmAuthorization,
-} from '../../middleware/multi-realm-authorization.ts';
+  federatedRealmsOf,
+  identifyFederatedCaller,
+} from '../../middleware/identify-federated-caller.ts';
 import type { RealmRegistryReconciler } from '../../lib/realm-registry-reconciler.ts';
 import { createJWT } from '../../utils/jwt.ts';
 import { insertUser, realmSecretSeed, setupDB } from '../helpers/index.ts';
@@ -117,33 +116,29 @@ module(`realm-procedures/${basename(import.meta.filename)}`, function (hooks) {
     });
   });
 
-  module('behind multiRealmAuthorization', function () {
+  // What it may read of the realms it names is Clear's to judge, behind
+  // this middleware, so every realm named here is passed on.
+  module('behind identifyFederatedCaller', function () {
     function app() {
       let app = new Koa();
       app.use(
-        multiRealmAuthorization(
-          {
-            dbAdapter: db,
-            matrixClient: { serverName: 'localhost' } as MatrixClient,
-            realmSecretSeed,
-            realms: [] as Realm[],
-            // Every realm here is a registry row, which the middleware finds
-            // in the database when the reconciler has not seen it.
-            reconciler: {
-              knownByUrl: new Map(),
-            } as unknown as RealmRegistryReconciler,
-            realmsRootPath: '/nonexistent',
-            virtualNetwork: new VirtualNetwork(),
-          },
-          { unreadableRealms: 'carry' },
-        ),
+        identifyFederatedCaller({
+          dbAdapter: db,
+          realmSecretSeed,
+          realms: [] as Realm[],
+          // Every realm here is a registry row, which the middleware finds
+          // in the database when the reconciler has not seen it.
+          reconciler: {
+            knownByUrl: new Map(),
+          } as unknown as RealmRegistryReconciler,
+          virtualNetwork: new VirtualNetwork(),
+        }),
       );
       app.use(async (ctxt) => {
         ctxt.status = 200;
         ctxt.body = {
           requester: requesterOfRequest(ctxt),
-          realmList: getMultiRealmAuthorization(ctxt).realmList,
-          grantCandidates: getMultiRealmAuthorization(ctxt).grantCandidates,
+          realms: federatedRealmsOf(ctxt),
         };
       });
       return app.callback();
@@ -160,7 +155,7 @@ module(`realm-procedures/${basename(import.meta.filename)}`, function (hooks) {
       return request.send(JSON.stringify({ realms }));
     }
 
-    test('a session is the requester the realms were cleared for', async function (assert) {
+    test('a session is the requester, with the realms it names', async function (assert) {
       let { token, iat } = session({
         user: LEE,
         sessionRoom: '!room:localhost',
@@ -175,8 +170,7 @@ module(`realm-procedures/${basename(import.meta.filename)}`, function (hooks) {
           issuedAt: iat,
           limits: {},
         },
-        realmList: [OWN],
-        grantCandidates: [PRIVATE],
+        realms: [OWN, PRIVATE],
       });
     });
 
@@ -212,8 +206,7 @@ module(`realm-procedures/${basename(import.meta.filename)}`, function (hooks) {
       assert.strictEqual(response.status, 200);
       assert.deepEqual(response.body, {
         requester: { kind: 'anonymous' },
-        realmList: [PUBLIC],
-        grantCandidates: [],
+        realms: [PUBLIC],
       });
     });
 

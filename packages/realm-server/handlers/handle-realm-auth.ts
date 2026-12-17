@@ -72,7 +72,7 @@ export default function handleRealmAuth({
     // the mount happens later, when the holder actually hits a realm
     // endpoint and findOrMountRealm/lookupOrMount runs there.
     //
-    // Mirrors multiRealmAuthorization's three-step lookup order
+    // Mirrors identifyFederatedCaller's three-step lookup order
     // (CS-11238):
     //   1. reconciler.mounted — covers realms currently mounted on
     //      this process, including the mid-start window AND legacy-

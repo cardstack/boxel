@@ -11,7 +11,7 @@
 // 1. A caller who presented no credential and named realms it can't read is
 //    admitted only by those realms' policies, which the work asks, since
 //    Clear asks no realm's policy (ADR 056 §1.5). A request no realm admits
-//    is refused, as `authorizeRealms` refuses it.
+//    is refused, as `clearRealms` refuses one it does not defer.
 // 2. A named query is resolved into the ad-hoc query it stands for, with the
 //    link strategy and the unshareable formats its declaration names.
 // 3. Each realm the caller reaches only through its policy is asked what its

@@ -522,7 +522,7 @@ export async function hasPublicPermissions(
 }
 
 // Resolve realms for a federated request (CS-11238). The
-// multiRealmAuthorization middleware has already confirmed every URL
+// identifyFederatedCaller middleware has already confirmed every URL
 // is a registry row, but Phase 3 may not have mounted them yet — the
 // handler is responsible for lazy-mounting on demand. Each lookup is
 // independent (Promise.allSettled): a per-realm mount failure logs

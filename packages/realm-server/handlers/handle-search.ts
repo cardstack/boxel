@@ -33,7 +33,7 @@ import {
 import {
   federatedRealmsOf,
   getSearchRequestPayload,
-} from '../middleware/multi-realm-authorization.ts';
+} from '../middleware/identify-federated-caller.ts';
 import type { RealmRegistryReconciler } from '../lib/realm-registry-reconciler.ts';
 import type { JobScopedSearchCache } from '../job-scoped-search-cache.ts';
 import { LiveSearchCache } from '../live-search-cache.ts';
