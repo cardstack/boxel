@@ -800,7 +800,7 @@
       ]
     },
     "shared.js": {
-      "bytes": 322399,
+      "bytes": 322378,
       "modules": [
         {
           "package": "@cardstack/boxel-icons@0.0.0",
@@ -871,8 +871,8 @@
         {
           "package": "@cardstack/pretui@0.0.0",
           "module": "internal/field-dress.gts",
-          "sha256": "cc61bc4945596da22ea51cc406986bdf7779258db68c401ab1b4dbff815771c1",
-          "size": 2022
+          "sha256": "522f1ab5e7c9b5e9352e541a7e6dc2bdd59e95ef45d3ec3f64b690114f2ed5d0",
+          "size": 1999
         },
         {
           "package": "@cardstack/pretui@0.0.0",

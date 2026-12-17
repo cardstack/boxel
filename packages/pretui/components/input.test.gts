@@ -54,7 +54,7 @@ module('Pretui | components/input', function (hooks) {
     assert.strictEqual(input.getAttribute('aria-invalid'), 'true');
   });
 
-  test('a valid Input has no error row, and a disabled one shows neither row', async function (assert) {
+  test('a valid Input has no error row, and a disabled one keeps only its helper row', async function (assert) {
     await render(<template>
       <Input
         @errorMessage='Enter your name.'
@@ -81,8 +81,12 @@ module('Pretui | components/input', function (hooks) {
     </template>);
     input = q('[data-test-name]');
     assert.notOk(q('[data-test-pretui-text-control-error]'), 'disabled: no error row');
-    assert.notOk(q('[data-test-pretui-text-control-helper]'), 'disabled: no helper row');
-    assert.false(input.hasAttribute('aria-describedby'));
+    assert.false(input.hasAttribute('aria-errormessage'));
+    assert.deepEqual(
+      ids(input, 'aria-describedby'),
+      [q('[data-test-pretui-text-control-helper]').id],
+      'disabled: described by the helper row alone',
+    );
   });
 
   test('an error that appears later lands in a live region that was already there', async function (assert) {
