@@ -257,10 +257,39 @@ function quietOptimizedDepSourcemapWarnings() {
 // same path.
 const DEV_HOST_STYLES_PATH = '/_dev-host-styles.css';
 
+// Hot updates change only the stylesheets the app injected, so this module,
+// which the dev index.html loads, drops the linked snapshot at the first one.
+// Otherwise a rule taken out of a stylesheet would stay applied.
+const DEV_HOST_STYLES_RETIRE_ID = 'virtual:boxel-dev-host-styles-retire';
+
 function devHostStyles() {
   return {
     name: 'boxel-dev-host-styles',
     apply: 'serve',
+    resolveId(id) {
+      return id === DEV_HOST_STYLES_RETIRE_ID ? `\0${id}` : undefined;
+    },
+    load(id) {
+      if (id !== `\0${DEV_HOST_STYLES_RETIRE_ID}`) {
+        return undefined;
+      }
+      return `import.meta.hot?.on('vite:beforeUpdate', () => {
+  document.querySelector('link[data-boxel-dev-host-styles]')?.remove();
+});
+`;
+    },
+    transformIndexHtml() {
+      return [
+        {
+          tag: 'script',
+          attrs: {
+            type: 'module',
+            src: `/@id/__x00__${DEV_HOST_STYLES_RETIRE_ID}`,
+          },
+          injectTo: 'head',
+        },
+      ];
+    },
     configureServer(server) {
       server.middlewares.use(async (req, res, next) => {
         if ((req.url ?? '').split('?')[0] !== DEV_HOST_STYLES_PATH) {

@@ -1300,12 +1300,13 @@ export function createServeIndex(deps: ServeIndexDeps): ServeIndexHandlers {
 
     // The Vite dev server injects the host's own stylesheets from JavaScript,
     // so a prerendered page links them as one file the dev server serves
-    // (`devHostStyles` in the host's vite.config.mjs). Only the dev server's
+    // (`devHostStyles` in the host's vite.config.mjs), which a module from
+    // the dev server removes at its first hot update. Only the dev server's
     // index.html loads `/@vite/client`; a built host, served by `vite preview`
     // or in production, links its stylesheets from index.html already.
     if (isolatedHTML != null && indexHTML.includes('/@vite/client')) {
       headFragments.push(
-        `<link rel="stylesheet" href="${new URL('_dev-host-styles.css', assetsURL).href}" />`,
+        `<link rel="stylesheet" data-boxel-dev-host-styles href="${new URL('_dev-host-styles.css', assetsURL).href}" />`,
       );
     }
 
