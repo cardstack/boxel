@@ -4,7 +4,9 @@ exports.shorthands = undefined;
 // renders the module in a prerender tab; `node` builds it in Node without
 // running user code) and by the `indexer_version` of the code that shaped it,
 // so entries from each builder and each version sit side by side. Tab entries
-// aren't versioned, so their `indexer_version` is the empty string.
+// aren't versioned, so their `indexer_version` is the empty string. The key
+// keeps `url_hash` rather than `url`, because a long module URL doesn't fit in
+// a btree index entry.
 exports.up = (pgm) => {
   pgm.addColumns('modules', {
     builder: {
@@ -18,7 +20,7 @@ exports.up = (pgm) => {
   pgm.dropConstraint('modules', 'modules_pkey');
   pgm.addConstraint('modules', 'modules_pkey', {
     primaryKey: [
-      'url',
+      'url_hash',
       'cache_scope',
       'auth_user_id',
       'builder',
@@ -35,7 +37,7 @@ exports.down = (pgm) => {
   );
   pgm.dropConstraint('modules', 'modules_pkey');
   pgm.addConstraint('modules', 'modules_pkey', {
-    primaryKey: ['url', 'cache_scope', 'auth_user_id'],
+    primaryKey: ['url_hash', 'cache_scope', 'auth_user_id'],
   });
   pgm.dropColumns('modules', ['builder', 'indexer_version']);
 };
