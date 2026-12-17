@@ -392,11 +392,24 @@ export async function runPrerenderHtmlPass({
   let publiclyReadablePrerenderEpoch = batch.makesPubliclyReadablePrerender
     ? await batch.readPubliclyReadablePrerenderEpoch()
     : undefined;
-  // Cards such a visitor could read under this epoch and now can't. A card
-  // another card shows through a search is not that card's dependency, so the
-  // realm's publicly readable prerenders are all rendered again once this pass
-  // commits.
-  let becameUnreadable: string[] = [];
+  // When a card such a visitor could read under this epoch no longer is, the
+  // epoch moves at once, so every copy this realm serves goes stale and the
+  // reconcile sweep renders it again: a card another card shows through a
+  // search is not that card's dependency. It moves before the card's row is
+  // written, so a pass that stops before its swap commits, or a retry that
+  // skips the rows a previous attempt wrote, can't leave the epoch where it
+  // was. Once a pass is enough: the copies it stamps after are stale too.
+  let epochBumped = false;
+  let bumpEpochOnce = async (url: string) => {
+    if (epochBumped || !dbAdapter) {
+      return;
+    }
+    epochBumped = true;
+    log.info(
+      `${jobTag} ${url}, which a visitor who isn't signed in could read, no longer is, so the realm's publicly readable prerenders are rendered again`,
+    );
+    await bumpPubliclyReadablePrerenderEpoch(dbAdapter, realmURL.href);
+  };
   let renderScope = await renderScopeForJob({
     dbAdapter,
     realmURL,
@@ -466,7 +479,7 @@ export async function runPrerenderHtmlPass({
             mediaCacheAdapter,
             writtenFileRereads,
             publiclyReadablePrerenderEpoch,
-            onBecameUnreadable: (url) => becameUnreadable.push(url),
+            onBecameUnreadable: bumpEpochOnce,
           });
         } catch (err) {
           await handleVisitFailure({
@@ -502,12 +515,6 @@ export async function runPrerenderHtmlPass({
     swapCommit = commit;
     stats.totalIndexEntries = totalIndexEntries;
     perfLog.debug(`${jobTag} completed prerendered-html swap in ${swapMs} ms`);
-    if (becameUnreadable.length > 0 && dbAdapter) {
-      log.info(
-        `${jobTag} ${becameUnreadable.length} card(s) a visitor who isn't signed in could read no longer are, so the realm's publicly readable prerenders are rendered again`,
-      );
-      await bumpPubliclyReadablePrerenderEpoch(dbAdapter, realmURL.href);
-    }
   } finally {
     onProgress?.({
       type: 'indexing-finished',
@@ -1084,7 +1091,7 @@ async function visitForPrerenderedHtml({
   // Set when the batch makes publicly readable prerenders: the realm's
   // anonymous-access epoch the copies are stamped with.
   publiclyReadablePrerenderEpoch?: number;
-  onBecameUnreadable?: (url: string) => void;
+  onBecameUnreadable?: (url: string) => Promise<void>;
   // See `renderScopeForJob`. Absent when neither this job nor a spawning pass
   // has a real queue job to key on.
   renderScope: string | undefined;
@@ -1378,7 +1385,7 @@ async function visitForPrerenderedHtml({
             prior?.status === 'rendered' &&
             prior.epoch === publiclyReadablePrerenderEpoch
           ) {
-            onBecameUnreadable?.(url.href);
+            await onBecameUnreadable?.(url.href);
           }
         }
       }
@@ -1691,7 +1698,12 @@ async function renderPubliclyReadablePrerender({
       renderOptions: { ...renderOptions, asVisitor: true },
       cardSource: {
         ...withLinksAsServed(cardSource, served),
-        linked: await linkedCardSources(served, realmURL, reader),
+        linked: await linkedCardSources(
+          served,
+          new RealmPaths(realmURL, virtualNetwork),
+          virtualNetwork,
+          reader,
+        ),
       },
       ...(jobPriority !== undefined ? { priority: jobPriority } : {}),
       jobId: `${jobInfo.jobId}.${jobInfo.reservationId}`,
@@ -1741,26 +1753,38 @@ async function renderPubliclyReadablePrerender({
 // render builds them as the realm's own render does rather than reading their
 // stored bytes with no session. A linked card in another realm is read from
 // that realm, which decides whether such a visitor may have its bytes.
+// Served ids are in RRI form, so each is resolved through the virtual network
+// (ADR 002 §1.2), and the sources are keyed by the URL it resolves to, which
+// is how `stashedLinkedCardDocument` in the host looks them up.
 async function linkedCardSources(
   served: unknown,
-  realmURL: URL,
+  realmPaths: RealmPaths,
+  virtualNetwork: VirtualNetwork,
   reader: Reader,
 ): Promise<Record<string, string>> {
   let included = (served as { included?: { type?: unknown; id?: unknown }[] })
     ?.included;
-  let ids = (Array.isArray(included) ? included : [])
-    .filter((resource) => resource?.type === 'card')
-    .map((resource) => resource.id)
-    .filter(
-      (id): id is string =>
-        typeof id === 'string' && id.startsWith(realmURL.href),
-    );
+  let hrefs = new Set<string>();
+  for (let resource of Array.isArray(included) ? included : []) {
+    if (resource?.type !== 'card' || typeof resource.id !== 'string') {
+      continue;
+    }
+    let cardURL: URL;
+    try {
+      cardURL = virtualNetwork.toURL(resource.id);
+    } catch {
+      continue;
+    }
+    if (realmPaths.inRealm(cardURL)) {
+      hrefs.add(cardURL.href);
+    }
+  }
   let linked: Record<string, string> = {};
   await Promise.all(
-    [...new Set(ids)].map(async (id) => {
-      let file = await reader.readFile(new URL(`${id}.json`));
+    [...hrefs].map(async (href) => {
+      let file = await reader.readFile(new URL(`${href}.json`));
       if (file && file.content.length <= MAX_STASHED_CARD_SOURCE_LENGTH) {
-        linked[id] = file.content;
+        linked[href] = file.content;
       }
     }),
   );
