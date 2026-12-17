@@ -21,7 +21,10 @@ import {
 } from '@cardstack/runtime-common';
 import { Historian } from '@cardstack/realm-historian/src/historian';
 import { Heartbeat } from '@cardstack/realm-historian/src/health';
-import { DEFAULT_GROUPING_LIMITS } from '@cardstack/realm-historian/src/grouper';
+import {
+  DEFAULT_GROUPING_LIMITS,
+  type GroupingLimits,
+} from '@cardstack/realm-historian/src/grouper';
 import {
   parseJournalSeq,
   parseSizeOnlyMarker,
@@ -50,6 +53,25 @@ export const WAIT = { timeout: 20_000, interval: 50 };
 
 export const WRITER = '@writer:localhost';
 export const OTHER_WRITER = '@other-writer:localhost';
+
+// The write context a request names, as the host and the AI assistant name it.
+export const HOST = { 'X-Boxel-Write-Channel': 'host' };
+export function aiAssistant({
+  toolCall,
+  room = 'room-1',
+  agent = 'agent-1',
+}: {
+  toolCall: string;
+  room?: string;
+  agent?: string;
+}): Record<string, string> {
+  return {
+    'X-Boxel-Write-Channel': 'ai-assistant',
+    'X-Boxel-Write-Agent': agent,
+    'X-Boxel-Write-Room': room,
+    'X-Boxel-Write-Tool-Call': toolCall,
+  };
+}
 
 export interface JournalEvent {
   seq: number;
@@ -114,8 +136,12 @@ export class RecordingRealm {
 
   // Starts a historian, as a new task would: from Postgres and the repos,
   // with no background work, so only the realm's events change its history.
+  // `limits` replace the harness's short grouping limits.
   start(
-    controls: { before?: Partial<Record<RecorderStep, StepHook>> } = {},
+    controls: {
+      before?: Partial<Record<RecorderStep, StepHook>>;
+      limits?: Partial<GroupingLimits>;
+    } = {},
   ): Historian {
     let historian = new Historian({
       db: this.db,
@@ -135,6 +161,7 @@ export class RecordingRealm {
           ...DEFAULT_GROUPING_LIMITS,
           quietPeriodMs: 100,
           maxAgeMs: 500,
+          ...controls.limits,
         },
         clockGraceMs: 0,
       },
@@ -184,14 +211,20 @@ export class RecordingRealm {
   async write(
     path: string,
     content: string,
-    { author = WRITER } = {},
+    {
+      author = WRITER,
+      headers = {},
+    }: { author?: string; headers?: Record<string, string> } = {},
   ): Promise<void> {
-    let response = await this.request
+    let req = this.request
       .post(`/${path}`)
       .set('Accept', SupportedMimeType.CardSource)
       .set('Content-Type', 'text/plain;charset=UTF-8')
-      .set('Authorization', this.auth(author))
-      .send(content);
+      .set('Authorization', this.auth(author));
+    for (let [name, value] of Object.entries(headers)) {
+      req = req.set(name, value);
+    }
+    let response = await req.send(content);
     if (response.status !== 204) {
       throw new Error(
         `writing ${path} answered ${response.status}: ${response.text}`,
