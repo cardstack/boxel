@@ -8,7 +8,9 @@ import { module, test } from 'qunit';
 import { render, click, settled } from '@ember/test-helpers';
 import { tracked } from '@glimmer/tracking';
 import { setupCardTest } from '@cardstack/host/tests/helpers';
-import { Input } from './input';
+// Named PretInput so template-lint's rules for Ember's built-in <Input>,
+// which rewrite `@disabled` to `disabled` when fixing, don't apply here.
+import { Input as PretInput } from './input';
 import { Textarea } from './textarea';
 import { PasswordInput } from './password-input';
 import { SearchInput } from './search-input';
@@ -32,7 +34,7 @@ module('Pretui | components/input', function (hooks) {
   test('an invalid Input is described by its note, its error row and its helper row', async function (assert) {
     await render(<template>
       <p id='note'>Shown on your profile.</p>
-      <Input
+      <PretInput
         @invalid={{true}}
         @errorMessage='Enter your name.'
         @helperText='As it appears on your ID.'
@@ -56,7 +58,7 @@ module('Pretui | components/input', function (hooks) {
 
   test('a valid Input has no error row, and a disabled one keeps only its helper row', async function (assert) {
     await render(<template>
-      <Input
+      <PretInput
         @errorMessage='Enter your name.'
         @helperText='As it appears on your ID.'
         data-test-name
@@ -71,9 +73,9 @@ module('Pretui | components/input', function (hooks) {
     ]);
 
     await render(<template>
-      <Input
+      <PretInput
         @invalid={{true}}
-        disabled={{true}}
+        @disabled={{true}}
         @errorMessage='Enter your name.'
         @helperText='As it appears on your ID.'
         data-test-name
@@ -93,7 +95,7 @@ module('Pretui | components/input', function (hooks) {
     let state = new InputState();
     state.invalid = false;
     await render(<template>
-      <Input @invalid={{state.invalid}} @errorMessage='Enter your name.' />
+      <PretInput @invalid={{state.invalid}} @errorMessage='Enter your name.' />
     </template>);
     let live = q('[data-test-pretui-input] [aria-live="polite"]');
     assert.ok(live, 'the live region renders while the field is valid');
@@ -111,13 +113,13 @@ module('Pretui | components/input', function (hooks) {
   });
 
   test('a search Input stays a search input', async function (assert) {
-    await render(<template><Input @type='search' data-test-find /></template>);
+    await render(<template><PretInput @type='search' data-test-find /></template>);
     assert.strictEqual(q('[data-test-find]').getAttribute('type'), 'search');
   });
 
   test('Input and the controls built on TextControl render no style attribute', async function (assert) {
     await render(<template>
-      <Input @type='search' data-test-a />
+      <PretInput @type='search' data-test-a />
       <Textarea data-test-b />
       <PasswordInput data-test-c />
       <SearchInput data-test-d />
