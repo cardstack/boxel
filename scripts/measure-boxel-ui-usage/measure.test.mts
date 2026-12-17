@@ -54,7 +54,7 @@ function measure(args: string[]) {
 }
 
 const registry = [
-  ['https://r.test/alice/one/', 'source', 'alice/one'],
+  ['https://r.test/example-user/one/', 'source', 'example-user/one'],
   ['https://r.test/published/x/', 'published', 'x'],
   ['https://r.test/catalog/', 'bootstrap', '/persistent/catalog'],
   ['https://r.test/base/', 'bootstrap', '/persistent/base'],
@@ -73,7 +73,11 @@ test('database rows are counted under their realm and group', () => {
     stream('registry', registry),
     '--cache',
     stream('cache', [
-      ['https://r.test/alice/one/', 'https://r.test/alice/one/card.gts', pill],
+      [
+        'https://r.test/example-user/one/',
+        'https://r.test/example-user/one/card.gts',
+        pill,
+      ],
       [
         'https://r.test/published/x',
         'https://r.test/published/x/my%20card.gts',
@@ -82,10 +86,14 @@ test('database rows are counted under their realm and group', () => {
       ['https://r.test/catalog/', 'https://r.test/catalog/c.gts', button],
       ['https://r.test/base/', 'https://r.test/base/b.gts', button],
       ['https://r.test/gone/', 'https://r.test/gone/g.gts', button],
-      ['https://r.test/alice/one/', 'https://elsewhere.test/e.gts', button],
       [
-        'https://r.test/alice/one/',
-        'https://r.test/alice/one/bad%zz.gts',
+        'https://r.test/example-user/one/',
+        'https://elsewhere.test/e.gts',
+        button,
+      ],
+      [
+        'https://r.test/example-user/one/',
+        'https://r.test/example-user/one/bad%zz.gts',
         button,
       ],
     ]),
@@ -179,10 +187,12 @@ function write(file: string, text: string) {
 
 test("realms' files are read through the file browser", async () => {
   let root = join(dir, 'efs');
-  write(join(root, 'realms', 'alice', 'one', 'card.gts'), pill);
-  mkdirSync(join(root, 'realms', 'alice', 'one', 'empty'), { recursive: true });
+  write(join(root, 'realms', 'example-user', 'one', 'card.gts'), pill);
+  mkdirSync(join(root, 'realms', 'example-user', 'one', 'empty'), {
+    recursive: true,
+  });
   write(
-    join(root, 'realms', 'alice', 'one', 'site', 'index.html'),
+    join(root, 'realms', 'example-user', 'one', 'site', 'index.html'),
     '<html></html>',
   );
   write(join(root, 'catalog', 'c.gts'), button);
@@ -245,7 +255,7 @@ test('a file browser that sends no listing stops the run', async () => {
 
 test('a file and its cached copy count what either shows', async () => {
   let root = join(dir, 'efs-both');
-  write(join(root, 'realms', 'alice', 'one', 'card.gts'), button);
+  write(join(root, 'realms', 'example-user', 'one', 'card.gts'), button);
   let server = await fileBrowser(root);
   try {
     let { port } = server.address() as { port: number };
@@ -258,8 +268,8 @@ test('a file and its cached copy count what either shows', async () => {
       '--cache',
       stream('cache-both', [
         [
-          'https://r.test/alice/one/',
-          'https://r.test/alice/one/card.gts',
+          'https://r.test/example-user/one/',
+          'https://r.test/example-user/one/card.gts',
           pill,
         ],
       ]),
