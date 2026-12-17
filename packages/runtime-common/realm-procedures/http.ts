@@ -118,6 +118,24 @@ export function httpResponseFor(
         },
         requestContext,
       });
+    case 'run-write-not-staged':
+      return createResponse({
+        body: JSON.stringify({
+          errors: [
+            {
+              status: '403',
+              code: 'run-write-not-staged',
+              title: 'Forbidden',
+              detail: message,
+            },
+          ],
+        }),
+        init: {
+          status: 403,
+          headers: { 'content-type': SupportedMimeType.JSONAPI },
+        },
+        requestContext,
+      });
     case 'token-not-in-header':
       return oauthRefusal(requestContext, 400, 'invalid_request', {
         challenge: 'Bearer error="invalid_request"',
@@ -434,6 +452,9 @@ export async function refusalFromHttpResponse(
       error.code === 'render-credential-unavailable'
     ) {
       return { reason: { code: error.code }, message };
+    }
+    if (error.code === 'run-write-not-staged') {
+      return { reason: { code: 'run-write-not-staged' }, message };
     }
     return undefined;
   }

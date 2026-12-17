@@ -3958,6 +3958,9 @@ export interface RouteFacts {
   // The dispatch takes an automation run's write into the run's overlay (see
   // `RouteOptions.takesRunWrites`).
   takesRunWrites?: boolean;
+  // The dispatch stages a run's write, which Clear admits only from a run
+  // acting as a direct writer (see `RouteOptions.stagesRunWrites`).
+  stagesRunWrites?: RouteOptions['stagesRunWrites'];
   // Clear asks the read question for a `HEAD` this route answers with a
   // read's headers (see `RouteOptions.headAsksRead`).
   headAsksRead?: RouteOptions['headAsksRead'];
@@ -4522,6 +4525,7 @@ export type DispatchDescription =
       operationalEndpoint: boolean;
       aclOnly: boolean;
       takesRunWrites: boolean;
+      stagesRunWrites?: RouteOptions['stagesRunWrites'];
       anonymous?: AnonymousRouteOptions;
       headAsksRead?: RouteOptions['headAsksRead'];
       settlesWriteLane?: true;
@@ -5729,7 +5733,11 @@ export class Realm {
         {
           name: 'atomic.write',
           level: 'write',
-          posture: { ...APPLIES_ARCHIVED_SEAL, takesRunWrites: true },
+          posture: {
+            ...APPLIES_ARCHIVED_SEAL,
+            takesRunWrites: true,
+            stagesRunWrites: 'write',
+          },
         },
       )
       // An automation run's commit of its overlay, which is where a run's
@@ -5893,6 +5901,7 @@ export class Realm {
             ...APPLIES_ARCHIVED_SEAL,
             anonymous: ANONYMOUS_CARD_CREATE,
             takesRunWrites: true,
+            stagesRunWrites: 'write',
           },
         },
       )
@@ -5948,6 +5957,7 @@ export class Realm {
             ...APPLIES_ARCHIVED_SEAL,
             anonymous: ANONYMOUS_CARD_UPDATE,
             takesRunWrites: true,
+            stagesRunWrites: 'write',
           },
         },
       )
@@ -5962,6 +5972,7 @@ export class Realm {
             ...APPLIES_ARCHIVED_SEAL,
             anonymous: ANONYMOUS_CARD_DELETE,
             takesRunWrites: true,
+            stagesRunWrites: 'removal',
           },
         },
       )
@@ -5976,7 +5987,11 @@ export class Realm {
         {
           name: 'source.write',
           level: 'write',
-          posture: { ...APPLIES_ARCHIVED_SEAL, takesRunWrites: true },
+          posture: {
+            ...APPLIES_ARCHIVED_SEAL,
+            takesRunWrites: true,
+            stagesRunWrites: 'write',
+          },
         },
       )
       // The octet-stream spelling of the card+source write: the same one-file
@@ -5988,7 +6003,11 @@ export class Realm {
         {
           name: 'binary.write',
           level: 'write',
-          posture: { ...APPLIES_ARCHIVED_SEAL, takesRunWrites: true },
+          posture: {
+            ...APPLIES_ARCHIVED_SEAL,
+            takesRunWrites: true,
+            stagesRunWrites: 'write',
+          },
         },
       )
       .get(
@@ -6023,7 +6042,11 @@ export class Realm {
         {
           name: 'source.delete',
           level: 'write',
-          posture: { ...APPLIES_ARCHIVED_SEAL, takesRunWrites: true },
+          posture: {
+            ...APPLIES_ARCHIVED_SEAL,
+            takesRunWrites: true,
+            stagesRunWrites: 'removal',
+          },
         },
       )
       .get(
@@ -9670,12 +9693,6 @@ export class Realm {
     }
     let atomicOperations = json['atomic:operations'] as AtomicOperation[];
     let run = this.#runOverlay(requestContext);
-    if (run) {
-      let refusal = this.#runWriteWithoutDirectWrite(requestContext);
-      if (refusal) {
-        return refusal;
-      }
-    }
     // Each card document written is resolved as the card's `create` or
     // `update` (see `#admitVerbatimWrites`). For a caller the realm ACL
     // declined, each write is judged by the policy gate before anything is
@@ -12614,6 +12631,7 @@ export class Realm {
       automation: via.automation,
       realmURL: this.url,
       inRealm: (url) => this.paths.inRealm(new URL(url)),
+      localPath: (url) => this.paths.local(new URL(url)),
       open: async (requester) => {
         this.#clearanceObserver?.cleared?.();
         let requestContext = await this.createRequestContext();
@@ -18351,68 +18369,6 @@ export class Realm {
     };
   }
 
-  // A removal by a run in a realm it may only read, which has no overlay to
-  // stage it in. It carries the code a read-only run's `_operations` write is
-  // refused with, so a script tells the refusal apart the same way whichever
-  // route it removed through. Undefined for a call that isn't a run's.
-  #readOnlyRunRemovalRefusal(
-    request: Request,
-    requestContext: RequestContext,
-  ): Response | undefined {
-    if (!requestContext.automationRun) {
-      return undefined;
-    }
-    let path = this.paths.local(new URL(request.url));
-    return createResponse({
-      body: JSON.stringify({
-        errors: [
-          {
-            status: '403',
-            code: 'run-write-not-staged',
-            title: 'Forbidden',
-            detail: `an automation run may not remove ${path || '/'}: it may only read this realm`,
-          },
-        ],
-      }),
-      init: {
-        status: 403,
-        headers: { 'content-type': SupportedMimeType.JSONAPI },
-      },
-      requestContext,
-    });
-  }
-
-  // A run acts as a direct writer of its realm (ADR 026 §1.5), so a run's
-  // write that the realm ACL declines is refused before it stages, in the
-  // words the run's commit refuses it in. The verbatim write routes take such
-  // a write to the realm's policy for anyone else, and a policy grant never
-  // reaches a run's writes.
-  #runWriteWithoutDirectWrite(
-    requestContext: RequestContext,
-  ): Response | undefined {
-    if (this.#coarseDeclined(requestContext) === 'none') {
-      return undefined;
-    }
-    return createResponse({
-      body: JSON.stringify({
-        errors: [
-          {
-            status: '403',
-            code: 'not-a-direct-writer',
-            title: 'Forbidden',
-            detail:
-              "The person this run acts as is not a direct writer of this workspace, so the run's write was not staged",
-          },
-        ],
-      }),
-      init: {
-        status: 403,
-        headers: { 'content-type': SupportedMimeType.JSONAPI },
-      },
-      requestContext,
-    });
-  }
-
   // Commits a run's overlay to the realm as one all-or-nothing batch (ADR
   // 027 §1.4): every file the attempt staged lands, or none does, under one
   // write lock and one index pass that the commit doesn't wait for. A file
@@ -19855,10 +19811,7 @@ export class Realm {
   ): Promise<Response | Refusal> {
     let run = this.#runOverlay(requestContext);
     if (run) {
-      return (
-        this.#runWriteWithoutDirectWrite(requestContext) ??
-        (await this.#stageRunWrite(request, requestContext, run))
-      );
+      return await this.#stageRunWrite(request, requestContext, run);
     }
     let text = await request.text();
     // The gate's refusal and the batch's are answered from this one place,
@@ -19938,10 +19891,7 @@ export class Realm {
   ): Promise<Response | Refusal> {
     let run = this.#runOverlay(requestContext);
     if (run) {
-      return (
-        this.#runWriteWithoutDirectWrite(requestContext) ??
-        (await this.#stageRunWrite(request, requestContext, run))
-      );
+      return await this.#stageRunWrite(request, requestContext, run);
     }
     let path = this.paths.local(new URL(request.url));
     // A `.json` document is read as text by the write path (the policy-share
@@ -20574,14 +20524,6 @@ export class Realm {
     requestContext: RequestContext,
   ): Promise<Response | Refusal> {
     let run = this.#runOverlay(requestContext);
-    if (requestContext.automationRun) {
-      let runRefusal = run
-        ? this.#runWriteWithoutDirectWrite(requestContext)
-        : this.#readOnlyRunRemovalRefusal(request, requestContext);
-      if (runRefusal) {
-        return runRefusal;
-      }
-    }
     // Source-content-type callers, by definition, don't depend on indexed
     // state — symmetric with upsertCardSource. Return as soon as the file
     // is gone from disk; indexing happens async and surfaces errors via
@@ -21474,12 +21416,6 @@ export class Realm {
     // the checks every staged write meets (see `#runBatchCore`). The overlay
     // is never indexed, so the run is answered from the echo too.
     let run = this.#runOverlay(requestContext);
-    if (run) {
-      let refusal = this.#runWriteWithoutDirectWrite(requestContext);
-      if (refusal) {
-        return refusal;
-      }
-    }
     let answerFromEcho = skipsIndexWait(request) || run !== undefined;
     let body = await request.text();
     let json;
@@ -21997,12 +21933,6 @@ export class Realm {
   ): Promise<Response | Refusal> {
     let localPath = this.paths.local(new URL(request.url));
     let instanceURL = this.paths.fileURL(localPath).href.replace(/\.json$/, '');
-    if (this.#runOverlay(requestContext)) {
-      let refusal = this.#runWriteWithoutDirectWrite(requestContext);
-      if (refusal) {
-        return refusal;
-      }
-    }
     // The gate's refusal and the batch's are answered from the one place, so a
     // card no grant admits and a card that does not exist get the same bytes
     // (see `#cardWriteRefusal`).
@@ -24827,14 +24757,6 @@ export class Realm {
     // soft delete, through the run's batch (see `#runBatchCore`). A run that
     // may only read removes nothing.
     let run = this.#runOverlay(requestContext);
-    if (requestContext.automationRun) {
-      let runRefusal = run
-        ? this.#runWriteWithoutDirectWrite(requestContext)
-        : this.#readOnlyRunRemovalRefusal(request, requestContext);
-      if (runRefusal) {
-        return runRefusal;
-      }
-    }
     let requestedPath = this.paths.local(new URL(request.url));
     let reqURL = request.url.replace(/\.json$/, '');
     // strip off query params

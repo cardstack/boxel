@@ -49,6 +49,9 @@ export type RefusalReason =
   // The person an automation run acts as is not a direct writer of the
   // run's realm; the run ends.
   | { code: 'not-a-direct-writer' }
+  // An automation run asked to remove a file in a realm it may only read,
+  // which has no overlay to stage the removal in. Nothing was staged.
+  | { code: 'run-write-not-staged' }
   // An OAuth token sent in the query string or a form body (RFC 6750 §2).
   | { code: 'token-not-in-header' }
   // A form body too large to look through for a token.
@@ -140,6 +143,7 @@ export const REFUSAL_REASON_CODES = [
   'forbidden',
   'archived',
   'not-a-direct-writer',
+  'run-write-not-staged',
   'token-not-in-header',
   'form-body-too-large',
   'token-refused',

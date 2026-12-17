@@ -84,6 +84,7 @@ export async function answerRefusal(
       return;
     case 'forbidden':
     case 'not-a-direct-writer':
+    case 'run-write-not-staged':
     case 'archived':
     case 'render-credential-unavailable':
       await sendResponseForForbiddenRequest(ctxt, message);
