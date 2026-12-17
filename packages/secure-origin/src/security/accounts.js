@@ -217,15 +217,20 @@ export function keepWithoutSession(user) {
 
 // Switches the window to the account kept as `user` and checks its session
 // with the server. Answers the session, or undefined when it has ended: the
-// account then stays listed to sign in again, and the window is left signed
-// out, its previous account kept.
+// account then stays listed to sign in again, and the window goes back to the
+// account it had, so leaving the switch without signing in leaves the browser
+// signed in as before.
 export async function switchToKept(config, user) {
+  let previous = storedSession()?.user;
   if (!switchTo(user)) {
     return undefined;
   }
   let session = await liveSession(config);
   if (session?.user === user) {
     return session;
+  }
+  if (previous && previous !== user) {
+    switchTo(previous);
   }
   keepWithoutSession(user);
   return undefined;
