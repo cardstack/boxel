@@ -83,6 +83,7 @@ module('Pretui | components/input', function (hooks) {
     </template>);
     input = q('[data-test-name]');
     assert.notOk(q('[data-test-pretui-text-control-error]'), 'disabled: no error row');
+    assert.false(input.hasAttribute('aria-invalid'), 'disabled: not invalid');
     assert.false(input.hasAttribute('aria-errormessage'));
     assert.deepEqual(
       ids(input, 'aria-describedby'),
