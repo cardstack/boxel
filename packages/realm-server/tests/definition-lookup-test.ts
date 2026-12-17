@@ -548,6 +548,19 @@ module(basename(import.meta.filename), function () {
       );
     });
 
+    test('a tab entry cannot carry an indexer_version', async function (assert) {
+      // Tab lookups filter on `builder` alone, so a versioned tab entry would
+      // be a second tab entry for the same module.
+      await assert.rejects(
+        dbAdapter.execute(
+          `INSERT INTO modules (url, builder, indexer_version, definitions, deps, created_at, resolved_realm_url, cache_scope, auth_user_id)
+           VALUES ($1, 'tab', 'v1', '{}', '[]', $2, $3, 'public', '')`,
+          { bind: [`${realmURL}versioned.gts`, Date.now(), realmURL] },
+        ),
+        /modules_tab_unversioned/,
+      );
+    });
+
     // A populate is the one moment a definition is derived from a running
     // module rather than read back from a row, so it is the one moment the
     // tab it runs in has to be holding the current bytes. Threading the

@@ -17,6 +17,11 @@ exports.up = (pgm) => {
     },
     indexer_version: { type: 'varchar', notNull: true, default: '' },
   });
+  // Lookups pick tab entries by `builder` alone, which is only sound while a
+  // module, scope and user have one tab entry.
+  pgm.addConstraint('modules', 'modules_tab_unversioned', {
+    check: "builder <> 'tab' OR indexer_version = ''",
+  });
   pgm.dropConstraint('modules', 'modules_pkey');
   pgm.addConstraint('modules', 'modules_pkey', {
     primaryKey: [
@@ -39,5 +44,6 @@ exports.down = (pgm) => {
   pgm.addConstraint('modules', 'modules_pkey', {
     primaryKey: ['url_hash', 'cache_scope', 'auth_user_id'],
   });
+  pgm.dropConstraint('modules', 'modules_tab_unversioned');
   pgm.dropColumns('modules', ['builder', 'indexer_version']);
 };
