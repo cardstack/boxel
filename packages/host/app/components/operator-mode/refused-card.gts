@@ -15,18 +15,19 @@ import type OperatorModeStateService from '../../services/operator-mode-state-se
 // the card itself, or on the realm info the card needs, which the realm
 // service reports as "Failed to fetch realm info for <realm>: 403". A realm
 // whose policy hides a card from an account answers it 404, as it does a card
-// that isn't there, so a 404 is taken as a refusal only when the account
-// can't read the card's realm (`canReadRealm`); for an account that can, a
-// 404 is a missing card. Every other error is a fault in the card or the
-// realm, and keeps its own message.
+// that isn't there, so a 404 is taken as a refusal only when the realm admits
+// the account through its policy alone (`judgedByPolicy`, the realm service's
+// `admitsOnlyThroughPolicy`). Any other 404 is a missing card, including one
+// in a realm the host doesn't know yet. Every other error is a fault in the
+// card or the realm, and keeps its own message.
 export function isRefusal(
   error: CardErrorJSONAPI,
-  canReadRealm: boolean,
+  judgedByPolicy: boolean,
 ): boolean {
   if (error.status === 401 || error.status === 403) {
     return true;
   }
-  if (error.status === 404 && !canReadRealm && !error.awaitingIndex) {
+  if (error.status === 404 && judgedByPolicy && !error.awaitingIndex) {
     return true;
   }
   return [error.message, error.title].some(

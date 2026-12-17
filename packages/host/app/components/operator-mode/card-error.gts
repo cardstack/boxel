@@ -10,6 +10,7 @@ import { FileAlert, ExclamationCircle } from '@cardstack/boxel-ui/icons';
 
 import {
   importScopedCSS,
+  ri,
   scopedCSSLoadWarnings,
   stringifyErrorForLog,
 } from '@cardstack/runtime-common';
@@ -236,11 +237,15 @@ export default class CardErrorComponent extends Component<Signature> {
     return (
       Boolean(ENV.featureFlags?.ACCOUNT_SWITCHER) &&
       !this.isAwaitingIndex &&
-      isRefusal(
-        this.args.error,
-        this.args.error.id ? this.realm.canRead(this.args.error.id) : false,
-      )
+      isRefusal(this.args.error, this.judgedByPolicy)
     );
+  }
+
+  // Whether the card's realm admits this account only through its policy,
+  // the one case where the realm answers 404 to hide a card.
+  private get judgedByPolicy() {
+    let realm = this.args.error.realm ?? this.args.error.id;
+    return realm ? this.realm.admitsOnlyThroughPolicy(ri(realm)) : false;
   }
 
   private get headerIcon() {

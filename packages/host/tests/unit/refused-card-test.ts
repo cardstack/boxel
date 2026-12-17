@@ -31,19 +31,19 @@ module('Unit | refused-card', function () {
     );
   });
 
-  test('a card hidden from an account that can’t read its realm', function (assert) {
+  test('a card hidden by the policy of a realm that judges the account by it', function (assert) {
     assert.true(
-      isRefusal(error({ status: 404, message: 'Could not find it' }), false),
+      isRefusal(error({ status: 404, message: 'Could not find it' }), true),
       'its realm answers 404 to an account its policy refuses',
     );
     assert.false(
-      isRefusal(error({ status: 404, message: 'Could not find it' }), true),
-      'an account that reads the realm is told the card is missing',
+      isRefusal(error({ status: 404, message: 'Could not find it' }), false),
+      'any other account is told the card is missing',
     );
   });
 
   test('any other error keeps its own message', function (assert) {
-    assert.false(isRefusal(error({ status: 404, message: 'missing' }), true));
+    assert.false(isRefusal(error({ status: 404, message: 'missing' }), false));
     assert.false(
       isRefusal(
         error({
@@ -53,8 +53,6 @@ module('Unit | refused-card', function () {
         true,
       ),
     );
-    assert.false(
-      isRefusal(error({ message: 'Cannot read properties' }), false),
-    );
+    assert.false(isRefusal(error({ message: 'Cannot read properties' }), true));
   });
 });
