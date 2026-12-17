@@ -84,6 +84,7 @@ import {
   registerListUser,
   setWorkspaceListOf,
 } from './helpers/workspace-list.ts';
+import { registerServedRealm } from './helpers/capture-route.ts';
 
 // ============================================================================
 // The realm server's in-process `RealmAccess` (`lib/mcp-realm-access.ts`),
@@ -231,6 +232,10 @@ module(basename(import.meta.filename), function (hooks) {
     },
   });
 
+  hooks.beforeEach(async function () {
+    await registerServedRealm(db, READ_REALM);
+  });
+
   let harness: RealmAccessHarness<RealmServerMcpCaller> = {
     access: () => inProcessRealmAccess(mcpHost(db, readRealm)),
     served: [
@@ -242,6 +247,7 @@ module(basename(import.meta.filename), function (hooks) {
       'readFile',
       'checkCapabilities',
       'prerenderModule',
+      'capture',
     ],
     async readWorkspace() {
       await registerReadRealm(db);

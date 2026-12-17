@@ -34,6 +34,7 @@ import {
   isRealmRefusal,
   realmAccessWith,
   type Capabilities,
+  type CaptureResult,
   type JsonApiDocument,
   type RealmAccess,
   type RealmRefusal,
@@ -87,9 +88,15 @@ import {
   listWorkspaces,
 } from '../realm-procedures/procedures/list-workspaces.ts';
 import {
+  registeredRealm,
   registeredRealmTarget,
   reportFailure,
 } from '../realm-procedures/http.ts';
+import {
+  capture as captureProcedure,
+  decodeCapture,
+  type CaptureOutcome,
+} from '../realm-procedures/procedures/capture.ts';
 import {
   PRERENDER_MODULE_FAILURE,
   prerenderModule,
@@ -131,7 +138,8 @@ export type InProcessRealmAccessHost = ClearHost &
   Pick<RealmServerDeps, 'oauthResource'> &
   ProcedureHost<typeof listWorkspaces> &
   ProcedureHost<typeof searchEntries> &
-  ProcedureHost<typeof prerenderModule> & {
+  ProcedureHost<typeof prerenderModule> &
+  ProcedureHost<typeof captureProcedure> & {
     realmFor(url: URL): Promise<Realm | undefined>;
     // The rate buckets every call is held to, and where they are counted.
     mcpLimits: McpLimits;
@@ -289,13 +297,65 @@ export function inProcessRealmAccess(
       }
       return answer;
     },
+    // Through the realm server's `execute`, as `/_capture` is served: the
+    // realm the input names is the call's target, read as the route reads
+    // it, and the rest of the input, which mirrors the route's attributes, is
+    // decoded only once Clear admits the caller. The capture's bytes are the
+    // answer; a render that failed is `render-failed`, in the words the route
+    // gives that caller, and one still running when the wait ran out is
+    // `unavailable`, since a retry answers from the store.
+    async capture(input, caller) {
+      try {
+        let target = await registeredRealm(host.dbAdapter, input.realm);
+        if ('refused' in target) {
+          return {
+            refused:
+              target.refused.code === 'not-found'
+                ? 'not-found'
+                : 'invalid-input',
+            message: target.message,
+          };
+        }
+        let { realm: _realm, ...attributes } = input;
+        let outcome = await runOnServer(
+          host,
+          captureProcedure,
+          caller,
+          {
+            target,
+            input: async () => {
+              let decoded = decodeCapture(
+                { ...attributes } as Record<string, unknown>,
+                target.realm,
+                null,
+              );
+              return 'invalid' in decoded
+                ? invalidInput(caller, decoded.invalid)
+                : decoded;
+            },
+          },
+          { failure: CAPTURE_FAILURE },
+        );
+        if (isRealmRefusal(outcome)) {
+          return outcome;
+        }
+        return capturedBytes(outcome);
+      } catch (e: unknown) {
+        reportFailure(
+          log,
+          `could not ${CAPTURE_FAILURE.log} for user ${pseudonym(caller.oauthCaller.userId)}`,
+          e,
+        );
+        return { refused: 'unavailable', message: CAPTURE_FAILURE.answer };
+      }
+    },
     async listWorkspaces(_input, caller) {
       // Through the realm server's `execute`, as the route is served.
       let list = await runOnServer(
         host,
         listWorkspaces,
         caller,
-        { target: { kind: 'caller' }, input: {} },
+        { target: { kind: 'caller' }, input: async () => ({}) },
         {
           // The route answers this 404: this server keeps no list for the
           // user.
@@ -428,8 +488,10 @@ async function realmHolding(
 // Runs a realm-server procedure for a call: the realm server's counterpart of
 // `runInRealm`. The realm server's `execute` clears the call with its Clear,
 // as the route's is cleared, for the requester the `/mcp` controller built,
-// and holds it to `/mcp`'s Limits step. `answer`, where given, finishes the
-// result while the call still holds what its Limits step took (a search
+// and holds it to `/mcp`'s Limits step. The input is decoded only once Clear
+// admits the call (`call.input`), as the route's is. `answer`, where given,
+// finishes the result while the call still holds what its Limits step took (a
+// search
 // computes the search it prepared there, in its admission slot). Its refusal
 // is mapped to the connector's code, a result that isn't there is
 // `not-found` worded by `notFound`, a failure the work worded is
@@ -446,7 +508,7 @@ async function runOnServer<
   host: ClearHost & NoInfer<H> & { mcpLimits: McpLimits },
   procedure: ServerProcedure<I, O | undefined, C, H>,
   caller: RealmServerMcpCaller,
-  call: { target: Target; input: I },
+  call: { target: Target; input: () => Promise<I | Refusal> },
   {
     notFound,
     failure,
@@ -465,7 +527,7 @@ async function runOnServer<
       {
         requester: caller.requester,
         target: call.target,
-        input: async () => call.input,
+        input: call.input,
         transport: 'mcp',
       },
       limits.step,
@@ -722,6 +784,50 @@ async function realmsToSearch(
     return { refused: 'not-found', message: realmsNotFound(unknown) };
   }
   return realms;
+}
+
+const CAPTURE_FAILURE = {
+  answer: 'The capture could not be made. Try again.',
+  log: 'make a capture',
+};
+
+// A capture's answer as the connector's: its bytes, or why there are none.
+function capturedBytes(outcome: CaptureOutcome): CaptureResult | RealmRefusal {
+  if (outcome.kind === 'pending') {
+    return {
+      refused: 'unavailable',
+      message: `The capture is still rendering. Try again in ${outcome.retryAfterSeconds} seconds.`,
+    };
+  }
+  let { status, base64, contentType, error } = outcome.attributes;
+  if (status !== 'ready') {
+    return {
+      refused: 'render-failed',
+      message: error || `The capture could not be drawn (${status}).`,
+    };
+  }
+  if (base64 === undefined || contentType === undefined) {
+    throw new Error('a ready capture for /mcp carried no bytes');
+  }
+  return {
+    contentType,
+    bytes: new Uint8Array(Buffer.from(base64, 'base64')),
+  };
+}
+
+// An input the route would answer 400, as the refusal Clear's own
+// `invalid-input` is.
+function invalidInput(caller: RealmServerMcpCaller, message: string): Refusal {
+  return {
+    refusal: true,
+    kind: 'final',
+    reason: { code: 'invalid-input' },
+    requester: caller.requester,
+    ...(caller.requester.kind === 'user'
+      ? { effectiveUser: caller.requester.bearer }
+      : {}),
+    message,
+  };
 }
 
 // A failure the work worded (ADR 055 §1.3), with its words: the work

@@ -37,9 +37,11 @@ export type RealmServerDeps = CreateRoutesArgs & {
   // The paired homeserver's name (`matrixClient.serverName`).
   matrixServerName: string;
   // The OAuth resource the callers it serves present tokens for, where the
-  // provider is on: its scopes, which a ceiling refusal names the step-up
-  // scopes from, and its challenge, which an OAuth refusal is worded with.
+  // provider is on: its identifier, which a capture's tab tokens name; its
+  // scopes, which a ceiling refusal names the step-up scopes from; and its
+  // challenge, which an OAuth refusal is worded with.
   oauthResource?: {
+    id: string;
     scopes: readonly OAuthScope[];
     challenge: ChallengeWording;
   };
