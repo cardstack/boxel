@@ -483,6 +483,78 @@ module(basename(import.meta.filename), function () {
       );
     });
 
+    test('reads the realm before Clear and the module URL only after it', async function (assert) {
+      let realm = 'http://example.test/';
+      // A database that answers the realm registry as `registered` says, and
+      // every other query from `rows`.
+      function withRegistry(rows: any[], registered: boolean) {
+        let dbAdapter = makeDbAdapter(rows);
+        let answer = dbAdapter.execute.bind(dbAdapter);
+        dbAdapter.execute = async (sql: string, opts?: ExecuteOptions) =>
+          /FROM realm_registry/i.test(sql)
+            ? registered
+              ? [{ id: 'registry-id', disk_id: 'disk-id', kind: 'source' }]
+              : []
+            : await answer(sql, opts);
+        return dbAdapter;
+      }
+      async function check(dbAdapter: DBAdapter, attributes: object) {
+        let { prerenderer, renderCalls } = makePrerenderer();
+        let app = new Koa();
+        let router = new Router();
+        router.post(
+          '/_prerender-module',
+          jwtMiddleware(realmSecretSeed, dbAdapter),
+          moduleCheck(dbAdapter, prerenderer),
+        );
+        app.use(router.routes());
+        let token = createJWT(
+          { user: '@someone:localhost', sessionRoom: '!room:localhost' },
+          realmSecretSeed,
+        );
+        let response = await supertest(app.callback())
+          .post('/_prerender-module')
+          .set('Authorization', `Bearer ${token}`)
+          .send({ data: { attributes } });
+        return { status: response.status, text: response.text, renderCalls };
+      }
+      let reader = [
+        {
+          username: '@someone:localhost',
+          read: true,
+          write: false,
+          realm_owner: false,
+        },
+      ];
+
+      let unregistered = await check(withRegistry(reader, false), {
+        realm,
+        url: `${realm}module.gts`,
+      });
+      assert.strictEqual(unregistered.status, 404, 'a realm not held here');
+      assert.true(
+        unregistered.text.includes(`Realm not found: ${realm}`),
+        unregistered.text,
+      );
+
+      let stranger = await check(withRegistry([], true), { realm });
+      assert.strictEqual(
+        stranger.status,
+        403,
+        'a caller with no permission is refused before the URL is read',
+      );
+
+      let noURL = await check(withRegistry(reader, true), { realm });
+      assert.strictEqual(noURL.status, 400, 'a reader without a URL');
+      assert.true(noURL.text.includes('Missing url in attributes'), noURL.text);
+
+      assert.deepEqual(
+        [unregistered, stranger, noURL].flatMap((r) => r.renderCalls),
+        [],
+        'nothing renders',
+      );
+    });
+
     test('drops a caller-supplied loaderEpoch and clearCache before it reaches the prerenderer', async function (assert) {
       let { prerenderer, renderCalls } = makePrerenderer();
       let realm = 'http://example.test/';

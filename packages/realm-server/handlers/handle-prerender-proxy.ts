@@ -16,12 +16,10 @@ import {
   type Prerenderer,
   type RenderRouteOptions,
 } from '@cardstack/runtime-common';
-import { isRefusal } from '@cardstack/runtime-common/realm-procedures/refusal';
 import type { UserRequester } from '@cardstack/runtime-common/realm-procedures/requester';
 
 import {
   fetchRequestFromContext,
-  requesterOfRequest,
   sendResponseForBadRequest,
   sendResponseForUnauthorizedRequest,
   sendResponseForForbiddenRequest,
@@ -247,7 +245,7 @@ export default function handlePrerenderProxy({
 // `input` and `encode` to read once Clear admits the call.
 interface PrerenderAttributes {
   realm: string;
-  url: string;
+  url?: string;
   renderOptions?: RenderRouteOptions;
 }
 
@@ -261,11 +259,21 @@ function attributesFor(ctxt: Koa.Context): PrerenderAttributes {
   return attrs;
 }
 
+// The module's URL, which `input` checked before the work ran.
+function answeredURL(ctxt: Koa.Context): string {
+  let { url } = attributesFor(ctxt);
+  if (!url) {
+    throw new Error('the module check was answered without its url');
+  }
+  return url;
+}
+
 // The module check's codec. The realm the call is about is in the JSON:API
-// body, beside the module's URL, so the target reader reads the whole body,
-// refusing a malformed one in the route's own words. A realm this server
-// doesn't hold is refused as one the caller has no permission in, in the
-// route's own words, not as a missing realm.
+// body, beside the module's URL, so the target reader parses the body and
+// reads the realm from it, refusing a body it can't read in the route's own
+// words and a realm this server doesn't hold as `realmTarget` does. The
+// module's URL is the rest of the input, checked only once Clear admits the
+// call (ADR 055 §1.1).
 export const prerenderModuleCodec: ServeCodec<
   PrerenderModuleInput,
   ModuleRenderResponse,
@@ -292,13 +300,6 @@ export const prerenderModuleCodec: ServeCodec<
         'Request body must include data.attributes',
       );
     }
-    if (!attrs.url) {
-      return targetRefusal(
-        ctxt,
-        { code: 'invalid-input' },
-        'Missing url in attributes',
-      );
-    }
     if (!attrs.realm) {
       return targetRefusal(
         ctxt,
@@ -306,30 +307,25 @@ export const prerenderModuleCodec: ServeCodec<
         'Missing realm in attributes',
       );
     }
-    let target = await realmTarget(() => attrs.realm)(ctxt, deps);
-    if (isRefusal(target) && target.reason.code === 'not-found') {
-      let requester = requesterOfRequest(ctxt);
-      let caller = requester.kind === 'user' ? requester.bearer : 'the caller';
-      return targetRefusal(
-        ctxt,
-        { code: 'forbidden' },
-        `${caller} does not have permissions in ${attrs.realm}`,
-      );
-    }
     attributesOf.set(ctxt, attrs);
-    return target;
+    return await realmTarget(() => attrs.realm)(ctxt, deps);
   },
   async input(ctxt) {
     let { url, renderOptions } = attributesFor(ctxt);
+    if (!url) {
+      return targetRefusal(
+        ctxt,
+        { code: 'invalid-input' },
+        'Missing url in attributes',
+      );
+    }
     return { url, ...(renderOptions ? { renderOptions } : {}) };
   },
   async encode(ctxt, response) {
     await setContextResponse(
       ctxt,
       new Response(
-        JSON.stringify(
-          prerenderModuleDocument(attributesFor(ctxt).url, response),
-        ),
+        JSON.stringify(prerenderModuleDocument(answeredURL(ctxt), response)),
         {
           status: 201,
           headers: { 'content-type': 'application/vnd.api+json' },
