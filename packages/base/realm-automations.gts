@@ -27,6 +27,9 @@ import { Field } from '@cardstack/pretui/components/field';
 import { FormatDate } from '@cardstack/pretui/components/format-date';
 import { Item } from '@cardstack/pretui/components/item';
 import { List } from '@cardstack/pretui/components/list';
+import { Pagination } from '@cardstack/pretui/components/pagination';
+import { SegmentedControl } from '@cardstack/pretui/components/segmented-control';
+import { Select } from '@cardstack/pretui/components/select';
 import { Spinner } from '@cardstack/pretui/components/spinner';
 import CalendarClockIcon from '@cardstack/boxel-icons/calendar-clock';
 import PlusIcon from '@cardstack/boxel-icons/plus';
@@ -574,6 +577,94 @@ function glanceText(automation: Automation): string | undefined {
   }
 }
 
+// The console's filters, by what the realm's list says of each automation.
+type AutomationShow = 'all' | 'running' | 'attention' | 'paused' | 'failed';
+
+function automationShows(
+  show: AutomationShow,
+  automation: Automation,
+): boolean {
+  let { attributes } = automation;
+  switch (show) {
+    case 'running':
+      return Boolean(attributes.currentRun);
+    case 'attention':
+      return Boolean(attributes.notice?.forViewer);
+    case 'paused':
+      return attributes.switchedOn && attributes.state === 'paused';
+    case 'failed':
+      return attributes.lastResult === 'error';
+    default:
+      return true;
+  }
+}
+
+// The console's orders. Ties keep the realm's own order, by name.
+type AutomationSort = 'ran' | 'next' | 'changed';
+
+const AUTOMATION_SORTS: {
+  value: AutomationSort;
+  label: string;
+  phrase: string;
+}[] = [
+  {
+    value: 'ran',
+    label: 'Most recently run',
+    phrase: 'most recently run first',
+  },
+  {
+    value: 'next',
+    label: 'Soonest next run',
+    phrase: 'soonest next run first',
+  },
+  {
+    value: 'changed',
+    label: 'Most recently changed',
+    phrase: 'most recently changed first',
+  },
+];
+
+// When the automation's latest run started, or the last run finished, as
+// epoch ms, for Most recently run.
+function lastRunAt(automation: Automation): number {
+  let { currentRun, lastFinishedAt } = automation.attributes;
+  let at = Date.parse(currentRun?.startedAt ?? lastFinishedAt ?? '');
+  return Number.isFinite(at) ? at : -Infinity;
+}
+
+// The next run as one instant, so automations in different time zones sort
+// against each other; an automation with no run due sorts last.
+function nextRunAt(automation: Automation): number {
+  let { switchedOn, state, nextRun } = automation.attributes;
+  let at = switchedOn && state === 'active' ? Date.parse(nextRun ?? '') : NaN;
+  return Number.isFinite(at) ? at : Infinity;
+}
+
+function lastChangedAt(automation: Automation): number {
+  let at = Date.parse(automation.attributes.lastChangedAt ?? '');
+  return Number.isFinite(at) ? at : -Infinity;
+}
+
+function sortAutomations(
+  automations: Automation[],
+  sort: AutomationSort,
+): Automation[] {
+  let order = new Map(automations.map((a, i) => [a.id, i]));
+  let tie = (a: Automation, b: Automation) =>
+    order.get(a.id)! - order.get(b.id)!;
+  let by: (a: Automation, b: Automation) => number =
+    sort === 'next'
+      ? (a, b) => nextRunAt(a) - nextRunAt(b)
+      : sort === 'changed'
+        ? (a, b) => lastChangedAt(b) - lastChangedAt(a)
+        : (a, b) => lastRunAt(b) - lastRunAt(a);
+  // Two infinities of the same sign subtract to NaN, which reads as a tie.
+  return [...automations].sort((a, b) => by(a, b) || tie(a, b));
+}
+
+// How many automations the console lists on a page.
+const AUTOMATION_PAGE_SIZE = 10;
+
 interface AutomationsFrameSignature {
   Args: { format: 'edit' | 'isolated' | undefined };
   Blocks: { action: []; default: [] };
@@ -707,6 +798,9 @@ export default class RealmAutomations extends GlimmerComponent<RealmAutomationsS
   // automation card opened the console on, or the one a notice's Show asked
   // for.
   @tracked private toReveal: string | undefined;
+  @tracked private show: AutomationShow = 'all';
+  @tracked private sort: AutomationSort = 'ran';
+  @tracked private page = 1;
 
   // The last reveal request the section took, so a re-render never takes
   // the same request again.
@@ -889,6 +983,104 @@ export default class RealmAutomations extends GlimmerComponent<RealmAutomationsS
 
   private rowLabel = (automation: Automation) => automationTitle(automation);
 
+  private get showOptions() {
+    let count = (show: AutomationShow) =>
+      this.automations.filter((a) => automationShows(show, a)).length;
+    return [
+      { value: 'all', label: `All · ${this.automations.length}` },
+      { value: 'running', label: `Running now · ${count('running')}` },
+      { value: 'attention', label: `Needs attention · ${count('attention')}` },
+      { value: 'paused', label: `Paused · ${count('paused')}` },
+      { value: 'failed', label: `Failed · ${count('failed')}` },
+    ];
+  }
+
+  private get sortOptions() {
+    return AUTOMATION_SORTS.map(({ value, label }) => ({ value, label }));
+  }
+
+  // The automations the filter shows, in the chosen order.
+  private get matches(): Automation[] {
+    return sortAutomations(
+      this.automations.filter((a) => automationShows(this.show, a)),
+      this.sort,
+    );
+  }
+
+  private get pages(): number {
+    return Math.max(1, Math.ceil(this.matches.length / AUTOMATION_PAGE_SIZE));
+  }
+
+  // The page showing: the one holding the automation to reveal, while there
+  // is one, so the row the reveal scrolls to is listed.
+  private get currentPage(): number {
+    let index = this.toReveal
+      ? this.matches.findIndex((a) => a.id === this.toReveal)
+      : -1;
+    if (index >= 0) {
+      return Math.floor(index / AUTOMATION_PAGE_SIZE) + 1;
+    }
+    return Math.min(this.page, this.pages);
+  }
+
+  private get pageItems(): Automation[] {
+    let start = (this.currentPage - 1) * AUTOMATION_PAGE_SIZE;
+    return this.matches.slice(start, start + AUTOMATION_PAGE_SIZE);
+  }
+
+  private get paged(): boolean {
+    return this.pages > 1;
+  }
+
+  private get filtering(): boolean {
+    return this.show !== 'all';
+  }
+
+  private get rangeLabel(): string {
+    let n = this.matches.length;
+    if (!n) {
+      return 'No automations match the filter';
+    }
+    if (n === 1) {
+      return '1 automation';
+    }
+    let start = (this.currentPage - 1) * AUTOMATION_PAGE_SIZE + 1;
+    let end = Math.min(n, start + AUTOMATION_PAGE_SIZE - 1);
+    let phrase = AUTOMATION_SORTS.find((s) => s.value === this.sort)!.phrase;
+    return `${start}–${end} of ${n}, ${phrase}`;
+  }
+
+  private setShow = (value: string) => {
+    this.show = (value || 'all') as AutomationShow;
+    this.page = 1;
+  };
+
+  private setSort = (value: string) => {
+    this.sort = (value || 'ran') as AutomationSort;
+    this.page = 1;
+  };
+
+  private setPage = (page: number) => {
+    this.page = page;
+  };
+
+  private clearFilter = () => {
+    this.show = 'all';
+    this.page = 1;
+  };
+
+  // Shows every automation before revealing one, so no filter hides the
+  // automation's row.
+  private revealAutomation(automation: string) {
+    if (
+      !this.matches.some((a) => a.id === automation) &&
+      this.automations.some((a) => a.id === automation)
+    ) {
+      this.show = 'all';
+    }
+    this.toReveal = automation;
+  }
+
   // A click on an automation, or Enter on its row, opens the automation's
   // card in its isolated view.
   private openAutomation = (automation: Automation) => {
@@ -938,7 +1130,7 @@ export default class RealmAutomations extends GlimmerComponent<RealmAutomationsS
   // A notice's Show: scrolls the automation's row into view, moves the list's
   // focus to the row, and marks the row.
   private revealNoticed = (automation: string) => {
-    this.toReveal = automation;
+    this.revealAutomation(automation);
   };
 
   // Takes each reveal request from the view around the section once, after
@@ -951,7 +1143,7 @@ export default class RealmAutomations extends GlimmerComponent<RealmAutomationsS
       }
       this.takenRevealRequest = request;
       schedule('afterRender', () => {
-        this.toReveal = request.automation;
+        this.revealAutomation(request.automation);
       });
     },
   );
@@ -971,6 +1163,8 @@ export default class RealmAutomations extends GlimmerComponent<RealmAutomationsS
         if (removed || this.toReveal !== id) {
           return;
         }
+        // The page that holds the row stays showing once the reveal ends.
+        this.page = this.currentPage;
         this.toReveal = undefined;
         this.focused = id;
         element.scrollIntoView({ block: 'center' });
@@ -1081,8 +1275,62 @@ export default class RealmAutomations extends GlimmerComponent<RealmAutomationsS
                 the rows agree with the notices a view lists from the
                 same reads. }}
             {{#if this.automations.length}}
+              <div
+                class='controls'
+                role='search'
+                aria-label='Find automations'
+                data-test-realm-automations-controls
+              >
+                <SegmentedControl
+                  @options={{this.showOptions}}
+                  @value={{this.show}}
+                  @onValueChange={{this.setShow}}
+                  @label='Show'
+                  data-test-realm-automations-show
+                />
+                <label class='sort'>
+                  <span class='sort-label'>Sort</span>
+                  <Select
+                    class='sort-select'
+                    @options={{this.sortOptions}}
+                    @value={{this.sort}}
+                    @onValueChange={{this.setSort}}
+                    @label='Sort automations'
+                    data-test-realm-automations-sort
+                  />
+                </label>
+              </div>
+              <div class='results-head'>
+                <span class='range-line'>
+                  <span
+                    class='range'
+                    role='status'
+                    data-test-realm-automations-range
+                  >{{this.rangeLabel}}</span>
+                  {{#if this.filtering}}
+                    <Button
+                      @size='xs'
+                      @appearance='plain'
+                      {{on 'click' this.clearFilter}}
+                      data-test-realm-automations-clear-filter
+                    >
+                      Clear filter
+                    </Button>
+                  {{/if}}
+                </span>
+                {{#if this.paged}}
+                  <Pagination
+                    @pages={{this.pages}}
+                    @page={{this.currentPage}}
+                    @onPageChange={{this.setPage}}
+                    data-test-realm-automations-pagination
+                  />
+                {{/if}}
+              </div>
+            {{/if}}
+            {{#if this.pageItems.length}}
               <List
-                @items={{this.automations}}
+                @items={{this.pageItems}}
                 @label='Automations'
                 @rowLabel={{this.rowLabel}}
                 @divided={{false}}
@@ -1098,6 +1346,14 @@ export default class RealmAutomations extends GlimmerComponent<RealmAutomationsS
                   />
                 </:item>
               </List>
+            {{else if this.automations.length}}
+              <EmptyState
+                @title='No automations match the filter'
+                @size='s'
+                data-test-realm-automations-no-match
+              >
+                Clear the filter to list every automation in this workspace.
+              </EmptyState>
             {{else if this.listsEmptyState}}
               <EmptyState
                 @title='No automations'
@@ -1189,6 +1445,44 @@ export default class RealmAutomations extends GlimmerComponent<RealmAutomationsS
       }
       .realm-automations:not(:has(*)) {
         display: none;
+      }
+      .controls {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: var(--boxel-sp-xs) var(--boxel-sp-sm);
+      }
+      .sort {
+        margin-inline-start: auto;
+        display: inline-flex;
+        align-items: center;
+        gap: var(--boxel-sp-xs);
+      }
+      .sort-label {
+        font-size: var(--boxel-font-size-xs);
+        font-weight: 600;
+        letter-spacing: var(--boxel-lsp-lg);
+        text-transform: uppercase;
+        color: var(--muted-foreground);
+      }
+      .sort-select {
+        inline-size: 13rem;
+      }
+      .results-head {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: space-between;
+        gap: var(--boxel-sp-xs);
+      }
+      .range-line {
+        display: inline-flex;
+        align-items: center;
+        gap: var(--boxel-sp-xs);
+      }
+      .range {
+        color: var(--muted-foreground);
+        font-size: var(--boxel-font-size-sm);
       }
       .readers {
         display: grid;

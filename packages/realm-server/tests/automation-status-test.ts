@@ -2895,7 +2895,20 @@ module(basename(import.meta.filename), function (hooks) {
           [`${testRealm.url}automations/weekly`, automationURL()],
           'in order of name',
         );
-        assert.deepEqual(weekly.attributes, {
+        let card = await request
+          .get('/automations/weekly')
+          .set('Accept', SupportedMimeType.CardJson)
+          .set(
+            'Authorization',
+            `Bearer ${createJWT(testRealm, ADMIN, ['read', 'write'])}`,
+          );
+        let { lastChangedAt, ...rest } = weekly.attributes;
+        assert.strictEqual(
+          lastChangedAt,
+          new Date(card.body.data.meta.lastModified * 1000).toISOString(),
+          'when the card last changed, as the card itself says',
+        );
+        assert.deepEqual(rest, {
           title: 'A weekly digest',
           switchedOn: false,
           state: null,
