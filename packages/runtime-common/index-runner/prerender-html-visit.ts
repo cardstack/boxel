@@ -1688,7 +1688,7 @@ async function renderPubliclyReadablePrerender({
       batchId,
       ...(renderScope !== undefined ? { renderScope } : {}),
       visitType: 'prerender-html',
-      renderOptions,
+      renderOptions: { ...renderOptions, asVisitor: true },
       cardSource: {
         ...withLinksAsServed(cardSource, served),
         linked: await linkedCardSources(served, realmURL, reader),

@@ -201,6 +201,15 @@ const GOVERNED_POLICY_CARD = JSON.stringify({
           grants: [{ operation: 'read', where: 'actor() == "anonymous"' }],
         },
         {
+          // A card that reads the realm's type summary, which visitors may
+          // not read.
+          targetType: {
+            module: rri('@cardstack/base/workspace'),
+            name: 'Workspace',
+          },
+          grants: [{ operation: 'read', where: 'actor() == "anonymous"' }],
+        },
+        {
           targetType: TS_FILE_DEF,
           grants: [
             {
@@ -297,6 +306,17 @@ module(basename(import.meta.filename), function (hooks) {
               headline: 'Release notes',
             }),
             'team/ada.json': card('../home', 'Home', { headline: 'Ada' }),
+            'docs/space.json': JSON.stringify({
+              data: {
+                type: 'card',
+                meta: {
+                  adoptsFrom: {
+                    module: '@cardstack/base/workspace',
+                    name: 'Workspace',
+                  },
+                },
+              },
+            }),
             'front.gts': FRONT_MODULE,
             'vault.gts': VAULT_MODULE,
             'front.json': JSON.stringify({
@@ -639,6 +659,16 @@ module(basename(import.meta.filename), function (hooks) {
       org.status,
       401,
       'a realm that opens nothing to visitors still asks them to sign in',
+    );
+  });
+
+  test('a page whose card reads something visitors may not read is server-rendered without it', async function (assert) {
+    let response = await page('/docs/space', GOVERNED_HOST);
+
+    assert.strictEqual(response.status, 200, response.text.slice(0, 300));
+    assert.true(
+      response.text.includes('This space holds cards'),
+      "the card's markup rendered as a visitor is served",
     );
   });
 
