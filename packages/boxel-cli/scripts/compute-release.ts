@@ -321,18 +321,21 @@ export function unstableCounters(base: string, versions: unknown[]): number[] {
 }
 
 function fetchNpmVersions(): unknown[] {
-  // `npm view ... versions --json` yields an array, or a bare string when
-  // exactly one version is published; `[].concat` normalizes both. We
-  // deliberately don't swallow a non-zero exit (npm outage / registry error):
-  // treating it as "nothing published" would pick `-unstable.0` and re-create
-  // the version collision this whole change exists to prevent. The package
-  // already exists on npm, so the first-publish E404 case isn't reachable.
-  const raw = execSync('npm view @cardstack/boxel-cli versions --json', {
+  // Every version npm has ever accepted, including unpublished ones, which
+  // npm still refuses to publish over. `versions` lists only the live ones,
+  // so the keys of `time` are read instead (minus its `created` and
+  // `modified` entries, which aren't versions and `unstableCounters` drops).
+  // We deliberately don't swallow a non-zero exit (npm outage / registry
+  // error): treating it as "nothing published" would pick `-unstable.0` and
+  // re-create the version collision this whole change exists to prevent. The
+  // package already exists on npm, so the first-publish E404 case isn't
+  // reachable.
+  const raw = execSync('npm view @cardstack/boxel-cli time --json', {
     stdio: ['ignore', 'pipe', 'pipe'],
   })
     .toString()
     .trim();
-  return raw ? [].concat(JSON.parse(raw)) : [];
+  return raw ? Object.keys(JSON.parse(raw)) : [];
 }
 
 function main(): void {
