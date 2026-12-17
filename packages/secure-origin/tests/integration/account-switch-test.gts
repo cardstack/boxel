@@ -293,6 +293,11 @@ module('Integration | account switch', function (hooks) {
     visit({ user: BOB, switch: '1' });
     await render(SignInPage);
     await waitFor('[data-test-secure-switch-sign-in-again]');
+    assert.strictEqual(
+      storedSession()?.user,
+      ALICE,
+      'opening the switch sets nothing aside',
+    );
     await fillIn('[data-test-secure-password]', 'a-password');
     await click('[data-test-secure-password-submit]');
     await settled();
@@ -315,13 +320,38 @@ module('Integration | account switch', function (hooks) {
     assert.strictEqual(navigations.at(-1), RETURN, 'back with no token');
   });
 
-  test('adding an account sets the current one aside and switches to the new one', async function (assert) {
+  test('back from a Google sign-in as another account, the switch says so and Cancel gives the window back', async function (assert) {
+    keep([], ALICE);
+    serve({ live: new Set([`token-of-${ALICE}`]) });
+    // As the Google callback leaves this tab: the switch in progress, and the
+    // sign-in page opened with no fragment.
+    sessionStorage.setItem('boxel-secure-return', RETURN);
+    sessionStorage.setItem('boxel-secure-return-user', BOB);
+    sessionStorage.setItem('boxel-secure-switch', '1');
+    sessionStorage.setItem('boxel-secure-switch-from', ALICE);
+    sessionStorage.setItem('boxel-secure-switch-other-account', CAROL);
+    history.replaceState(null, '', '/secure/sign-in');
+    await render(SignInPage);
+    await waitFor('[data-test-secure-switch-other-account]');
+
+    assert.dom('[data-test-secure-switch-other-account]').includesText(CAROL);
+    assert.dom('[data-test-secure-switch-other-account]').includesText(BOB);
+    await click('[data-test-secure-switch-cancel]');
+    assert.strictEqual(storedSession()?.user, ALICE);
+    assert.strictEqual(navigations.at(-1), RETURN, 'back with no token');
+  });
+
+  test('adding an account sets the current one aside once the new one signs in, and switches to it', async function (assert) {
     keep([], ALICE);
     serve({ live: new Set([`token-of-${ALICE}`]), signsInAs: CAROL });
     visit({ switch: 'add' });
     await render(SignInPage);
     await waitFor('[data-test-secure-switch-add]');
-    assert.strictEqual(storedSession(), undefined);
+    assert.strictEqual(
+      storedSession()?.user,
+      ALICE,
+      'opening the add sets nothing aside',
+    );
 
     await fillIn('[data-test-secure-username]', 'carol');
     await fillIn('[data-test-secure-password]', 'a-password');
@@ -379,6 +409,22 @@ module('Integration | account switch', function (hooks) {
     assert
       .dom('[data-test-secure-title]')
       .hasText('This browser has 10 accounts');
+    assert.strictEqual(storedSession()?.user, ALICE, 'nothing set aside');
+  });
+
+  test('a browser at its limit refuses to switch to an account it doesn’t keep', async function (assert) {
+    keep(
+      Array.from({ length: MAX_ACCOUNTS - 1 }, (_, i) => ({
+        user: `@kept${i}:example.test`,
+      })),
+      ALICE,
+    );
+    serve({ live: new Set([`token-of-${ALICE}`]), signsInAs: CAROL });
+    visit({ user: CAROL, switch: '1' });
+    await render(SignInPage);
+    await waitFor('[data-test-secure-switch-at-limit]');
+
+    assert.dom('[data-test-secure-switch-sign-in-again]').doesNotExist();
     assert.strictEqual(storedSession()?.user, ALICE, 'nothing set aside');
   });
 
