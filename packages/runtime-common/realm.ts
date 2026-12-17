@@ -13157,8 +13157,8 @@ export class Realm {
   // carries the realm-identity headers, which are all a client discovering
   // the realm before it holds credentials reads. The refusal is the read
   // question's, with its kind and reason, shown as that answer. Clear asks it
-  // before it has granted a clearance, so it asks the realm directly, as the
-  // clearance's `ask` would.
+  // before it has granted a clearance, so it asks the realm directly, through
+  // `#ask`.
   async #headForNonReader(
     requestContext: RequestContext,
   ): Promise<Refusal | undefined> {
