@@ -4190,6 +4190,7 @@ export async function startSimpleRealmServer({
   domainsForPublishedRealms,
   secureOriginURL,
   googleSignIn,
+  clientAddress,
   accountSwitcherEnabled,
   matrixModuleSecret,
 }: {
@@ -4203,6 +4204,7 @@ export async function startSimpleRealmServer({
   >[0]['domainsForPublishedRealms'];
   secureOriginURL?: URL;
   googleSignIn?: Parameters<typeof runTestRealmServer>[0]['googleSignIn'];
+  clientAddress?: Parameters<typeof runTestRealmServer>[0]['clientAddress'];
   accountSwitcherEnabled?: boolean;
   matrixModuleSecret?: string;
 }): Promise<Server> {
@@ -4222,6 +4224,7 @@ export async function startSimpleRealmServer({
     domainsForPublishedRealms,
     secureOriginURL,
     googleSignIn,
+    clientAddress,
     accountSwitcherEnabled,
     matrixModuleSecret,
   });

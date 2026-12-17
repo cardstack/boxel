@@ -6,16 +6,11 @@ import cors from '@koa/cors';
 import supertest from 'supertest';
 import type { PgAdapter } from '@cardstack/postgres';
 import { randomBytes } from 'crypto';
-import {
-  DBRateLimitStore,
-  type BudgetOutcome,
-  type DBAdapter,
-  type RateLimitStore,
-  type TokenBucketOutcome,
-} from '@cardstack/runtime-common';
+import { DBRateLimitStore, type DBAdapter } from '@cardstack/runtime-common';
 import { insertUser, setupDB } from './helpers/index.ts';
 import { logLinesDuring } from './helpers/log-capture.ts';
 import { oauthEvents } from './helpers/oauth-provider-events.ts';
+import { UnavailableStore } from './helpers/unavailable-store.ts';
 import type { RateLimitAlertFacts } from '../lib/oauth-provider/events.ts';
 import {
   applicationTypeFor,
@@ -971,27 +966,4 @@ function retryAfterOf(outcome: NewClientOutcome): number {
   return !outcome.admitted && outcome.reason === 'limited'
     ? outcome.retryAfterSeconds
     : NaN;
-}
-
-// A store that can't be reached, as `DBRateLimitStore` answers when its
-// database is down. Only that answer is hard to bring about for real.
-class UnavailableStore implements RateLimitStore {
-  async take(): Promise<TokenBucketOutcome> {
-    return { admitted: false, unavailable: true };
-  }
-  async peek(): Promise<TokenBucketOutcome> {
-    return { admitted: false, unavailable: true };
-  }
-  async spend(): Promise<BudgetOutcome> {
-    return { admitted: false, unavailable: true };
-  }
-  async budget(): Promise<BudgetOutcome> {
-    return { admitted: false, unavailable: true };
-  }
-  async refund(): Promise<boolean> {
-    return false;
-  }
-  async unspend(): Promise<boolean> {
-    return false;
-  }
 }

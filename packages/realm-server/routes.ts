@@ -1,3 +1,4 @@
+import type { CallerLimit } from './lib/oauth-provider/caller-limit.ts';
 import { bearerChallenge } from './lib/oauth-provider/resource.ts';
 import { findOrMountRealm } from './lib/realm-routing.ts';
 import type {
@@ -411,6 +412,8 @@ export type CreateRoutesArgs = {
   // the secure origin is answered only for requests from its origin, and key
   // write tickets are minted for requests from its origin and for the CLI.
   secureOriginURL?: URL;
+  // The caller limit on first-time account setups. Unset, `ACCOUNT_SETUP_LIMIT`.
+  accountSetupCallerLimit?: CallerLimit;
   // The Google client the secure window signs in with. Unset, the secure
   // window offers only a password.
   googleSignIn?: GoogleSignInConfig;

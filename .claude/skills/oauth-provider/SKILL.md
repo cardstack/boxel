@@ -446,8 +446,9 @@ A `rate-limit-alert`'s `limit` names the limit that warned:
 `flows-started` (`BOXEL_OAUTH_AUTHORIZATION_RATE_LIMIT`, browser and device
 sign-ins alike), `device-codes-entered` (`BOXEL_OAUTH_DEVICE_CODE_RATE_LIMIT`),
 `failed-token-requests` (`BOXEL_OAUTH_TOKEN_RATE_LIMIT`), `new-clients`
-(`BOXEL_OAUTH_CLIENT_RATE_LIMIT`) or `unconnected-clients` (the cap on
-registered clients that never connected). `alertMark` is where it warns and
+(`BOXEL_OAUTH_CLIENT_RATE_LIMIT`), `unconnected-clients` (the cap on
+registered clients that never connected) or `account-setups`
+(`BOXEL_ACCOUNT_SETUP_LIMIT`, Boxel accounts set up for the first time). `alertMark` is where it warns and
 `refusedAt` where it refuses everyone.
 
 `networkMatch` is how a boxel-cli code exchange's network compares with the
