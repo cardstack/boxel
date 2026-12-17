@@ -45,6 +45,7 @@ import {
   type Expression,
   type Querier,
 } from './expression.ts';
+import { getAutomation } from './automations.ts';
 import { AUTOMATION_RUN_CARD_PREFIX, RealmPaths } from './paths.ts';
 import { ri } from './realm-identifiers.ts';
 import type { LooseSingleCardDocument } from './index.ts';
@@ -376,9 +377,7 @@ export async function answerAutomationRunCard({
   if (!new RealmPaths(realmURL).inRealm(automationURL)) {
     return notFound;
   }
-  let { startedBy: by, trigger } = startedBy(run);
-  let name =
-    by === 'preview' ? 'Preview' : by === 'run-now' ? 'Run now' : trigger;
+  let name = await runCardName(dbAdapter, run);
   return {
     status: 200,
     document: {
@@ -387,7 +386,7 @@ export async function answerAutomationRunCard({
         id: `${realmURL.href}${AUTOMATION_RUN_CARD_PREFIX}${run.id}`,
         attributes: {
           runId: run.id,
-          cardInfo: { name: `${name} run` },
+          cardInfo: { name },
         },
         relationships: {
           automation: { links: { self: automationURL.href } },
@@ -402,6 +401,42 @@ export async function answerAutomationRunCard({
       },
     },
   };
+}
+
+// The trigger label of a follow-up run, which Boxel starts to pick up a
+// batch's results, where the automation has no trigger of that label.
+const FOLLOW_UP_RUN_TRIGGER = 'batch';
+const ISO_INSTANT = /^\d{4}-\d{2}-\d{2}T/;
+
+// A run card's title: what started the run, named as the Automation card's
+// run list names it, and when, so the runs of one trigger read apart in the
+// stack and among recent cards. The time is UTC: the server doesn't know
+// the viewer's time zone, and the card's own view shows the run's times in
+// it.
+async function runCardName(
+  dbAdapter: DBAdapter,
+  run: AutomationRun,
+): Promise<string> {
+  let { startedBy: by, trigger, slot } = startedBy(run);
+  let started: string;
+  if (by === 'preview') {
+    started = 'Preview';
+  } else if (by === 'run-now') {
+    started = 'Run now';
+  } else if (
+    trigger === FOLLOW_UP_RUN_TRIGGER &&
+    !(await getAutomation(dbAdapter, run.automationId))?.triggerRuns[
+      FOLLOW_UP_RUN_TRIGGER
+    ]?.declared
+  ) {
+    started = 'Batched AI follow-up';
+  } else {
+    started = trigger || 'Unnamed trigger';
+  }
+  // A schedule's slot is the instant it fired for; a webhook's is a
+  // delivery's id, and a manual run's none, so those name when they began.
+  let at = slot && ISO_INSTANT.test(slot) ? slot : run.createdAt;
+  return `${started} run, ${new Date(at).toISOString().slice(0, 16).replace('T', ' ')} UTC`;
 }
 
 function startedBy(

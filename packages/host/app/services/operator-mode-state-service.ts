@@ -641,7 +641,7 @@ export default class OperatorModeStateService extends Service {
   // which only the permissions admit. Advisory, like every capability answer:
   // the realm decides again when the delete is sent.
   canDeleteCard(cardId: string): boolean {
-    if (this.servedByRealm(cardId)) {
+    if (this.isServedByRealm(cardId)) {
       return false;
     }
     if (this.realm.canWrite(cardId)) {
@@ -660,9 +660,10 @@ export default class OperatorModeStateService extends Service {
   // the realm, and otherwise on an `update` grant in the realm's policy,
   // reading `false` until the realm answers. Only a realm whose session says
   // it names a policy is asked. The store saves the card's edits on this same
-  // answer, and the realm judges each save against the grant.
+  // answer (see `StoreService.useEphemeralState`), and the realm judges each
+  // save against the grant.
   canEditCard(cardId: string): boolean {
-    if (this.servedByRealm(cardId)) {
+    if (this.isServedByRealm(cardId)) {
       return false;
     }
     return this.realm.canWrite(cardId) || this.hasUpdateGrant(cardId);
@@ -671,19 +672,15 @@ export default class OperatorModeStateService extends Service {
   // Whether the realm builds the card from its own records rather than from
   // a file, such as an automation run, which records what happened. The
   // realm refuses every write to such a card, so nobody edits or deletes it,
-  // whatever they may write.
-  private servedByRealm(cardId: string): boolean {
-    if (!URL.canParse(cardId)) {
-      return false;
-    }
-    let realm = this.realm.realmOf(new URL(cardId));
+  // whatever they may write, and the store never saves it.
+  isServedByRealm(cardId: string): boolean {
+    let id = rri(cardId);
+    let realm = this.realm.realmOf(id);
     if (!realm) {
       return false;
     }
-    let realmURL = this.network.virtualNetwork.toURL(realm);
-    let paths = new RealmPaths(realmURL);
-    let url = new URL(cardId);
-    return paths.inRealm(url) && isAutomationRunCardPath(paths.local(url));
+    let paths = new RealmPaths(realm);
+    return paths.inRealm(id) && isAutomationRunCardPath(paths.local(id));
   }
 
   // Whether the realm's policy grants this session an `update` on the card,

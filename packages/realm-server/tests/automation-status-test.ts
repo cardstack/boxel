@@ -2333,13 +2333,18 @@ module(basename(import.meta.filename), function (hooks) {
         let response = await card(run.id, ADMIN, ['read', 'write']);
         assert.strictEqual(response.status, 200, 'HTTP 200');
         assert.strictEqual(response.headers['cache-control'], 'no-store');
+        let previewName = response.body.data?.attributes?.cardInfo?.name;
+        assert.ok(
+          /^Preview run, \d{4}-\d{2}-\d{2} \d{2}:\d{2} UTC$/.test(previewName),
+          `a Preview is named for when it began, in UTC: ${previewName}`,
+        );
         assert.deepEqual(response.body, {
           data: {
             type: 'card',
             id: `${testRealm.url}_automation-runs/${run.id}`,
             attributes: {
               runId: run.id,
-              cardInfo: { name: 'Preview run' },
+              cardInfo: { name: previewName },
             },
             relationships: {
               automation: { links: { self: automationURL() } },
@@ -2353,6 +2358,30 @@ module(basename(import.meta.filename), function (hooks) {
             },
           },
         });
+
+        await switchOn();
+        let scheduled = await made('nightly', '2030-01-01T08:30:00.000Z', 5);
+        let followUp = await made('batch', '2030-01-02T09:15:00.000Z', 5);
+        let nameOf = async (runId: string) =>
+          (await card(runId, ADMIN, ['read', 'write'])).body.data.attributes
+            .cardInfo.name;
+        assert.deepEqual(
+          [await nameOf(scheduled.id), await nameOf(followUp.id)],
+          [
+            'nightly run, 2030-01-01 08:30 UTC',
+            'Batched AI follow-up run, 2030-01-02 09:15 UTC',
+          ],
+          "a trigger's run is named for its trigger and the slot it fired for, and a run for a label the automation has no trigger of is a follow-up, as the run list names them",
+        );
+        await query(dbAdapter, [
+          `UPDATE automations SET trigger_runs = trigger_runs || jsonb_build_object('batch', jsonb_build_object('runs', 0, 'live', true, 'declared', true)) WHERE automation_id =`,
+          param(automationURL()),
+        ]);
+        assert.strictEqual(
+          await nameOf(followUp.id),
+          'batch run, 2030-01-02 09:15 UTC',
+          'a card trigger that takes the follow-up label names its own runs',
+        );
 
         assert.deepEqual(
           [
@@ -2381,10 +2410,30 @@ module(basename(import.meta.filename), function (hooks) {
             `Bearer ${createJWT(testRealm, ADMIN, ['read', 'write'])}`,
           )
           .send('{}');
+        let appended = await request
+          .post('/_operations')
+          .set('Accept', SupportedMimeType.BoxelOperations)
+          .set('Content-Type', SupportedMimeType.BoxelOperations)
+          .set(
+            'Authorization',
+            `Bearer ${createJWT(testRealm, ADMIN, ['read', 'write'])}`,
+          )
+          .send(
+            JSON.stringify({
+              'boxel:operations': [
+                {
+                  op: 'invoke',
+                  'boxel:name': 'appendLine',
+                  href: `${testRealm.url}_automation-runs/${run.id}.jsonl`,
+                  data: { line: 'x' },
+                },
+              ],
+            }),
+          );
         assert.deepEqual(
-          [patch.status, stored.status],
-          [400, 400],
-          'nothing may be written where the realm serves runs',
+          [patch.status, stored.status, appended.status],
+          [400, 400, 422],
+          'nothing may be written where the realm serves runs, by a card write, a file write or a batch',
         );
       });
     });

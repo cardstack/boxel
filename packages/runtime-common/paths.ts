@@ -397,6 +397,25 @@ export function isPartialWritePath(localPath: LocalPath): boolean {
   return localPath.endsWith(PARTIAL_WRITE_SUFFIX);
 }
 
+// Why the shape of a path puts it out of every caller's reach for writing, or
+// undefined when it doesn't. Each surface that writes to a realm (a direct
+// write, an `/_atomic` operation, a card-operations batch and a history
+// revert) refuses what this names, so a reservation added here holds on all
+// of them. Removals stay admitted everywhere: they are the recovery path for
+// anything already stored under a reserved name.
+export function reservedPathReason(localPath: LocalPath): string | undefined {
+  if (isCaptureServingPath(localPath)) {
+    return `'${CAPTURE_SERVING_PREFIX}' is reserved for serving captures`;
+  }
+  if (isAutomationRunCardPath(localPath)) {
+    return `'${AUTOMATION_RUN_CARD_PREFIX}' is reserved for serving automation runs`;
+  }
+  if (isPartialWritePath(localPath)) {
+    return `'${PARTIAL_WRITE_SUFFIX}' names a file the realm is part-way through writing`;
+  }
+  return undefined;
+}
+
 // The realm's own config document, as a change set spells it: the `.json` file
 // at the realm root. Built through `RealmPaths` so it cannot disagree with the
 // URLs the write path and the file watcher put in a change set, and so a base
