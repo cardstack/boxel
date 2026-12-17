@@ -22,8 +22,9 @@ realm holds card definitions and scripts that its users and their agents
 wrote. We can't trust that code, so it doesn't run in our Node processes,
 which hold the platform's secrets and serve every realm. It runs only inside a
 sandbox built to contain it: a prerender tab, BXL's interpreter, which does no
-I/O, or a QuickJS sandbox in Node for a use a later ADR approves. Node may
-validate or parse user JavaScript with a parser, and runs it in no other way.
+I/O, or, possibly in the future, a QuickJS sandbox in Node that would get its
+own ADR. Node may validate or parse user JavaScript with a parser, and runs it
+in no other way.
 
 ## 1. Decision
 
