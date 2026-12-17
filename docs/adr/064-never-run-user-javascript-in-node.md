@@ -2,6 +2,7 @@
 status: proposed
 date: 2026-12-16
 scope:
+  - packages/realm-server/**
   - packages/runtime-common/index-runner/**
   - packages/runtime-common/definition-builder.ts
   - packages/runtime-common/definition-lookup.ts
@@ -12,19 +13,17 @@ scope:
   - packages/runtime-common/tasks/indexer.ts
   - packages/runtime-common/tasks/full-reindex.ts
   - packages/runtime-common/tasks/lint*.ts
-  - packages/realm-server/worker.ts
-  - packages/realm-server/worker-manager.ts
 ---
 
 # 064. Never run user JavaScript in Node
 
 Boxel is a platform where people and AI agents write much of the code: every
 realm holds card definitions and scripts that its users and their agents
-wrote. We can't trust that code, so it never runs in our Node processes,
-which hold the platform's secrets and serve every realm. It runs only where a
-sandbox built to contain it already exists: a prerender tab, or, for BXL, an
-interpreter that does no I/O. Node may read user JavaScript by parsing it,
-but never runs it in any form.
+wrote. We can't trust that code, so it doesn't run in our Node processes,
+which hold the platform's secrets and serve every realm. It runs only inside a
+sandbox built to contain it: a prerender tab, BXL's interpreter, which does no
+I/O, or a QuickJS sandbox in Node for a use a later ADR approves. Node may
+read user JavaScript by parsing it, and runs it in no other way.
 
 ## 1. Decision
 
@@ -44,10 +43,10 @@ JavaScript.
 
 The realm server, the worker, the prerender server and the prerender manager
 MUST NOT run user JavaScript, in their main thread, a worker thread or a
-child process. They MUST NOT `import` it or load it through a `Loader`. They
-MUST NOT pass it to `eval`, `new Function`, `node:vm`, `isolated-vm` or any
-other embedded engine, even when the compiled result is never called, as in a
-syntax check.
+child process, except in a QuickJS sandbox that §1.6 allows. They MUST NOT
+`import` it or load it through a `Loader`. They MUST NOT pass it to `eval`,
+`new Function`, `node:vm`, `isolated-vm` or any other embedded engine, even
+when the compiled result is never called, as in a syntax check.
 
 ### 1.3. Node reads user JavaScript only by parsing it
 
@@ -76,7 +75,20 @@ index visits and definition builds routed to the browser. When the Node
 indexer or the Node definition builder can't build a definition by parsing,
 it MUST route the definition's cards to the browser, or record the definition
 as unsupported once the browser index visit is gone. It MUST NOT run the
-definition's code in Node instead.
+definition's code in Node instead, unless an ADR approves that use under
+§1.6.
+
+### 1.6. A QuickJS sandbox in Node needs its own ADR
+
+A Node process MAY run user JavaScript in a QuickJS sandbox, but only for a
+use that a later ADR approves by name. That ADR MUST say why the work can't
+run in a prerender tab. The sandbox MUST meet ADR 022 §1.2: no network,
+storage, credentials or host objects, a new sandbox for each run, off the
+thread that serves requests, memory and stack limits, an interrupt at its
+deadline, and a way to stop it from outside. The script MUST reach anything
+outside the sandbox only through calls the host checks, with JSON arguments
+and answers (ADR 022 §1.3). One run's sandbox MUST serve only one realm and
+one identity.
 
 ## 2. Rationale
 
@@ -102,6 +114,14 @@ definition cache, because card modules are author-written and the realm is a
 trusted context [5]. It decides routes from rules as data, and ADR 015 §1.1
 forbids the same forms this ADR forbids, `new Function` included [3]. This ADR
 extends that line to every Node process.
+
+QuickJS is the one engine this ADR leaves room for. The platform already runs
+user scripts in it, under ADR 022's sandbox rules, where it gives a script
+only the objects the host passes in and checks every call that leaves it
+[2][9]. In Node it would still share a process and a task with the secrets,
+with only the engine's isolation around it [2], so each use needs an ADR of
+its own that weighs that risk against running in a tab. We chose to keep that
+option open rather than close it now [10].
 
 The catalog counts as user JavaScript because the project decided so [4], and
 because its code doesn't ship with the platform. Its source lives in
@@ -133,6 +153,10 @@ form [4].
   with only the engine's isolation around it [2]. A card module also can't
   run without the host's runtime: `card-api.gts` imports Glimmer and Ember
   [8], so the engine would have to host the app the tab already runs.
+- **Ban every embedded engine in Node, QuickJS included.** This is simpler to
+  check, but it rules out a QuickJS sandbox for a case where a tab costs too
+  much, before anyone has weighed that case [10]. §1.6 keeps the option and
+  makes each use pass its own ADR.
 - **Run them in a worker thread.** A worker thread starts with a copy of the
   process's environment and shares its file system and network [7]. ADR 025
   §3 rejects worker threads for automation scripts for this reason.
@@ -171,6 +195,9 @@ form [4].
    [`new Worker`](https://nodejs.org/api/worker_threads.html#new-workerfilename-options).
 8. `packages/base/card-api.gts`, its imports of `@glimmer/component` and
    `ember-modifier`.
+9. ADR 022 §1.2 and §1.3.
+10. Luke Melia, 2026-12-17: leave room for QuickJS sandboxes in Node in
+    certain circumstances, though none is planned.
 
 ## 6. Remediation
 
