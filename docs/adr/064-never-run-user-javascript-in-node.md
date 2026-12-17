@@ -81,9 +81,9 @@ definition's code in Node instead.
 ## 2. Rationale
 
 Anyone who may write a realm can put code in it, an OAuth app with
-`boxel:write` among them, and the AI assistant writes some of it [1][2]. Code in one of our Node processes can read that
-process's environment, files and network position, and with them the
-secrets the server holds: the key that decrypts stored credentials, the realm
+`boxel:write` among them, and the AI assistant writes some of it [1][2].
+Code in one of our Node processes can read that process's environment, files
+and network position, and with them the secrets the server holds: the key that decrypts stored credentials, the realm
 secret seed and the database credentials [2]. One realm server process
 serves every realm on it, so that code could also read other realms' data
 and stall all of them [3]; the worker runs index jobs for all of those realms
@@ -97,8 +97,7 @@ card's parsed definition and its BXL instead of loading the card's module,
 and it leaves HTML in the tab because templates are user JavaScript [4]. A
 spike reproduced production index rows this way, from parsed modules [4], so
 an index row doesn't need user code to run. The realm server already holds
-the same line elsewhere. It runs card operations from a form
-lowered into the definition cache, because card modules are author-written
+the same line elsewhere. It runs card operations from a form lowered into the definition cache, because card modules are author-written
 and the realm is a trusted context [5]. It decides routes from rules as data,
 and ADR 015 §1.1 forbids the same forms this ADR forbids, `new Function`
 included [3]. This ADR extends that line to every Node process.
