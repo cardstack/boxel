@@ -249,7 +249,8 @@ function quietOptimizedDepSourcemapWarnings() {
 // server prerenders is styled before the app boots. The dev server instead
 // injects each stylesheet from JavaScript, which leaves a prerendered page
 // unstyled until the app takes over. This serves every stylesheet the dev
-// server has handed a browser so far, in the order it first did, as one file
+// server has compiled for a browser so far, in roughly the order it discovered
+// them (not exactly the order a browser applies them), as one file
 // the realm server links from a prerendered page in development. The
 // prerenderer runs this same host, so by the time a page is prerendered its
 // stylesheets are among them. serve-index.ts in the realm server names the
