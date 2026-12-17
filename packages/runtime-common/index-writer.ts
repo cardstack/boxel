@@ -294,6 +294,11 @@ export interface PrerenderedHtmlErrorEntry {
   // breakdown. Also mirrored onto `error_doc.diagnostics` at write time,
   // matching the `boxel_index` error-row pattern.
   diagnostics?: Diagnostics;
+  // On an instance error of a batch that makes publicly readable prerenders,
+  // the row's copy when the read a visitor who isn't signed in sends didn't
+  // answer 200: such a visitor may no longer read the card, or whether they
+  // may couldn't be asked. Absent, the copy production holds is kept.
+  publiclyReadablePrerender?: PubliclyReadablePrerender;
 }
 
 // The invalidation set an index pass threads to its `prerender_html` job:
@@ -2387,8 +2392,9 @@ export class Batch {
   }
 
   // The publicly readable prerender columns of an instance row whose render
-  // failed. The copy production holds is kept while it is current, as the
-  // realm's own HTML is kept. One rendered under an earlier epoch is dropped
+  // failed, where a visitor who isn't signed in may still read the card. The
+  // copy production holds is kept while it is current, as the realm's own
+  // HTML is kept. One rendered under an earlier epoch is dropped
   // and the row recorded as current with no copy, so the reconcile sweep, which
   // renders stale copies again, does not render a failing card again every time
   // it runs.
@@ -2688,7 +2694,12 @@ export class Batch {
           // the row keeps that URL with it.
           rendered_against_url: production?.rendered_against_url ?? null,
           ...(type === 'instance' && this.makesPubliclyReadablePrerender
-            ? this.#keptPubliclyReadablePrerenderColumns(production)
+            ? entry.publiclyReadablePrerender
+              ? this.#publiclyReadablePrerenderColumns(
+                  url,
+                  entry.publiclyReadablePrerender,
+                )
+              : this.#keptPubliclyReadablePrerenderColumns(production)
             : {}),
         };
         break;

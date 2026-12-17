@@ -5,6 +5,7 @@ import type { SuperTest, Test } from 'supertest';
 import { basename, join } from 'path';
 import { dirSync } from 'tmp';
 import {
+  bumpPubliclyReadablePrerenderEpoch,
   logger,
   param,
   prerenderHtmlReconcile,
@@ -729,6 +730,64 @@ module(basename(import.meta.filename), function (hooks) {
     assert.false(
       after.text.includes('Front page'),
       'the page renders in the browser until its markup is rendered again',
+    );
+  });
+
+  test("a card visitors could read becoming one they can't, by an edit that also breaks its render, stops every page's markup rendered for visitors being served", async function (assert) {
+    let before = await page('/front', GOVERNED_HOST);
+    assert.true(before.text.includes('Front page'), 'served before');
+
+    // A type visitors may not read, from a module that isn't there, so the
+    // card's render fails as it becomes one they can't read.
+    await governedRealm().write(
+      'team/ada.json',
+      card('../no-such-module', 'Missing', { headline: 'Ada' }),
+    );
+    let after = await pageOnceRendered(
+      '/front',
+      GOVERNED_HOST,
+      (text) => !text.includes('Front page'),
+    );
+    assert.false(
+      after.text.includes('Front page'),
+      'the page renders in the browser until its markup is rendered again',
+    );
+  });
+
+  test("a visitor's search stops being served the markup rendered for visitors as soon as the realm's epoch moves", async function (assert) {
+    let search = () =>
+      request
+        .post('/_federated-search')
+        .set('Accept', SupportedMimeType.CardJson)
+        .set('Content-Type', 'application/json')
+        .set('X-HTTP-Method-Override', 'QUERY')
+        .set('X-Forwarded-For', '203.0.113.9')
+        .send({
+          filter: { 'item.on': { module: `${OPEN}home`, name: 'Home' } },
+          fields: { entry: ['html'] },
+          realms: [OPEN],
+        });
+    let markup = (text: string) =>
+      (
+        (JSON.parse(text).included ?? []) as {
+          type: string;
+          attributes?: { html?: string | null };
+        }[]
+      ).filter(
+        (resource) => resource.type === 'html' && resource.attributes?.html,
+      ).length;
+
+    let before = await search();
+    assert.strictEqual(before.status, 200, before.text);
+    assert.true(markup(before.text) > 0, 'served the markup before');
+
+    await bumpPubliclyReadablePrerenderEpoch(db, OPEN);
+    let after = await search();
+    assert.strictEqual(after.status, 200, after.text);
+    assert.strictEqual(
+      markup(after.text),
+      0,
+      'the markup rendered before the move is not served, though the search was just answered',
     );
   });
 

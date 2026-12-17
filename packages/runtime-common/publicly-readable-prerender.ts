@@ -1,5 +1,11 @@
 import type { DBAdapter } from './db.ts';
-import { param, query } from './expression.ts';
+import {
+  addExplicitParens,
+  param,
+  query,
+  separatedByCommas,
+  type Expression,
+} from './expression.ts';
 
 // The second set of prerendered HTML: each card a realm with a host URL holds,
 // rendered as a visitor who isn't signed in and stored on the card's
@@ -67,6 +73,29 @@ export async function publiclyReadablePrerenderScope(
     `), 0) AS epoch`,
   ])) as { hosted: boolean; epoch: number | string }[];
   return { hosted: Boolean(row?.hosted), epoch: Number(row?.epoch ?? 0) };
+}
+
+// Each realm's publicly readable prerender epoch, where it has moved from 0.
+// What a caller who isn't signed in is served from a realm changes when its
+// epoch moves, so a cache of what such a caller is served keys on these.
+export async function readPubliclyReadablePrerenderEpochs(
+  dbAdapter: DBAdapter,
+  realmURLs: string[],
+): Promise<Record<string, number>> {
+  if (dbAdapter.kind !== 'pg' || realmURLs.length === 0) {
+    return {};
+  }
+  let realms = addExplicitParens(
+    separatedByCommas(realmURLs.map((url) => [param(url)])) as Expression,
+  ) as Expression;
+  let rows = (await query(dbAdapter, [
+    'SELECT realm_url, epoch FROM realm_publicly_readable_prerender_epoch WHERE realm_url IN',
+    ...realms,
+    'ORDER BY realm_url',
+  ])) as { realm_url: string; epoch: number | string }[];
+  return Object.fromEntries(
+    rows.map((row) => [row.realm_url, Number(row.epoch)]),
+  );
 }
 
 // Stops every publicly readable prerender of the realm rendered before now from

@@ -487,6 +487,9 @@ export async function runPrerenderHtmlPass({
             err,
             batch,
             reader,
+            virtualNetwork,
+            publiclyReadablePrerenderEpoch,
+            onBecameUnreadable: bumpEpochOnce,
             jobInfo,
             stats,
             log,
@@ -1311,6 +1314,13 @@ async function visitForPrerenderedHtml({
         ...(diagnostics || linkDiagnostics
           ? { diagnostics: { ...(diagnostics ?? {}), ...linkDiagnostics } }
           : {}),
+        ...(await publiclyReadablePrerenderOnError({
+          url,
+          batch,
+          virtualNetwork,
+          publiclyReadablePrerenderEpoch,
+          onBecameUnreadable,
+        })),
       });
       stats.instanceErrors++;
     } else {
@@ -1379,15 +1389,13 @@ async function visitForPrerenderedHtml({
           },
           log,
         });
-        if (publiclyReadablePrerender.status === 'unreadable') {
-          let prior = await batch.priorPubliclyReadablePrerender(url);
-          if (
-            prior?.status === 'rendered' &&
-            prior.epoch === publiclyReadablePrerenderEpoch
-          ) {
-            await onBecameUnreadable?.(url.href);
-          }
-        }
+        await noteIfBecameUnreadable({
+          url,
+          batch,
+          publiclyReadablePrerender,
+          publiclyReadablePrerenderEpoch,
+          onBecameUnreadable,
+        });
       }
       await batch.updatePrerenderedHtmlEntry(url, {
         type: 'instance',
@@ -1516,6 +1524,9 @@ async function handleVisitFailure({
   err,
   batch,
   reader,
+  virtualNetwork,
+  publiclyReadablePrerenderEpoch,
+  onBecameUnreadable,
   jobInfo,
   stats,
   log,
@@ -1524,6 +1535,9 @@ async function handleVisitFailure({
   err: unknown;
   batch: Batch;
   reader: Reader;
+  virtualNetwork: VirtualNetwork;
+  publiclyReadablePrerenderEpoch: number | undefined;
+  onBecameUnreadable: (url: string) => Promise<void>;
   jobInfo: JobInfo;
   stats: Stats;
   log: ReturnType<typeof logger>;
@@ -1584,9 +1598,133 @@ async function handleVisitFailure({
     await batch.updatePrerenderedHtmlEntry(url, {
       type: 'instance-error',
       error,
+      ...(await publiclyReadablePrerenderOnError({
+        url,
+        batch,
+        virtualNetwork,
+        publiclyReadablePrerenderEpoch,
+        onBecameUnreadable,
+      })),
     });
     stats.instanceErrors++;
   }
+}
+
+// The card+json read a visitor who isn't signed in sends for the card, which
+// says whether such a visitor may read it, and what they are served: the card
+// with the links they may not read or load left out. A refusal makes the card
+// unreadable to them; any other answer that isn't 200 leaves it unknown.
+async function readAsVisitor(
+  url: URL,
+  virtualNetwork: VirtualNetwork,
+): Promise<
+  { status: 'readable'; served: unknown } | PubliclyReadablePrerender
+> {
+  let readStatus: number;
+  let served: unknown;
+  try {
+    // Marked as the platform's own, as the render's requests are: a request
+    // the realm gets from inside the server carries no visitor's address, and
+    // one from our infrastructure is never counted against a visitor's limit
+    // or refused by a blocklist.
+    let response = await virtualNetwork.fetch(url.href.replace(/\.json$/, ''), {
+      headers: {
+        Accept: SupportedMimeType.CardJson,
+        [CLIENT_CLASS_HEADER]: INFRA_CLIENT_CLASS,
+      },
+    });
+    readStatus = response.status;
+    if (readStatus === 200) {
+      served = await response.json();
+    } else {
+      await response.body?.cancel();
+    }
+  } catch (e) {
+    return {
+      status: 'error',
+      diagnostics: {
+        message: `could not ask whether a visitor who isn't signed in may read the card: ${coerceErrorMessage(e, 'the read failed')}`,
+      },
+    };
+  }
+  if ([401, 403, 404].includes(readStatus)) {
+    return { status: 'unreadable', diagnostics: { readStatus } };
+  }
+  if (readStatus !== 200) {
+    return {
+      status: 'error',
+      diagnostics: {
+        readStatus,
+        message: `the read a visitor who isn't signed in sends answered ${readStatus}`,
+      },
+    };
+  }
+  return { status: 'readable', served };
+}
+
+// Moves the realm's publicly readable prerender epoch when a card such a
+// visitor could read under it no longer is (see `bumpEpochOnce`).
+async function noteIfBecameUnreadable({
+  url,
+  batch,
+  publiclyReadablePrerender,
+  publiclyReadablePrerenderEpoch,
+  onBecameUnreadable,
+}: {
+  url: URL;
+  batch: Batch;
+  publiclyReadablePrerender: PubliclyReadablePrerender;
+  publiclyReadablePrerenderEpoch: number;
+  onBecameUnreadable?: (url: string) => Promise<void>;
+}): Promise<void> {
+  if (publiclyReadablePrerender.status !== 'unreadable') {
+    return;
+  }
+  let prior = await batch.priorPubliclyReadablePrerender(url);
+  if (
+    prior?.status === 'rendered' &&
+    prior.epoch === publiclyReadablePrerenderEpoch
+  ) {
+    await onBecameUnreadable?.(url.href);
+  }
+}
+
+// The copy an instance error writes in place of the one production holds,
+// where the card's render failed. The visitor's read is made as on a render
+// that succeeds: only while it answers 200 is the copy production holds kept,
+// so an edit that both takes the card out of such a visitor's reach and
+// breaks its render doesn't leave the old copy served.
+async function publiclyReadablePrerenderOnError({
+  url,
+  batch,
+  virtualNetwork,
+  publiclyReadablePrerenderEpoch,
+  onBecameUnreadable,
+}: {
+  url: URL;
+  batch: Batch;
+  virtualNetwork: VirtualNetwork;
+  publiclyReadablePrerenderEpoch: number | undefined;
+  onBecameUnreadable?: (url: string) => Promise<void>;
+}): Promise<{ publiclyReadablePrerender?: PubliclyReadablePrerender }> {
+  if (
+    !batch.makesPubliclyReadablePrerender ||
+    publiclyReadablePrerenderEpoch === undefined
+  ) {
+    return {};
+  }
+  let read = await readAsVisitor(url, virtualNetwork);
+  if (read.status === 'readable') {
+    return {};
+  }
+  await noteIfBecameUnreadable({
+    url,
+    batch,
+    publiclyReadablePrerender: read,
+    publiclyReadablePrerenderEpoch,
+    onBecameUnreadable,
+  });
+  return { publiclyReadablePrerender: read };
 }
 
 // Renders a card a second time as a visitor who isn't signed in, for a realm
@@ -1632,46 +1770,11 @@ async function renderPubliclyReadablePrerender({
   renderOptions: RenderRouteOptions;
   log: ReturnType<typeof logger>;
 }): Promise<PubliclyReadablePrerender> {
-  let cardURL = url.href.replace(/\.json$/, '');
-  let readStatus: number;
-  let served: unknown;
-  try {
-    // Marked as the platform's own, as the render's requests are: a request
-    // the realm gets from inside the server carries no visitor's address, and
-    // one from our infrastructure is never counted against a visitor's limit
-    // or refused by a blocklist.
-    let response = await virtualNetwork.fetch(cardURL, {
-      headers: {
-        Accept: SupportedMimeType.CardJson,
-        [CLIENT_CLASS_HEADER]: INFRA_CLIENT_CLASS,
-      },
-    });
-    readStatus = response.status;
-    if (readStatus === 200) {
-      served = await response.json();
-    } else {
-      await response.body?.cancel();
-    }
-  } catch (e) {
-    return {
-      status: 'error',
-      diagnostics: {
-        message: `could not ask whether a visitor who isn't signed in may read the card: ${coerceErrorMessage(e, 'the read failed')}`,
-      },
-    };
+  let read = await readAsVisitor(url, virtualNetwork);
+  if (read.status !== 'readable') {
+    return read;
   }
-  if ([401, 403, 404].includes(readStatus)) {
-    return { status: 'unreadable', diagnostics: { readStatus } };
-  }
-  if (readStatus !== 200) {
-    return {
-      status: 'error',
-      diagnostics: {
-        readStatus,
-        message: `the read a visitor who isn't signed in sends answered ${readStatus}`,
-      },
-    };
-  }
+  let served = read.served;
   if (!cardSource) {
     // Without its source the render would read the card's stored bytes with
     // no session, which such a visitor may be refused while they may read
@@ -1724,7 +1827,9 @@ async function renderPubliclyReadablePrerender({
     // The card's own read was admitted above and its source handed to the
     // render, and a link such a visitor may not follow, in its realm or
     // withheld by another, was left out of that source, so a refusal here is
-    // of the code the card itself runs.
+    // of code: the card's own, or that of a linked card in another realm
+    // which such a visitor may read but whose code they may not load
+    // (remediation 062).
     let unloadable = status === 401 || status === 403;
     return {
       status: unloadable ? 'unloadable-code' : 'error',
