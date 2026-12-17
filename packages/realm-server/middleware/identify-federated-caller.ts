@@ -64,11 +64,10 @@ export interface FederatedDeps {
   realmSecretSeed: string;
 }
 
-// A diagnostic session's mint, as its uses are logged.
-export interface DiagnosticClaim {
-  id: string;
-  card: string;
-  note: string;
+// A diagnostic session, as its uses are logged: its claims, which name its
+// mint and its scope, and the user it reads as.
+export interface DiagnosticSession {
+  claims: { diagnostic?: unknown; iat?: unknown; exp?: unknown };
   user: string;
 }
 
@@ -76,7 +75,7 @@ export interface DiagnosticClaim {
 // diagnostic session, its mint.
 interface FederatedCaller {
   requester: Requester;
-  diagnostic?: DiagnosticClaim;
+  diagnostic?: DiagnosticSession;
 }
 
 // The federated routes' Identify (ADR 056 §1.5): verifies the credential,
@@ -103,13 +102,13 @@ export function identifyFederatedCaller(
   });
 }
 
-// The mint of the diagnostic session `identifyFederatedCaller` identified the
-// caller by, if it was one.
-export function diagnosticClaimOf(
+// The diagnostic session `identifyFederatedCaller` identified the caller by,
+// if it was one.
+export function diagnosticSessionOf(
   ctxt: Koa.Context,
-): DiagnosticClaim | undefined {
+): DiagnosticSession | undefined {
   return (ctxt.state as Record<string, unknown>)[DIAGNOSTIC_CLAIM_STATE] as
-    | DiagnosticClaim
+    | DiagnosticSession
     | undefined;
 }
 
@@ -203,7 +202,7 @@ async function identify(
   // refuses; a builder never refuses, and Clear judges only a verified
   // credential or none.
   let requester: Requester;
-  let diagnostic: DiagnosticClaim | undefined;
+  let diagnostic: DiagnosticSession | undefined;
   let authorization = ctxt.req.headers['authorization'];
   if (oauthCaller) {
     // An OAuth caller's user is the one its grant is for. Its grant's
@@ -244,8 +243,8 @@ async function identify(
     // a mint may give it, authenticates no one. Which realms it may read is
     // what it allows, which Clear judges: one scoped to its card's realm
     // reads that realm alone, and one scoped to the owner's read set reads
-    // as the owner. Its mint is kept, so each read Clear admits is logged
-    // with it.
+    // as the owner. It is kept, so its use is logged once the request's
+    // realms are read.
     if (session.diagnostic) {
       let claim = acceptedDiagnosticClaim(session, []);
       if (!claim) {
@@ -256,9 +255,11 @@ async function identify(
         return undefined;
       }
       diagnostic = {
-        id: claim.id,
-        card: claim.card,
-        note: claim.note,
+        claims: {
+          diagnostic: session.diagnostic,
+          iat: session.iat,
+          exp: session.exp,
+        },
         user: session.user,
       };
     }
