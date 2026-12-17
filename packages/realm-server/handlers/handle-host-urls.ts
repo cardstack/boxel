@@ -52,6 +52,7 @@ import {
   checkAnonymousHomePage,
   type AnonymousHomePageReport,
 } from '../lib/anonymous-home-page.ts';
+import { visitorAccess } from '../lib/visitor-access.ts';
 
 // The endpoints that list, add (mount) and remove (unmount) a realm's host
 // URLs, and mark one canonical (ADR 033). Each change is stored, then
@@ -63,6 +64,9 @@ import {
 //                                         at as `meta.boxelSpaceURL`
 //   GET    /_host-urls/home-page-check?realm=<realm URL>
 //                                         whether the realm can be mounted
+//   GET    /_host-urls/visitor-access?realm=<realm URL>
+//                                         what the realm can open to
+//                                         visitors who aren't signed in
 //   POST   /_host-urls                    mount: add a host URL
 //   PATCH  /_host-urls/:id                mark a host URL canonical, or turn
 //                                         its Connect switch on or off
@@ -185,6 +189,45 @@ export function handleHostURLHomePageCheck(
       });
     } catch (error) {
       log.error('Error checking the home page of a realm:', error);
+      await sendResponseForSystemError(ctxt, 'Internal server error', error);
+    }
+  };
+}
+
+// What the Host URLs dialog can open to visitors who aren't signed in
+// (`lib/visitor-access.ts`), as a `visitor-access` resource: the realm's
+// openings so far, and the policy rules each narrower opening would add, with
+// the cards they would show and keep private. It writes nothing.
+export function handleHostURLVisitorAccess(
+  args: CreateRoutesArgs,
+): (ctxt: Koa.Context, next: Koa.Next) => Promise<void> {
+  return async function (ctxt: Koa.Context) {
+    try {
+      let rawRealmURL = ctxt.query.realm;
+      let realmURL =
+        typeof rawRealmURL === 'string' ? normalizeRealmURL(rawRealmURL) : null;
+      if (!realmURL) {
+        await sendResponseForBadRequest(
+          ctxt,
+          'The realm query parameter must be a realm URL',
+        );
+        return;
+      }
+      let realm = await administeredRealm(ctxt, args, realmURL.href);
+      if (!realm) {
+        return;
+      }
+      let mounted = await args.reconciler.lookupOrMount(realm.url);
+      if (!mounted) {
+        await sendResponseForNotFound(ctxt, `Realm not found: ${realm.url}`);
+        return;
+      }
+      let report = await visitorAccess(mounted, args.dbAdapter);
+      await sendDocument(ctxt, 200, {
+        data: { type: 'visitor-access', id: realm.url, attributes: report },
+      });
+    } catch (error) {
+      log.error('Error reading what a realm can open to visitors:', error);
       await sendResponseForSystemError(ctxt, 'Internal server error', error);
     }
   };

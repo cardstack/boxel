@@ -128,6 +128,7 @@ import handleClaimBoxelDomainRequest from './handlers/handle-claim-boxel-domain.
 import handleDeleteBoxelClaimedDomainRequest from './handlers/handle-delete-boxel-claimed-domain.ts';
 import {
   handleHostURLHomePageCheck,
+  handleHostURLVisitorAccess,
   handleListHostURLs,
   handleMountHostURL,
   handleUnmountHostURL,
@@ -1350,6 +1351,11 @@ export function createRoutes(args: CreateRoutesArgs) {
     '/_host-urls/home-page-check',
     jwtMiddleware(args.realmSecretSeed, args.dbAdapter),
     handleHostURLHomePageCheck(args),
+  );
+  router.get(
+    '/_host-urls/visitor-access',
+    jwtMiddleware(args.realmSecretSeed, args.dbAdapter),
+    handleHostURLVisitorAccess(args),
   );
   router.post(
     '/_host-urls',

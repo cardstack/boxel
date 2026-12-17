@@ -1,0 +1,214 @@
+import { click, waitFor } from '@ember/test-helpers';
+
+import { getService } from '@universal-ember/test-support';
+import { module, test } from 'qunit';
+
+import { realmPolicyRef } from '@cardstack/runtime-common';
+
+import { realmConfigCardJSON, testRealmURL } from '../helpers';
+import { setupCatalogTestSubset } from '../helpers/catalog-test-subset';
+import {
+  HOME_RULES,
+  LINKED_RULES,
+  type FakeHostURLs,
+} from '../helpers/fake-host-urls';
+import { openManager, setupHostURLManager } from '../helpers/host-url-manager';
+
+// The Host URLs dialog's choice of what visitors who aren't signed in can see.
+// The realm server's report of what each choice opens is faked
+// (`FakeHostURLs`), and the policy rules the dialog writes are written to the
+// test realm itself.
+// Reads a file of the test realm as the dialog wrote it.
+async function readRealmJSON(path: string) {
+  let { status, content } = await getService('card-service').getSource(
+    new URL(path, testRealmURL),
+  );
+  return status === 200 ? JSON.parse(content) : undefined;
+}
+
+// A rule written by hand: it carries a rate limit, so it is not one the
+// dialog wrote, and the dialog leaves it alone.
+const HAND_WRITTEN_RULE = {
+  targetType: { module: `${testRealmURL}person`, name: 'Person' },
+  paths: ['Person/'],
+  grants: [
+    {
+      operation: 'read',
+      where: 'actor() == "anonymous"',
+      rateLimitRequests: '5',
+    },
+  ],
+};
+
+module('Acceptance | host URL manager | visitor access', function (hooks) {
+  setupCatalogTestSubset(hooks);
+  let state = setupHostURLManager(
+    hooks,
+    realmConfigCardJSON({ name: 'Test Workspace B' }),
+  );
+  let fake: FakeHostURLs;
+  hooks.beforeEach(function () {
+    fake = state.fake;
+  });
+
+  test('recommends the home card and the cards it leads to, and shows what each choice opens before it is saved', async function (assert) {
+    await openManager();
+    await waitFor('[data-test-visitor-access-current]');
+    assert
+      .dom('[data-test-visitor-access-current]')
+      .hasAttribute('data-test-visitor-access-current', 'private');
+    assert
+      .dom('[data-test-pretui-radio-option="linked"] input')
+      .isChecked('the recommended choice is selected');
+    assert
+      .dom('[data-test-visitor-access-opened-count]')
+      .containsText('Visitors will see 2 cards.');
+    assert
+      .dom(`[data-test-visitor-access-opened-card="${testRealmURL}Person/1"]`)
+      .containsText('A (Person/1)');
+    assert
+      .dom(`[data-test-visitor-access-private-card="${testRealmURL}Drafts/1"]`)
+      .exists();
+    assert.dom('[data-test-visitor-access-refused-links]').doesNotExist();
+
+    await click('[data-test-pretui-radio-option="home"] input');
+    assert
+      .dom('[data-test-visitor-access-opened-count]')
+      .containsText('Visitors will see 1 card.');
+    assert
+      .dom(`[data-test-visitor-access-refused-link="${testRealmURL}Person/1"]`)
+      .containsText('index → Person/1');
+
+    await click('[data-test-pretui-radio-option="everyone"] input');
+    assert.dom('[data-test-visitor-access-preview]').doesNotExist();
+    assert.dom('[data-test-visitor-access-everyone-warning]').exists();
+
+    assert.strictEqual(
+      await readRealmJSON('policy.json'),
+      undefined,
+      'nothing is written before Save',
+    );
+    assert.deepEqual(fake.calls, []);
+  });
+
+  test('saving the recommended choice creates a policy card with its rules, points the realm at it, and checks the home page again', async function (assert) {
+    await openManager();
+    await waitFor('[data-test-visitor-access-current]');
+    let checksBefore = fake.homePageChecks;
+
+    await click('[data-test-visitor-access-save]');
+    await waitFor('[data-test-visitor-access-current="linked"]');
+
+    let policy = await readRealmJSON('policy.json');
+    assert.deepEqual(policy.data.attributes.rules, LINKED_RULES);
+    assert.deepEqual(policy.data.meta.adoptsFrom, realmPolicyRef);
+    let realmConfig = await readRealmJSON('realm.json');
+    assert.strictEqual(
+      realmConfig.data.attributes.policy,
+      `${testRealmURL}policy`,
+    );
+    assert.strictEqual(
+      realmConfig.data.attributes.cardInfo.name,
+      'Test Workspace B',
+      'the rest of the realm settings are kept',
+    );
+    assert.true(fake.homePageChecks > checksBefore);
+    assert.dom('[data-test-visitor-access-make-private]').exists();
+  });
+
+  test('switching from every card to the home card writes its rules, then stops everyone reading the realm', async function (assert) {
+    fake.everyoneCanRead = true;
+    await openManager();
+    await waitFor('[data-test-visitor-access-current="everyone"]');
+    assert
+      .dom('[data-test-pretui-radio-option="everyone"] input')
+      .isChecked('what is open now is selected');
+    assert.dom('[data-test-visitor-access-save]').isDisabled();
+
+    await click('[data-test-pretui-radio-option="home"] input');
+    await click('[data-test-visitor-access-save]');
+    await waitFor('[data-test-visitor-access-current="home"]');
+
+    let policy = await readRealmJSON('policy.json');
+    assert.deepEqual(policy.data.attributes.rules, HOME_RULES);
+    assert.deepEqual(fake.calls, ['everyone can not read']);
+  });
+
+  test('a realm whose policy card is in another realm can only be opened whole', async function (assert) {
+    fake.policyCardOverride = 'http://elsewhere.test/org/policies/shared';
+    await openManager();
+    await waitFor('[data-test-visitor-access-foreign-policy]');
+    assert
+      .dom('[data-test-visitor-access-foreign-policy]')
+      .containsText('http://elsewhere.test/org/policies/shared');
+    assert.dom('[data-test-pretui-radio-option="linked"] input').isDisabled();
+    assert.dom('[data-test-pretui-radio-option="home"] input').isDisabled();
+    assert.dom('[data-test-pretui-radio-option="everyone"] input').isChecked();
+  });
+});
+
+module(
+  'Acceptance | host URL manager | visitor access with a policy',
+  function (hooks) {
+    setupCatalogTestSubset(hooks);
+    // A policy card in the realm that holds a rule written by hand and the
+    // rules the dialog wrote for "the home card and the cards it leads to".
+    let state = setupHostURLManager(
+      hooks,
+      realmConfigCardJSON({
+        name: 'Test Workspace B',
+        policy: `${testRealmURL}access/policy`,
+      }),
+      {
+        'access/policy.json': {
+          data: {
+            type: 'card',
+            attributes: { rules: [HAND_WRITTEN_RULE, ...LINKED_RULES] },
+            meta: { adoptsFrom: realmPolicyRef },
+          },
+        },
+      },
+    );
+    let fake: FakeHostURLs;
+    hooks.beforeEach(function () {
+      fake = state.fake;
+    });
+
+    test('finds the rules it wrote, and "Make private again" removes only those', async function (assert) {
+      await openManager();
+      await waitFor('[data-test-visitor-access-current="linked"]');
+
+      await click('[data-test-visitor-access-make-private]');
+      await waitFor('[data-test-visitor-access-current="policy"]');
+
+      let policy = await readRealmJSON('access/policy.json');
+      assert.deepEqual(
+        policy.data.attributes.rules,
+        [HAND_WRITTEN_RULE],
+        'the rule written by hand is kept',
+      );
+      assert.strictEqual(
+        await readRealmJSON('policy.json'),
+        undefined,
+        'no second policy card is made',
+      );
+      assert.deepEqual(fake.calls, []);
+      assert.dom('[data-test-visitor-access-make-private]').doesNotExist();
+    });
+
+    test('changing the choice replaces the rules it wrote and keeps the others', async function (assert) {
+      await openManager();
+      await waitFor('[data-test-visitor-access-current="linked"]');
+
+      await click('[data-test-pretui-radio-option="home"] input');
+      await click('[data-test-visitor-access-save]');
+      await waitFor('[data-test-visitor-access-current="home"]');
+
+      let policy = await readRealmJSON('access/policy.json');
+      assert.deepEqual(policy.data.attributes.rules, [
+        HAND_WRITTEN_RULE,
+        ...HOME_RULES,
+      ]);
+    });
+  },
+);

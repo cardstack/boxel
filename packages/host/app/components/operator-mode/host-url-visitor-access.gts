@@ -1,0 +1,504 @@
+import { on } from '@ember/modifier';
+import { action } from '@ember/object';
+import type Owner from '@ember/owner';
+import { service } from '@ember/service';
+import Component from '@glimmer/component';
+import { tracked } from '@glimmer/tracking';
+
+import { Alert } from '@cardstack/pretui/components/alert';
+import { Button } from '@cardstack/pretui/components/button';
+import { RadioGroup } from '@cardstack/pretui/components/radio-group';
+import { eq } from '@cardstack/pretui/helpers';
+import { restartableTask, task } from 'ember-concurrency';
+
+import type CardService from '@cardstack/host/services/card-service';
+import type RealmService from '@cardstack/host/services/realm';
+import type RealmServerService from '@cardstack/host/services/realm-server';
+import type {
+  VisitorAccessCard,
+  VisitorAccessOption,
+  VisitorAccessPreview,
+  VisitorAccessReport,
+  VisitorAccessRule,
+} from '@cardstack/host/services/realm-server';
+import {
+  readPolicyCard,
+  sameRules,
+  visitorRulesIn,
+  writeVisitorRules,
+} from '@cardstack/host/utils/visitor-access-policy';
+
+// The Host URLs dialog's choice of what visitors who aren't signed in can see.
+//
+// A site needs its home card and that card's code open to them (ADR 033 §1.6).
+// Opening the whole realm does that, and opens every draft with it, so the
+// dialog recommends a narrower opening: rules in the realm's policy that open
+// the home card and the cards a visitor reaches from it. Before anything is
+// saved, it shows which cards each choice opens and which stay private.
+//
+// "Make private again" removes what the dialog opened: its own rules, which
+// it finds by their form (`utils/visitor-access-policy.ts`), and the
+// permission that lets everyone read the realm. Rules anyone else wrote stay.
+
+type Choice = VisitorAccessOption | 'everyone';
+
+// What visitors can see now, as far as the dialog can tell.
+type Current =
+  | Choice
+  // The dialog's rules are in the policy, but no longer match either of its
+  // choices: the realm changed since they were written.
+  | 'outdated'
+  // Only rules someone else wrote open anything, if they do.
+  | 'policy'
+  | 'private';
+
+// How many cards each list in the preview names before it says how many more
+// there are.
+const LISTED = 8;
+
+const CHOICE_LABELS: Record<Choice, string> = {
+  linked: 'The home card and the cards it leads to',
+  home: 'Only the home card',
+  everyone: 'Every card in this realm',
+};
+
+interface Signature {
+  Args: {
+    realmURL: string;
+    // Called after a change, so the dialog can check the home page again.
+    onChange: () => Promise<void> | void;
+  };
+}
+
+export default class HostURLVisitorAccess extends Component<Signature> {
+  @service declare private cardService: CardService;
+  @service declare private realm: RealmService;
+  @service declare private realmServer: RealmServerService;
+
+  @tracked private report: VisitorAccessReport | undefined;
+  // The rules the dialog wrote before, as found in the policy card.
+  @tracked private dialogRules: VisitorAccessRule[] = [];
+  // How many rules in the policy card someone else wrote.
+  @tracked private otherRuleCount = 0;
+  @tracked private choice: Choice | undefined;
+  @tracked private loadError: string | undefined;
+  @tracked private saveError: string | undefined;
+
+  constructor(owner: Owner, args: Signature['Args']) {
+    super(owner, args);
+    this.loadTask.perform();
+  }
+
+  private loadTask = restartableTask(async () => {
+    this.loadError = undefined;
+    try {
+      let report = await this.realmServer.visitorAccess(this.args.realmURL);
+      let dialogRules: VisitorAccessRule[] = [];
+      let otherRuleCount = 0;
+      if (report.policyCard && report.policyCardInRealm) {
+        let { rules } = await readPolicyCard(
+          this.cardService,
+          report.policyCard,
+        );
+        dialogRules = visitorRulesIn(rules);
+        otherRuleCount = rules.length - dialogRules.length;
+      }
+      this.report = report;
+      this.dialogRules = dialogRules;
+      this.otherRuleCount = otherRuleCount;
+      this.choice = undefined;
+    } catch (error) {
+      this.loadError = messageOf(error);
+    }
+  });
+
+  private get current(): Current {
+    let report = this.report;
+    if (!report) {
+      return 'private';
+    }
+    if (report.everyoneCanRead) {
+      return 'everyone';
+    }
+    if (this.dialogRules.length > 0) {
+      for (let option of ['linked', 'home'] as const) {
+        let proposal = report.options[option];
+        if (proposal && sameRules(this.dialogRules, proposal.rules)) {
+          return option;
+        }
+      }
+      return 'outdated';
+    }
+    return this.otherRuleCount > 0 ? 'policy' : 'private';
+  }
+
+  // The choice the radio group shows: the user's, or else what is open now,
+  // or else the recommended one.
+  private get selected(): Choice {
+    if (this.choice) {
+      return this.choice;
+    }
+    let current = this.current;
+    if (current === 'everyone' || current === 'linked' || current === 'home') {
+      return current;
+    }
+    return this.canWritePolicy ? 'linked' : 'everyone';
+  }
+
+  // The dialog writes rules only to a policy card in this realm: one in
+  // another realm can govern other realms too, and rule paths are judged in
+  // each of them.
+  private get canWritePolicy(): boolean {
+    let report = this.report;
+    return Boolean(report && (!report.policyCard || report.policyCardInRealm));
+  }
+
+  private get foreignPolicyCard(): string | undefined {
+    let report = this.report;
+    return report?.policyCard && !report.policyCardInRealm
+      ? report.policyCard
+      : undefined;
+  }
+
+  private get options() {
+    let narrow = !this.canWritePolicy;
+    return [
+      {
+        value: 'linked',
+        label: `${CHOICE_LABELS.linked} (recommended)`,
+        description:
+          'The home card, the pages the realm’s routes serve, and the cards a visitor reaches from them by following links, with their images and code. A new card of the same type in the same folder is shown too.',
+        disabled: narrow,
+      },
+      {
+        value: 'home',
+        label: CHOICE_LABELS.home,
+        description:
+          'The home card, with its images and code. Links from it to other cards are refused.',
+        disabled: narrow,
+      },
+      {
+        value: 'everyone',
+        label: CHOICE_LABELS.everyone,
+        description:
+          'Every card, file and module in the realm, including drafts and cards that nothing links to.',
+      },
+    ];
+  }
+
+  private get preview(): VisitorAccessPreview | undefined {
+    let selected = this.selected;
+    return selected === 'everyone'
+      ? undefined
+      : this.report?.options[selected]?.preview;
+  }
+
+  private get currentSummary(): string {
+    switch (this.current) {
+      case 'everyone':
+        return 'Visitors who are not signed in can read every card in this realm.';
+      case 'linked':
+        return 'Visitors who are not signed in can read the home card and the cards it leads to.';
+      case 'home':
+        return 'Visitors who are not signed in can read only the home card.';
+      case 'outdated':
+        return 'Visitors who are not signed in can read the cards this dialog opened earlier. The realm has changed since, so saving again opens what it holds now.';
+      case 'policy':
+        return 'Visitors who are not signed in can read only what the rules in this realm’s policy open to them.';
+      default:
+        return 'Visitors who are not signed in can’t read any card in this realm.';
+    }
+  }
+
+  private get isSaveDisabled(): boolean {
+    let selected = this.selected;
+    return (
+      !this.report ||
+      selected === this.current ||
+      (selected !== 'everyone' && !this.canWritePolicy)
+    );
+  }
+
+  private get canMakePrivate(): boolean {
+    let current = this.current;
+    return (
+      current === 'everyone' ||
+      current === 'linked' ||
+      current === 'home' ||
+      current === 'outdated'
+    );
+  }
+
+  private get isBusy() {
+    return this.saveTask.isRunning;
+  }
+
+  @action
+  private choose(value: string) {
+    this.choice = value as Choice;
+  }
+
+  @action
+  private save() {
+    this.saveTask.perform(this.selected);
+  }
+
+  @action
+  private makePrivate() {
+    this.saveTask.perform('private');
+  }
+
+  private saveTask = task(async (target: Choice | 'private') => {
+    let report = this.report;
+    if (!report) {
+      return;
+    }
+    this.saveError = undefined;
+    let realmURL = this.args.realmURL;
+    let policyCard = report.policyCardInRealm ? report.policyCard : undefined;
+    try {
+      if (target === 'everyone') {
+        await this.realm.grantPublicRead(realmURL);
+        if (policyCard && this.dialogRules.length > 0) {
+          await writeVisitorRules(this.cardService, {
+            realmURL,
+            policyCard,
+            rules: [],
+          });
+        }
+      } else {
+        let rules =
+          target === 'private' ? [] : (report.options[target]?.rules ?? []);
+        if (this.canWritePolicy) {
+          // The new rules are written before the realm-wide permission is
+          // removed, so the home page stays open while it changes.
+          await writeVisitorRules(this.cardService, {
+            realmURL,
+            policyCard,
+            rules,
+          });
+        }
+        if (report.everyoneCanRead) {
+          await this.realm.revokePublicRead(realmURL);
+        }
+      }
+    } catch (error) {
+      this.saveError = messageOf(error);
+    }
+    await this.loadTask.perform();
+    await this.args.onChange();
+  });
+
+  private label = (card: VisitorAccessCard) =>
+    card.title ? `${card.title} (${this.path(card.id)})` : this.path(card.id);
+
+  private path = (id: string) =>
+    id.startsWith(this.args.realmURL)
+      ? id.slice(this.args.realmURL.length)
+      : id;
+
+  private listed = (cards: VisitorAccessCard[]) => cards.slice(0, LISTED);
+
+  private more = (total: number, cards: VisitorAccessCard[]) =>
+    Math.max(0, total - Math.min(cards.length, LISTED));
+
+  private refusedLinksListed = (preview: VisitorAccessPreview) =>
+    preview.refusedLinks.slice(0, LISTED);
+
+  <template>
+    <div class='visitor-access' data-test-visitor-access>
+      {{#if this.loadError}}
+        <p class='error' role='alert' data-test-visitor-access-load-error>
+          {{this.loadError}}
+        </p>
+      {{else if this.report}}
+        <p data-test-visitor-access-current={{this.current}}>
+          {{this.currentSummary}}
+        </p>
+        {{#if this.foreignPolicyCard}}
+          <Alert
+            @tone='info'
+            @title='This realm’s policy is stored in another realm'
+            data-test-visitor-access-foreign-policy
+          >
+            Its rules may govern other realms too, so this dialog doesn’t change
+            them. To open less than the whole realm, add rules to
+            <code>{{this.foreignPolicyCard}}</code>.
+          </Alert>
+        {{/if}}
+
+        <h4 id='visitor-access-choice' class='subtitle'>Visitors can see</h4>
+        <RadioGroup
+          @options={{this.options}}
+          @value={{this.selected}}
+          @onValueChange={{this.choose}}
+          @disabled={{this.isBusy}}
+          aria-labelledby='visitor-access-choice'
+          data-test-visitor-access-choice
+        />
+
+        {{#if this.preview}}
+          <div class='preview' data-test-visitor-access-preview>
+            <p data-test-visitor-access-opened-count>
+              Visitors will see
+              {{this.preview.openedCount}}
+              {{if (eq this.preview.openedCount 1) 'card' 'cards'}}.
+            </p>
+            <ul class='cards' data-test-visitor-access-opened>
+              {{#each (this.listed this.preview.opened) as |card|}}
+                <li data-test-visitor-access-opened-card={{card.id}}>
+                  {{this.label card}}
+                </li>
+              {{/each}}
+              {{#let
+                (this.more this.preview.openedCount this.preview.opened)
+                as |more|
+              }}
+                {{#if more}}
+                  <li class='muted'>and {{more}} more</li>
+                {{/if}}
+              {{/let}}
+            </ul>
+            <p data-test-visitor-access-private-count>
+              {{this.preview.privateCount}}
+              {{if (eq this.preview.privateCount 1) 'card stays' 'cards stay'}}
+              private.
+            </p>
+            {{#if this.preview.privateCount}}
+              <ul class='cards' data-test-visitor-access-private>
+                {{#each (this.listed this.preview.private) as |card|}}
+                  <li data-test-visitor-access-private-card={{card.id}}>
+                    {{this.label card}}
+                  </li>
+                {{/each}}
+                {{#let
+                  (this.more this.preview.privateCount this.preview.private)
+                  as |more|
+                }}
+                  {{#if more}}
+                    <li class='muted'>and {{more}} more</li>
+                  {{/if}}
+                {{/let}}
+              </ul>
+            {{/if}}
+            {{#if this.preview.refusedLinks.length}}
+              <Alert
+                @tone='warning'
+                @title='Some links will be refused'
+                data-test-visitor-access-refused-links
+              >
+                These cards link to cards that stay private, so a visitor who
+                follows the link is refused:
+                <ul class='cards'>
+                  {{#each (this.refusedLinksListed this.preview) as |link|}}
+                    <li data-test-visitor-access-refused-link={{link.to}}>
+                      {{this.path link.from}}
+                      →
+                      {{this.path link.to}}
+                    </li>
+                  {{/each}}
+                </ul>
+              </Alert>
+            {{/if}}
+            {{#if this.preview.truncated}}
+              <p class='muted' data-test-visitor-access-truncated>
+                The home card leads to too many cards to follow every link, so
+                some linked cards may stay private.
+              </p>
+            {{/if}}
+          </div>
+        {{else if (eq this.selected 'everyone')}}
+          <Alert
+            @tone='warning'
+            @title='Everything in this realm will be public'
+            data-test-visitor-access-everyone-warning
+          >
+            Anyone can read every card, file and module in this realm, including
+            drafts and cards no page links to. Cards added later are public as
+            soon as they are saved.
+          </Alert>
+        {{/if}}
+
+        <div class='actions'>
+          <Button
+            @tone='primary'
+            @appearance='accent'
+            @size='sm'
+            @busy={{this.saveTask.isRunning}}
+            @disabled={{this.isSaveDisabled}}
+            {{on 'click' this.save}}
+            data-test-visitor-access-save
+          >Save</Button>
+          {{#if this.canMakePrivate}}
+            <Button
+              @tone='neutral'
+              @appearance='plain'
+              @size='sm'
+              @disabled={{this.isBusy}}
+              {{on 'click' this.makePrivate}}
+              data-test-visitor-access-make-private
+            >Make private again</Button>
+          {{/if}}
+        </div>
+        {{#if this.saveError}}
+          <p class='error' role='alert' data-test-visitor-access-save-error>
+            {{this.saveError}}
+          </p>
+        {{/if}}
+      {{else}}
+        <p class='muted' data-test-visitor-access-loading>
+          Reading what visitors can see…
+        </p>
+      {{/if}}
+    </div>
+
+    <style scoped>
+      .visitor-access {
+        display: flex;
+        flex-direction: column;
+        gap: var(--boxel-sp-xs);
+      }
+      .subtitle {
+        font-size: var(--boxel-font-size-sm);
+        font-weight: 600;
+        line-height: var(--boxel-line-height-sm);
+      }
+      .preview {
+        display: flex;
+        flex-direction: column;
+        gap: var(--boxel-sp-xxs);
+        padding: var(--boxel-sp-xs) var(--boxel-sp-sm);
+        border: 1px solid var(--border);
+        border-radius: var(--boxel-border-radius);
+        font-size: var(--boxel-font-size-sm);
+        line-height: var(--boxel-line-height-sm);
+      }
+      .cards {
+        margin: 0;
+        padding-inline-start: var(--boxel-sp);
+        overflow-wrap: anywhere;
+      }
+      .actions {
+        display: flex;
+        gap: var(--boxel-sp-xs);
+      }
+      .muted {
+        color: var(--muted-foreground);
+        font-size: var(--boxel-font-size-sm);
+        line-height: var(--boxel-line-height-sm);
+      }
+      .error {
+        color: var(--destructive-ink);
+        font-size: var(--boxel-font-size-sm);
+        line-height: var(--boxel-line-height-sm);
+      }
+      code {
+        overflow-wrap: anywhere;
+      }
+    </style>
+  </template>
+}
+
+function messageOf(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
