@@ -6,6 +6,7 @@ import type { Clearance } from '@cardstack/runtime-common/realm-procedures/clear
 import {
   executeProcedure,
   mint,
+  noLimits,
   type ClearCall,
   type Executed,
   type Level,
@@ -165,6 +166,7 @@ async function execute<I, O, H extends Partial<RealmProcedureHost>>(
       transport: options.transport ?? 'http',
     },
     admit(cleared, options),
+    noLimits,
     host,
   );
   return { executed, cleared };
