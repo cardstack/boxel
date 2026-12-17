@@ -37,6 +37,9 @@ const SWITCH_KEY = 'boxel-secure-switch';
 const SWITCH_FROM_KEY = 'boxel-secure-switch-from';
 // Set once an add signs in an account the browser already had.
 const ALREADY_HERE_KEY = 'boxel-secure-switch-already-here';
+// The account a Google sign-in mid-switch signed in as when it wasn't the one
+// asked for, so the sign-in page can say so and offer Cancel.
+const OTHER_ACCOUNT_KEY = 'boxel-secure-switch-other-account';
 // A session this close to its end is treated as already ended, as the
 // window's own is.
 const EXPIRY_MARGIN_MS = 60 * 1000;
@@ -333,7 +336,23 @@ export function wasAlreadyHere() {
   }
 }
 
+export function noteOtherAccount(user) {
+  sessionStorage.setItem(OTHER_ACCOUNT_KEY, user);
+}
+
+// The account noted by `noteOtherAccount`, once: reading it forgets it.
+export function takeOtherAccount() {
+  try {
+    let user = sessionStorage.getItem(OTHER_ACCOUNT_KEY);
+    sessionStorage.removeItem(OTHER_ACCOUNT_KEY);
+    return user || undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 export function forgetSwitchRequest() {
+  sessionStorage.removeItem(OTHER_ACCOUNT_KEY);
   sessionStorage.removeItem(SWITCH_KEY);
   sessionStorage.removeItem(SWITCH_FROM_KEY);
   sessionStorage.removeItem(ALREADY_HERE_KEY);
