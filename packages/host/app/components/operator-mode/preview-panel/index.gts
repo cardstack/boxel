@@ -168,6 +168,9 @@ export default class PreviewPanel extends Component<Signature> {
         canEdit: this.cardId
           ? this.operatorModeStateService.canEditCard(this.cardId)
           : false,
+        canReadHistory: this.cardId
+          ? this.operatorModeStateService.canReadCardHistory(rri(this.cardId))
+          : false,
         cardCrudFunctions: {},
         menuContext: 'code-mode-preview',
         toolContext: this.toolService.toolContext,

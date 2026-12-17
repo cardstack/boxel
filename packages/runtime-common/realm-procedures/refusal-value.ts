@@ -95,12 +95,18 @@ export type RefusalReason =
   // can be answered.
   | { code: 'index-unavailable' }
   // A caller the realm admitted without a session whose address has used up
-  // the realm's anonymous budget for now. `retryAfterSeconds` is when it may
-  // try again.
+  // the realm's anonymous budget for now, or a connection through `/mcp`
+  // that has used up its rate bucket. `retryAfterSeconds` is when it may try
+  // again.
   | { code: 'rate-limited'; retryAfterSeconds: number }
   // A caller the realm admitted without a session whose budget could not be
-  // read, so the call was not counted and not run.
+  // read, so the call was not counted and not run. Also a call through
+  // `/mcp` whose connection's rate bucket could not be read.
   | { code: 'count-unavailable' }
+  // The server is running as many searches as it may, and none finished in
+  // time for this one to start: it was shed, and may try again after
+  // `retryAfterSeconds`. The caller is not at fault.
+  | { code: 'overloaded'; retryAfterSeconds: number }
   // A named query's own refusal, as the operation worded it: the declaration
   // names no such operation, its parameters are wrong, it needs a signed-in
   // caller. Answered as the JSON:API error it is, at its status, so a client
@@ -139,6 +145,7 @@ export const REFUSAL_REASON_CODES = [
   'index-unavailable',
   'rate-limited',
   'count-unavailable',
+  'overloaded',
   'operation-refused',
   'invalid-query',
   'connect-session-dead',

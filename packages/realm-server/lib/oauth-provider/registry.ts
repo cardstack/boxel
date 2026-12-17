@@ -57,8 +57,8 @@ export { MCP_RESOURCE_PATH };
 
 // The Boxel API: the realm and realm-server routes Boxel's own apps call,
 // starting with boxel-cli. Its controllers are `jwtMiddleware`, the
-// federated routes' Identify (`identifyFederatedCaller` and
-// `multiRealmAuthorization`) and `Realm.#admitOAuthToken` (ADR 021 §1.5).
+// federated routes' Identify (`identifyFederatedCaller`) and
+// `Realm.#admitOAuthToken` (ADR 021 §1.5).
 //
 // A scope maps only what boxel-cli calls and a realm's reads; every
 // other route refuses its tokens, so a route added later refuses them until

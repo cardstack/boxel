@@ -61,6 +61,9 @@ interface Signature {
     // A line under "Switching to…", such as that the account was already in
     // this browser.
     switchNote?: string;
+    // Offered beside Try again when a hand-off fails, so a switch can be left
+    // with the window back on the account it began from.
+    onCancel?: () => void;
   };
 }
 
@@ -142,6 +145,14 @@ export default class SignedIn extends Component<Signature> {
             data-test-secure-handoff-retry
             {{on 'click' this.handOff}}
           >Try again</AuthButton>
+          {{#if @onCancel}}
+            <AuthButton
+              type='button'
+              @variant='secondary'
+              data-test-secure-handoff-cancel
+              {{on 'click' @onCancel}}
+            >Cancel</AuthButton>
+          {{/if}}
         </div>
       </MessagePage>
     {{else}}

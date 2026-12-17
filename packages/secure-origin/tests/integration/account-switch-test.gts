@@ -4,6 +4,7 @@ import { setupRenderingTest } from 'ember-qunit';
 
 import {
   MAX_ACCOUNTS,
+  displayNameOf,
   otherAccounts,
   setCurrentAside,
 } from '../../src/security/accounts.js';
@@ -28,13 +29,16 @@ type Seen = { method: string; path: string; token?: string; body?: any };
 
 // A realm server whose secure sessions are the tokens in `live`: it answers
 // a check of a live one, ends one on DELETE, mints a hand-off token for a live
-// one, and signs in with a password as `signsInAs`.
+// one (or answers 500 when `mintFails`), and signs in with a password as
+// `signsInAs`.
 function realmServer({
   live,
   signsInAs,
+  mintFails,
 }: {
   live: Set<string>;
   signsInAs?: string;
+  mintFails?: boolean;
 }) {
   let seen: Seen[] = [];
   let original = window.fetch;
@@ -62,20 +66,22 @@ function realmServer({
         method === 'POST' &&
         path === '_secure-session/handoff-token'
       ) {
-        answer = isLive
-          ? {
-              status: 201,
-              body: {
-                data: {
-                  attributes: {
-                    handoffToken: 'the-handoff-token',
-                    deviceId: 'APPDEVICE',
-                    expiresInMs: 60000,
+        answer = mintFails
+          ? { status: 500, body: { errors: [{ detail: 'Server error' }] } }
+          : isLive
+            ? {
+                status: 201,
+                body: {
+                  data: {
+                    attributes: {
+                      handoffToken: 'the-handoff-token',
+                      deviceId: 'APPDEVICE',
+                      expiresInMs: 60000,
+                    },
                   },
                 },
-              },
-            }
-          : { status: 401 };
+              }
+            : { status: 401 };
       } else if (method === 'POST' && path === '_secure-session' && signsInAs) {
         let signedIn = session(signsInAs, `fresh-token-of-${signsInAs}`);
         live.add(signedIn.token);
@@ -244,6 +250,31 @@ module('Integration | account switch', function (hooks) {
     );
   });
 
+  test('when the hand-off token can’t be minted, Cancel gives the window back to the account it had', async function (assert) {
+    keep([{ user: BOB }], ALICE);
+    serve({
+      live: new Set([`token-of-${ALICE}`, `token-of-${BOB}`]),
+      mintFails: true,
+    });
+    visit({ user: BOB, switch: '1' });
+    await render(SignInPage);
+    await waitFor('[data-test-secure-switch-confirm]');
+    await click('[data-test-secure-switch-confirm-continue]');
+    await waitFor('[data-test-secure-error]');
+
+    assert.strictEqual(storedSession()?.user, BOB, 'switched before the mint');
+    await click('[data-test-secure-handoff-cancel]');
+    await settled();
+
+    assert.strictEqual(storedSession()?.user, ALICE, 'Alice has the window');
+    assert.deepEqual(
+      otherAccounts().map((a) => a.user),
+      [BOB],
+      'Bob is kept again',
+    );
+    assert.strictEqual(navigations.at(-1), RETURN, 'back with no token');
+  });
+
   test('picking an account from the list here switches with no second confirmation', async function (assert) {
     keep([{ user: BOB }], ALICE);
     serve({ live: new Set([`token-of-${ALICE}`, `token-of-${BOB}`]) });
@@ -364,6 +395,27 @@ module('Integration | account switch', function (hooks) {
     );
   });
 
+  test('adding an account the browser keeps ends its older session', async function (assert) {
+    keep([{ user: BOB }], ALICE);
+    let live = new Set([`token-of-${ALICE}`, `token-of-${BOB}`]);
+    serve({ live, signsInAs: BOB });
+    visit({ switch: 'add' });
+    await render(SignInPage);
+    await waitFor('[data-test-secure-switch-add]');
+    await fillIn('[data-test-secure-username]', 'bob');
+    await fillIn('[data-test-secure-password]', 'a-password');
+    await click('[data-test-secure-password-submit]');
+    await settled();
+
+    assert.strictEqual(handOff().fragment['userId'], BOB);
+    assert.strictEqual(storedSession()?.token, `fresh-token-of-${BOB}`);
+    assert.deepEqual(
+      [...live].sort(),
+      [`fresh-token-of-${BOB}`, `token-of-${ALICE}`].sort(),
+      'Bob’s older session is ended, Alice’s kept',
+    );
+  });
+
   test('adding the account the app is already on goes back without a switch', async function (assert) {
     keep([], ALICE);
     serve({ live: new Set([`token-of-${ALICE}`]), signsInAs: ALICE });
@@ -435,6 +487,10 @@ module('Integration | account switch', function (hooks) {
       `token-of-${CAROL}`,
     ]);
     serve({ live });
+    localStorage.setItem(
+      'boxel-secure-account-names',
+      JSON.stringify({ [ALICE]: 'Alice', [BOB]: 'Bob' }),
+    );
     history.replaceState(null, '', `/secure/sign-out#return=${RETURN}`);
     await render(SignOutPage);
     await settled();
@@ -444,6 +500,8 @@ module('Integration | account switch', function (hooks) {
       [`token-of-${BOB}`, `token-of-${CAROL}`].sort(),
       'only Alice’s session ended',
     );
+    assert.strictEqual(displayNameOf(ALICE), undefined, 'Alice’s name is gone');
+    assert.strictEqual(displayNameOf(BOB), 'Bob', 'Bob’s name is kept');
     assert.strictEqual(storedSession(), undefined);
     assert.deepEqual(
       otherAccounts()

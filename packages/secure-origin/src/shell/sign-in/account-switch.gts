@@ -86,7 +86,11 @@ type State =
 export default class AccountSwitch extends Component {
   <template>
     {{#if this.handingOff}}
-      <SignedIn @switching={{true}} @switchNote={{this.handingOff.note}} />
+      <SignedIn
+        @switching={{true}}
+        @switchNote={{this.handingOff.note}}
+        @onCancel={{this.goBack}}
+      />
     {{else if this.confirming}}
       <MessagePage @heading='Switch accounts?' @focus={{true}}>
         <p class='info' data-test-secure-switch-confirm>
@@ -383,7 +387,7 @@ export default class AccountSwitch extends Component {
 
   private signedIn = (session: Session) => {
     if (switchRequest() === 'add') {
-      if (adoptSession(session)) {
+      if (adoptSession(this.config, session)) {
         noteAlreadyHere();
       }
       this.addedAccount(session, switchBegun()?.from);
@@ -401,7 +405,7 @@ export default class AccountSwitch extends Component {
       };
       return;
     }
-    adoptSession(session);
+    adoptSession(this.config, session);
     this.handOff();
   };
 
