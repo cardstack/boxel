@@ -51,7 +51,7 @@
   },
   "files": {
     "account-list.css": {
-      "bytes": 396,
+      "bytes": 401,
       "sources": [
         {
           "package": "@cardstack/secure-origin",
