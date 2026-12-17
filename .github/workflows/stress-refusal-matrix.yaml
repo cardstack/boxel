@@ -4,7 +4,7 @@ name: Stress refusal matrix
 
 on:
   push:
-    branches: [cs-16505-stress-refusal-matrix]
+    branches: [cs-16505-stress-refusal-matrix, cs-16505-stress-on-close]
   workflow_dispatch:
 
 permissions:
@@ -69,6 +69,9 @@ jobs:
               echo "::error::iteration $i reproduced the closing-line timeout"
               grep -n -A80 "closing line didn't come" "/tmp/iteration-$i.log" | head -120
             fi
+            aborted=$(grep -c -- "--> .* aborted" "/tmp/iteration-$i.log" || true)
+            echo "iteration $i: closing lines marked aborted: ${aborted:-none counted}"
+            grep -- "--> .* aborted" "/tmp/iteration-$i.log" | head -5 || true
           done
           echo "failed iterations: $failures of $ITERATIONS"
           [ "$failures" = 0 ]
