@@ -242,3 +242,50 @@ test('a file browser that sends no listing stops the run', async () => {
     server.close();
   }
 });
+
+test('a file and its cached copy count what either shows', async () => {
+  let root = join(dir, 'efs-both');
+  write(join(root, 'realms', 'alice', 'one', 'card.gts'), button);
+  let server = await fileBrowser(root);
+  try {
+    let { port } = server.address() as { port: number };
+    let result = await measureAsync([
+      '--json',
+      '--fs-url',
+      `http://127.0.0.1:${port}`,
+      '--registry',
+      stream('registry-both', registry.slice(0, 1)),
+      '--cache',
+      stream('cache-both', [
+        [
+          'https://r.test/alice/one/',
+          'https://r.test/alice/one/card.gts',
+          pill,
+        ],
+      ]),
+    ]);
+    assert.equal(result.status, 0, result.stderr);
+    let report = JSON.parse(result.stdout);
+    assert.deepEqual(report.user.export, {
+      'components#Button': { runtime: { modules: 1, realms: 1 } },
+      'components#Pill': { runtime: { modules: 1, realms: 1 } },
+    });
+    assert.deepEqual(report.user.knob, {
+      '--boxel-pill-gap': { set: { modules: 1, realms: 1 } },
+    });
+    let coverage = Object.fromEntries(
+      report.coverage.map(([label, ...counts]: string[]) => [
+        label,
+        counts.join(' '),
+      ]),
+    );
+    assert.equal(coverage['modules in both'], '1 0 0');
+    assert.equal(
+      coverage['…whose cached module shows uses its file lacks'],
+      '1 0 0',
+    );
+    assert.equal(coverage['modules using boxel-ui'], '1 0 0');
+  } finally {
+    server.close();
+  }
+});

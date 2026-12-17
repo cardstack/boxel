@@ -106,6 +106,31 @@ export function emptyUsage(): ModuleUsage {
   };
 }
 
+// One module read both from its file and from its cached compiled copy: a
+// use either shows counts. The file's hash and parse result stand, since the
+// file is what the realm holds now.
+export function mergeUsage(
+  file: ModuleUsage,
+  cached: ModuleUsage,
+): ModuleUsage {
+  let merged: ModuleUsage = {
+    ...emptyUsage(),
+    paths: new Set([...file.paths, ...cached.paths]),
+    contentHash: file.contentHash || cached.contentHash,
+    parseFailed: file.parseFailed,
+  };
+  for (let field of ['exports', 'knobs', 'knobValues', 'args'] as const) {
+    for (let usage of [file, cached]) {
+      for (let [key, values] of usage[field] as Map<string, Set<string>>) {
+        for (let value of values) {
+          add(merged[field] as Map<string, Set<string>>, key, value);
+        }
+      }
+    }
+  }
+  return merged;
+}
+
 function add<K, V>(map: Map<K, Set<V>>, key: K, value: V) {
   let set = map.get(key);
   if (!set) {
@@ -394,6 +419,137 @@ function classifyKnobs(
   }
 }
 
+// `@import url(…)` and `@import '…'` of a boxel-ui stylesheet
+function addCssImports(css: string, usage: ModuleUsage) {
+  for (let match of css.matchAll(
+    /@import\s+(?:url\(\s*(['"]?)([^'")\s]+)\1\s*\)|['"]([^'"]+)['"])/g,
+  )) {
+    let path = boxelUiPath((match[2] ?? match[3])!);
+    if (path !== undefined) {
+      usage.paths.add(path);
+    }
+  }
+}
+
+function templateStyles(ast: ASTv1.Template): string[] {
+  let styles: string[] = [];
+  traverse(ast, {
+    ElementNode(node) {
+      if (node.tag === 'style') {
+        for (let child of node.children) {
+          if (child.type === 'TextNode') {
+            styles.push(stripCSS(child.chars));
+          }
+        }
+      }
+    },
+  });
+  return styles;
+}
+
+// Whether every reference to an imported binding is in a type position, as
+// in `InstanceType<typeof Pill>`: the transpiler then erases the import. A
+// binding with no reference at all still counts as a value.
+function onlyTypeUses(
+  source: ts.SourceFile,
+  local: string,
+  asts: (ASTv1.Template | undefined)[],
+): boolean {
+  for (let ast of asts) {
+    if (!ast) {
+      return false;
+    }
+    let used = false;
+    let named = (name: string) =>
+      name === local || name.startsWith(`${local}.`);
+    traverse(ast, {
+      PathExpression(node) {
+        used ||= named(node.original);
+      },
+      ElementNode(node) {
+        used ||= named(node.tag);
+      },
+    });
+    if (used) {
+      return false;
+    }
+  }
+  let typeUses = 0;
+  let valueUse = false;
+  let visit = (node: ts.Node, ancestors: ts.Node[]) => {
+    if (valueUse || ts.isImportDeclaration(node)) {
+      return;
+    }
+    let inner = [...ancestors, node];
+    if (redeclares(node, local)) {
+      // a decorator sits outside the scope it decorates
+      let decorators = ts.canHaveDecorators(node) ? ts.getDecorators(node) : [];
+      for (let decorator of decorators ?? []) {
+        visit(decorator, inner);
+      }
+      return;
+    }
+    let parent = ancestors[ancestors.length - 1];
+    if (
+      ts.isIdentifier(node) &&
+      node.text === local &&
+      parent &&
+      !isNameOnly(node, parent)
+    ) {
+      if (inTypePosition(node, ancestors)) {
+        typeUses++;
+      } else {
+        valueUse = true;
+      }
+    }
+    ts.forEachChild(node, (child) => visit(child, inner));
+  };
+  visit(source, []);
+  return !valueUse && typeUses > 0;
+}
+
+// Whether a reference is one the TypeScript transform erases, by Babel's
+// rule: a type name, a `typeof` operand, or an `implements` or interface
+// `extends` target, each possibly qualified. Anything else, such as a computed
+// key inside a type, is kept as a value.
+function inTypePosition(node: ts.Node, ancestors: ts.Node[]): boolean {
+  let child = node;
+  let i = ancestors.length - 1;
+  // climb `X.Y.Z` to its outermost name
+  for (; i >= 0; i--) {
+    let up = ancestors[i]!;
+    if (
+      (ts.isQualifiedName(up) && up.left === child) ||
+      (ts.isPropertyAccessExpression(up) && up.expression === child)
+    ) {
+      child = up;
+    } else {
+      break;
+    }
+  }
+  let parent = ancestors[i];
+  if (!parent) {
+    return false;
+  }
+  if (ts.isTypeReferenceNode(parent)) {
+    return parent.typeName === child;
+  }
+  if (ts.isTypeQueryNode(parent)) {
+    return parent.exprName === child;
+  }
+  if (ts.isExpressionWithTypeArguments(parent) && parent.expression === child) {
+    let clause = ancestors[i - 1];
+    let owner = ancestors[i - 2];
+    return (
+      clause !== undefined &&
+      ts.isHeritageClause(clause) &&
+      (clause.token === ts.SyntaxKind.ImplementsKeyword ||
+        (owner !== undefined && ts.isInterfaceDeclaration(owner)))
+    );
+  }
+  return false;
+}
+
 // The parts of a template that can set or read a knob: <style> blocks,
 // attribute values and string literals. Prose and comments are left out.
 function templateKnobText(ast: ASTv1.Template): string {
@@ -428,19 +584,52 @@ function templateKnobText(ast: ASTv1.Template): string {
   return pieces.join('\n');
 }
 
+// The helpers and modifiers whose hash keys name custom properties, and the
+// property each key sets: `cssVar` prefixes `--`, `setCssVar` adds it when
+// missing. A realm's own copy under the same name counts too.
+const cssVarProperty = (key: string) =>
+  key.startsWith('--') ? undefined : `--${key}`;
+const CSS_VAR_SETTERS = new Map<string, (key: string) => string | undefined>([
+  ['helpers#cssVar', cssVarProperty],
+  // the plain function behind the helper, which a template can call too
+  ['helpers/css-var#cssVar', cssVarProperty],
+  ['modifiers#setCssVar', (key) => (key.startsWith('--') ? key : `--${key}`)],
+]);
+const LOCAL_CSS_VAR_SETTERS = new Map([
+  ['cssVar', 'helpers#cssVar'],
+  ['setCssVar', 'modifiers#setCssVar'],
+]);
+
 function classifyTemplateHashKeys(
   ast: ASTv1.Template,
   inventory: Inventory,
   usage: ModuleUsage,
+  bindings: Map<string, string>,
 ) {
-  traverse(ast, {
-    HashPair(node) {
-      let name = `--${node.key}`;
-      if (node.key.startsWith('boxel-') && inventory.knobs.has(name)) {
+  let invocation = (node: { path: ASTv1.Expression; hash: ASTv1.Hash }) => {
+    if (node.path.type !== 'PathExpression') {
+      return;
+    }
+    let callee = node.path.original;
+    let property =
+      CSS_VAR_SETTERS.get(bindings.get(callee) ?? '') ??
+      CSS_VAR_SETTERS.get(LOCAL_CSS_VAR_SETTERS.get(callee) ?? '');
+    if (!property) {
+      return;
+    }
+    for (let pair of node.hash.pairs) {
+      let name = property(pair.key);
+      if (name && inventory.knobs.has(name)) {
         add(usage.knobs, name, 'set');
         add(usage.knobValues, name, '?');
       }
-    },
+    }
+  };
+  traverse(ast, {
+    SubExpression: invocation,
+    MustacheStatement: invocation,
+    BlockStatement: invocation,
+    ElementModifierStatement: invocation,
   });
 }
 
@@ -510,14 +699,7 @@ export function analyzeModule(
 
   if (filename.endsWith('.css')) {
     let css = stripCSS(text);
-    for (let match of css.matchAll(
-      /@import\s+(?:url\(\s*(['"]?)([^'")\s]+)\1\s*\)|['"]([^'"]+)['"])/g,
-    )) {
-      let path = boxelUiPath((match[2] ?? match[3])!);
-      if (path !== undefined) {
-        usage.paths.add(path);
-      }
-    }
+    addCssImports(css, usage);
     classifyKnobs(css, inventory, usage);
     return usage;
   }
@@ -548,6 +730,8 @@ export function analyzeModule(
   let bindings = new Map<string, string>();
   // namespace binding -> boxel-ui path
   let namespaces = new Map<string, { path: string; typeOnly: boolean }>();
+  // value imports, classified once the templates are parsed
+  let valueImports: { key: string; local: string }[] = [];
 
   let source: ts.SourceFile | undefined;
   if (!usage.parseFailed) {
@@ -577,13 +761,11 @@ export function analyzeModule(
         }
         if (clause.name) {
           let key = exportKey(inventory, path, 'default');
-          add(
-            usage.exports,
-            key,
-            clause.isTypeOnly || isTypeExport(inventory, key)
-              ? 'type'
-              : 'value',
-          );
+          if (clause.isTypeOnly || isTypeExport(inventory, key)) {
+            add(usage.exports, key, 'type');
+          } else {
+            valueImports.push({ key, local: clause.name.text });
+          }
           bindings.set(clause.name.text, key);
         }
         let named = clause.namedBindings;
@@ -599,15 +781,15 @@ export function analyzeModule(
               path,
               (element.propertyName ?? element.name).text,
             );
-            add(
-              usage.exports,
-              key,
+            if (
               clause.isTypeOnly ||
-                element.isTypeOnly ||
-                isTypeExport(inventory, key)
-                ? 'type'
-                : 'value',
-            );
+              element.isTypeOnly ||
+              isTypeExport(inventory, key)
+            ) {
+              add(usage.exports, key, 'type');
+            } else {
+              valueImports.push({ key, local: element.name.text });
+            }
             bindings.set(element.name.text, key);
           }
         }
@@ -652,6 +834,27 @@ export function analyzeModule(
     }
 
     let visit = (node: ts.Node) => {
+      // `import('@cardstack/boxel-ui/components').BoxelButtonKind`, erased by
+      // the compiler, so only the source shows it
+      if (
+        ts.isImportTypeNode(node) &&
+        ts.isLiteralTypeNode(node.argument) &&
+        ts.isStringLiteral(node.argument.literal)
+      ) {
+        let path = boxelUiPath(node.argument.literal.text);
+        if (path !== undefined) {
+          usage.paths.add(path);
+          let name = node.qualifier;
+          while (name && ts.isQualifiedName(name)) {
+            name = name.left;
+          }
+          add(
+            usage.exports,
+            name ? exportKey(inventory, path, name.text) : `${path}#*`,
+            'type',
+          );
+        }
+      }
       if (ts.isCallExpression(node) && isDynamicImport(node)) {
         let specifier = stringArgument(node.arguments[0]);
         let path = specifier === undefined ? undefined : boxelUiPath(specifier);
@@ -698,6 +901,16 @@ export function analyzeModule(
     }
   });
 
+  for (let { key, local } of valueImports) {
+    add(
+      usage.exports,
+      key,
+      mode === 'source' && source && onlyTypeUses(source, local, asts)
+        ? 'type'
+        : 'value',
+    );
+  }
+
   // knobs
   let ownJs =
     mode === 'compiled' && templates.length && source
@@ -709,8 +922,11 @@ export function analyzeModule(
   templates.forEach((template, i) => {
     let ast = asts[i];
     if (ast) {
+      for (let css of templateStyles(ast)) {
+        addCssImports(css, usage);
+      }
       classifyKnobs(templateKnobText(ast), inventory, usage);
-      classifyTemplateHashKeys(ast, inventory, usage);
+      classifyTemplateHashKeys(ast, inventory, usage, bindings);
     } else {
       let stripped = stripTemplate(template);
       classifyKnobs(stripped, inventory, usage);
@@ -719,6 +935,7 @@ export function analyzeModule(
   });
   if (mode === 'compiled') {
     for (let css of scopedCss(text)) {
+      addCssImports(stripCSS(css), usage);
       classifyKnobs(stripCSS(css), inventory, usage);
     }
   }

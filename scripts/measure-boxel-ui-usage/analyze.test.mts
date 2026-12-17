@@ -4,7 +4,7 @@
 // as components are removed from the real package; only the first test reads
 // the real one.
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -713,4 +713,172 @@ export const p = Pill;
   ).exports;
   assert.deepEqual(exports['components#BoxelButtonKind'] ?? ['type'], ['type']);
   assert.deepEqual(exports['components#Pill'], ['value']);
+});
+
+test("a moved component's knobs still count with the snapshot", () => {
+  let dir = mkdtempSync(join(tmpdir(), 'measure-moved-'));
+  try {
+    cpSync(join(import.meta.dirname, 'tests', 'fixture-boxel-ui'), dir, {
+      recursive: true,
+    });
+    // Pill now lives in Pret UI, and boxel-ui only re-exports it; a tooltip
+    // still styles the pills it renders
+    writeFileSync(
+      join(dir, 'components', 'pill', 'index.gts'),
+      `export { default } from '@cardstack/pretui/components/pill';\n`,
+    );
+    writeFileSync(
+      join(dir, 'components', 'tooltip', 'pill.gts'),
+      `<template><style scoped>.t { --boxel-pill-icon-size: 1rem; }</style></template>\n`,
+    );
+    let css = `.a { --boxel-pill-gap: 1px; }`;
+    let knobs = (inv: ReturnType<typeof buildInventory>) =>
+      plain(analyzeModule(css, 'x.css', inv, 'source')).knobs;
+    assert.deepEqual(knobs(buildInventory(dir)), {});
+    assert.deepEqual(buildInventory(dir).knobs.get('--boxel-pill-icon-size'), [
+      'tooltip',
+    ]);
+    let moved = buildInventory(dir, { knobSnapshot: inventory.knobs });
+    assert.deepEqual(moved.knobs.get('--boxel-pill-gap'), ['pill']);
+    assert.deepEqual(moved.knobs.get('--boxel-pill-icon-size'), ['pill']);
+    assert.deepEqual(knobs(moved), { '--boxel-pill-gap': ['set'] });
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('hash keys count only on cssVar and setCssVar', async () => {
+  let source = `
+import { cssVar } from '@cardstack/boxel-ui/helpers';
+import { setCssVar } from '@cardstack/boxel-ui/modifiers';
+import { hash } from '@ember/helper';
+<template>
+  <div {{setCssVar --boxel-pill-gap='1px' boxel-switch-width='2px'}}></div>
+  <div style={{cssVar boxel-button-color='red'}}></div>
+  {{yield (hash boxel-tooltip-text-color='blue')}}
+</template>
+`;
+  let expected = {
+    '--boxel-button-color': ['set'],
+    '--boxel-pill-gap': ['set'],
+    '--boxel-switch-width': ['set'],
+  };
+  assert.deepEqual(
+    plain(analyzeModule(source, 'x.gts', inventory, 'source')).knobs,
+    expected,
+  );
+  let compiled = await transpileJS(source, '/x.gts');
+  assert.deepEqual(
+    plain(analyzeModule(compiled, 'x.gts', inventory, 'compiled')).knobs,
+    expected,
+  );
+});
+
+test('an import type counts as a type use', () => {
+  let usage = plain(
+    analyzeModule(
+      `export type Kind = import('@cardstack/boxel-ui/components').BoxelButtonKind;
+export type All = typeof import('@cardstack/boxel-ui/helpers');`,
+      'x.ts',
+      inventory,
+      'source',
+    ),
+  );
+  assert.deepEqual(usage.paths, ['components', 'helpers']);
+  assert.deepEqual(usage.exports, {
+    'components#BoxelButtonKind': ['type'],
+    'helpers#*': ['type'],
+  });
+});
+
+test('a value import referenced only in type positions is a type use', () => {
+  let exports = (source: string, filename = 'x.ts') =>
+    plain(analyzeModule(source, filename, inventory, 'source')).exports;
+  let imports = `import { Pill, Button, Tooltip, Switch } from '@cardstack/boxel-ui/components';\n`;
+  assert.deepEqual(
+    exports(
+      `${imports}
+export type P = InstanceType<typeof Pill>;
+export class B extends Button {}
+export const s = typeof Switch;
+<template><Tooltip /></template>`,
+      'x.gts',
+    ),
+    {
+      'components#Button': ['value'],
+      'components#Pill': ['type'],
+      'components#Switch': ['value'],
+      'components#Tooltip': ['value'],
+    },
+  );
+  // an unused import still counts, since nothing shows it's erased
+  assert.deepEqual(exports(`${imports}`)['components#Pill'], ['value']);
+});
+
+test('an @import in a template style block counts its path', async () => {
+  let source = `<template>
+  <style scoped>
+    @import url('@cardstack/boxel-ui/styles/global.css');
+    .a { color: red; }
+  </style>
+</template>`;
+  let expected = ['styles/global.css'];
+  assert.deepEqual(
+    plain(analyzeModule(source, 'x.gts', inventory, 'source')).paths,
+    expected,
+  );
+  let compiled = await transpileJS(source, '/x.gts');
+  assert.deepEqual(
+    plain(analyzeModule(compiled, 'x.gts', inventory, 'compiled')).paths,
+    expected,
+  );
+});
+
+test('renamed and deep-path cssVar and setCssVar still set knobs', async () => {
+  let source = `
+import { cssVar as cv } from '@cardstack/boxel-ui/helpers';
+import { cssVar as fn } from '@cardstack/boxel-ui/helpers/css-var';
+import { setCssVar as scv } from '@cardstack/boxel-ui/modifiers';
+<template>
+  <div style={{cv boxel-button-color='red'}}></div>
+  <div style={{fn boxel-pill-icon-size='1rem'}}></div>
+  <div {{scv boxel-pill-gap='1px'}}></div>
+</template>
+`;
+  let expected = {
+    '--boxel-button-color': ['set'],
+    '--boxel-pill-gap': ['set'],
+    '--boxel-pill-icon-size': ['set'],
+  };
+  assert.deepEqual(
+    plain(analyzeModule(source, 'x.gts', inventory, 'source')).knobs,
+    expected,
+  );
+  let compiled = await transpileJS(source, '/x.gts');
+  assert.deepEqual(
+    plain(analyzeModule(compiled, 'x.gts', inventory, 'compiled')).knobs,
+    expected,
+  );
+});
+
+test('a type use beside a value use the compiler keeps is a value use', async () => {
+  for (let body of [
+    // a template use
+    `export type P = InstanceType<typeof Pill>;\n<template><Pill /></template>`,
+    // a computed key inside a type is an expression
+    `export interface I { [Pill.name]: string }`,
+    // a decorator outside a method whose parameter shadows the import
+    `export type P = typeof Pill;\nexport class X { @Pill.dec m(Pill: string) {} }`,
+  ]) {
+    let source = `import { Pill } from '@cardstack/boxel-ui/components';\n${body}`;
+    assert.deepEqual(
+      plain(analyzeModule(source, 'x.gts', inventory, 'source')).exports[
+        'components#Pill'
+      ],
+      ['value'],
+      body,
+    );
+    let compiled = await transpileJS(source, '/x.gts');
+    assert.match(compiled, /boxel-ui\/components/, body);
+  }
 });

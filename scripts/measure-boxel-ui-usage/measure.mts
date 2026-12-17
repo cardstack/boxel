@@ -21,6 +21,9 @@
 //                          canonical_path, body)
 //   --spec-refs <file>     boxel_index rows (realm_url, ref module, ref name)
 //   --boxel-ui-src <dir>   boxel-ui's src, for the inventory
+//   --knob-snapshot <file> each knob's owning component, kept as components
+//                          leave boxel-ui (default: knob-snapshot.json, with
+//                          the default --boxel-ui-src only)
 //   --inventory            print the inventory and exit
 //   --catalog-files        list the catalog files behind each catalog count
 //   --json                 print JSON instead of Markdown
@@ -30,16 +33,23 @@
 // (`claude_readonly_user|t`), then `COPY … TO STDOUT` text rows.
 
 import { readdirSync, readFileSync, statSync } from 'node:fs';
-import { basename, join, relative } from 'node:path';
+import { basename, join, relative, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
 
 import {
   analyzeModule,
   boxelUiPath,
   exportKey,
+  mergeUsage,
   type ModuleUsage,
 } from './analyze.mts';
-import { ARGS_TO_DROP, buildInventory, type Inventory } from './inventory.mts';
+import {
+  ARGS_TO_DROP,
+  buildInventory,
+  type Inventory,
+  KNOB_SNAPSHOT,
+  readKnobSnapshot,
+} from './inventory.mts';
 import { readCopyRows } from './psql.mts';
 
 const GROUPS = ['user', 'published', 'catalog'] as const;
@@ -50,6 +60,15 @@ const MAX_FILE_BYTES = 2 * 1024 * 1024;
 // label -> rows read from that stream
 const streamRows = new Map<string, number>();
 
+const DEFAULT_BOXEL_UI_SRC = join(
+  import.meta.dirname,
+  '..',
+  '..',
+  'packages',
+  'boxel-ui',
+  'src',
+);
+
 let { values: options } = parseArgs({
   options: {
     local: { type: 'string', multiple: true, default: [] },
@@ -57,17 +76,8 @@ let { values: options } = parseArgs({
     registry: { type: 'string' },
     cache: { type: 'string' },
     'spec-refs': { type: 'string' },
-    'boxel-ui-src': {
-      type: 'string',
-      default: join(
-        import.meta.dirname,
-        '..',
-        '..',
-        'packages',
-        'boxel-ui',
-        'src',
-      ),
-    },
+    'boxel-ui-src': { type: 'string', default: DEFAULT_BOXEL_UI_SRC },
+    'knob-snapshot': { type: 'string' },
     inventory: { type: 'boolean', default: false },
     'catalog-files': { type: 'boolean', default: false },
     json: { type: 'boolean', default: false },
@@ -212,12 +222,18 @@ function usesBoxelUi(usage: ModuleUsage) {
   return usage.paths.size > 0 || usage.knobs.size > 0;
 }
 
-function runtimeExports(usage: ModuleUsage): Set<string> {
-  return new Set(
-    [...usage.exports]
+// What a module's file and its cached copy can both show: runtime exports
+// (the compiler erases types), knob uses and listed arguments.
+function comparableUses(usage: ModuleUsage): Set<string> {
+  return new Set([
+    ...[...usage.exports]
       .filter(([, kinds]) => [...kinds].some((k) => RUNTIME_KINDS.has(k)))
-      .map(([key]) => key),
-  );
+      .map(([key]) => `export ${key}`),
+    ...[...usage.knobs].flatMap(([knob, uses]) =>
+      [...uses].map((use) => `knob ${knob} ${use}`),
+    ),
+    ...[...usage.args.keys()].map((arg) => `arg ${arg}`),
+  ]);
 }
 
 // ---------------------------------------------------------------------------
@@ -573,7 +589,7 @@ function report(inventory: Inventory, coverage: string[][]): string {
   let withFiles = options['catalog-files'];
   out.push('# boxel-ui usage in realm code', '');
   out.push(
-    'Each cell is `modules (realms)`. User realms include the submissions realm; catalog is catalog and legacy-catalog. A module read from disk counts from its file; one only in the transpile cache counts from its compiled form, which has no type-only imports.',
+    'Each cell is `modules (realms)`. User realms include the submissions realm; catalog is catalog and legacy-catalog. A module counts what its file or its cached compiled form shows; the compiled form has no type-only imports.',
     '',
   );
   out.push('## Coverage', '', table(['', ...GROUPS], coverage), '');
@@ -942,7 +958,14 @@ function jsonReport(inventory: Inventory, coverage: string[][]) {
 // ---------------------------------------------------------------------------
 
 async function main() {
-  let inventory = buildInventory(options['boxel-ui-src']!);
+  let snapshot =
+    options['knob-snapshot'] ??
+    (resolve(options['boxel-ui-src']!) === resolve(DEFAULT_BOXEL_UI_SRC)
+      ? KNOB_SNAPSHOT
+      : undefined);
+  let inventory = buildInventory(options['boxel-ui-src']!, {
+    knobSnapshot: snapshot ? readKnobSnapshot(snapshot) : undefined,
+  });
   if (options.inventory) {
     console.log(
       JSON.stringify(
@@ -1173,8 +1196,8 @@ async function main() {
       'modules read from files',
       'boxel-ui-touching modules only in the cache',
       'modules in both',
-      '…whose file names exports its cached module lacks',
-      '…whose cached module names exports its file lacks',
+      '…whose file shows uses its cached module lacks',
+      '…whose cached module shows uses its file lacks',
       'modules that failed to parse',
       'modules using boxel-ui',
       'realms using boxel-ui',
@@ -1210,19 +1233,14 @@ async function main() {
         }
       } else if (usesBoxelUi(file) || usesBoxelUi(usage)) {
         bump('modules in both', realm.group);
-        let inFile = runtimeExports(file);
-        let inCache = runtimeExports(usage);
+        modules.set(path, mergeUsage(file, usage));
+        let inFile = comparableUses(file);
+        let inCache = comparableUses(usage);
         if ([...inFile].some((k) => !inCache.has(k))) {
-          bump(
-            '…whose file names exports its cached module lacks',
-            realm.group,
-          );
+          bump('…whose file shows uses its cached module lacks', realm.group);
         }
         if ([...inCache].some((k) => !inFile.has(k))) {
-          bump(
-            '…whose cached module names exports its file lacks',
-            realm.group,
-          );
+          bump('…whose cached module shows uses its file lacks', realm.group);
         }
       }
     }

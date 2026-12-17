@@ -260,7 +260,27 @@ function reexportChain(
   return chain;
 }
 
-export function buildInventory(srcDir: string): Inventory {
+// The knobs as they were before components started leaving boxel-ui. A moved
+// component's folder stops naming its knobs, so without this a rerun can't
+// count them just when their compatibility is being decided. Add to it; don't
+// regenerate it from a boxel-ui that has lost components.
+export const KNOB_SNAPSHOT = join(import.meta.dirname, 'knob-snapshot.json');
+
+export function readKnobSnapshot(file = KNOB_SNAPSHOT): Map<string, string[]> {
+  return new Map(
+    Object.entries(
+      JSON.parse(readFileSync(file, 'utf8')) as Record<string, string[]>,
+    ),
+  );
+}
+
+// `knobSnapshot` sets the owners of the knobs it holds, and adds those the
+// source no longer names: once a component moves, other folders that style it
+// still name its knobs and would otherwise become their owners.
+export function buildInventory(
+  srcDir: string,
+  { knobSnapshot }: { knobSnapshot?: Map<string, string[]> } = {},
+): Inventory {
   let exports = new Map<string, Map<string, ExportInfo>>();
   let bySource = new Map<string, string[]>();
   let cache = new Map<string, Map<string, ExportInfo>>();
@@ -346,6 +366,9 @@ export function buildInventory(srcDir: string): Inventory {
     if (named.length) {
       knobs.set(name, [named[0]!]);
     }
+  }
+  for (let [name, owners] of knobSnapshot ?? []) {
+    knobs.set(name, owners);
   }
   return { srcDir, exports, deepToEntry, sharedDeep, knobs, sharedTokens };
 }
