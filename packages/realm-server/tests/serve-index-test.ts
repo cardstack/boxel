@@ -3,7 +3,10 @@ const { module, test } = QUnit;
 import { basename } from 'path';
 
 import { PrefixRealmNetwork } from '@cardstack/runtime-common/prefix-realm-network';
-import { createServeIndex } from '../handlers/serve-index.ts';
+import {
+  createServeIndex,
+  devHostStylesLinks,
+} from '../handlers/serve-index.ts';
 
 function buildDeps(getIndexHTML: () => Promise<string>) {
   return {
@@ -118,5 +121,24 @@ module(basename(import.meta.filename), function () {
     let d = await retrieveIndexHTML();
     assert.strictEqual(calls, 1, 'subsequent calls also reuse the cache');
     assert.strictEqual(d, a, 'cached value is returned identically');
+  });
+
+  test("only the Vite dev server's index.html gets the dev stylesheet link", function (assert) {
+    let assetsURL = new URL('https://localhost:4200/');
+    let devIndexHTML = `<html><head><script type="module" src="/@vite/client"></script></head><body></body></html>`;
+    let builtIndexHTML = `<html><head><link rel="stylesheet" href="/assets/app-3f2a9c1.css"><script type="module" src="/assets/app-3f2a9c1.js"></script></head><body></body></html>`;
+
+    assert.deepEqual(
+      devHostStylesLinks(devIndexHTML, assetsURL),
+      [
+        '<link rel="stylesheet" data-boxel-dev-host-styles href="https://localhost:4200/_dev-host-styles.css" />',
+      ],
+      "the dev server's index.html gets the link, on the assets host",
+    );
+    assert.deepEqual(
+      devHostStylesLinks(builtIndexHTML, assetsURL),
+      [],
+      "a built host's index.html gets none, even with its assets on localhost",
+    );
   });
 });
