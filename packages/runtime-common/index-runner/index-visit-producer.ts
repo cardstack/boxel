@@ -55,6 +55,14 @@ export interface IndexVisitOutput {
   // Present when the file parsed as a card resource and the visit produced a
   // card result: the serialized document, search doc, types, display names
   // and deps, or the error that stopped them.
+  //
+  // What the index relies on, for every producer: `deps` (and an error's
+  // `error.deps`) name every module the result was derived from,
+  // transitively, with no executable extension on module deps. The writer
+  // fixes their prefix-vs-URL spelling but not the extension; invalidation
+  // matches by exact string and never reaches a module left out. `types`
+  // lists the card's own type first, then each ancestor; type filters match
+  // any of them, and the card's own type is read from the first.
   card: RenderResponse | undefined;
   // The file's extracted attributes, which every file gets.
   fileExtract: RenderVisitResponse['fileExtract'];
