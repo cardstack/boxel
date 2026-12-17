@@ -333,6 +333,26 @@ module('Integration | card history', function (hooks) {
     assert.dom('[data-test-card-history-preview-problem]').doesNotExist();
   });
 
+  test('Escape in the history panel leaves the card under it open', async function (assert) {
+    await openHistory();
+    // A test can't make the browser fire the dialog's own `cancel`, which is
+    // what closes the panel; it can check that nothing else takes the key.
+    let escape = new KeyboardEvent('keydown', {
+      key: 'Escape',
+      bubbles: true,
+      cancelable: true,
+    });
+    document.querySelector('[data-test-card-history]')!.dispatchEvent(escape);
+    await settled();
+    assert
+      .dom(`[data-test-stack-card="${MANGO}"]`)
+      .exists('the card under the panel stays open');
+    assert.false(
+      escape.defaultPrevented,
+      'the key is left for the dialog to close itself',
+    );
+  });
+
   test('focus moves to a version when it opens and back to its View button when it closes', async function (assert) {
     await openHistory();
     let first = history.idOf(0);

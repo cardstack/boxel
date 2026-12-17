@@ -198,8 +198,10 @@ export default class InteractSubmode extends Component {
   );
 
   @action private handleEscape(event: KeyboardEvent) {
-    // A modal owns Escape regardless of where focus is.
+    // A modal owns Escape regardless of where focus is, including a native
+    // modal dialog such as a drawer, which sets no class on the body.
     if (document.body.classList.contains('has-modal')) return;
+    if (document.querySelector('dialog:modal')) return;
     // The workspace chooser covers the stacks, so Escape never reaches a
     // card hidden behind it.
     if (this.operatorModeStateService.workspaceChooserOpened) return;
@@ -242,6 +244,7 @@ export default class InteractSubmode extends Component {
     // point of the shortcut: flip in/out of edit without first having
     // to click somewhere else. Modals still own the keyboard, though.
     if (document.body.classList.contains('has-modal')) return;
+    if (document.querySelector('dialog:modal')) return;
     // Nor does it change a card hidden behind the workspace chooser. The
     // shortcut is still the app's, so the browser doesn't act on it either.
     if (this.operatorModeStateService.workspaceChooserOpened) {
