@@ -14,7 +14,12 @@ import LayoutGroup from 'glimmer-motion/layout-group';
 import motion from 'glimmer-motion/motion';
 import Presence from 'glimmer-motion/presence';
 import { setupMotion } from 'glimmer-motion/test-support';
-import { motionValue } from 'motion-dom';
+import {
+  type IProjectionNode,
+  motionValue,
+  visualElementStore,
+} from 'motion-dom';
+import type { Box } from 'motion-utils';
 import { module, test } from 'qunit';
 
 import {
@@ -120,6 +125,45 @@ const CHILD_VARIANTS = {
   visible: { opacity: 1, ...COMMON },
   hidden: { opacity: 0, ...COMMON },
 };
+/** when the parent's layout animation completed, relative to the test's click (performance.now()) */
+const dependencyChildCompletions: number[] = [];
+
+const round = (n: number) => Math.round(n * 1000) / 1000;
+const describeBox = (box: Box | undefined) =>
+  box
+    ? `x ${round(box.x.min)}..${round(box.x.max)} y ${round(box.y.min)}..${round(box.y.max)}`
+    : 'none';
+
+/** what an element's projection node holds, for a failure message: the rect alone cannot say which step left it off */
+function describeProjection(el: Element | null) {
+  if (!el) {
+    return 'no element';
+  }
+  const style = (el as HTMLElement).style;
+  const node = visualElementStore.get(el)?.projection as
+    | (IProjectionNode & Record<string, any>)
+    | undefined;
+  const parts = [
+    `transform=${style.transform || 'none'}`,
+    `opacity=${style.opacity}`,
+  ];
+  if (node) {
+    parts.push(
+      `isPresent=${node.isPresent}`,
+      `isLead=${node.isLead()}`,
+      `layoutDirty=${node.isLayoutDirty}`,
+      `animating=${Boolean(node.currentAnimation)}`,
+      `progress=${node.animationProgress}`,
+      `layout=${describeBox(node.layout?.layoutBox)}`,
+      `snapshot=${describeBox(node.snapshot?.layoutBox)}`,
+      `target=${describeBox(node.target)}`,
+      `relativeTarget=${describeBox(node.relativeTarget)}`,
+      `relativeParent=${node.relativeParent ? (node.relativeParent.instance as Element)?.className || 'node' : 'none'}`,
+    );
+  }
+  return parts.join(' ');
+}
+
 class DependencyChild extends Component {
   @tracked divState = false;
   @tracked animating = false;
@@ -134,6 +178,7 @@ class DependencyChild extends Component {
     return this.divState ? [] : [{ key: 'child' }];
   }
   onComplete = () => {
+    dependencyChildCompletions.push(performance.now());
     this.animating = false;
   };
   animate = () => {
@@ -597,16 +642,32 @@ module('Integration | motion | cypress | Layout animation', function (hooks) {
     );
     await wait(50);
     const initial = $('#child').getBoundingClientRect();
+    dependencyChildCompletions.length = 0;
+    const clickedAt = performance.now();
     await click('button');
     await wait(100);
     // Cypress asserts exact equality; the exiting child's projection transform leaves ~1e-6px of float
-    // noise in the rect here, so the port allows 0.01px
+    // noise in the rect here, so the port allows 0.01px. Each message carries both projection nodes'
+    // state and when the parent's layout animation completed (its onComplete changes the
+    // layoutDependency again), since a rect off by a few pixels says nothing about which step left it there.
     await should(assert, (a) => {
-      const after = $('#child').getBoundingClientRect();
-      a.closeTo(after.top, initial.top, 0.01, 'top');
-      a.closeTo(after.left, initial.left, 0.01, 'left');
-      a.closeTo(after.width, initial.width, 0.01, 'width');
-      a.closeTo(after.height, initial.height, 0.01, 'height');
+      const child = $('#child');
+      const after = child.getBoundingClientRect();
+      const state = () =>
+        `| completions(ms after click)=[${dependencyChildCompletions.map((t) => round(t - clickedAt)).join(', ')}]` +
+        ` | child: ${describeProjection(child)}` +
+        ` | parent: ${describeProjection(child.parentElement)}`;
+      const near = (actual: number, expected: number, label: string) =>
+        a.closeTo(
+          actual,
+          expected,
+          0.01,
+          Math.abs(actual - expected) > 0.01 ? `${label} ${state()}` : label,
+        );
+      near(after.top, initial.top, 'top');
+      near(after.left, initial.left, 'left');
+      near(after.width, initial.width, 'width');
+      near(after.height, initial.height, 'height');
     });
   });
 
