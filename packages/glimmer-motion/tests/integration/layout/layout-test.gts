@@ -139,29 +139,35 @@ function describeProjection(el: Element | null) {
   if (!el) {
     return 'no element';
   }
-  const style = (el as HTMLElement).style;
-  const node = visualElementStore.get(el)?.projection as
-    | (IProjectionNode & Record<string, any>)
-    | undefined;
-  const parts = [
-    `transform=${style.transform || 'none'}`,
-    `opacity=${style.opacity}`,
-  ];
-  if (node) {
-    parts.push(
-      `isPresent=${node.isPresent}`,
-      `isLead=${node.isLead()}`,
-      `layoutDirty=${node.isLayoutDirty}`,
-      `animating=${Boolean(node.currentAnimation)}`,
-      `progress=${node.animationProgress}`,
-      `layout=${describeBox(node.layout?.layoutBox)}`,
-      `snapshot=${describeBox(node.snapshot?.layoutBox)}`,
-      `target=${describeBox(node.target)}`,
-      `relativeTarget=${describeBox(node.relativeTarget)}`,
-      `relativeParent=${node.relativeParent ? (node.relativeParent.instance as Element)?.className || 'node' : 'none'}`,
-    );
+  // it reads motion-dom internals; a throw here would end should()'s retries and hide the rect
+  // the message exists to explain, so a failure to describe becomes part of the description
+  try {
+    const style = (el as HTMLElement).style;
+    const node = visualElementStore.get(el)?.projection as
+      | (IProjectionNode & Record<string, any>)
+      | undefined;
+    const parts = [
+      `transform=${style.transform || 'none'}`,
+      `opacity=${style.opacity}`,
+    ];
+    if (node) {
+      parts.push(
+        `isPresent=${node.isPresent}`,
+        `isLead=${node.isLead()}`,
+        `layoutDirty=${node.isLayoutDirty}`,
+        `animating=${Boolean(node.currentAnimation)}`,
+        `progress=${node.animationProgress}`,
+        `layout=${describeBox(node.layout?.layoutBox)}`,
+        `snapshot=${describeBox(node.snapshot?.layoutBox)}`,
+        `target=${describeBox(node.target)}`,
+        `relativeTarget=${describeBox(node.relativeTarget)}`,
+        `relativeParent=${node.relativeParent ? (node.relativeParent.instance as Element)?.className || 'node' : 'none'}`,
+      );
+    }
+    return parts.join(' ');
+  } catch (e) {
+    return `could not describe: ${String(e)}`;
   }
-  return parts.join(' ');
 }
 
 class DependencyChild extends Component {
