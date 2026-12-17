@@ -196,7 +196,7 @@ export default class GoogleCallback extends Component {
       navigation.replace(pageURL('sign-in'));
       return;
     }
-    if (adoptSession(session) && request === 'add') {
+    if (adoptSession(readConfig(), session) && request === 'add') {
       noteAlreadyHere();
     }
     navigation.replace(pageURL('sign-in'));

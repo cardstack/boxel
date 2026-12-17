@@ -147,6 +147,21 @@ export function rememberDisplayName(user, displayName) {
   localStorage.setItem(NAMES_KEY, JSON.stringify(names));
 }
 
+// Forgets the display name kept for `user`, as when the browser stops keeping
+// the account.
+export function forgetDisplayName(user) {
+  let names = readNames();
+  if (!(user in names)) {
+    return;
+  }
+  delete names[user];
+  if (Object.keys(names).length === 0) {
+    localStorage.removeItem(NAMES_KEY);
+  } else {
+    localStorage.setItem(NAMES_KEY, JSON.stringify(names));
+  }
+}
+
 // The kept accounts other than the window's own and `except` (the account the
 // app page is signed in as), each with its display name and whether it needs
 // signing in again.
@@ -237,20 +252,33 @@ export async function switchToKept(config, user) {
 }
 
 // Makes a session just signed in the window's own, setting aside the account
-// the window had, and dropping any kept session of the same account as the
-// older one. Answers whether the browser already had the account.
-export function adoptSession(session) {
+// the window had. An older session of the same account, kept or the window's
+// own, is dropped and ended on the server, since nothing here could reach it
+// to sign it out again. Answers whether the browser already had the account.
+export function adoptSession(config, session) {
   let alreadyHere = isInBrowser(session.user);
+  let replaced = [];
   let current = storedSession();
   if (current && current.user !== session.user) {
     setCurrentAside();
+  } else if (current && current.token !== session.token) {
+    replaced.push(current);
   }
   let accounts = read();
-  if (accounts[session.user]) {
+  let kept = accounts[session.user];
+  if (kept) {
+    if (kept.session && kept.session.token !== session.token) {
+      replaced.push(kept.session);
+    }
     delete accounts[session.user];
     write(accounts);
   }
   storeSession(session);
+  for (let older of replaced) {
+    // Dropped here whatever the server answers; it ends on its own at its
+    // expiry.
+    void endSession(config, older).catch(() => undefined);
+  }
   return alreadyHere;
 }
 
@@ -264,9 +292,7 @@ export async function removeAccount(config, user) {
   }
   delete accounts[user];
   write(accounts);
-  let names = readNames();
-  delete names[user];
-  localStorage.setItem(NAMES_KEY, JSON.stringify(names));
+  forgetDisplayName(user);
   if (account.session) {
     try {
       await endSession(config, account.session);

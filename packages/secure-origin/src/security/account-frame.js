@@ -22,6 +22,13 @@
 // - Signing out of one kept account ("Sign out of this account") happens here,
 //   on this origin, where its session is.
 //
+// The app page frames this list, and card code runs in that page, so it can
+// cover the list and steer a click onto a row. That is accepted: a click
+// there can only pick an account, which the sign-in page then asks the user
+// to confirm (ADR 005 §1.7), or sign out of a kept account, which ends that
+// session and leaves the user to sign in to it again. No click here reveals
+// a session or switches the window.
+//
 // The app page's origin is named by the `origin` parameter, in the URL's
 // fragment, or in its query when the fragment names none, as the credential
 // fields' is.
