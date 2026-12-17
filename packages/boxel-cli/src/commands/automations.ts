@@ -131,7 +131,9 @@ export async function automationsApprove(
   let outcome = await finishInSecureWindow(ctx, {
     page: 'approve',
     fragment: {
-      automations: before.automations.map((a) => a.id).join(','),
+      automations: before.automations
+        .map((a) => encodeURIComponent(a.id))
+        .join(','),
       reason: `Approve ${before.automations.length} ${before.automations.length === 1 ? 'automation' : 'automations'} from the Boxel CLI`,
     },
     what: `${before.automations.length} ${before.automations.length === 1 ? "automation's" : "automations'"} key approvals`,

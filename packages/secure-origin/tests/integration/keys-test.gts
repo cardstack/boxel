@@ -973,7 +973,7 @@ module('Integration | key pages', function (hooks) {
         {
           how: 'assign',
           url: `/secure/approve#${new URLSearchParams({
-            automations: automations.join(','),
+            automations: automations.map(encodeURIComponent).join(','),
             then: 'keys',
             back: 'keys',
           })}`,

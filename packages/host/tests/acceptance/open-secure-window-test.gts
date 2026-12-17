@@ -371,7 +371,7 @@ module('Acceptance | open the secure window', function (hooks) {
     assert.strictEqual(opened.search, '');
     assert.deepEqual(
       Object.fromEntries(new URLSearchParams(opened.hash.slice(1))),
-      { automations: automations.join(',') },
+      { automations: automations.map(encodeURIComponent).join(',') },
       'the automation cards, never their operations',
     );
     await assert.rejects(

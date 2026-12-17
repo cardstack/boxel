@@ -791,7 +791,11 @@ class Keys extends Component<{ Args: { api: KeysWindowAPI } }> {
   private openApproval = (notices: KeyApprovalNotice[]) => {
     let fragment = new URLSearchParams({
       ...(notices.length > 1
-        ? { automations: notices.map((n) => n.automation).join(',') }
+        ? {
+            automations: notices
+              .map((n) => encodeURIComponent(n.automation))
+              .join(','),
+          }
         : { automation: notices[0].automation }),
       then: 'keys',
     });

@@ -179,7 +179,10 @@ describe('boxel automations', () => {
     let page = new URL(browser.opened[0]);
     expect(`${page.origin}${page.pathname}`).toBe(`${SECURE_ORIGIN}approve`);
     expect(
-      new URLSearchParams(page.hash.slice(1)).get('automations')?.split(','),
+      new URLSearchParams(page.hash.slice(1))
+        .get('automations')
+        ?.split(',')
+        .map(decodeURIComponent),
     ).toEqual([1, 2, 3, 4, 5].map((n) => automation(n).id));
     expect(result).toEqual({
       approved: [1, 2, 3, 4, 5].map((n) => automation(n).id),

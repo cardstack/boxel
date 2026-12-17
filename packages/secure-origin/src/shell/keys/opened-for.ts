@@ -39,7 +39,8 @@ export interface OpenedFor {
   // target is then that card.
   automation?: string;
   // Several automation cards in one workspace whose key approvals the
-  // approve page gives in one confirmation (`automations=<url>,<url>`). The
+  // approve page gives in one confirmation (`automations=<url>,<url>`, each
+  // url encoded on its own). The
   // first is then also `automation`, and the target.
   automations?: string[];
   reason?: string;
@@ -103,16 +104,26 @@ function reasonOf(value: string | null): string | undefined {
     : text;
 }
 
+function decodedPart(part: string): string {
+  try {
+    return decodeURIComponent(part);
+  } catch {
+    return part;
+  }
+}
+
 export function openedFor(hash: string = window.location.hash): OpenedFor {
   let params = new URLSearchParams(hash.replace(/^#/, ''));
   let realm = url(params.get('realm'));
   let card = url(params.get('card'));
   let module = url(params.get('module'));
   let name = params.get('name') || undefined;
+  // Each id is encoded on its own before the ids are joined with commas,
+  // since a card URL may hold a comma.
   let automations = (params.get('automations') ?? '')
     .split(',')
     .flatMap((one) => {
-      let named = url(one.trim());
+      let named = url(decodedPart(one.trim()));
       return named ? [named] : [];
     });
   let automation = url(params.get('automation')) ?? automations[0];

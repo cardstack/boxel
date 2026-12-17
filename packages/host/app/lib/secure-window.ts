@@ -128,7 +128,10 @@ export function secureWindowURL(request: SecureWindowRequest): string {
   } else if ('automation' in request) {
     fragment.automation = request.automation;
   } else if ('automations' in request) {
-    fragment.automations = request.automations.join(',');
+    // Each id is encoded on its own, since a card URL may hold a comma.
+    fragment.automations = request.automations
+      .map(encodeURIComponent)
+      .join(',');
   } else if ('reconnect' in request) {
     fragment.reconnect = request.reconnect;
   } else {

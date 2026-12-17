@@ -871,9 +871,6 @@ class Approve extends Component<{ Args: ApproveArgs }> {
         display: grid;
         gap: inherit;
       }
-      .automation-names,
-      .automation-changes h2,
-      .automation-changes ul,
       .automation-names {
         padding-inline-start: var(--boxel-sp);
       }
@@ -886,7 +883,6 @@ class Approve extends Component<{ Args: ApproveArgs }> {
       }
       .automation-changes h2 {
         margin: 0;
-        padding-inline-start: 0;
         font: 600 var(--boxel-font-sm);
         color: var(--muted-foreground);
       }

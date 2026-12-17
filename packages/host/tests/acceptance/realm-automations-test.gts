@@ -477,8 +477,11 @@ module('Acceptance | realm config | Automations', function (hooks) {
         let opened = new URL(calls[0].url);
         assert.strictEqual(opened.pathname.split('/').pop(), 'approve');
         assert.deepEqual(
-          new URLSearchParams(opened.hash.slice(1)).get('automations'),
-          `${NIGHTLY},${WEEKLY}`,
+          new URLSearchParams(opened.hash.slice(1))
+            .get('automations')
+            ?.split(',')
+            .map(decodeURIComponent),
+          [NIGHTLY, WEEKLY],
         );
       } finally {
         popup.restore();
