@@ -24462,12 +24462,12 @@ export class Realm {
   ): Promise<Set<string>> {
     let modulesOf = new Map<string, string[]>();
     let moduleFiles = new Map<string, string | undefined>();
+    let typesOf = await this.#realmIndexQueryEngine.instanceTypes(
+      cardHrefs.map((href) => new URL(href)),
+    );
     for (let href of cardHrefs) {
-      let entry = await this.#realmIndexQueryEngine.instance(new URL(href), {
-        includeErrors: true,
-      });
       let files: string[] = [];
-      for (let typeKey of entry?.types ?? []) {
+      for (let typeKey of typesOf.get(href) ?? []) {
         let module = typeKey.slice(0, typeKey.lastIndexOf('/'));
         if (!moduleFiles.has(module)) {
           moduleFiles.set(module, await this.#moduleFileOf(module));

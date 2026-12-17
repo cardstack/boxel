@@ -1112,6 +1112,14 @@ export class RealmIndexQueryEngine {
     return await this.#indexQueryEngine.getInstance(url, opts);
   }
 
+  // The types of each instance `urls` names, in one read.
+  async instanceTypes(
+    urls: URL[],
+    opts?: QueryOptions,
+  ): Promise<Map<string, string[]>> {
+    return await this.#indexQueryEngine.getInstanceTypes(urls, opts);
+  }
+
   // The dependencies the instance's HTML renders read, which `instance()`'s
   // `deps` (the index visit's) can miss.
   async instanceRenderDeps(url: URL, opts?: QueryOptions): Promise<string[]> {

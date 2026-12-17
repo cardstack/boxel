@@ -671,6 +671,57 @@ export class IndexQueryEngine {
     return resultMap;
   }
 
+  // The types of each instance `urls` names, as one read per chunk rather
+  // than a `getInstance` each. Keyed by the lookup URL, matching `i.url` or
+  // `i.file_alias` as `getLinkTargetInstances` does. A URL with no
+  // undeleted instance row is not in the map.
+  async getInstanceTypes(
+    urls: URL[],
+    opts?: GetEntryOptions,
+  ): Promise<Map<string, string[]>> {
+    let resultMap = new Map<string, string[]>();
+    let lookupHrefs = [...new Set(urls.map((u) => u.href))];
+    // The same chunking as `getLinkTargetInstances`, for the same reason.
+    let chunkSize = this.#dbAdapter.kind === 'sqlite' ? 450 : 2500;
+    for (let start = 0; start < lookupHrefs.length; start += chunkSize) {
+      let chunk = lookupHrefs.slice(start, start + chunkSize);
+      let chunkSet = new Set(chunk);
+      let chunkParams = chunk.map((href) => [param(href)]);
+      let rows = (await this.#query([
+        `SELECT i.url, i.file_alias, i.types`,
+        `FROM ${tableFromOpts(opts)} as i WHERE`,
+        ...every([
+          any([
+            ['i.url IN', ...addExplicitParens(separatedByCommas(chunkParams))],
+            [
+              'i.file_alias IN',
+              ...addExplicitParens(separatedByCommas(chunkParams)),
+            ],
+          ]),
+          ['i.type =', param('instance')],
+          any([['i.is_deleted = FALSE'], ['i.is_deleted IS NULL']]),
+        ]),
+      ] as Expression)) as unknown as {
+        url: string | null;
+        file_alias: string | null;
+        types: string[] | null;
+      }[];
+      for (let row of rows) {
+        if (!row.url) {
+          continue;
+        }
+        let types = row.types ?? [];
+        if (chunkSet.has(row.url)) {
+          resultMap.set(row.url, types);
+        }
+        if (row.file_alias && chunkSet.has(row.file_alias)) {
+          resultMap.set(row.file_alias, types);
+        }
+      }
+    }
+    return resultMap;
+  }
+
   // The live-instance row predicate, defined once: `getInstance`'s
   // url/file_alias match, instance type, and tombstone exclusion, plus the
   // effective error across both channels. The gates below serve prerendered
