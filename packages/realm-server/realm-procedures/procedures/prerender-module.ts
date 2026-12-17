@@ -43,11 +43,13 @@ type Reads = Pick<
 
 // One realm, read by anyone it lets read, but never with a credential that
 // has a ceiling. The refusal for a caller the realm doesn't let read keeps
-// the route's wording.
+// the route's wording. A call through `/mcp` takes from the prerender pool's
+// `prerender-module` bucket too; the route's Limits step holds no bucket.
 export const prerenderModuleDescriptor: ServerDescriptor<'user'> = {
   name: 'prerenderModule',
   level: 'read',
   target: 'realm',
+  limits: { bucket: 'prerender-module' },
   posture: {
     callers: 'user',
     rendersCallersCode: true,
