@@ -370,7 +370,12 @@ export const PUBLICLY_READABLE_PRERENDER_REPAIR_ROWS_MAX = 20_000;
 // URL, or the card's rendering predates the copies. Restricted, like the stale
 // rows, to live instance rows that are not errored: a failed render records its
 // row as current with no copy (`#keptPubliclyReadablePrerenderColumns`), so a
-// card that keeps failing is not rendered again every sweep. Postgres only.
+// card that keeps failing is not rendered again every sweep. A realm's epoch
+// only grows and starts at 0, so a stale copy's epoch is below it and a row
+// with none is keyed at -1, which the partial index on the rows' epoch
+// (`prerendered_html_publicly_readable_prerender_epoch_index`) answers as one
+// range: in the steady state it finds nothing without reading the rows.
+// Postgres only.
 export async function findStalePubliclyReadablePrerenderRows(
   dbAdapter: DBAdapter,
 ): Promise<StalePrerenderedHtmlRow[]> {
@@ -393,8 +398,7 @@ export async function findStalePubliclyReadablePrerenderRows(
        AND ph.error_doc IS NULL
        AND i.is_deleted IS NOT TRUE
        AND i.has_error IS NOT TRUE
-       AND (ph.publicly_readable_prerender_epoch IS NULL
-         OR ph.publicly_readable_prerender_epoch <> COALESCE(a.epoch, 0))
+       AND COALESCE(ph.publicly_readable_prerender_epoch, -1) < COALESCE(a.epoch, 0)
      LIMIT ${PUBLICLY_READABLE_PRERENDER_REPAIR_ROWS_MAX}`,
   ])) as { realm_url: string; url: string; generation: number | string }[];
   return rows.map((row) => ({
