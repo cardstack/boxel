@@ -351,13 +351,16 @@ A pass runs four steps:
 `git repack --geometric` isn't used: it packs loose objects whether or not
 anything reaches them, and prune never removes an object once it is packed.
 A pack left under a temporary name, as a killed repack leaves one, is
-replaced by the next pass once it is an hour old.
+replaced by the next pass once it is an hour old. So is a pack whose index
+alone is left under one: the pass removes the pack too, since git can't read
+it.
 
 A pass stops as soon as it is aborted, as when its realm's events fill the
 recorder queue or the task shuts down. Each git it runs has a process group
 of its own, and the abort sends the group SIGTERM, so `git repack` stops
 together with the `git pack-objects` it runs, and SIGKILL five seconds later
-if any of it still runs. A stopped `pack-objects` leaves its `tmp_pack_*`
+if any of it still runs. A git stopped by SIGKILL while it writes the
+commit-graph leaves its lock, which the pass removes as it ends. A stopped `pack-objects` leaves its `tmp_pack_*`
 file behind. The next pass's prune removes it once it passes the prune
 expiry, and a pass that finds a younger one runs again once it has. A task killed outright, by SIGKILL, can't stop
 its git. In the container that can't happen: the task is the container's

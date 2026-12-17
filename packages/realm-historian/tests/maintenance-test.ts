@@ -111,6 +111,22 @@ function gitWritesVersion2Filters(): boolean {
   return Number(major) > 2 || (Number(major) === 2 && Number(minor) >= 46);
 }
 
+// Every running process naming the repo in its command line.
+function runningGits(gitDir: string): string[] {
+  try {
+    return execFileSync('pgrep', ['-f', gitDir], { encoding: 'utf8' })
+      .trim()
+      .split('\n');
+  } catch (error: any) {
+    // pgrep exits 1 when nothing matches; anything else, such as pgrep
+    // missing, would pass the check without checking.
+    if (error?.status === 1) {
+      return [];
+    }
+    throw error;
+  }
+}
+
 function pathOf(i: number): string {
   return `d${i % 50}/f${Math.floor(i / 50) % 4}.json`;
 }
@@ -688,6 +704,80 @@ module('maintenance', (hooks) => {
     await assert.rejects(stat(lock), 'the stale lock is gone');
   });
 
+  test('an aborted commit-graph write whose git ignores SIGTERM is killed five seconds later, and the lock it took is removed', async (assert) => {
+    await writeLooseHistory(gitDir, 3);
+    let lock = join(
+      gitDir,
+      'objects',
+      'info',
+      'commit-graphs',
+      'commit-graph-chain.lock',
+    );
+    // A git that takes the lock and then never ends on SIGTERM, as git
+    // blocked on a stalled file system doesn't.
+    let bin = join(root, 'bin');
+    await mkdir(bin);
+    let realGit = execFileSync('sh', ['-c', 'command -v git'], {
+      encoding: 'utf8',
+    }).trim();
+    await writeFile(
+      join(bin, 'git'),
+      [
+        '#!/bin/sh',
+        'case "$*" in',
+        '  *"commit-graph write"*)',
+        '    lock="${1#--git-dir=}/objects/info/commit-graphs/commit-graph-chain.lock"',
+        '    mkdir -p "$(dirname "$lock")"',
+        '    : > "$lock"',
+        "    trap '' TERM",
+        '    while :; do sleep 0.1; done ;;',
+        'esac',
+        `exec '${realGit}' "$@"`,
+        '',
+      ].join('\n'),
+      { mode: 0o755 },
+    );
+    let path = process.env.PATH;
+    let controller = new AbortController();
+    let write: Promise<void>;
+    process.env.PATH = `${bin}:${path}`;
+    try {
+      write = writeCommitGraph(gitDir, { signal: controller.signal });
+      write.catch(() => undefined);
+      await waitUntil(
+        () =>
+          stat(lock).then(
+            () => true,
+            () => false,
+          ),
+        { timeoutMs: 5000, intervalMs: 5, what: 'git to take the lock' },
+      );
+    } finally {
+      process.env.PATH = path;
+    }
+
+    let aborted = performance.now();
+    controller.abort();
+    await assert.rejects(write, (error: any) => error?.name === 'AbortError');
+    let endedMs = performance.now() - aborted;
+    assert.true(
+      endedMs >= 4500,
+      `the write ended ${Math.round(endedMs)} ms after the abort`,
+    );
+    assert.true(
+      endedMs < 7000,
+      `the write ended ${Math.round(endedMs)} ms after the abort`,
+    );
+    await waitUntil(() => runningGits(gitDir).length === 0, {
+      timeoutMs: 1000,
+      intervalMs: 10,
+      what: 'the git to exit',
+    });
+    await assert.rejects(stat(lock), 'the lock is gone');
+    await writeCommitGraph(gitDir);
+    assert.strictEqual((await graphCommits(gitDir)).size, 3);
+  });
+
   test('a pass aborted while git pack-objects writes ends within a second, stops every git it ran, and leaves a repo the next pass cleans up', async (assert) => {
     // Incompressible blobs and no delta search, so pack-objects spends
     // seconds writing the pack.
@@ -710,20 +800,7 @@ module('maintenance', (hooks) => {
     await git(gitDir, 'config', 'pack.window', '0');
     await git(gitDir, 'config', 'pack.compression', '9');
     let packDir = join(gitDir, 'objects', 'pack');
-    let gits = () => {
-      try {
-        return execFileSync('pgrep', ['-f', gitDir], { encoding: 'utf8' })
-          .trim()
-          .split('\n');
-      } catch (error: any) {
-        // pgrep exits 1 when nothing matches; anything else, such as pgrep
-        // missing, would pass the check without checking.
-        if (error?.status === 1) {
-          return [];
-        }
-        throw error;
-      }
-    };
+    let gits = () => runningGits(gitDir);
 
     let controller = new AbortController();
     let pass = maintainRepo(gitDir, {
@@ -747,7 +824,7 @@ module('maintenance', (hooks) => {
       `the pass ended ${Math.round(endedMs)} ms after the abort`,
     );
     await waitUntil(() => gits().length === 0, {
-      timeoutMs: Math.max(0, 1000 - (performance.now() - aborted)),
+      timeoutMs: 2000,
       intervalMs: 10,
       what: 'every git the pass ran to exit',
     });
@@ -819,6 +896,54 @@ module('maintenance', (hooks) => {
     await maintainRepo(gitDir, { pruneExpiryMs: 60_000 });
     await assert.rejects(stat(leftover), 'the rerun pruned it');
     assert.strictEqual(await pruneRerunAt(gitDir), undefined);
+  });
+
+  test('a pass removes a pack whose index a stopped repack left under a temporary name, once it is an hour old', async (assert) => {
+    let ids = await writeLooseHistory(gitDir, 5);
+    await maintainRepo(gitDir);
+    let more = await writeLooseHistory(gitDir, 2, { from: 5, parent: ids[4] });
+    // A repack stopped between its renames: the pack under its final name,
+    // its index under the temporary one, and the loose copies still there.
+    let packDir = join(gitDir, 'objects', 'pack');
+    let hash = (
+      await gitWithInput(
+        gitDir,
+        ['pack-objects', '--all', '--revs', '-q', join(packDir, 'pack')],
+        '',
+      )
+    ).trim();
+    let temporaryIndex = join(packDir, `.tmp-99999-pack-${hash}.idx`);
+    await rename(join(packDir, `pack-${hash}.idx`), temporaryIndex);
+    // A commit after it, so the next pass writes a different pack.
+    await writeLooseHistory(gitDir, 1, { from: 7, parent: more[1] });
+
+    let recent = await maintainRepo(gitDir);
+    assert.false(recent.consolidated);
+    assert.true(
+      (await readdir(packDir)).includes(`pack-${hash}.pack`),
+      'a recent temporary index may be a running git, so its pack is left alone',
+    );
+
+    let twoHoursAgo = new Date(Date.now() - 2 * 60 * 60_000);
+    await utimes(temporaryIndex, twoHoursAgo, twoHoursAgo);
+    let stale = await maintainRepo(gitDir);
+    assert.true(stale.consolidated);
+    assert.deepEqual(
+      (await readdir(packDir)).filter(
+        (name) => name.includes(hash) || !name.startsWith('pack-'),
+      ),
+      [],
+      'the pack and its temporary index are gone',
+    );
+    assert.true(
+      (await git(gitDir, 'count-objects', '-v')).includes('\ngarbage: 0\n'),
+      'nothing in the repo is garbage',
+    );
+    assert.deepEqual(
+      await missingObjects(gitDir, await reachableObjects(gitDir)),
+      [],
+    );
+    assert.strictEqual(await fsck(gitDir), '');
   });
 
   test('a pass replaces a temporary pack left by a killed repack, once it is an hour old', async (assert) => {

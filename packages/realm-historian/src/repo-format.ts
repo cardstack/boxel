@@ -41,11 +41,12 @@ const KILL_AFTER_MS = 5_000;
 // own, which the abort sends SIGTERM, and SIGKILL `KILL_AFTER_MS` later if
 // any of it is still running, as git blocked on a slow file system can be:
 // SIGTERM to `git repack` alone leaves the `git pack-objects` it runs
-// writing. On SIGTERM git removes its lock files. `pack-objects` leaves its
-// `tmp_pack_*` file, which `git prune` removes once it passes its expiry,
-// and `repack` has no handler of its own, so it can leave a pack under a
-// `.tmp-*` name, which the next maintenance pass replaces once it is an
-// hour old.
+// writing. On SIGTERM git removes its lock files, and on SIGKILL it can't,
+// so `writeCommitGraph` removes the lock an aborted write took.
+// `pack-objects` leaves its `tmp_pack_*` file, which `git prune` removes
+// once it passes its expiry, and `repack` has no handler of its own, so it
+// can leave a pack, or only its index, under a `.tmp-*` name, which the next
+// maintenance pass replaces once it is an hour old.
 export async function runGit(
   gitDir: string,
   args: string[],
@@ -85,8 +86,10 @@ export async function runGit(
         return;
       }
       settled = true;
-      // Once git's output closes its group has exited, and its id may be
-      // reused.
+      // `close` comes once git has exited and every process holding its
+      // output has closed it. The gits it starts, such as `pack-objects`,
+      // inherit its stderr, so by then its group has exited and the group's
+      // id may be reused.
       clearTimeout(killTimer);
       signal?.removeEventListener('abort', stop);
       if (signal?.aborted) {

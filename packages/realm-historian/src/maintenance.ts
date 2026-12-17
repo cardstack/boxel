@@ -114,6 +114,16 @@ const PRUNE_AFTER_FILE = 'realm-historian-prune-after';
 // The changed-path Bloom filter version the commit-graph is written with.
 export const BLOOM_FILTER_VERSION = 2;
 
+// The files of a pack other than its index, which repack renames to their
+// final names before the index.
+const INDEXED_PACK_EXTENSIONS = [
+  '.pack',
+  '.rev',
+  '.mtimes',
+  '.bitmap',
+  '.promisor',
+];
+
 const COMMIT_GRAPH_LOCK = [
   'objects',
   'info',
@@ -147,8 +157,8 @@ export interface MaintenanceResult {
   consolidated: boolean;
   // The loose objects HEAD doesn't reach that the pass removed.
   pruned: number;
-  // Whether the pass kept captures or temporary files younger than the
-  // prune expiry, so a pass once they pass it removes them.
+  // Whether the pass left captures or temporary files younger than the
+  // prune expiry, which a later pass removes once they pass it.
   pruneRerun: boolean;
   // How long each step took, in milliseconds.
   durations: {
@@ -348,11 +358,30 @@ export async function maintainRepo(
     { signal },
   );
   let repack = performance.now() - step;
+  let packDir = join(gitDir, 'objects', 'pack');
   for (let name of leftBehind) {
     log.warn(
-      `removing ${join(gitDir, 'objects', 'pack', name)}, left by a git that didn't finish`,
+      `removing ${join(packDir, name)}, left by a git that didn't finish`,
     );
-    await ifPresent(unlink(join(gitDir, 'objects', 'pack', name)), undefined);
+    await ifPresent(unlink(join(packDir, name)), undefined);
+    // Repack renames a pack's index last, so a repack stopped between its
+    // renames leaves the pack under its final name with no index. Git can't
+    // read a pack without one, and its objects are still where they were
+    // before the repack. The repack above wrote the index when it wrote the
+    // same pack again.
+    let pack = /^\.tmp-\d+-(pack-[0-9a-f]+)\.idx$/.exec(name)?.[1];
+    if (
+      pack &&
+      (await ifPresent(stat(join(packDir, `${pack}.idx`)), undefined)) ===
+        undefined
+    ) {
+      for (let extension of INDEXED_PACK_EXTENSIONS) {
+        let path = join(packDir, `${pack}${extension}`);
+        if ((await ifPresent(unlink(path), false)) !== false) {
+          log.warn(`removed ${path}, whose index a git didn't finish writing`);
+        }
+      }
+    }
   }
 
   step = performance.now();
@@ -432,26 +461,44 @@ export async function writeCommitGraph(
   gitDir: string,
   { signal }: { signal?: AbortSignal } = {},
 ): Promise<void> {
-  await removeStaleLock(join(gitDir, ...COMMIT_GRAPH_LOCK));
+  let lock = join(gitDir, ...COMMIT_GRAPH_LOCK);
+  await removeStaleLock(lock);
   let writesVersion = await gitWritesBloomFilterVersion();
   let rewrite = (await bloomFilterVersions(gitDir)).some(
     (version) =>
       version === 0 || (writesVersion && version !== BLOOM_FILTER_VERSION),
   );
-  await runGit(
-    gitDir,
-    [
-      '-c',
-      `commitGraph.changedPathsVersion=${BLOOM_FILTER_VERSION}`,
-      'commit-graph',
-      'write',
-      '--reachable',
-      rewrite ? '--split=replace' : '--split',
-      '--changed-paths',
-      '--no-progress',
-    ],
-    { signal },
-  );
+  // Whole seconds, for a file system that records them.
+  let started = Math.floor(Date.now() / 1000) * 1000;
+  try {
+    await runGit(
+      gitDir,
+      [
+        '-c',
+        `commitGraph.changedPathsVersion=${BLOOM_FILTER_VERSION}`,
+        'commit-graph',
+        'write',
+        '--reachable',
+        rewrite ? '--split=replace' : '--split',
+        '--changed-paths',
+        '--no-progress',
+      ],
+      { signal },
+    );
+  } catch (error: any) {
+    // A git that SIGTERM didn't stop is sent SIGKILL, which leaves its lock,
+    // and the lock would fail every write until it is an hour old. The
+    // pass is the repo's only writer, so a lock taken since this write
+    // started is its own.
+    if (error?.name === 'AbortError') {
+      let modified = (await ifPresent(stat(lock), undefined))?.mtimeMs;
+      if (modified !== undefined && modified >= started) {
+        log.warn(`removing ${lock}, left by an aborted commit-graph write`);
+        await ifPresent(unlink(lock), undefined);
+      }
+    }
+    throw error;
+  }
 }
 
 // Whether the git on PATH writes `BLOOM_FILTER_VERSION` filters, from its
