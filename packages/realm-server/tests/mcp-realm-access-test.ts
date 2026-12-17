@@ -794,9 +794,12 @@ module(basename(import.meta.filename), function (hooks) {
     // However many procedures a call runs, they take nothing from the call's
     // bucket: the handler took its one token already.
     test("a call's procedures take no token from its connection's call bucket", async function (assert) {
-      let user = await workspaceUser('mcp-rate-procedures');
+      // A realm this server is registered as, so the search can name it.
+      let url = `${SERVER}rate-${uuidv4()}/notes/`;
+      let caller = await harness.userWith([{ url, permission: 'read' }], {
+        readOnly: true,
+      });
       let limits = limitsWith({ call: ONE_CALL });
-      let caller = callerOf(user.userId, ['boxel:read']);
       assert.strictEqual(
         await mcpCallTaker(limits)(caller),
         undefined,
