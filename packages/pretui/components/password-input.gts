@@ -2,19 +2,20 @@
 import Component from '@glimmer/component';
 import { tracked } from '@glimmer/tracking';
 import { on } from '@ember/modifier';
-// eslint-disable-next-line no-restricted-imports -- ADR 009 remediation
-import { BoxelInput } from '@cardstack/boxel-ui/components';
+import EyeIcon from '@cardstack/boxel-icons/eye';
+import EyeOffIcon from '@cardstack/boxel-icons/eye-off';
 import { emit, firstDefined } from '../pretui-primitives';
 import type { ControlAliasArgs } from '../pretui-primitives';
 import { PasswordStrength, estimateWhenIdle, loadPasswordEstimator } from './password-strength';
 import type { StrengthReading } from './password-strength';
-import { TYPED_PROPERTIES, typedProperties } from '../internal/extras';
 import { FieldDress } from '../internal/field-dress';
-import { keepStyle, type KeptProperty } from '../internal/keep-style';
+import { TextControl } from '../internal/text-control';
+import { IconButton } from './icon-button';
 
-// BoxelInput @type='password' plus the reveal toggle boxel-ui doesn't
-// ship: an overlay eye button flips the native type to text while pressed
-// state holds (aria-pressed carries it). @autocomplete defaults to
+// A TextControl @type='password' plus a reveal toggle: an eye IconButton
+// inside the field's end flips the native type to text while pressed. Its
+// label stays 'Show password' and aria-pressed carries the state, so voice
+// control keeps working once it's pressed. @autocomplete defaults to
 // 'current-password'; pass 'new-password' for signup forms, 'off' to opt
 // out. @revealable={{false}} removes the toggle.
 //
@@ -35,13 +36,6 @@ import { keepStyle, type KeptProperty } from '../internal/keep-style';
 // not-being-breached are what matter. The password is never announced,
 // logged, put in the DOM as text, or sent anywhere; zxcvbn runs entirely
 // locally and there is no network call on this path.
-
-// The field's metrics, written through the CSSOM by `keepStyle` so the input
-// renders no `style` attribute; a revealable field also keeps its end clear of
-// the reveal button.
-const PASSWORD_METRICS = typedProperties({
-  'padding-inline-end': '1.875rem',
-});
 
 /** Idle time after the last keystroke before an estimate runs. Long enough
  * that a live region is not narrating mid-word, short enough to feel live. */
@@ -76,7 +70,7 @@ export interface PasswordInputSignature {
      * this to a submit button's disabled state. */
     onStrength?: (reading: StrengthReading) => void;
   };
-  Element: HTMLDivElement;
+  Element: HTMLInputElement;
 }
 
 export class PasswordInput extends Component<PasswordInputSignature> {
@@ -97,9 +91,6 @@ export class PasswordInput extends Component<PasswordInputSignature> {
   }
   get autocomplete() {
     return this.args.autocomplete ?? 'current-password';
-  }
-  get inputProperties(): KeptProperty[] {
-    return this.revealable ? PASSWORD_METRICS : TYPED_PROPERTIES;
   }
   get strength() {
     return this.args.strength ?? false;
@@ -176,88 +167,49 @@ export class PasswordInput extends Component<PasswordInputSignature> {
         this.estimating = false;
       });
   };
+  get revealIcon() {
+    return this.revealed ? EyeOffIcon : EyeIcon;
+  }
   toggle = (_e: Event) => {
     this.revealed = !this.revealed;
   };
   <template>
     <FieldDress
+      @disabled={{this.disabled}}
       data-revealed={{if this.revealed 'true'}}
       data-test-pretui-password-input
-      ...attributes
     >
-      <BoxelInput
+      <TextControl
+        @id={{@controlId}}
         @type={{this.type}}
         @value={{@value}}
         @placeholder={{@placeholder}}
         @disabled={{this.disabled}}
         @required={{this.required}}
         @autocomplete={{this.autocomplete}}
+        @hasEnd={{this.revealable}}
         @onInput={{this.handleInput}}
-        id={{@controlId}}
-        {{keepStyle this.inputProperties}}
+        ...attributes
       />
       {{#if this.revealable}}
-        <button
-          type='button'
+        <IconButton
           class='pretui-reveal'
-          aria-label={{if this.revealed 'Hide password' 'Show password'}}
-          aria-pressed={{if this.revealed 'true' 'false'}}
-          disabled={{this.disabled}}
+          @label='Show password'
+          @icon={{this.revealIcon}}
+          @iconWidth='14'
+          @iconHeight='14'
+          @tone='neutral'
+          @appearance='plain'
+          @size='s'
+          @pressed={{this.revealed}}
+          @pressedTint={{false}}
+          @disabled={{this.disabled}}
           {{on 'click' this.toggle}}
-        >
-          {{#if this.revealed}}
-            <svg
-              width='14'
-              height='14'
-              viewBox='0 0 16 16'
-              aria-hidden='true'
-            ><path
-                d='M1.5 8s2.4-4.5 6.5-4.5S14.5 8 14.5 8 12.1 12.5 8 12.5 1.5 8 1.5 8Z'
-                fill='none'
-                stroke='currentColor'
-                stroke-width='1.3'
-                stroke-linejoin='round'
-              /><circle
-                cx='8'
-                cy='8'
-                r='2'
-                fill='none'
-                stroke='currentColor'
-                stroke-width='1.3'
-              /><path
-                d='M2.5 13.5 13.5 2.5'
-                fill='none'
-                stroke='currentColor'
-                stroke-width='1.3'
-                stroke-linecap='round'
-              /></svg>
-          {{else}}
-            <svg
-              width='14'
-              height='14'
-              viewBox='0 0 16 16'
-              aria-hidden='true'
-            ><path
-                d='M1.5 8s2.4-4.5 6.5-4.5S14.5 8 14.5 8 12.1 12.5 8 12.5 1.5 8 1.5 8Z'
-                fill='none'
-                stroke='currentColor'
-                stroke-width='1.3'
-                stroke-linejoin='round'
-              /><circle
-                cx='8'
-                cy='8'
-                r='2'
-                fill='none'
-                stroke='currentColor'
-                stroke-width='1.3'
-              /></svg>
-          {{/if}}
-        </button>
+          data-test-pretui-password-reveal
+        />
       {{/if}}
       {{#if this.strength}}
-        {{! The meter lives INSIDE the existing wrapper so the component keeps
-            exactly one root element and `...attributes` lands where it always
-            did. The modifier owns the debounce timer and cancels it in its
+        {{! The modifier owns the debounce timer and cancels it in its
             destructor — it is one-shot and cannot re-arm itself. }}
         <div
           class='pretui-password-strength'
@@ -281,45 +233,42 @@ export class PasswordInput extends Component<PasswordInputSignature> {
       {{/if}}
     </FieldDress>
     <style scoped>
-      @layer PretComponent {
+      /* the reveal's rules sit above Button's layer, so they win by layer
+         order, not file order */
+      @layer PretComponent, PretComposite;
+      @layer PretComposite {
         /* inset the same on the block and inline sides, with the field's
            corner less that inset, so the button and its ring sit concentric
            in the field */
         .pretui-reveal {
-          --_inset: calc((var(--boxel-input-height) - 1.25rem) / 2);
+          --_inset: calc((var(--_pretui-field-h) - 1.25rem) / 2);
+          /* the button sits inside the field, so it doesn't take the height
+             of a LayoutControl row the field is in */
+          --pretui-row-h: initial;
+          --pretui-button-h: 1.25rem;
+          --pretui-button-radius: max(
+            0rem,
+            calc(var(--_pretui-field-radius) - var(--_inset))
+          );
           position: absolute;
           top: var(--_inset);
           inset-inline-end: var(--_inset);
-          display: grid;
-          place-items: center;
-          width: 1.25rem;
-          height: 1.25rem;
-          border: 0;
-          padding: 0;
-          border-radius: max(
-            0rem,
-            calc(var(--boxel-form-control-border-radius) - var(--_inset))
-          );
-          background: none;
-          color: var(--muted-foreground);
-          cursor: pointer;
+        }
+        /* a 24px target around the 20px button (WCAG 2.5.8) */
+        .pretui-reveal::before {
+          content: '';
+          position: absolute;
+          inset: -0.125rem;
         }
         /* the kit's 2px --ring, drawn inside so it stays clear of the
-           field's edge; host's global button focus rule reads its offset
-           from --host-outline-offset */
+           field's edge; host's and the secure origin's global button focus
+           rules read their offset from --host-outline-offset */
         .pretui-reveal:focus-visible {
-          outline: 2px solid var(--ring);
           outline-offset: -2px;
           --host-outline-offset: -2px;
         }
-        .pretui-reveal:hover:not(:disabled) {
-          background-color: var(--hover);
-          color: var(--foreground);
-        }
-        .pretui-reveal:disabled {
-          opacity: var(--boxel-disabled-opacity);
-          cursor: default;
-        }
+      }
+      @layer PretComponent {
         /* The meter sits under the control inside the same wrapper. It is the
            only thing that changes the wrapper's height, and only when
            @strength is on. */

@@ -6,8 +6,7 @@ import { Textarea } from './textarea';
 import { Field } from './field';
 
 // ── Textarea ← input/usage.gts (textarea type) ───────────────────────────
-// Same BoxelInput retrofit as Input, pinned to @type='textarea' with the
-// Pretui textarea metrics (64px min-height, vertical-only resize).
+// Input's control as a textarea (4rem min-height, vertical-only resize).
 export class TextareaUsage extends Component {
   @tracked value = '';
   @tracked placeholder = 'Tell us more…';
@@ -34,7 +33,7 @@ export class TextareaUsage extends Component {
   <template>
     <FreestyleUsage
       @name='Textarea'
-      @description='Multi-line text entry riding boxel-ui BoxelInput (@type=textarea) — validation states and error/helper rows in the Pretui control dress; vertical-only resize.'
+      @description="Multi-line text entry — invalid state and error/helper rows in the kit's field style; vertical-only resize."
       @source={{this.usage}}
     >
       <:example>

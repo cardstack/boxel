@@ -30,6 +30,8 @@ const AuthFormField: TemplateOnlyComponent<Signature> = <template>
 
   <style scoped>
     .auth-form-field {
+      --pretui-field-message-font-size: var(--boxel-font-size-xs);
+      --pretui-field-message-inset: 0;
       margin-top: var(--boxel-sp);
       justify-items: stretch;
     }
@@ -38,6 +40,8 @@ const AuthFormField: TemplateOnlyComponent<Signature> = <template>
         background-color 0s 600000s,
         color 0s 600000s;
     }
+    /* The registration screen's InputGroup renders boxel-ui's markup, which
+       has no knob for its validation icon or its error row. */
     .auth-form-field :deep(.validation-icon-container) {
       display: none;
     }

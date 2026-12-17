@@ -51,7 +51,7 @@ class SearchInputUsage extends Component {
   <template>
     <FreestyleUsage
       @name='SearchInput'
-      @description="Search field riding boxel-ui BoxelInput (@type=search) — the leading magnifier re-dressed in Pretui field tokens — plus the clear button boxel-ui doesn't ship: a ✕ appears once the field holds text and resets it through @onInput('')."
+      @description="Search field with a leading magnifier, plus a clear button: a ✕ appears once the field holds text and resets it through @onInput('')."
       @source={{this.usage}}
     >
       <:example>

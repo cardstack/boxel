@@ -35,13 +35,13 @@ Where it is behind React Aria, and the first one is the notable gap:
 
 ## Accessibility
 
-No APG pattern. The convention is `<input type="search">` inside a `role="search"` landmark (or a `<form role="search">`), with a labeled clear button and a live region for result counts.
+No APG pattern. The convention is `<input type="search">` (which this renders) inside a `role="search"` landmark (or a `<form role="search">`), with a labeled clear button and a live region for result counts.
 
 Gaps, in order:
 
 - **Result counts are not announced, and nothing here provides a hook.** This is the most important accessibility fact about any search field: a sighted user sees the list shrink, a screen-reader user gets silence. The fix is a `role="status"` region containing "24 results" — and **it must exist in the DOM before the count changes**, which is the usual live-region requirement. That region belongs to the caller, and this component neither provides nor prompts for one.
 - **No Escape-to-clear** (above) is an accessibility gap as much as a usability one — it is the expected keyboard affordance.
-- **The clear button's accessible name and tab position need checking.** It must be labeled ("Clear search"), must be `type="button"` so it never submits an enclosing form, and — arguably — should be reachable, unlike a password reveal toggle, since clearing is a real action.
+- **The clear button is an `IconButton` labeled "Clear search"**, a `type="button"` so it never submits an enclosing form, and a normal tab stop, since clearing is a real action.
 - **Clearing announces nothing.** Focus returns to the field after clear, but the empty state itself is not announced.
 - **No `role="search"` landmark.** The component does not wrap itself in one and there is no arg for it, so a page's search is not findable by landmark navigation unless the caller adds it.
 - **Named from the placeholder, or from your label.** Without `@controlId` the input takes `aria-label` from `@placeholder` (or "Search"); with `@controlId`, pair it with a `<label for>` and no `aria-label` is set. A placeholder is still a weak name, so prefer a real label.
@@ -49,7 +49,7 @@ Gaps, in order:
 
 ## Theming
 
-Input's field style: a `--field` face with `--foreground` text, an `--input` edge, Button's corner (`calc(var(--radius) - 0.125rem)`), a 1.75rem height (`--boxel-form-control-height-sm`, or the row height a LayoutControl's `@controlHeight` sets, `--pretui-row-h`, which wins) and `--boxel-font-size-xs` text. On touch screens (`pointer: coarse`) the text and placeholder are at least 16px (`--boxel-form-control-touch-font-size`), so iOS doesn't zoom into the field on focus. The magnifier is the kit's own 14px `--muted-foreground` glyph, not BoxelInput's search variant, so hover, invalid and placeholder match Input.
+Input's field style: a `--field` face with `--foreground` text, an `--input` edge, Button's corner (`calc(var(--radius) - 0.125rem)`), a 1.75rem height (`--boxel-form-control-height-sm`, or the row height a LayoutControl's `@controlHeight` sets, `--pretui-row-h`, which wins) and `--boxel-font-size-xs` text. On touch screens (`pointer: coarse`) the text and placeholder are at least 16px (`--boxel-form-control-touch-font-size`), so iOS doesn't zoom into the field on focus. The magnifier is the kit's own 14px `--muted-foreground` glyph, and the browser's own search decoration and cancel button are hidden, so hover, invalid and placeholder match Input.
 
 It wears Input's field dress (`internal/field-dress`), so its hover, invalid, disabled, read-only and focus states are Input's too; see **Input**'s Theming.
 

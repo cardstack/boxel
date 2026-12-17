@@ -1,86 +1,127 @@
-// Pretui — the field style every BoxelInput-based control shares (Input,
-// Textarea and the typed inputs): the wrapper that re-dresses BoxelInput
-// through its token channel, so no CSS reaches into boxel-ui markup. A control
-// yields its BoxelInput inside, plus any button or glyph of its own; the
-// wrapper is their positioned box. @optional draws the kit's 'Optional'
-// label above the field.
-import type { TemplateOnlyComponent } from '@ember/component/template-only';
+// Pretui — the field every TextControl-based control wears (Input, Textarea
+// and the typed inputs): the Optional label, the field's positioned box, and
+// the error and helper rows under it. A control renders its TextControl in
+// the block, plus any glyph or button of its own, and hands the TextControl
+// the ids the block yields, so the control is described by the rows that are
+// showing.
+import Component from '@glimmer/component';
+import { guidFor } from '@ember/object/internals';
+
+export interface FieldMessageIds {
+  /** the error row's id, while it shows */
+  errorId: string | undefined;
+  /** the helper row's id, while it shows */
+  helperId: string | undefined;
+}
 
 interface FieldDressSignature {
-  Args: { optional?: boolean };
-  Blocks: { default: [] };
+  Args: {
+    optional?: boolean;
+    invalid?: boolean;
+    disabled?: boolean;
+    errorMessage?: string;
+    helperText?: string;
+  };
+  Blocks: { default: [FieldMessageIds] };
   Element: HTMLDivElement;
 }
 
-export const FieldDress: TemplateOnlyComponent<FieldDressSignature> =
+export class FieldDress extends Component<FieldDressSignature> {
+  private guid = guidFor(this);
+
+  // A disabled field can't be fixed, so it shows no error; its helper goes
+  // with it, as the field is out of use.
+  get errorShown() {
+    return Boolean(
+      this.args.invalid && !this.args.disabled && this.args.errorMessage,
+    );
+  }
+  get helperShown() {
+    return Boolean(this.args.helperText && !this.args.disabled);
+  }
+  get errorId() {
+    return `${this.guid}-error`;
+  }
+  get helperId() {
+    return `${this.guid}-helper`;
+  }
+  get ids(): FieldMessageIds {
+    return {
+      errorId: this.errorShown ? this.errorId : undefined,
+      helperId: this.helperShown ? this.helperId : undefined,
+    };
+  }
+
   <template>
     <div class='pretui-inputwrap' ...attributes>
       {{#if @optional}}
         <span class='pretui-inputoptional'>Optional</span>
       {{/if}}
-      <div class='pretui-inputwrap-field'>{{yield}}</div>
+      <div class='pretui-inputwrap-field'>{{yield this.ids}}</div>
+      {{! present from the first render, so an error that appears in it later
+          is announced }}
+      <div class='pretui-inputmsg-live' aria-live='polite'>
+        {{#if this.errorShown}}
+          <p
+            id={{this.errorId}}
+            class='pretui-inputmsg pretui-inputmsg-error'
+            data-test-pretui-text-control-error
+          >{{@errorMessage}}</p>
+        {{/if}}
+      </div>
+      {{#if this.helperShown}}
+        <p
+          id={{this.helperId}}
+          class='pretui-inputmsg pretui-inputmsg-helper'
+          data-test-pretui-text-control-helper
+        >{{@helperText}}</p>
+      {{/if}}
     </div>
     <style scoped>
       @layer PretComponent {
         /* the kit's field style, Select's trigger the reference: the --field
-           face, an --input edge, the theme's --ring and --muted-foreground,
-           Button's corner, a --boxel-form-control-height-sm height and
-           --boxel-font-size-xs type */
+           face, an --input edge, Button's corner, a
+           --boxel-form-control-height-sm height and --boxel-font-size-xs
+           type. TextControl draws from these. */
         .pretui-inputwrap {
-          position: relative;
-          width: 100%;
-          /* --pretui-field-font-size: opt-in type-size knob, set beside
-             --pretui-field-h where a page wants full-size fields */
-          font-size: var(--pretui-field-font-size, var(--boxel-font-size-xs));
-          letter-spacing: var(--boxel-lsp-xs);
           --background: var(--field);
           --border: var(--input);
           /* --pretui-row-h: the row height a LayoutControl sets, read first;
              --pretui-field-h: opt-in height knob */
-          --boxel-form-control-height: var(
+          --_pretui-field-h: var(
             --pretui-row-h,
             var(--pretui-field-h, var(--boxel-form-control-height-sm))
           );
-          --boxel-input-height: var(--boxel-form-control-height);
-          --boxel-form-control-border-radius: calc(var(--radius) - 0.125rem);
-          /* the helper and error rows, a step below the field's text;
-             --pretui-field-message-font-size: opt-in knob, set beside
-             --pretui-field-font-size */
-          --boxel-font-size-sm: var(
-            --pretui-field-message-font-size,
-            var(--boxel-font-size-2xs)
-          );
-          --boxel-sp-xs: var(--boxel-sp-3xs);
-          /* Select's 0.625rem text inset on both sides, less this edge's 1px
-             border. While a validation icon shows, BoxelInput reserves its
-             column at the end instead. */
-          --boxel-sp-sm: calc(0.625rem - 1px);
-          --boxel-input-padding-inline-end: calc(0.625rem - 1px);
-          /* Select's and Autocomplete's states. Hover leaves the edge alone
-             unless the pointer can hover (below). Focus is the kit's 2px --ring
-             outline, laid over the 1px border, which BoxelInput turns --ring. */
-          --boxel-input-hover-border-color: var(--border);
-          --boxel-input-outline: 0 solid transparent;
-          --boxel-input-outline-offset: -1px;
-          --boxel-input-invalid-color: var(--destructive-ink);
-          --boxel-input-invalid-box-shadow: none;
-          --boxel-input-invalid-focus-outline: 2px solid var(--ring);
-          --boxel-input-invalid-focus-box-shadow: none;
-          --boxel-input-disabled-opacity: var(--boxel-disabled-opacity);
-          /* read-only stays focusable and copyable, so it isn't dimmed */
-          --boxel-input-readonly-opacity: 1;
+          --_pretui-field-radius: calc(var(--radius) - 0.125rem);
           /* the invalid dress, from the control's own validation or an
              invalid Field: the -ink edge, as on Autocomplete (the fill hue
              misses a boundary's 3:1), and no tint */
           --pretui-invalid-border: var(--destructive-ink);
           --pretui-invalid-background: var(--field);
+          --_pretui-field-hover-edge: var(--border);
+
+          position: relative;
+          width: 100%;
+          /* --pretui-field-font-size: opt-in type-size knob, set beside
+             --pretui-field-h where a page wants full-size fields */
+          font-size: var(--pretui-field-font-size, var(--boxel-font-size-xs));
+          letter-spacing: var(--boxel-ui-label-letter-spacing);
+        }
+        /* iOS zooms into inputs under 16px on focus */
+        @media (pointer: coarse) {
+          .pretui-inputwrap {
+            font-size: var(--boxel-form-control-touch-font-size);
+          }
+        }
+        .pretui-inputwrap-field {
+          position: relative;
         }
         @media (hover: hover) {
           /* Select's hover edge: toward --foreground, in both schemes. It
              mixes from --border, so an invalid field keeps its error edge on
              hover, darkened. */
           .pretui-inputwrap {
-            --boxel-input-hover-border-color: color-mix(
+            --_pretui-field-hover-edge: color-mix(
               in oklch,
               var(--foreground) 30%,
               var(--border)
@@ -94,29 +135,7 @@ export const FieldDress: TemplateOnlyComponent<FieldDressSignature> =
               :has(:is(input, textarea):is(:focus, :disabled))
             )
             > .pretui-inputwrap-field {
-            --border: var(--boxel-input-hover-border-color);
-            --boxel-input-invalid-color: var(--boxel-input-hover-border-color);
-          }
-        }
-        /* forced colors paint a transparent outline, so it only gets a width
-           on focus; at rest it would look the same as the focus ring. Focus
-           swaps the error edge for the ring, which wins over hover. */
-        .pretui-inputwrap:has(:is(input, textarea):focus) {
-          --boxel-input-outline: 2px solid transparent;
-          --boxel-input-invalid-color: var(--ring);
-        }
-        .pretui-inputoptional {
-          display: block;
-          margin-block-end: var(--boxel-sp-3xs);
-          font-size: var(--boxel-font-size-2xs);
-          font-style: oblique;
-          text-align: end;
-          opacity: 0.75;
-        }
-        /* iOS zooms into inputs under 16px on focus */
-        @media (pointer: coarse) {
-          .pretui-inputwrap {
-            font-size: var(--boxel-form-control-touch-font-size);
+            --border: var(--_pretui-field-hover-edge);
           }
         }
         /* a disabled field can't be fixed, so it drops the error edge */
@@ -128,6 +147,34 @@ export const FieldDress: TemplateOnlyComponent<FieldDressSignature> =
         .pretui-inputwrap:has(:is(input, textarea)[aria-invalid='true']) {
           --border: var(--pretui-invalid-border);
         }
+        .pretui-inputoptional {
+          display: block;
+          margin-block-end: var(--boxel-sp-3xs);
+          font-size: var(--boxel-font-size-2xs);
+          font-style: oblique;
+          text-align: end;
+          color: var(--muted-foreground);
+        }
+        /* a step below the field's text, set in from the field's edge as far
+           as its text is; --pretui-field-message-font-size and
+           --pretui-field-message-inset: opt-in knobs, set beside
+           --pretui-field-font-size */
+        .pretui-inputmsg {
+          margin-block: var(--boxel-sp-3xs) 0;
+          margin-inline: var(--pretui-field-message-inset, 0.625rem) 0;
+          font-size: var(
+            --pretui-field-message-font-size,
+            var(--boxel-font-size-2xs)
+          );
+        }
+        .pretui-inputmsg-error {
+          color: var(--destructive-ink);
+          font-weight: 500;
+        }
+        .pretui-inputmsg-helper {
+          color: var(--muted-foreground);
+        }
       }
     </style>
-  </template>;
+  </template>
+}

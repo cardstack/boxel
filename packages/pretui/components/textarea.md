@@ -12,9 +12,7 @@ Multi-line free text. Reach for it when the value is prose — a note, a descrip
 
 Identical to **Input** minus its type arg, and that symmetry is deliberate: the two are interchangeable at a call site, so a **FormField** can swap one for the other without the surrounding code changing. `@onInput` receives the string, not the event; `@controlId` comes down from the labelling wrapper.
 
-Like Input, it is a **retrofit on boxel-ui's `BoxelInput`** in its textarea mode, re-dressed through the token channel by Input's own field dress (`internal/field-dress`), which sets `--background`, `--border` and a set of `--boxel-*` knobs, and the inner control restyles itself. No Pretui CSS reaches boxel markup.
-
-The one thing worth knowing that Input does not have: **boxel-ui defines its `10rem` `--boxel-input-height` on the textarea element itself**, so the wrapper's custom-property channel cannot override it — an element-local definition beats an inherited one. The fix is a single inline `style` carrying the Pretui metrics: `--boxel-input-height: 4rem`, its block padding and `resize: vertical`. The inline inset rides the dress's `--boxel-sp-sm` and `--boxel-input-padding-inline-end`, so BoxelInput can still reserve the validation icon's column while invalid. This is the concrete case that proves the channel's limit, and it is the reason the escape hatch exists at all.
+It is Input's control (`internal/text-control`) as a `<textarea>`, in Input's field dress (`internal/field-dress`): a 4rem minimum height with its own block padding, and `resize: vertical`.
 
 `resize: vertical` is a decision, not a default. Horizontal resize breaks every grid layout it sits in; vertical does not.
 
@@ -26,11 +24,11 @@ Pretui is smaller than Web Awesome on purpose — no `rows`, no auto-grow, no ch
 
 The one detail worth stealing back: **`wa-textarea`'s character counter is `aria-hidden` and paired with a separate visually-hidden `aria-live="polite"` region debounced by a full second**, so the count is available to screen readers without narrating every keystroke. If Pretui adds `with-count`, that is the shape to copy.
 
-Where Pretui is better than shadcn and comparable to Spectrum: the invalid dress travels through the token channel (`Field` sets `data-invalid`, which repoints `--border` and `--background` on the wrapper), so there is no `.error` class threaded through layers and a theme can redefine what invalid looks like in one place.
+Where Pretui is better than shadcn and comparable to Spectrum: the invalid dress travels through a token (`Field` sets `data-invalid`, which repoints `--border` and `--background` on the wrapper), so there is no `.error` class threaded through layers and a theme can redefine what invalid looks like in one place.
 
 ## Accessibility
 
-Native `<textarea>`; no APG pattern. `aria-invalid`, `aria-errormessage` and `aria-describedby` wiring comes from BoxelInput, as with Input.
+Native `<textarea>`; no APG pattern. `aria-invalid`, `aria-errormessage` and `aria-describedby` are wired as on Input.
 
 Gaps, plainly:
 
@@ -44,8 +42,6 @@ Gaps, plainly:
 
 Input's field style and states: a `--field` face with `--foreground` text, an `--input` edge, a `--muted-foreground` placeholder, Button's corner (`calc(var(--radius) - 0.125rem)`) and `--boxel-font-size-xs` text, at least 16px on touch screens. It wears Input's field dress (`internal/field-dress`), so its hover, invalid, disabled, read-only and focus states are Input's too; see **Input**'s Theming.
 
-Inline only: `--boxel-input-height`, the block padding and the resize handle.
-
-Note the asymmetry with Input: because the metrics ride an inline `style`, a theme **cannot** retune textarea height or block padding through tokens. That is the accepted cost of the boxel-ui retrofit and the one place a theme will find itself blocked.
+The 4rem minimum height and the block padding are fixed; there is no knob for them yet.
 
 The styles sit in `@layer PretComponent`, so a caller's unlayered CSS overrides them without a more specific selector.

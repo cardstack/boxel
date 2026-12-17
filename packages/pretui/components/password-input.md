@@ -13,7 +13,7 @@ A password field with a reveal toggle. Use it for any credential entry. The reve
 
 **`@autocomplete` defaults to `'current-password'`, and this is the arg you must think about.** A sign-in field is `current-password`; a registration or change-password field is `new-password` — and getting that wrong means password managers offer the saved password where they should generate a new one, or vice versa. It is also the only member of the typed-input family that exposes `autocomplete` as a first-class arg, which is a good decision that the rest of the family should copy.
 
-**`@revealable={{false}}` removes the toggle**, and the component swaps the metrics it writes on the input accordingly (`PASSWORD_METRICS` reserves room for the button; `TYPED_PROPERTIES` does not) so a non-revealable field has no dead space on its right.
+**`@revealable={{false}}` removes the toggle**, and the room the field keeps for it at its end goes with it, so a non-revealable field has no dead space on its right.
 
 The reveal is implemented by swapping `type` between `'password'` and `'text'` — the standard approach, and worth knowing because it means the value is briefly a plain text input, visible to anything reading the DOM.
 
@@ -39,8 +39,7 @@ No APG pattern; a native `<input type="password">` with a toggle button.
 Gaps, and the toggle is where most of them live:
 
 - **The toggle's tab-order treatment needs checking.** Web Awesome deliberately sets `tabindex="-1"` on its reveal button so Tab moves from the password field to the submit button rather than into a decorative control. If Pretui's toggle is a normal tab stop, every sign-in form costs an extra Tab. Verify.
-- **The toggle's accessible name must change with state** — "Show password" / "Hide password" — and the state change should be announced. Changing an `aria-label` does not announce on its own; a screen-reader user pressing the toggle may hear nothing and not know whether the password is now visible. This is the same gap **CopyButton** has, and it matters more here because the consequence is a visible credential.
-- **`aria-pressed` would be more honest than a changing label.** The toggle _is_ a two-state control, and APG's toggle-button guidance is explicit that the label should stay fixed while `aria-pressed` carries the state. A changing label also breaks voice control ("click show password" stops working once pressed).
+- **The toggle is an `IconButton` named "Show password" whose `aria-pressed` carries the state.** APG's toggle-button guidance keeps the label fixed while `aria-pressed` changes, and a fixed label keeps voice control working ("click show password" still works once pressed).
 - **Revealing the password is a visual state with no non-visual signal.** A screen-reader user has no indication that their password is currently displayed on screen — which is a privacy consideration, not just a usability one.
 - **No accessible name of its own** for the field. Outside **Field**/**FormField** and without an explicit `aria-label`, it is unnamed.
 - **Never block paste**, and this does not — good, and worth stating because blocking paste is still common and actively harms password-manager users.
@@ -53,6 +52,6 @@ Input's field style: a `--field` face with `--foreground` text, an `--input` edg
 
 It wears Input's field dress (`internal/field-dress`), so its hover, invalid, disabled, read-only and focus states are Input's too; see **Input**'s Theming.
 
-`data-revealed` is reflected on the wrapper, so a stylesheet can dress the revealed state — a tinted hairline, a changed toggle color — beyond the icon swap. Given that the revealed state has real privacy consequences and is currently signaled only by the glyph, using that hook is worth doing. Note the inline metrics differ between revealable and non-revealable modes, so a theme cannot change the toggle's reserved width through a token.
+`data-revealed` is reflected on the wrapper, so a stylesheet can dress the revealed state — a tinted hairline, a changed toggle color — beyond the icon swap. Given that the revealed state has real privacy consequences and is currently signaled only by the glyph, using that hook is worth doing. The room the field keeps for the toggle is fixed; a theme can't change it through a token.
 
 The styles sit in `@layer PretComponent`, so a caller's unlayered CSS overrides them without a more specific selector.

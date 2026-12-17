@@ -5,25 +5,20 @@ import { tracked } from '@glimmer/tracking';
 import { on } from '@ember/modifier';
 import { modifier } from 'ember-modifier';
 import SearchIcon from '@cardstack/boxel-icons/search';
+import XIcon from '@cardstack/boxel-icons/x';
 import { htmlSafe } from '@ember/template';
-// eslint-disable-next-line no-restricted-imports -- ADR 009 remediation
-import { BoxelInput } from '@cardstack/boxel-ui/components';
 import { emit, firstDefined } from '../pretui-primitives';
 import type { ControlAliasArgs } from '../pretui-primitives';
-import { TYPED_BLOCK_RULES } from '../internal/extras';
-import { SEARCH_START_PADDING, SearchGlyph } from '../internal/search-glyph';
+import { SearchGlyph } from '../internal/search-glyph';
 import { Popup } from './popup';
 import { FieldDress } from '../internal/field-dress';
+import { TextControl } from '../internal/text-control';
+import { IconButton } from './icon-button';
 
-// A BoxelInput in Input's field style with the kit's own magnifier, plus the
-// clear button boxel-ui doesn't ship: an overlay ✕ appears once the field
-// holds text and resets it through @onInput(''). Wave-0 adaptation
-// (documented): no debounce knob — realm code takes no timers; debounce
-// belongs to the consumer's data layer.
-
-const SEARCH_METRICS = htmlSafe(
-  `${TYPED_BLOCK_RULES} ${SEARCH_START_PADDING} padding-inline-end: 1.75rem;`,
-);
+// A TextControl @type='search' with the kit's own magnifier, plus a clear
+// IconButton that appears once the field holds text and resets it through
+// @onInput(''). Wave-0 adaptation (documented): no debounce knob — realm code
+// takes no timers; debounce belongs to the consumer's data layer.
 
 interface SearchFieldSignature {
   Args: {
@@ -35,84 +30,74 @@ interface SearchFieldSignature {
     onInput: (value: string) => void;
     onClear: (event: Event) => void;
   };
-  Element: HTMLDivElement;
+  Element: HTMLInputElement;
 }
 
-// the field both displays share; the input is named from the placeholder
-// unless the caller labels it through @controlId
+// the inside of the field both displays share, each in its own FieldDress:
+// the input, which takes the caller's attributes and is named from the
+// placeholder unless the caller labels it through @controlId, the
+// magnifier and the clear button
 const SearchField: TemplateOnlyComponent<SearchFieldSignature> = <template>
-  <FieldDress data-filled={{if @showClear 'true'}} ...attributes>
-    <BoxelInput
-      @value={{@value}}
-      @placeholder={{@placeholder}}
-      @disabled={{@disabled}}
-      @onInput={{@onInput}}
-      id={{@controlId}}
-      aria-label={{unless @controlId (if @placeholder @placeholder 'Search')}}
-      style={{SEARCH_METRICS}}
+  <TextControl
+    @id={{@controlId}}
+    @type='search'
+    @value={{@value}}
+    @placeholder={{@placeholder}}
+    @disabled={{@disabled}}
+    @hasStart={{true}}
+    @hasEnd={{true}}
+    @onInput={{@onInput}}
+    aria-label={{unless @controlId (if @placeholder @placeholder 'Search')}}
+    ...attributes
+  />
+  <SearchGlyph @dimmed={{@disabled}} />
+  {{#if @showClear}}
+    <IconButton
+      class='pretui-searchclear'
+      @label='Clear search'
+      @icon={{XIcon}}
+      @iconWidth='12'
+      @iconHeight='12'
+      @tone='neutral'
+      @appearance='plain'
+      @size='s'
+      {{on 'click' @onClear}}
+      data-test-pretui-search-clear
     />
-    <SearchGlyph @dimmed={{@disabled}} />
-    {{#if @showClear}}
-      <button
-        type='button'
-        class='pretui-searchclear'
-        aria-label='Clear search'
-        data-test-pretui-search-clear
-        {{on 'click' @onClear}}
-      >
-        <svg width='12' height='12' viewBox='0 0 12 12' aria-hidden='true'><path
-            d='M3 3l6 6M9 3l-6 6'
-            fill='none'
-            stroke='currentColor'
-            stroke-width='1.5'
-            stroke-linecap='round'
-          /></svg>
-      </button>
-    {{/if}}
-  </FieldDress>
+  {{/if}}
   <style scoped>
-    @layer PretComponent {
+    /* above Button's layer, so these win by layer order, not file order */
+    @layer PretComponent, PretComposite;
+    @layer PretComposite {
       /* inset the same on the block and inline sides, with the field's
-           corner less that inset, so the button and its ring sit concentric
-           in the field */
+         corner less that inset, so the button and its ring sit concentric
+         in the field */
       .pretui-searchclear {
-        --_inset: calc((var(--boxel-input-height) - 1.25rem) / 2);
+        --_inset: calc((var(--_pretui-field-h) - 1.25rem) / 2);
+        /* the button sits inside the field, so it doesn't take the height
+           of a LayoutControl row the field is in */
+        --pretui-row-h: initial;
+        --pretui-button-h: 1.25rem;
+        --pretui-button-radius: max(
+          0rem,
+          calc(var(--_pretui-field-radius) - var(--_inset))
+        );
         position: absolute;
         top: var(--_inset);
         inset-inline-end: var(--_inset);
-        display: grid;
-        place-items: center;
-        width: 1.25rem;
-        height: 1.25rem;
-        border: 0;
-        padding: 0;
-        border-radius: max(
-          0rem,
-          calc(var(--boxel-form-control-border-radius) - var(--_inset))
-        );
-        background: none;
-        color: var(--muted-foreground);
-        cursor: pointer;
       }
-      /* a 24px target around the 20px glyph box (WCAG 2.5.8) */
+      /* a 24px target around the 20px button (WCAG 2.5.8) */
       .pretui-searchclear::before {
         content: '';
         position: absolute;
         inset: -0.125rem;
       }
-      /* the kit's 2px --ring, drawn inside so it stays clear of the
-           field's edge; host's global button focus rule reads its offset
-           from --host-outline-offset */
+      /* the kit's 2px --ring, drawn inside so it stays clear of the field's
+         edge; host's and the secure origin's global button focus rules read
+         their offset from --host-outline-offset */
       .pretui-searchclear:focus-visible {
-        outline: 2px solid var(--ring);
         outline-offset: -2px;
         --host-outline-offset: -2px;
-      }
-      @media (hover: hover) {
-        .pretui-searchclear:hover {
-          background-color: var(--hover);
-          color: var(--foreground);
-        }
       }
     }
   </style>
@@ -132,7 +117,9 @@ export interface SearchInputSignature {
      * click; Escape or leaving it closes it again */
     display?: 'field' | 'collapsed';
   };
-  Element: HTMLDivElement;
+  // the input; with @display='collapsed', the root around the square and
+  // the field it opens
+  Element: HTMLInputElement | HTMLDivElement;
 }
 
 export class SearchInput extends Component<SearchInputSignature> {
@@ -341,35 +328,45 @@ export class SearchInput extends Component<SearchInputSignature> {
             {{/unless}}
           </:anchor>
           <:default>
-            <SearchField
-              class='pretui-searchcollapse-field'
-              @value={{this.current}}
-              @placeholder={{@placeholder}}
+            <FieldDress
               @disabled={{this.disabled}}
-              @onInput={{this.handleInput}}
-              @controlId={{@controlId}}
-              @showClear={{this.showClear}}
-              @onClear={{this.clear}}
+              class='pretui-searchcollapse-field'
+              data-filled={{if this.showClear 'true'}}
               style={{this.openStyle}}
               {{this.focusOnOpen}}
               {{this.capOnResize}}
               data-test-pretui-search-field
-            />
+            >
+              <SearchField
+                @value={{this.current}}
+                @placeholder={{@placeholder}}
+                @disabled={{this.disabled}}
+                @onInput={{this.handleInput}}
+                @controlId={{@controlId}}
+                @showClear={{this.showClear}}
+                @onClear={{this.clear}}
+              />
+            </FieldDress>
           </:default>
         </Popup>
       </div>
     {{else}}
-      <SearchField
-        @value={{this.current}}
-        @placeholder={{@placeholder}}
+      <FieldDress
         @disabled={{this.disabled}}
-        @onInput={{this.handleInput}}
-        @controlId={{@controlId}}
-        @showClear={{this.showClear}}
-        @onClear={{this.clear}}
+        data-filled={{if this.showClear 'true'}}
         data-test-pretui-search-input
-        ...attributes
-      />
+      >
+        <SearchField
+          @value={{this.current}}
+          @placeholder={{@placeholder}}
+          @disabled={{this.disabled}}
+          @onInput={{this.handleInput}}
+          @controlId={{@controlId}}
+          @showClear={{this.showClear}}
+          @onClear={{this.clear}}
+          ...attributes
+        />
+      </FieldDress>
     {{/if}}
     <style scoped>
       @layer PretComponent {
