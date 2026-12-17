@@ -116,16 +116,16 @@ module('Integration | bxl expressions on real cards', function (hooks) {
     class Quote extends CardDef {
       static displayName = 'Quote';
       @field subtotal = contains(NumberField);
-      @field label = contains(StringField);
+      @field note = contains(StringField);
       @field viaTag = contains(StringField, {
-        computeVia: bxl`ROUND(Subtotal * 1.075, 2) & " " & Label`,
+        computeVia: bxl`ROUND(Subtotal * 1.075, 2) & " " & Note`,
       });
       @field viaCall = contains(StringField, {
-        computeVia: bxl(fx`ROUND(Subtotal * 1.075, 2) & " " & Label`),
+        computeVia: bxl(fx`ROUND(Subtotal * 1.075, 2) & " " & Note`),
       });
     }
 
-    let quote = new Quote({ subtotal: 99.99, label: 'net' });
+    let quote = new Quote({ subtotal: 99.99, note: 'net' });
     assert.strictEqual(quote.viaTag, '107.49 net');
     assert.strictEqual(quote.viaTag, quote.viaCall);
   });
