@@ -1,6 +1,7 @@
 // Pretui — StatementTable: figures in sections, with subtotals and totals, set the way an accountant sets them.
 import Component from '@glimmer/component';
 import { tracked } from '@glimmer/tracking';
+import { guidFor } from '@ember/object/internals';
 import type { TemplateOnlyComponent } from '@ember/component/template-only';
 import { fn } from '@ember/helper';
 import { on } from '@ember/modifier';
@@ -327,10 +328,8 @@ const CellContent: TemplateOnlyComponent<{
   </style>
 </template>;
 
-let uid = 0;
-
 export class StatementTable extends Component<StatementTableSignature> {
-  private idBase = `pretui-statement-${++uid}`;
+  private idBase = `pretui-statement-${guidFor(this)}`;
   @tracked ownExpanded: string[] | undefined;
   get expandedKeys(): string[] {
     return (

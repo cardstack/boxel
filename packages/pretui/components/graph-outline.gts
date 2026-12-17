@@ -46,6 +46,7 @@
 // It is never a focus trap and never invisible while focused.
 import Component from '@glimmer/component';
 import { tracked } from '@glimmer/tracking';
+import { guidFor } from '@ember/object/internals';
 import { fn } from '@ember/helper';
 import { on } from '@ember/modifier';
 
@@ -110,8 +111,6 @@ interface OutlineRow {
   connectPressed: string;
 }
 
-let outlineSeq = 0;
-
 export interface GraphOutlineSignature {
   Args: {
     /** the same nodes the picture draws */
@@ -144,7 +143,7 @@ const NO_NODES: OutlineNode[] = [];
 const NO_EDGES: OutlineEdge[] = [];
 
 export class GraphOutline extends Component<GraphOutlineSignature> {
-  private fallbackId = `pretui-graph-outline-${(outlineSeq += 1)}`;
+  private fallbackId = `pretui-graph-outline-${guidFor(this)}`;
 
   /** id of the node a connection is being drawn FROM, or undefined. */
   @tracked private armed: string | undefined = undefined;
