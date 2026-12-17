@@ -28,7 +28,7 @@ import { FormatDate } from '@cardstack/pretui/components/format-date';
 import { Item } from '@cardstack/pretui/components/item';
 import { List } from '@cardstack/pretui/components/list';
 import { Pagination } from '@cardstack/pretui/components/pagination';
-import { SegmentedControl } from '@cardstack/pretui/components/segmented-control';
+import { FilterChips } from '@cardstack/pretui/components/filter-chips';
 import { Select } from '@cardstack/pretui/components/select';
 import { Spinner } from '@cardstack/pretui/components/spinner';
 import CalendarClockIcon from '@cardstack/boxel-icons/calendar-clock';
@@ -987,11 +987,15 @@ export default class RealmAutomations extends GlimmerComponent<RealmAutomationsS
     let count = (show: AutomationShow) =>
       this.automations.filter((a) => automationShows(show, a)).length;
     return [
-      { value: 'all', label: `All · ${this.automations.length}` },
-      { value: 'running', label: `Running now · ${count('running')}` },
-      { value: 'attention', label: `Needs attention · ${count('attention')}` },
-      { value: 'paused', label: `Paused · ${count('paused')}` },
-      { value: 'failed', label: `Failed · ${count('failed')}` },
+      { value: 'all', label: 'All', count: this.automations.length },
+      { value: 'running', label: 'Running now', count: count('running') },
+      {
+        value: 'attention',
+        label: 'Needs attention',
+        count: count('attention'),
+      },
+      { value: 'paused', label: 'Paused', count: count('paused') },
+      { value: 'failed', label: 'Failed', count: count('failed') },
     ];
   }
 
@@ -1032,14 +1036,16 @@ export default class RealmAutomations extends GlimmerComponent<RealmAutomationsS
     return this.pages > 1;
   }
 
+  // A filter that matches nothing offers Clear filter in its empty state
+  // instead.
   private get filtering(): boolean {
-    return this.show !== 'all';
+    return this.show !== 'all' && this.matches.length > 0;
   }
 
   private get rangeLabel(): string {
     let n = this.matches.length;
     if (!n) {
-      return 'No automations match the filter';
+      return '0 automations';
     }
     if (n === 1) {
       return '1 automation';
@@ -1281,7 +1287,7 @@ export default class RealmAutomations extends GlimmerComponent<RealmAutomationsS
                 aria-label='Find automations'
                 data-test-realm-automations-controls
               >
-                <SegmentedControl
+                <FilterChips
                   @options={{this.showOptions}}
                   @value={{this.show}}
                   @onValueChange={{this.setShow}}
@@ -1295,7 +1301,6 @@ export default class RealmAutomations extends GlimmerComponent<RealmAutomationsS
                     @options={{this.sortOptions}}
                     @value={{this.sort}}
                     @onValueChange={{this.setSort}}
-                    @label='Sort automations'
                     data-test-realm-automations-sort
                   />
                 </label>
@@ -1349,10 +1354,19 @@ export default class RealmAutomations extends GlimmerComponent<RealmAutomationsS
             {{else if this.automations.length}}
               <EmptyState
                 @title='No automations match the filter'
+                @message='Clear the filter to list every automation in this workspace.'
                 @size='s'
                 data-test-realm-automations-no-match
               >
-                Clear the filter to list every automation in this workspace.
+                <:action>
+                  <Button
+                    @size='s'
+                    {{on 'click' this.clearFilter}}
+                    data-test-realm-automations-no-match-clear
+                  >
+                    Clear filter
+                  </Button>
+                </:action>
               </EmptyState>
             {{else if this.listsEmptyState}}
               <EmptyState
@@ -1459,9 +1473,10 @@ export default class RealmAutomations extends GlimmerComponent<RealmAutomationsS
         gap: var(--boxel-sp-xs);
       }
       .sort-label {
-        font-size: var(--boxel-font-size-xs);
-        font-weight: 600;
-        letter-spacing: var(--boxel-lsp-lg);
+        font-size: var(--boxel-eyebrow-font-size);
+        font-weight: var(--boxel-eyebrow-font-weight);
+        line-height: var(--boxel-eyebrow-line-height);
+        letter-spacing: var(--boxel-eyebrow-letter-spacing);
         text-transform: uppercase;
         color: var(--muted-foreground);
       }
@@ -1773,7 +1788,7 @@ class AutomationGlance extends GlimmerComponent<AutomationGlanceSignature> {
       </:description>
       <:trailing>
         {{#if @automation.attributes.notice.forViewer}}
-          <Chip @tone='attention' data-test-realm-automation-needs-attention>
+          <Chip @tone='danger' data-test-realm-automation-needs-attention>
             Needs attention
           </Chip>
         {{/if}}

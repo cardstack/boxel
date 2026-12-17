@@ -376,16 +376,12 @@ module('Acceptance | realm config | Automations', function (hooks) {
         'the automations that never ran go last',
       );
 
-      await click(
-        '[data-test-realm-automations-show] [data-test-pretui-segmented-option="failed"]',
-      );
+      await click('[data-test-realm-automations-show] input[value="failed"]');
       assert.deepEqual(ids(), [`${testRealmURL}automations/failed`]);
       assert
         .dom('[data-test-realm-automations-pagination]')
         .doesNotExist('one page needs no paging');
-      await click(
-        '[data-test-realm-automations-show] [data-test-pretui-segmented-option="paused"]',
-      );
+      await click('[data-test-realm-automations-show] input[value="paused"]');
       assert.deepEqual(ids(), [WEEKLY], 'Paused lists the paused automation');
       await click('[data-test-realm-automations-clear-filter]');
       assert
@@ -420,7 +416,7 @@ module('Acceptance | realm config | Automations', function (hooks) {
         ],
       };
       await visitConfig();
-      await waitFor('[data-test-automation-slot]');
+      await waitUntil(() => ids().length === 3);
       await chooseSort('Soonest next run');
       assert.deepEqual(ids(), [WEEKLY, NIGHTLY, REPORT]);
       await chooseSort('Most recently changed');
@@ -481,10 +477,17 @@ module('Acceptance | realm config | Automations', function (hooks) {
         )
         .doesNotExist('an automation with no notice for the viewer is not');
 
+      await click('[data-test-realm-automations-show] input[value="paused"]');
+      assert
+        .dom(`[data-test-automation-slot="${NIGHTLY}"]`)
+        .doesNotExist('the Paused filter hides the automation');
       await click(
         `[data-test-realm-automations-notices] [data-test-automation-notice-show="${NIGHTLY}"]`,
       );
       await waitFor(`[data-test-automation-slot-focused="true"]`);
+      assert
+        .dom('[data-test-realm-automations-show] input[value="all"]')
+        .isChecked('Show clears the filter that hid the automation');
       assert
         .dom(`[data-test-automation-slot="${NIGHTLY}"]`)
         .hasAttribute('aria-current', 'true', 'Show marks the automation');
