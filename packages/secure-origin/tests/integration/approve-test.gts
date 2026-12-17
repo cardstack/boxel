@@ -564,9 +564,8 @@ module('Integration | approve pages', function (hooks) {
     );
     assert
       .dom('[data-test-approve-automation-intro]')
-      .includesText(
-        'Boxel makes the calls exactly as shown on every scheduled run of the automation',
-      );
+      .includesText('The automation in')
+      .includesText('uses your keys on every scheduled run.');
     assert.deepEqual(
       [...document.querySelectorAll('[data-test-approve-card-type]')].map((e) =>
         e.textContent?.replace(/\s+/g, ' ').trim(),
@@ -625,6 +624,235 @@ module('Integration | approve pages', function (hooks) {
       .includesText('on every scheduled run, without asking you again');
   });
 
+  // Five automations waiting on one key, which fills every slot and has been
+  // sent to the hosts `covers` names. `lines` are the summary's lines, and
+  // `changed` names an operation whose request changed since it was approved.
+  function serveBots(
+    BOTS: string[],
+    {
+      covers = [GRAPHQL, UPLOADS],
+      lines = ['New call: Issue create', 'GitHub calls per run: 40 (was 20)'],
+      changed,
+    }: { covers?: string[]; lines?: string[]; changed?: string } = {},
+  ) {
+    let base = batch();
+    let groups = base.groups.map((group) => ({
+      ...group,
+      operations: group.operations.map((o) =>
+        o.name === changed
+          ? {
+              ...o,
+              status: 'changed',
+              slots: o.slots.map((slot) => ({ ...slot, status: 'changed' })),
+            }
+          : o,
+      ),
+    }));
+    serve({
+      'POST _key-bindings/batch': () =>
+        json(200, {
+          data: {
+            type: 'key-binding-batch',
+            attributes: withFillers(
+              batch({
+                card: {
+                  name: 'Automation',
+                  module: '@cardstack/catalog/automation/automation',
+                  exportName: 'Automation',
+                },
+                automations: BOTS.map((id, i) => ({
+                  id,
+                  title: `Bot ${i + 1}`,
+                  version: `v${i + 1}`,
+                  changes: {},
+                })),
+                groups,
+                changes: {
+                  first: 0,
+                  lines,
+                  digest: 'the-digest',
+                  code: 'K7-4QF',
+                },
+                // One key fills every slot, so nothing needs choosing.
+                keys: [
+                  {
+                    id: 'key-gh',
+                    name: 'GitHub token',
+                    kind: 'static',
+                    state: 'active',
+                    covers,
+                  },
+                ],
+              }),
+            ),
+          },
+        }),
+    });
+  }
+
+  test('opened for several automations, the page shows what changed with the code, keeps the automations and calls behind the toggle, and approves them all in one confirmation naming the summary it showed', async function (assert) {
+    const BOTS = [1, 2, 3, 4, 5].map((n) => `${REALM}Automation/bot-${n}`);
+    serveBots(BOTS);
+    visitShell(
+      `approve#${new URLSearchParams({ automations: BOTS.join(',') })}`,
+    );
+    await render(<template><ApprovePage /></template>);
+    await waitFor('[data-test-approve-form]');
+
+    assert.deepEqual(
+      requests.find((r) => r.path === '_key-bindings/batch')?.body.data
+        .attributes,
+      { automations: BOTS },
+      'the page asks for one batch for every automation',
+    );
+    assert.dom('[data-test-keys-heading]').hasText('Approve 5 automations');
+    assert
+      .dom('[data-test-approve-automation-intro]')
+      .includesText('5 automations in Team Workspace')
+      .includesText('use your keys on every scheduled run.');
+    assert.dom('[data-test-approve-code] code').hasText('K7-4QF');
+    assert
+      .dom('[data-test-approve-code]')
+      .includesText(
+        'Approve only if these changes and this code match the ones you were originally presented with.',
+      );
+    assert
+      .dom('[data-test-approve-changes] h2')
+      .hasText('Changed since your last approval');
+    assert.deepEqual(
+      [...document.querySelectorAll('[data-test-approve-change]')].map((e) =>
+        e.textContent?.trim(),
+      ),
+      ['New call: Issue create', 'GitHub calls per run: 40 (was 20)'],
+      'what changed shows beside the code, since the code alone can’t vouch for how the opener described it',
+    );
+    assert
+      .dom('[data-test-approve-details]')
+      .doesNotExist('the automations and calls wait behind the toggle');
+    assert
+      .dom('[data-test-approve-details-toggle]')
+      .hasText('Show the 5 automations and 4 calls')
+      .hasAttribute('aria-expanded', 'false');
+    assert.dom('[data-test-approve-save]').hasText('Approve 5 automations');
+
+    await click('[data-test-approve-details-toggle]');
+    assert
+      .dom('[data-test-approve-details-toggle]')
+      .hasAttribute('aria-expanded', 'true');
+    assert.deepEqual(
+      [...document.querySelectorAll('[data-test-approve-automation]')].map(
+        (e) => e.textContent?.trim(),
+      ),
+      ['Bot 1', 'Bot 2', 'Bot 3', 'Bot 4', 'Bot 5'],
+    );
+    assert
+      .dom('[data-test-pretui-radio-option="automations"] input')
+      .isChecked('the choice starts on the scheduled runs');
+
+    await click('[data-test-approve-save]');
+    await settled();
+    let [approval] = approvals();
+    assert.deepEqual(
+      approval.automations,
+      BOTS.map((id, i) => ({ id, version: `v${i + 1}` })),
+      'the confirmation names each automation and the version shown',
+    );
+    assert.strictEqual(
+      approval.changes,
+      'the-digest',
+      'and the summary it showed, by its digest',
+    );
+    assert.strictEqual(approval.automation, undefined);
+    assert.notOk(approval.interactive, 'for the scheduled runs only');
+    assert
+      .dom('[data-test-approve-done-automation]')
+      .includesText('The 5 automations in Team Workspace can make')
+      .includesText(
+        'Boxel asks again when someone adds a call or a webhook, changes who pays, or raises a limit.',
+      );
+    assert
+      .dom('[data-test-approve-done-audience]')
+      .doesNotExist('approved for the scheduled runs alone, nothing to add');
+  });
+
+  test('opened for several automations whose key goes to a host for the first time, the page shows the details with that warning', async function (assert) {
+    const BOTS = [1, 2, 3, 4, 5].map((n) => `${REALM}Automation/bot-${n}`);
+    serveBots(BOTS, { covers: [GRAPHQL] });
+    visitShell(
+      `approve#${new URLSearchParams({ automations: BOTS.join(',') })}`,
+    );
+    await render(<template><ApprovePage /></template>);
+    await waitFor('[data-test-approve-form]');
+
+    assert
+      .dom('[data-test-approve-details-toggle]')
+      .hasAttribute('aria-expanded', 'true');
+    assert
+      .dom('[data-test-approve-new-grant="uploads.github.com"]')
+      .includesText('GitHub token hasn’t been sent to uploads.github.com');
+  });
+
+  test('opened for several automations waiting on a call whose request changed, the page shows the code and opens the details on that call', async function (assert) {
+    const BOTS = [1, 2, 3, 4, 5].map((n) => `${REALM}Automation/bot-${n}`);
+    serveBots(BOTS, {
+      lines: ['Request changed: Inbox listPRs'],
+      changed: 'listPRs',
+    });
+    visitShell(
+      `approve#${new URLSearchParams({ automations: BOTS.join(',') })}`,
+    );
+    await render(<template><ApprovePage /></template>);
+    await waitFor('[data-test-approve-form]');
+
+    assert.dom('[data-test-approve-code] code').hasText('K7-4QF');
+    assert
+      .dom('[data-test-approve-details-toggle]')
+      .hasAttribute('aria-expanded', 'true');
+    assert
+      .dom('[data-test-approve-change]')
+      .hasText('Request changed: Inbox listPRs');
+    assert
+      .dom(
+        '[data-test-approve-operation="listPRs"] [data-test-approve-changed]',
+      )
+      .exists();
+  });
+
+  test('a summary with no lines still shows its code', async function (assert) {
+    const BOTS = [1, 2].map((n) => `${REALM}Automation/bot-${n}`);
+    serveBots(BOTS, { lines: [] });
+    visitShell(
+      `approve#${new URLSearchParams({ automations: BOTS.join(',') })}`,
+    );
+    await render(<template><ApprovePage /></template>);
+    await waitFor('[data-test-approve-form]');
+
+    assert.dom('[data-test-approve-code] code').hasText('K7-4QF');
+    assert.dom('[data-test-approve-changes]').doesNotExist();
+  });
+
+  test('opened from the key page for several automations, the page leads with what changed and shows no code', async function (assert) {
+    const BOTS = [1, 2, 3, 4, 5].map((n) => `${REALM}Automation/bot-${n}`);
+    serveBots(BOTS);
+    visitShell(
+      `approve#${new URLSearchParams({ automations: BOTS.join(','), then: 'keys' })}`,
+    );
+    await render(<template><ApprovePage /></template>);
+    await waitFor('[data-test-approve-form]');
+
+    assert
+      .dom('[data-test-approve-code]')
+      .doesNotExist('nothing else showed a code to compare with');
+    assert.deepEqual(
+      [...document.querySelectorAll('[data-test-approve-change]')].map((e) =>
+        e.textContent?.trim(),
+      ),
+      ['New call: Issue create', 'GitHub calls per run: 40 (was 20)'],
+    );
+    assert
+      .dom('[data-test-approve-details-toggle]')
+      .hasText('Show the 5 automations and 4 calls');
+  });
   test('an automation approved for open cards says so on the done page', async function (assert) {
     const AUTOMATION = `${REALM}Automation/nightly`;
     serve({
@@ -699,7 +927,7 @@ module('Integration | approve pages', function (hooks) {
     assert
       .dom('[data-test-approve-done-audience="userKey"]')
       .includesText(
-        'Your own key is sent on the automation’s scheduled runs and whenever you open a PR Inbox card. Everyone else who opens a PR Inbox card chooses a key of their own.',
+        'Your own key goes out on the automation’s scheduled runs and whenever you open a PR Inbox card. Everyone else who opens a PR Inbox card chooses a key of their own.',
       );
   });
 
@@ -772,6 +1000,7 @@ module('Integration | approve pages', function (hooks) {
     visitShell(`approve#${new URLSearchParams({ automation: AUTOMATION })}`);
     await render(<template><ApprovePage /></template>);
     await waitFor('[data-test-approve-form]');
+    await click('[data-test-approve-details-toggle]');
     await click('[data-test-pretui-radio-option="interactive"] input');
     await settled();
     assert

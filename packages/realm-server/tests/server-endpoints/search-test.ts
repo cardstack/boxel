@@ -520,6 +520,7 @@ module(`server-endpoints/${basename(import.meta.filename)}`, function (_hooks) {
     test('cache/ETag segregates by query, fields, and htmlQuery', async function (assert) {
       let post = (body: Record<string, unknown>) =>
         postSearch(body)
+          .set('x-boxel-during-prerender', 'true')
           .set('x-boxel-job-id', '42.1')
           .set('x-boxel-consuming-realm', testRealm.url);
       let baseBody = {
@@ -629,6 +630,7 @@ module(`server-endpoints/${basename(import.meta.filename)}`, function (_hooks) {
     test('the _search ETag advances when either the index or the prerendered-HTML channel does', async function (assert) {
       let cacheable = (body: Record<string, unknown>) =>
         postSearch(body)
+          .set('x-boxel-during-prerender', 'true')
           .set('x-boxel-job-id', '77.1')
           .set('x-boxel-consuming-realm', testRealm.url);
       let body = { filter: personFilter(), realms: [testRealm.url] };
@@ -1681,6 +1683,7 @@ module(`server-endpoints/${basename(import.meta.filename)}`, function (_hooks) {
       };
       let asJob = (correlationId: string) =>
         postSearchCorrelated(correlationId, searchBody)
+          .set('x-boxel-during-prerender', 'true')
           .set('x-boxel-job-id', '42.1')
           .set('x-boxel-consuming-realm', testRealm.url);
 
@@ -1699,7 +1702,27 @@ module(`server-endpoints/${basename(import.meta.filename)}`, function (_hooks) {
           etag!,
         );
         assert.strictEqual(revalidated.status, 304);
+
+        // The job headers alone, which any caller can send, reach no
+        // job-scoped entry: only a render's search is filed there.
+        let notARender = await postSearchCorrelated(
+          'shape-job-not-render',
+          searchBody,
+        )
+          .set('x-boxel-job-id', '42.1')
+          .set('x-boxel-consuming-realm', testRealm.url)
+          .set('If-None-Match', etag!);
+        assert.strictEqual(notARender.status, 200);
+        assert.notOk(
+          notARender.headers['etag'],
+          'a search that is not a render carries no job-scoped ETag',
+        );
       });
+      let [notARenderShape] = shapesFor(events, 'shape-job-not-render');
+      assert.false(
+        String(notARenderShape.cache).startsWith('job-'),
+        `a search that is not a render never touches the job-scoped cache, got ${notARenderShape.cache}`,
+      );
 
       let [populate] = shapesFor(events, 'shape-job-miss');
       let [hit] = shapesFor(events, 'shape-job-hit');

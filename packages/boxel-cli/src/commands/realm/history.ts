@@ -1,5 +1,6 @@
 import * as fs from 'fs';
 import type { Command } from 'commander';
+import type { RealmIdentifier } from '@cardstack/runtime-common/realm-identifiers';
 import {
   CheckpointManager,
   type Checkpoint,
@@ -8,6 +9,7 @@ import { findCheckpoint } from '../../lib/find-checkpoint.ts';
 import { prompt } from '../../lib/prompt.ts';
 import { isPrefixForm } from '@cardstack/runtime-common/realm-identifiers';
 import { cliLog } from '../../lib/cli-log.ts';
+import { warnLocalCheckpointsDeprecated } from '../../lib/local-checkpoints-deprecation.ts';
 import {
   groupPushes,
   readRealmHistory,
@@ -342,7 +344,7 @@ const DIFF_OMITTED: Record<string, string> = {
   'content-not-kept': 'content not kept',
 };
 
-function colorDiffLine(line: string): string {
+export function colorDiffLine(line: string): string {
   if (line.startsWith('+++') || line.startsWith('---'))
     return `${BOLD}${line}${RESET}`;
   if (line.startsWith('+')) return `${FG_GREEN}${line}${RESET}`;
@@ -540,7 +542,8 @@ export async function resolveHistoryTarget(
   path: string | undefined,
   realm: string | undefined,
 ): Promise<
-  { ok: true; realm: string; path: string } | { ok: false; error: string }
+  | { ok: true; realm: RealmIdentifier; path: string }
+  | { ok: false; error: string }
 > {
   if (path && isPrefixForm(path)) {
     if (realm) {
@@ -563,7 +566,7 @@ export async function resolveHistoryTarget(
     }
     return {
       ok: true,
-      realm: ownRealm,
+      realm: ownRealm as RealmIdentifier,
       path: resolved.network.pathBelowNamespace(path) || '/',
     };
   }
@@ -574,7 +577,7 @@ export async function resolveHistoryTarget(
         '--realm is required unless [path] is a full @cardstack/ identifier',
     };
   }
-  return { ok: true, realm, path: path || '/' };
+  return { ok: true, realm: realm as RealmIdentifier, path: path || '/' };
 }
 
 function quoteArg(arg: string): string {
@@ -591,9 +594,6 @@ interface HistoryCliOptions {
   yes?: boolean;
   limit?: string;
 }
-
-const LOCAL_DEPRECATION =
-  'Local checkpoints are deprecated. `boxel realm history --realm <realm> [path]` lists every change to the realm, made in the app, by the AI assistant, or with the CLI.';
 
 export function registerHistoryCommand(realm: Command): void {
   realm
@@ -712,7 +712,7 @@ async function localCheckpointsAction(
       bailout(`--${flag} reads the realm's history: pass --realm <realm-url>.`);
     }
   }
-  cliLog.warn(`${FG_YELLOW}Deprecated:${RESET} ${LOCAL_DEPRECATION}`);
+  warnLocalCheckpointsDeprecated();
 
   const limit = parseLimit(opts.limit, DEFAULT_LIMIT);
   if (limit === null) {
