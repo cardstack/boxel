@@ -1,5 +1,6 @@
 import { createHash, createHmac } from 'node:crypto';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import type { Server as HttpServer } from 'node:http';
 import { join } from 'path';
 import { dirSync } from 'tmp';
 import jwt from 'jsonwebtoken';
@@ -60,6 +61,7 @@ import {
   testRealmServerMatrixUserId,
 } from '../helpers/index.ts';
 import { logLinesDuring, withLogDefinition } from '../helpers/log-capture.ts';
+import { watchClosingLine } from './closing-line.ts';
 import { insertBoxelApiAccessToken } from '../server-endpoints/helpers.ts';
 import {
   testOAuthProviderConfig,
@@ -1161,6 +1163,7 @@ export async function sendCell(
   let responseHeaders: Record<string, string> = {};
   let text = '';
   let lines: { channel: string; level: string; message: string }[] = [];
+  let closingLine = watchClosingLine(started.server as HttpServer);
   try {
     lines = await withLogDefinition('realm:requests', 'info', () =>
       logLinesDuring(LOG_CHANNELS, async (captured) => {
@@ -1191,28 +1194,15 @@ export async function sendCell(
           status = response.status;
           responseHeaders = { ...(response.headers as Record<string, string>) };
           text = response.text ?? '';
-          // The request log's last line is written as the response ends,
-          // which can be just after the client has it. On a busy machine a
-          // write can take several seconds to end, so the wait is generous.
-          let ended = () =>
-            captured.some(
-              (line) =>
-                line.channel === 'realm:requests' &&
-                line.message.startsWith('-->'),
-            );
-          let deadline = Date.now() + 30_000;
-          while (!ended()) {
-            if (Date.now() > deadline) {
-              throw new Error(
-                `${probe.method} ${fullPath} with ${credential.label}: the request log's closing line didn't come within 30 seconds of the response`,
-              );
-            }
-            await new Promise((resolve) => setTimeout(resolve, 5));
-          }
+          await closingLine.wait(
+            captured,
+            `${probe.method} ${fullPath} with ${credential.label}`,
+          );
         }
       }),
     );
   } finally {
+    closingLine.stop();
     setPolicyDecisionSink(undefined);
     setCapabilityCheckSink(undefined);
     setPolicySearchScopeSink(undefined);
