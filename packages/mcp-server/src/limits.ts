@@ -17,7 +17,11 @@ import type { Limits, McpCallReport } from './types.ts';
 // The values a server starts with. The rate buckets are conservative: a
 // model working at its usual pace stays well inside `call`, and the buckets
 // for work that reaches the prerender pool are tighter, since every replica's
-// renders share that pool.
+// renders share that pool. Nothing takes from `capture`, `prerender-module`
+// or `definition-miss` yet: no tool renders or loads a definition. A tool
+// that does names its bucket on its procedure's descriptor
+// (`limits.bucket`), or takes it from its work (`WorkLimits.take`) when only
+// the work can tell it needs one.
 export const DEFAULT_LIMITS: Limits = {
   resultBytes: 60_000,
   callTimeoutMs: 55_000,
@@ -28,6 +32,15 @@ export const DEFAULT_LIMITS: Limits = {
     'definition-miss': { burst: 5, refillPerMinute: 10 },
   },
 };
+
+// The most bytes of a file a read takes for a result held to
+// `resultBytes`: a binary file is answered as base64, a third longer than
+// its bytes, and 1 KiB is left for the rest of the result (its URL, its media
+// type). A read is cut there whatever `maxBytes` it asks for, so no read
+// takes more of a file than can be answered.
+export function readBytesWithin(resultBytes: number): number {
+  return Math.floor(((resultBytes - 1024) * 3) / 4);
+}
 
 // The size of a result as the size limit counts it: the bytes, in UTF-8, of
 // its JSON value, the one copy a client reads. A result with no structured

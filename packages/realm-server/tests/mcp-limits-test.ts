@@ -13,7 +13,7 @@ import {
 } from '@cardstack/runtime-common/realm-procedures/contract';
 import type { OAuthCaller } from '@cardstack/runtime-common/oauth-route-admission';
 import { DEFAULT_LIMITS } from '@cardstack/mcp-server/src/limits';
-import { mcpCallLimits, type McpRateLimits } from '../lib/mcp-limits.ts';
+import { mcpCallLimits, type McpLimits } from '../lib/mcp-limits.ts';
 import {
   MCP_CHANNEL,
   type RealmServerMcpCaller,
@@ -84,12 +84,13 @@ module(basename(import.meta.filename), function () {
   // step's `take` when it finds a definition the cache doesn't hold.
   test("the work's take counts the connection's definition-miss bucket, apart from its calls", async function (assert) {
     let store = countingStore();
-    let limits: McpRateLimits = {
+    let limits: McpLimits = {
       rate: {
         ...DEFAULT_LIMITS.rate,
         call: { burst: 1, refillPerMinute: 1 },
         'definition-miss': { burst: 1, refillPerMinute: 1 },
       },
+      resultBytes: DEFAULT_LIMITS.resultBytes,
       store,
     };
     let caller = callerOf('@mcp-limits:localhost');

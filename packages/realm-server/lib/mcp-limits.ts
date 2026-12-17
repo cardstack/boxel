@@ -37,10 +37,13 @@ import {
   type RealmServerMcpCaller,
 } from './mcp-telemetry.ts';
 
-// What `/mcp`'s calls are limited by: each bucket's size, and the store the
-// buckets are counted in, shared by every replica through the database.
-export interface McpRateLimits {
+// What `/mcp`'s calls are limited by, from the handler's `Limits`: each
+// bucket's size, and the store the buckets are counted in, shared by every
+// replica through the database; and the size of a result, which bounds how
+// much of a file a read takes.
+export interface McpLimits {
   rate: Limits['rate'];
+  resultBytes: Limits['resultBytes'];
   store: RateLimitStore;
 }
 
@@ -60,7 +63,7 @@ export interface McpCallLimits {
 
 export function mcpCallLimits(
   caller: RealmServerMcpCaller,
-  limits: McpRateLimits,
+  limits: McpLimits,
 ): McpCallLimits {
   let releaseSlot: (() => void) | undefined;
   let searchRequest: SearchRequest | undefined;
@@ -116,7 +119,7 @@ export function mcpCallLimits(
 // through the step's `take`.
 export async function takeMcpBucket(
   caller: RealmServerMcpCaller,
-  { rate, store }: McpRateLimits,
+  { rate, store }: McpLimits,
   clearance: BaseClearance,
   bucket: RateBucket,
 ): Promise<Refusal | undefined> {

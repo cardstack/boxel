@@ -38,6 +38,7 @@ import {
   type SourceFile,
   type Workspace,
 } from '@cardstack/mcp-server/src/realm-access';
+import { readBytesWithin } from '@cardstack/mcp-server/src/limits';
 import {
   ProcedureFailure,
   type ProcedureHost,
@@ -91,7 +92,7 @@ import {
 import { execute, type RealmServerDeps } from '../realm-procedures/server.ts';
 import { realmsNotFound, unregisteredRealms } from './realm-routing.ts';
 import { withRealmsConnectionTenant } from '../middleware/index.ts';
-import { mcpCallLimits, type McpRateLimits } from './mcp-limits.ts';
+import { mcpCallLimits, type McpLimits } from './mcp-limits.ts';
 
 // What a search reads of the realm server.
 type SearchReads = ProcedureHost<typeof searchEntries>;
@@ -109,7 +110,7 @@ export type InProcessRealmAccessHost = ClearHost &
   ProcedureHost<typeof searchEntries> & {
     realmFor(url: URL): Promise<Realm | undefined>;
     // The rate buckets every call is held to, and where they are counted.
-    mcpLimits: McpRateLimits;
+    mcpLimits: McpLimits;
   };
 
 export function inProcessRealmAccess(
@@ -209,11 +210,15 @@ export function inProcessRealmAccess(
           message: `maxBytes must be a positive whole number, not ${maxBytes}`,
         };
       }
+      // No read takes more of a file than a result can hold, whatever it
+      // asks for.
+      let ceiling = readBytesWithin(host.mcpLimits.resultBytes);
+      let bound = Math.min(maxBytes ?? ceiling, ceiling);
       let read = (url: string) =>
         runInRealm(host, url, sourceReadOf, caller, {
           input: ({ url }) => ({ url, clientRequestId: '' }),
           answer: (result, url, realm) =>
-            sourceFileOf(result, url, realm, maxBytes),
+            sourceFileOf(result, url, realm, bound),
           failure: {
             answer: 'The file could not be read. Try again.',
             log: 'read a file',
@@ -363,7 +368,7 @@ async function runInRealm<I, O, T>(
 // Clear or in the work, is `unavailable` worded by `failure`, as the route
 // words its 503.
 async function runOnServer<I, O, H extends Partial<RealmServerDeps>>(
-  host: ClearHost & NoInfer<H> & { mcpLimits: McpRateLimits },
+  host: ClearHost & NoInfer<H> & { mcpLimits: McpLimits },
   procedure: ServerProcedure<I, O | undefined, 'user', H>,
   caller: RealmServerMcpCaller,
   call: { target: Target; input: I },

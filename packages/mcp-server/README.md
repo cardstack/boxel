@@ -112,7 +112,16 @@ refused `result-too-large`; a tool that answers a list cuts it first with
 `boundedResult` and says so with `truncated: true`. A call still running after
 `callTimeoutMs` is answered `timed-out`, or by the tool's own `timedOut`, and
 keeps running. The rate buckets (`rate`) are taken by the realm server, in
-each procedure's Limits step, not here (ADR 057 §1.5).
+each procedure's Limits step, not here (ADR 057 §1.5). Only `call` is taken
+today: `capture`, `prerender-module` and `definition-miss` are for tools that
+render or load a definition, none of which exists yet, and such a tool names
+its bucket on its procedure's descriptor (`limits.bucket`) or takes it from
+its work (`WorkLimits.take`).
+
+A `readFile` through the realm server takes at most
+`readBytesWithin(resultBytes)` bytes of the file (44,232 at the default
+60,000), whether its `maxBytes` is left out or set higher, so a binary file's
+base64 still fits the result. A file longer than that is answered `truncated: true`.
 
 ## Conventions
 

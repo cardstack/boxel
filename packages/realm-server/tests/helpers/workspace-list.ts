@@ -22,7 +22,7 @@ import {
 } from '../../lib/oauth-provider/registry.ts';
 import { resourcePath } from '../../lib/oauth-provider/resource.ts';
 import type { InProcessRealmAccessHost } from '../../lib/mcp-realm-access.ts';
-import type { McpRateLimits } from '../../lib/mcp-limits.ts';
+import type { McpLimits } from '../../lib/mcp-limits.ts';
 import { DEFAULT_LIMITS } from '@cardstack/mcp-server/src/limits';
 import type { ClearHost } from '../../realm-procedures/clear.ts';
 import type { RealmServerDeps } from '../../realm-procedures/server.ts';
@@ -178,8 +178,9 @@ export function inProcessHostFor(
   issuer: string,
   realmFor: InProcessRealmAccessHost['realmFor'],
   search: SearchHost = noRealmsMounted(),
-  mcpLimits: McpRateLimits = {
+  mcpLimits: McpLimits = {
     rate: DEFAULT_LIMITS.rate,
+    resultBytes: DEFAULT_LIMITS.resultBytes,
     store: new DBRateLimitStore(dbAdapter),
   },
 ): InProcessRealmAccessHost {

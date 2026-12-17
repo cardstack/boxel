@@ -43,8 +43,11 @@ import {
   inProcessRealmAccess,
   type InProcessRealmAccessHost,
 } from '../lib/mcp-realm-access.ts';
-import { takeMcpBucket, type McpRateLimits } from '../lib/mcp-limits.ts';
-import { DEFAULT_LIMITS } from '@cardstack/mcp-server/src/limits';
+import { takeMcpBucket, type McpLimits } from '../lib/mcp-limits.ts';
+import {
+  DEFAULT_LIMITS,
+  readBytesWithin,
+} from '@cardstack/mcp-server/src/limits';
 import {
   mint,
   type BaseClearance,
@@ -128,7 +131,7 @@ const READ_REALM_FILES = {
 function mcpHost(
   db: PgAdapter,
   realm: Realm,
-  mcpLimits?: McpRateLimits,
+  mcpLimits?: McpLimits,
 ): InProcessRealmAccessHost {
   return inProcessHostFor(
     db,
@@ -285,6 +288,38 @@ module(basename(import.meta.filename), function (hooks) {
       await run(assert);
     });
   }
+
+  // A read takes no more of a file than a result can hold
+  // (`readBytesWithin`), whether it names no `maxBytes` or one past that.
+  test('a read takes at most what a result can hold, whatever maxBytes it asks for', async function (assert) {
+    let resultBytes = 2048;
+    let ceiling = readBytesWithin(resultBytes);
+    writeFileSync(join(readRealmPath, 'long.txt'), 'a'.repeat(ceiling * 2));
+    let access = inProcessRealmAccess(
+      mcpHost(db, readRealm, {
+        rate: DEFAULT_LIMITS.rate,
+        resultBytes,
+        store: new DBRateLimitStore(db),
+      }),
+    );
+    let reader = callerOf(READ_REALM_READER, ['boxel:read']);
+    for (let maxBytes of [undefined, ceiling * 3]) {
+      let read = await access.readFile(
+        { url: `${READ_REALM}long.txt`, maxBytes },
+        reader,
+      );
+      if (isRealmRefusal(read)) {
+        assert.ok(false, `refused: ${read.message}`);
+        continue;
+      }
+      assert.strictEqual(
+        read.content.length,
+        ceiling,
+        `maxBytes ${maxBytes}: cut at the ceiling`,
+      );
+      assert.true(read.truncated, `maxBytes ${maxBytes}: says it was cut`);
+    }
+  });
 
   // What an `/mcp` card read is told when the card's assembly ends short of
   // a document (`cardDocumentOf`): a card whose source the index hasn't
@@ -675,10 +710,14 @@ module(basename(import.meta.filename), function (hooks) {
     const ONE_CALL = { burst: 1, refillPerMinute: 1 };
 
     function limitsWith(
-      rate: Partial<McpRateLimits['rate']>,
+      rate: Partial<McpLimits['rate']>,
       store: RateLimitStore = new DBRateLimitStore(db),
-    ): McpRateLimits {
-      return { rate: { ...DEFAULT_LIMITS.rate, ...rate }, store };
+    ): McpLimits {
+      return {
+        rate: { ...DEFAULT_LIMITS.rate, ...rate },
+        resultBytes: DEFAULT_LIMITS.resultBytes,
+        store,
+      };
     }
 
     async function workspaceUser(name: string) {

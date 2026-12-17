@@ -131,7 +131,9 @@ export interface ReadCardInput {
 // bounds how much of the file the read takes: a tool keeps its result within
 // the connector's size limit by truncating (ADR 057 §1.5), and the bound has
 // to reach the read itself, since a tool that cut the result afterwards would
-// already have had the whole file read and encoded for it.
+// already have had the whole file read and encoded for it. An access may
+// take less than `maxBytes`, and takes some bound when it is left out: the
+// realm server's reads stop at what a result can hold (`readBytesWithin`).
 export interface ReadFileInput {
   url: string;
   maxBytes?: number;

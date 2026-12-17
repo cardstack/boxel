@@ -167,6 +167,7 @@ export function registerOAuthProviderRoutes(
         realmFor,
         mcpLimits: {
           rate: limits.rate,
+          resultBytes: limits.resultBytes,
           store: new DBRateLimitStore(server.dbAdapter),
         },
       }),
