@@ -1,5 +1,12 @@
 {
   "entries": {
+    "accounts.html": [
+      "account-list.css",
+      "account-list.js",
+      "accounts.html",
+      "global.css",
+      "layers.css"
+    ],
     "credentials.html": [
       "app-origins.js",
       "credentials.css",
@@ -13,6 +20,7 @@
     ],
     "index.html": [
       "app-origins.js",
+      "global.css",
       "index.html",
       "layers.css",
       "rolldown-runtime.js",
@@ -31,6 +39,28 @@
     ]
   },
   "files": {
+    "account-list.css": {
+      "bytes": 70,
+      "sources": [
+        {
+          "package": "@cardstack/secure-origin",
+          "module": "src/accounts/frame.css"
+        }
+      ]
+    },
+    "account-list.js": {
+      "bytes": 88,
+      "modules": [
+        {
+          "package": "@cardstack/secure-origin",
+          "module": "src/accounts/main.ts",
+          "size": 98
+        }
+      ]
+    },
+    "accounts.html": {
+      "bytes": 1226
+    },
     "app-origins.js": {
       "bytes": 784,
       "modules": [
@@ -93,8 +123,17 @@
         }
       ]
     },
+    "global.css": {
+      "bytes": 2279,
+      "sources": [
+        {
+          "package": "@cardstack/secure-origin",
+          "module": "src/shell/global.css"
+        }
+      ]
+    },
     "index.html": {
-      "bytes": 1913
+      "bytes": 1995
     },
     "layers.css": {
       "bytes": 127,
@@ -1686,7 +1725,7 @@
       ]
     },
     "shell.css": {
-      "bytes": 147450,
+      "bytes": 145172,
       "sources": [
         {
           "package": "@cardstack/boxel-ui@0.0.0",
@@ -1906,10 +1945,6 @@
         },
         {
           "package": "@cardstack/secure-origin",
-          "module": "src/shell/global.css"
-        },
-        {
-          "package": "@cardstack/secure-origin",
           "module": "src/shell/keys/00aae84087.css"
         },
         {
@@ -2119,7 +2154,7 @@
       ]
     },
     "shell.js": {
-      "bytes": 667284,
+      "bytes": 667304,
       "modules": [
         {
           "package": "@cardstack/boxel-icons@0.0.0",

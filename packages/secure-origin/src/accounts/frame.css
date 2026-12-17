@@ -1,0 +1,10 @@
+/*
+  The account list sits in the app's account menu, whose panel shows through
+  it, so the frame paints no background of its own.
+*/
+html,
+body {
+  height: auto;
+  background-color: transparent;
+  color: var(--foreground);
+}
