@@ -26,7 +26,7 @@ import type {
   ToolContext,
 } from '../src/types.ts';
 import { DEFAULT_LIMITS } from '../src/limits.ts';
-import { realmAccessWith } from '../src/realm-access.ts';
+import { realmAccessWith, type RealmRefusal } from '../src/realm-access.ts';
 import { LIST_WORKSPACES_TOOL_NAME } from '../src/tools/list-workspaces.ts';
 
 const READER: McpCaller = { scopes: ['boxel:read'] };
@@ -1036,4 +1036,101 @@ test('a tool is handed the limits the handler was built with', async () => {
   );
   await rpc(handler, 'tools/call', { name: 'test_limits', arguments: {} });
   assert.strictEqual(handed, limits);
+});
+
+// A handler whose connection's `call` bucket is `takeCall`, serving one tool
+// that counts its runs.
+function rateLimited(
+  takeCall: (caller: McpCaller) => Promise<RealmRefusal | undefined>,
+  telemetry: Telemetry = NO_TELEMETRY,
+) {
+  let runs = 0;
+  let handler = createMcpHandler({
+    realmAccess: realmAccessWith({}),
+    outcomes: {},
+    limits: DEFAULT_LIMITS,
+    telemetry,
+    docs: {},
+    tools: [
+      {
+        ...testTool('test_read', 'boxel:read'),
+        async call() {
+          runs++;
+          return { content: [{ type: 'text', text: 'ran' }] };
+        },
+      },
+      testTool('test_write', 'boxel:write'),
+    ],
+    takeCall,
+  });
+  return { handler, runs: () => runs };
+}
+
+test('each tool call takes one token from its connection before its tool runs, and no other request takes one', async () => {
+  let taken: McpCaller[] = [];
+  let { handler, runs } = rateLimited(async (caller) => {
+    assert.equal(runs(), 0, 'the token is taken before the tool runs');
+    taken.push(caller);
+    return undefined;
+  });
+  await rpc(handler, 'initialize', {
+    protocolVersion: LATEST_PROTOCOL_VERSION,
+    capabilities: {},
+    clientInfo: { name: 'test-client', version: '1.0.0' },
+  });
+  await rpc(handler, 'ping');
+  await rpc(handler, 'tools/list');
+  assert.equal(taken.length, 0, 'no token for a request that calls no tool');
+  // A call outside the caller's scopes is refused before it reaches a tool.
+  await handler(
+    post({
+      jsonrpc: '2.0',
+      id: 1,
+      method: 'tools/call',
+      params: { name: 'test_write', arguments: {} },
+    }),
+    READER,
+  );
+  assert.equal(taken.length, 0, 'no token for a call refused for its scopes');
+  let { body } = await rpc(
+    handler,
+    'tools/call',
+    { name: 'test_read', arguments: {} },
+    READER,
+  );
+  assert.deepEqual(body.result.content, [{ type: 'text', text: 'ran' }]);
+  assert.deepEqual(taken, [READER], 'one token, for the caller');
+  assert.equal(runs(), 1);
+});
+
+test('a call its connection is over the rate for is answered with the refusal, its tool never runs, and it is recorded as refused', async () => {
+  let { calls, telemetry } = recording();
+  let refusal: RealmRefusal = {
+    refused: 'rate-limited',
+    message:
+      'This connection has made more calls than its limit allows for now.',
+    retryAfterSeconds: 7,
+    next: 'Wait 7 seconds, then call this tool again.',
+  };
+  let { handler, runs } = rateLimited(async () => refusal, telemetry);
+  let { status, body } = await rpc(handler, 'tools/call', {
+    name: 'test_read',
+    arguments: {},
+  });
+  assert.equal(status, 200);
+  assert.equal(body.result.isError, true);
+  assert.deepEqual(body.result.structuredContent, refusal);
+  assert.equal(runs(), 0, 'the tool never ran');
+  assert.deepEqual(
+    calls.map(({ record }) => withoutLatency(record)),
+    [
+      {
+        tool: 'test_read',
+        scopes: WRITER.scopes,
+        outcome: 'refused',
+        refusal: 'rate-limited',
+        resultBytes: bytesOf(body.result),
+      },
+    ],
+  );
 });

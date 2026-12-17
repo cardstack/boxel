@@ -50,8 +50,8 @@ export type RealmServerDeps = CreateRoutesArgs & {
 // Runs a realm-server procedure for a call: cleared by the realm server's
 // Clear over `server`, held to `limits` (ADR 055 §1.5), run over `server` as
 // the procedure's host. Each transport builds its own `limits`: the route's
-// adapter sheds a search under load, and `/mcp` also takes from its
-// connection's rate buckets. `server`
+// adapter sheds a search under load, and `/mcp` also takes the prerender
+// pool's bucket a procedure names. `server`
 // holds at least what Clear reads and what the procedure declares; the
 // routes and `/mcp` hand the whole `RealmServerDeps`. `C` is who the
 // procedure's posture admits, so the clearance names the requester Clear

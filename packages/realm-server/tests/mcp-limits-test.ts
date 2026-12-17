@@ -80,14 +80,17 @@ const READ: BaseDescriptor = {
 };
 
 module(basename(import.meta.filename), function () {
-  // The work of a procedure `/mcp` runs takes `definition-miss` through the
-  // step's `take` when it finds a definition the cache doesn't hold.
-  test("the work's take counts the connection's definition-miss bucket, apart from its calls", async function (assert) {
+  // The step takes only the bucket a procedure's descriptor names (the
+  // handler took the call's own token before the tool ran), and the work of a
+  // procedure `/mcp` runs takes `definition-miss` through the step's `take`
+  // when it finds a definition the cache doesn't hold.
+  test("the step takes the bucket its descriptor names, and the work's take the connection's definition-miss bucket, never the call's", async function (assert) {
     let store = countingStore();
     let limits: McpLimits = {
       rate: {
         ...DEFAULT_LIMITS.rate,
         call: { burst: 1, refillPerMinute: 1 },
+        capture: { burst: 1, refillPerMinute: 1 },
         'definition-miss': { burst: 1, refillPerMinute: 1 },
       },
       resultBytes: DEFAULT_LIMITS.resultBytes,
@@ -103,11 +106,20 @@ module(basename(import.meta.filename), function () {
     });
     assert.ok(step.take, 'the /mcp step counts buckets for the work');
 
-    assert.strictEqual(await step(clearance, READ), undefined, 'the call');
+    assert.strictEqual(
+      await step(clearance, READ),
+      undefined,
+      'a procedure that names no bucket',
+    );
+    assert.strictEqual(
+      await step(clearance, { ...READ, limits: { bucket: 'capture' } }),
+      undefined,
+      'a render',
+    );
     assert.strictEqual(
       await step.take!('definition-miss', clearance),
       undefined,
-      'a definition load, though the call bucket is now empty',
+      'a definition load',
     );
     let refused: Awaited<ReturnType<NonNullable<typeof step.take>>>;
     let lines = await logLinesDuring([MCP_CHANNEL], async () => {
@@ -133,11 +145,11 @@ module(basename(import.meta.filename), function () {
     assert.deepEqual(
       store.keys.map((key) => JSON.parse(key)),
       [
-        ['mcp-rate', grant, 'call'],
+        ['mcp-rate', grant, 'capture'],
         ['mcp-rate', grant, 'definition-miss'],
         ['mcp-rate', grant, 'definition-miss'],
       ],
-      "each take is counted in its own bucket, keyed by the connection's grant",
+      "each take is counted in its own bucket, keyed by the connection's grant, and none in the call's",
     );
   });
 });

@@ -14,8 +14,11 @@
 // Each tool call is held to the handler's `limits` (`limits.ts`): a tool still
 // running at the time limit is answered for, with what it knows
 // (`McpTool.timedOut`) or as `timed-out`, and a result over the size limit is
-// refused `result-too-large`. The rate limits are applied by whoever mounts
-// the handler, where the calls' procedures run.
+// refused `result-too-large`. Each call first takes its connection's token
+// from the `call` rate bucket through `takeCall`, which whoever mounts the
+// handler passes, since it counts the buckets; a call it refuses is answered
+// with the refusal and its tool never runs. The buckets a procedure takes
+// (the prerender pool's) are taken where the procedure runs.
 //
 // Each `tools/call` request is recorded once, as it is answered, through the
 // `telemetry` collaborator (`McpToolCallRecord`): the tool, the outcome, the
@@ -43,7 +46,7 @@ import {
 
 import { MCP_TOOLS } from './tools.ts';
 import { resultTextBytes } from './limits.ts';
-import { failedResult, limitResult } from './tool-results.ts';
+import { failedResult, limitResult, refusedResult } from './tool-results.ts';
 import type {
   McpCaller,
   McpCallReport,
@@ -130,6 +133,7 @@ export function createMcpHandler<C extends McpCaller = McpCaller>(
       context,
       holds,
       telemetry,
+      options.takeCall,
     );
     let transport = new WebStandardStreamableHTTPServerTransport({
       sessionIdGenerator: undefined,
@@ -399,6 +403,7 @@ function buildServer<C extends McpCaller>(
   context: ToolContext<C>,
   holds: Holds<C>,
   telemetry: Telemetry<C>,
+  takeCall: McpHandlerOptions<C>['takeCall'],
 ): Server {
   let server = new Server(
     { name: MCP_SERVER_NAME, version: MCP_SERVER_VERSION },
@@ -431,6 +436,14 @@ function buildServer<C extends McpCaller>(
       );
     }
     let { limits } = context;
+    // One token from the connection's `call` bucket, whatever the tool does
+    // and however many procedures it runs, before it runs.
+    let overRate = await takeCall?.(caller);
+    if (overRate) {
+      let refused = refusedResult(overRate, report);
+      observed.resultBytes = Buffer.byteLength(JSON.stringify(refused), 'utf8');
+      return refused;
+    }
     let result = await withinTimeLimit(
       tool,
       async (working) =>

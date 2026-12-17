@@ -1,6 +1,8 @@
 // The limits each tool call is held to (`Limits`): its result's size, its
 // time, and its connection's rate. The handler applies the size and time
-// limits; whoever mounts it applies the rate limits, from the same
+// limits, and takes each call's token from its connection's `call` bucket
+// through the `takeCall` whoever mounts it passes, since that counts the
+// buckets; the mounter takes the prerender pool's buckets, from the same
 // configuration, where it runs each call's procedures.
 //
 // Results are kept within what MCP clients accept: Claude Code refuses a

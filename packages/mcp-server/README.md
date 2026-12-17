@@ -111,9 +111,17 @@ The handler holds every tool call to its `limits` (`src/limits.ts`, whose
 refused `result-too-large`; a tool that answers a list cuts it first with
 `boundedResult` and says so with `truncated: true`. A call still running after
 `callTimeoutMs` is answered `timed-out`, or by the tool's own `timedOut`, and
-keeps running. The rate buckets (`rate`) are taken by the realm server, in
-each procedure's Limits step, not here (ADR 057 §1.5). Only `call` is taken
-today: `capture`, `prerender-module` and `definition-miss` are for tools that
+keeps running.
+
+Each tool call takes one token from its connection's `call` bucket before its
+tool runs, through the `takeCall` the realm server mounts the handler with,
+which counts the buckets per OAuth grant in its database. A call refused there
+is answered with the refusal (`rate-limited`, or `rate-limit-unavailable` when
+the bucket can't be read) and its tool never runs. `initialize`, `ping`,
+`tools/list` and a call refused for its scopes take none. The other buckets
+(`capture`, `prerender-module`, `definition-miss`) are for the prerender pool,
+and the realm server takes them in each procedure's Limits step, besides the
+call's token (ADR 057 §1.5). Nothing takes them yet: they are for tools that
 render or load a definition, none of which exists yet, and such a tool names
 its bucket on its procedure's descriptor (`limits.bucket`) or takes it from
 its work (`WorkLimits.take`).

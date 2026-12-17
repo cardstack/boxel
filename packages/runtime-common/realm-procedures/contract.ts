@@ -74,12 +74,13 @@ export interface BaseDescriptor<P = unknown> {
   limits?: ProcedureLimits;
 }
 
-// A rate bucket a call takes from. Every call takes from `call` unless its
-// procedure names another. The others are for work that reaches the
-// prerender pool, which is tighter than the rest of the server: rendering a
-// card or a file (`capture`), loading a module to render (`prerender-module`),
-// and loading a definition the cache doesn't hold (`definition-miss`), which
-// only the work learns, so the work takes it itself (`WorkLimits`).
+// A rate bucket a call takes from. Every tool call through `/mcp` takes one
+// token from `call`, once, before it runs any procedure (ADR 055 §1.5). The
+// others are for work that reaches the prerender pool, which is tighter than
+// the rest of the server, and are taken besides: rendering a card or a file
+// (`capture`), loading a module to render (`prerender-module`), and loading a
+// definition the cache doesn't hold (`definition-miss`), which only the work
+// learns, so the work takes it itself (`WorkLimits`).
 export type RateBucket = 'call' | 'capture' | 'prerender-module' | WorkBucket;
 
 // A bucket only the work can tell it needs, as it runs.
@@ -92,7 +93,8 @@ export interface ProcedureLimits {
   // gate while it runs, and is refused `overloaded` when none frees up in
   // time.
   shed?: 'search';
-  // The rate bucket the call takes from, where it isn't `call`.
+  // The prerender pool's rate bucket the call takes from, besides the tool
+  // call's own `call` token.
   bucket?: Exclude<RateBucket, 'call' | WorkBucket>;
 }
 

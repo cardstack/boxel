@@ -6,8 +6,10 @@
 // procedure (ADR 057 §1.1, ADR 056 §1.5),
 // with the requester the `/mcp` controller built for the caller, so a tool and
 // the route give one answer for one user. Each procedure a call runs is held
-// to `/mcp`'s Limits step (`mcp-limits.ts`): its connection's rate buckets,
-// and, for a search, the search admission gate. The calls served are the ones named
+// to `/mcp`'s Limits step (`mcp-limits.ts`): the prerender pool's rate
+// bucket its descriptor names, and, for a search, the search admission gate.
+// The tool call's own token, from the connection's `call` bucket, was taken
+// before the tool ran (`mcpCallTaker`). The calls served are the ones named
 // below; every other call is refused `not-implemented` as a value
 // (`realmAccessWith`).
 //
@@ -92,7 +94,7 @@ import {
 import { execute, type RealmServerDeps } from '../realm-procedures/server.ts';
 import { realmsNotFound } from './realm-routing.ts';
 import { withRealmsConnectionTenant } from '../middleware/index.ts';
-import { mcpCallLimits, type McpLimits } from './mcp-limits.ts';
+import { mcpCallLimits, takeMcpBucket, type McpLimits } from './mcp-limits.ts';
 
 // What a search reads of the realm server.
 type SearchReads = ProcedureHost<typeof searchEntries>;
@@ -636,6 +638,18 @@ function workspaceOf({
 // keeps it only in the message, which the procedure worded with it. A refusal
 // Disclose masked is named and worded by its mask, as HTTP shows it, so the
 // connector learns no more of it than a route's caller does.
+// What the `/mcp` handler takes a tool call's token through (`takeCall`):
+// one token from the caller's connection's `call` bucket, its refusal worded
+// for the connector as a procedure's is.
+export function mcpCallTaker(
+  limits: McpLimits,
+): (caller: RealmServerMcpCaller) => Promise<RealmRefusal | undefined> {
+  return async (caller) => {
+    let refused = await takeMcpBucket(caller, limits, undefined, 'call');
+    return refused ? connectorRefusal(refused) : undefined;
+  };
+}
+
 export function connectorRefusal(refusal: Refusal): RealmRefusal {
   let { shown } = refusal;
   if (shown?.as === 'not-found') {

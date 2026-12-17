@@ -72,7 +72,8 @@ once the call's cost is known or settled once it has run (Settle, §1.7),
 which MAY replace the answer when the budget is spent. A limit on the
 server's load or on a caller's rate across calls (search shedding, a
 connection's rate bucket) is not an admission check either: it is refused by
-the Limits step that runs after Clear (ADR 055 §1.5), since it decides
+the Limits step that runs after Clear, or, for a connection's own rate, by
+its transport before any procedure runs (ADR 055 §1.5), since it decides
 whether the server takes the call now, not whether the caller may make it.
 
 ### 1.2. A value, never a response

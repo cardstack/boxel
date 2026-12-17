@@ -100,8 +100,10 @@ first items and sets `truncated`. The handler refuses a result still over the
 size limit as `result-too-large`, never cutting its JSON, and answers a call
 still running at the time limit with what the tool knows (`timedOut`) or as
 `timed-out`, without stopping it. A tool MUST NOT apply a rate limit of its
-own: the connection's rate is held in each procedure's Limits step (ADR 055
-§1.5).
+own: the handler takes each tool call's token from its connection's `call`
+bucket, before the tool runs, through the `takeCall` whoever mounts it
+passes, and the prerender pool's buckets are held in each procedure's Limits
+step (ADR 055 §1.5).
 
 ### 1.6. URLs in fields named as URLs
 

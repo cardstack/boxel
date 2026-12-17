@@ -2,7 +2,8 @@
 // Clear admits it and before its input is decoded. A route's adapter
 // (`serve`, `http.ts`) holds a call to `searchShedding`; `/mcp` holds it to
 // its own step (`lib/mcp-limits.ts`), which also sheds searches, through
-// `overloadedRefusal`, and takes from its connection's rate buckets.
+// `overloadedRefusal`, and takes the prerender pool's bucket a procedure
+// names.
 
 import type Koa from 'koa';
 import type {

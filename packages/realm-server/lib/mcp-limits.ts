@@ -1,10 +1,16 @@
-// The Limits step of a call through `/mcp` (ADR 055 §1.5): what each
-// procedure a tool runs is held to once Clear admits it and before its input
-// is decoded, on the realm server's procedures and a realm's alike. It
-// takes a token from the connection's rate bucket, keyed by the caller's
-// OAuth grant, so one connection can't call faster than its bucket refills,
-// whichever replica answers; and it sheds a search under load, as the
-// route's adapter does (`realm-procedures/limits.ts`).
+// The rate buckets of a call through `/mcp`, keyed by the caller's OAuth
+// grant and counted in the database, so one connection can't call faster
+// than its buckets refill, whichever replica answers.
+//
+// Each tool call takes one token from the connection's `call` bucket before
+// its tool runs: the handler takes it through the `takeCall` the realm
+// server mounts it with (`mcpCallTaker`), so a call is counted once however
+// many procedures it runs, and whether or not Clear admits them. Each
+// procedure a tool runs is then held to the Limits step (ADR 055 §1.5) once
+// Clear admits it and before its input is decoded, on the realm server's
+// procedures and a realm's alike: it takes the bucket its descriptor names
+// for the prerender pool (`limits.bucket`), and sheds a search under load,
+// as the route's adapter does (`realm-procedures/limits.ts`).
 //
 // The bucket sizes are the handler's `Limits.rate`, one configuration with
 // its size and time limits (`@cardstack/mcp-server/src/limits`). Each
@@ -69,14 +75,12 @@ export function mcpCallLimits(
   let searchRequest: SearchRequest | undefined;
   let step: LimitsStep<BaseClearance, BaseDescriptor> = Object.assign(
     async (clearance: BaseClearance, descriptor: BaseDescriptor) => {
-      let refused = await takeMcpBucket(
-        caller,
-        limits,
-        clearance,
-        descriptor.limits?.bucket ?? 'call',
-      );
-      if (refused) {
-        return refused;
+      let bucket = descriptor.limits?.bucket;
+      if (bucket) {
+        let refused = await takeMcpBucket(caller, limits, clearance, bucket);
+        if (refused) {
+          return refused;
+        }
       }
       if (descriptor.limits?.shed !== 'search') {
         return undefined;
@@ -110,17 +114,19 @@ export function mcpCallLimits(
   };
 }
 
-// Takes one token from the caller's bucket for a call: refused
-// `rate-limited` when the bucket is empty, saying when it may call again, or
-// `count-unavailable` when the store can't be read, so a call is never made
-// uncounted. A call taken for the prerender pool is logged as its use. The
-// step takes the call's own bucket; the work takes a bucket only it can tell
-// it needs (`definition-miss`, once it finds the definition isn't cached)
-// through the step's `take`.
+// Takes one token from the caller's bucket: refused `rate-limited` when the
+// bucket is empty, saying when it may call again, or `count-unavailable` when
+// the store can't be read, so a call is never made uncounted. A token taken
+// for the prerender pool is logged as its use. The handler takes `call`
+// before any procedure runs, with no clearance yet, so its refusal names the
+// caller's requester; the step takes the bucket a procedure's descriptor
+// names, and the work a bucket only it can tell it needs (`definition-miss`,
+// once it finds the definition isn't cached) through the step's `take`, each
+// under the call's clearance.
 export async function takeMcpBucket(
   caller: RealmServerMcpCaller,
   { rate, store }: McpLimits,
-  clearance: BaseClearance,
+  clearance: BaseClearance | undefined,
   bucket: RateBucket,
 ): Promise<Refusal | undefined> {
   let taken = await store.take(
@@ -136,8 +142,8 @@ export async function takeMcpBucket(
   let refusal = {
     refusal: true as const,
     kind: 'final' as const,
-    requester: clearance.requester,
-    ...(clearance.effectiveUser
+    requester: clearance?.requester ?? caller.requester,
+    ...(clearance?.effectiveUser
       ? { effectiveUser: clearance.effectiveUser }
       : {}),
   };

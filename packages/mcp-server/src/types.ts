@@ -8,7 +8,7 @@
 // a tool needs one.
 
 import type { CallToolResult, Tool } from '@modelcontextprotocol/sdk/types.js';
-import type { RealmAccess } from './realm-access.ts';
+import type { RealmAccess, RealmRefusal } from './realm-access.ts';
 
 // The store of each keyed write's outcome, so that a retried write returns the
 // first attempt's result instead of writing again.
@@ -27,9 +27,9 @@ export interface Limits {
   // How long a tool call may run before the handler answers it: with what
   // the tool knows (`McpTool.timedOut`), or as `timed-out`.
   callTimeoutMs: number;
-  // Each rate bucket's size, per OAuth grant: every call takes from `call`;
-  // a call that reaches the prerender pool takes from its own bucket
-  // instead.
+  // Each rate bucket's size, per OAuth grant: every tool call takes one
+  // token from `call`, once, before the tool runs (`takeCall`); a procedure
+  // that reaches the prerender pool takes from its own bucket as well.
   rate: Record<RateBucket, TokenBucket>;
 }
 
@@ -180,6 +180,13 @@ export interface McpHandlerOptions<C extends McpCaller = McpCaller> {
   // includes the `read` one. None when not given. The caller's own scopes
   // are still what each record names.
   scopeIncludes?: Readonly<Record<string, readonly string[]>>;
+  // Takes the caller's connection's token for one tool call from its `call`
+  // bucket (`Limits.rate`), once per `tools/call` the caller's scopes allow,
+  // before the tool runs. Whoever mounts the handler counts the buckets, so
+  // it takes the token and words a refusal, which is then the call's answer
+  // and the tool never runs. No other request takes one. None when not
+  // given: no call is rate-limited.
+  takeCall?: (caller: C) => Promise<RealmRefusal | undefined>;
 }
 
 // A request that calls a tool whose scope the caller doesn't hold, refused

@@ -41,6 +41,7 @@ import { listWorkspacesTool } from '@cardstack/mcp-server/src/tools/list-workspa
 import {
   connectorRefusal,
   inProcessRealmAccess,
+  mcpCallTaker,
   type InProcessRealmAccessHost,
 } from '../lib/mcp-realm-access.ts';
 import { takeMcpBucket, type McpLimits } from '../lib/mcp-limits.ts';
@@ -740,18 +741,18 @@ module(basename(import.meta.filename), function (hooks) {
       });
     }
 
+    // The handler takes each tool call's token through `mcpCallTaker`
+    // before the tool runs; that a refused call's tool never runs is the
+    // handler's own test.
     test('a connection past its call bucket is refused rate-limited, saying when to call again, and another connection is not', async function (assert) {
       let user = await workspaceUser('mcp-rate');
-      let access = inProcessRealmAccess(
-        mcpHost(db, readRealm, limitsWith({ call: ONE_CALL })),
-      );
+      let takeCall = mcpCallTaker(limitsWith({ call: ONE_CALL }));
       let caller = callerOf(user.userId, ['boxel:read']);
-      let first = await access.listWorkspaces({}, caller);
-      assert.false(isRealmRefusal(first), JSON.stringify(first));
+      assert.strictEqual(await takeCall(caller), undefined, 'the first call');
 
       let second: unknown;
       let lines = await logLinesDuring([MCP_CHANNEL], async () => {
-        second = await access.listWorkspaces({}, caller);
+        second = await takeCall(caller);
       });
       let refusal = refusalIn(second);
       assert.strictEqual(refusal.refused, 'rate-limited');
@@ -783,17 +784,33 @@ module(basename(import.meta.filename), function (hooks) {
         'the line holds no Matrix ID',
       );
 
-      let otherConnection = await access.listWorkspaces(
-        {},
-        callerOf(user.userId, ['boxel:read']),
-      );
-      assert.false(
-        isRealmRefusal(otherConnection),
+      assert.strictEqual(
+        await takeCall(callerOf(user.userId, ['boxel:read'])),
+        undefined,
         'the same user through another grant has a bucket of its own',
       );
     });
 
-    test('a call whose bucket cannot be read is refused rate-limit-unavailable, and is not made', async function (assert) {
+    // However many procedures a call runs, they take nothing from the call's
+    // bucket: the handler took its one token already.
+    test("a call's procedures take no token from its connection's call bucket", async function (assert) {
+      let user = await workspaceUser('mcp-rate-procedures');
+      let limits = limitsWith({ call: ONE_CALL });
+      let caller = callerOf(user.userId, ['boxel:read']);
+      assert.strictEqual(
+        await mcpCallTaker(limits)(caller),
+        undefined,
+        "the call's token, which empties the bucket",
+      );
+      let access = inProcessRealmAccess(mcpHost(db, readRealm, limits));
+      let list = await access.listWorkspaces({}, caller);
+      assert.false(isRealmRefusal(list), JSON.stringify(list));
+      // A search that names no realms lists the workspaces, then searches.
+      let search = await access.searchCards({ query: {} }, caller);
+      assert.false(isRealmRefusal(search), JSON.stringify(search));
+    });
+
+    test('a call whose bucket cannot be read is refused rate-limit-unavailable', async function (assert) {
       let user = await workspaceUser('mcp-rate-unavailable');
       let unreadable: RateLimitStore = {
         async take() {
@@ -815,21 +832,11 @@ module(basename(import.meta.filename), function (hooks) {
           return false;
         },
       };
-      // The list would be refused `unavailable` were it read, since this
-      // homeserver doesn't answer.
-      let access = inProcessRealmAccess({
-        ...mcpHost(db, readRealm, limitsWith({}, unreadable)),
-        matrixClient: new MatrixClient({
-          matrixURL: new URL('http://127.0.0.1:1/'),
-          serverName: 'localhost',
-          username: 'unused',
-          seed: realmSecretSeed,
-        }),
-      });
+      let takeCall = mcpCallTaker(limitsWith({}, unreadable));
       let caller = callerOf(user.userId, ['boxel:read']);
       let answer: unknown;
       let lines = await logLinesDuring([MCP_CHANNEL], async () => {
-        answer = await access.listWorkspaces({}, caller);
+        answer = await takeCall(caller);
       });
       assert.deepEqual(refusalIn(answer), {
         refused: 'rate-limit-unavailable',
