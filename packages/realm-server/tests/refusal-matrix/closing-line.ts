@@ -26,6 +26,14 @@ const WAIT_MS = 30_000;
 // before failing, to tell a late `finish` from one that never comes.
 const AFTER_WAIT_MS = 30_000;
 const POLL_MS = 5;
+// The threadpool probe's own limit.
+const THREADPOOL_PROBE_MS = 5_000;
+// How long one cell can spend in `wait` before it throws: the wait, the
+// threadpool probe, and the extra watch. A test that sends cells needs this
+// much room beyond its own run time, or the test times out first and the
+// report arrives after the test has finished.
+export const CLOSING_LINE_WORST_CASE_MS =
+  WAIT_MS + THREADPOOL_PROBE_MS + AFTER_WAIT_MS;
 // loglevel's numeric levels, in order.
 const LEVEL_NAMES = ['trace', 'debug', 'info', 'warn', 'error', 'silent'];
 
@@ -167,7 +175,9 @@ async function report({
     }`,
     `longest event-loop gap while waiting: ${longestGapMs}ms`,
     `threadpool round trip (fs.stat) at the timeout: ${
-      threadpoolMs == null ? 'no answer within 5000ms' : `${threadpoolMs}ms`
+      threadpoolMs == null
+        ? `no answer within ${THREADPOOL_PROBE_MS}ms`
+        : `${threadpoolMs}ms`
     }`,
     `active resources: ${[...resources]
       .map(([name, count]) => `${name}=${count}`)
@@ -181,13 +191,13 @@ async function report({
 }
 
 // How long one trip through the libuv threadpool takes now, or undefined when
-// it takes longer than five seconds.
+// it takes longer than `THREADPOOL_PROBE_MS`.
 async function threadpoolRoundTrip(): Promise<number | undefined> {
   let started = Date.now();
   return await Promise.race([
     stat(tmpdir()).then(() => Date.now() - started),
     new Promise<undefined>((resolve) =>
-      setTimeout(() => resolve(undefined), 5_000),
+      setTimeout(() => resolve(undefined), THREADPOOL_PROBE_MS),
     ),
   ]);
 }

@@ -4,6 +4,7 @@ import type { Server as HttpServer } from 'node:http';
 import { join } from 'path';
 import { dirSync } from 'tmp';
 import jwt from 'jsonwebtoken';
+import QUnit from 'qunit';
 import supertest from 'supertest';
 import type { Test } from 'supertest';
 import {
@@ -61,7 +62,10 @@ import {
   testRealmServerMatrixUserId,
 } from '../helpers/index.ts';
 import { logLinesDuring, withLogDefinition } from '../helpers/log-capture.ts';
-import { watchClosingLine } from './closing-line.ts';
+import {
+  CLOSING_LINE_WORST_CASE_MS,
+  watchClosingLine,
+} from './closing-line.ts';
 import { insertBoxelApiAccessToken } from '../server-endpoints/helpers.ts';
 import {
   testOAuthProviderConfig,
@@ -1456,6 +1460,13 @@ export async function runMatrix(
     realmRoute: boolean;
   },
 ): Promise<void> {
+  // A cell whose closing line doesn't come spends up to
+  // `CLOSING_LINE_WORST_CASE_MS` before it fails with its report. The test
+  // gets that on top of the suite's usual budget, so the report fails this
+  // test rather than landing after QUnit has timed it out and moved on.
+  assert.timeout(
+    (QUnit.config.testTimeout ?? 60_000) + CLOSING_LINE_WORST_CASE_MS,
+  );
   let tokens = await mintTokens(started);
   let all = credentials(tokens).filter(
     (credential) => realmRoute || !credential.realmInternal,
