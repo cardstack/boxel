@@ -390,15 +390,7 @@ export function checkAuthorizationRequest(
   let code = single(query, CONFIRMATION_CODE_PARAM);
   let codeRequired =
     preRegistered.get(client.clientId)?.place === 'this-computer';
-  let codeProblem: ConfirmationCodeProblem | undefined = codeRequired
-    ? code === undefined || code === ''
-      ? 'missing'
-      : typeof code !== 'string' || !CONFIRMATION_CODE.test(code)
-        ? 'malformed'
-        : undefined
-    : code !== undefined
-      ? 'unexpected'
-      : undefined;
+  let codeProblem = confirmationCodeProblem(code, codeRequired);
   if (codeProblem) {
     return {
       ...refuse('invalid_request', 'confirmation-code'),
@@ -432,6 +424,24 @@ export function checkAuthorizationRequest(
     }
   }
   return { refused: false, resources, fromScopes };
+}
+
+// What is wrong with a flow's confirmation code, if anything: one is
+// required from a pre-registered app on the user's computer, in its form, and
+// refused from any other client. A repeated parameter is malformed.
+function confirmationCodeProblem(
+  code: ReturnType<typeof single>,
+  required: boolean,
+): ConfirmationCodeProblem | undefined {
+  if (!required) {
+    return code === undefined ? undefined : 'unexpected';
+  }
+  if (code === undefined || code === '') {
+    return 'missing';
+  }
+  return typeof code === 'string' && CONFIRMATION_CODE.test(code)
+    ? undefined
+    : 'malformed';
 }
 
 function refuse(

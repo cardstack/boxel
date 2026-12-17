@@ -121,7 +121,7 @@ module(basename(import.meta.filename), function (hooks) {
     });
   }
 
-  async function grantParties(): Promise<{ grant: string; user: string }[]> {
+  async function grantPseudonyms(): Promise<{ grant: string; user: string }[]> {
     let rows = (await db.execute(
       `SELECT id, user_id FROM oauth_provider_grants`,
     )) as { id: string; user_id: string }[];
@@ -263,7 +263,7 @@ module(basename(import.meta.filename), function (hooks) {
     assert.strictEqual(issued[0].client, 'boxel-cli');
     assert.deepEqual(
       [{ grant: issued[0].grant, user: issued[0].user }],
-      await grantParties(),
+      await grantPseudonyms(),
       'the grant and its user, so an alert can count users',
     );
     assert.false('network' in issued[0], 'no network pseudonym');
@@ -441,7 +441,7 @@ module(basename(import.meta.filename), function (hooks) {
       assert.strictEqual(event.networkMatch, 'other');
       assert.deepEqual(
         [{ grant: event.grant, user: event.user }],
-        await grantParties(),
+        await grantPseudonyms(),
         'the grant it ended, and its user',
       );
 

@@ -409,7 +409,7 @@ the table above gives each one's `message`.
 | `authorization-refused`            | `authorization refused: …`, `device authorization refused: …`                                                                        | `reason`, `error`, `client`, `network`, `flow` `device` for device sign-in, and `confirmationCode` on a `confirmation-code` refusal (below) |
 | `consent`                          | `consent allowed` / `consent denied`, `device consent allowed` / `device consent denied`                                             | `outcome`, `client`, `user`, `network`, `renew`, `flow` `device` for device sign-in                                                         |
 | `device-code-refused`              | `device code refused: <state>`                                                                                                       | `reason` (`unknown`, `expired`, `decided`), `user`, `network`                                                                               |
-| `token-issued` / `token-refreshed` | `token issued` / `token refreshed`                                                                                                   | `client`, `grant`, `user`, `networkMatch` (below)                                                                                           |
+| `token-issued` / `token-refreshed` | `token issued` / `token refreshed`                                                                                                   | `client`, `grant`, `networkMatch` (below), and `user` on `token-issued`                                                                     |
 | `token-refused`                    | `token refused: <error>, client …` (the token endpoint), `slow_down` included                                                        | `error`, `client`, `network`, and on a network refusal `networkMatch` with the `grant` it ended and its `user`                              |
 | `reuse`                            | `authorization code reused, client …`, `device code reused, client …`, `refresh token reused, client …`                              | `what`, `grant`, the grant's `client` and `user`, `network` when known                                                                      |
 | `grant-ended`                      | `grant ended: …`                                                                                                                     | `reason`, `client`, `grant`, `user`                                                                                                         |
@@ -515,14 +515,17 @@ route-map gap shows first.
 
 The probing and repeated-route alerts split one connection's refusals
 between them: 20 or more on one route is repeated-route, refusals across
-several routes are probing, so one connection never gets both. A realm route
+several routes are probing, so one connection gets one of them at a time. A
+realm route
 (`<realm>`) counts once across all realms, so a call tried on many realms is
 one route too; the repeated-route email says so.
 
-An event logged before its field was added (a `reuse` without `client`, a
-`confirmation-code` refusal without `confirmationCode`, a `rate-limit-alert`
-without `limit`) still alerts, with the email saying the field isn't named
-and giving the advice that doesn't need it.
+An event without the field an alert reads (a `reuse` whose grant couldn't
+be read has no `client` or `user`; a refusal from code older than `route`
+has none) still alerts. The email says the field isn't named and gives the
+advice that doesn't need it; a count of users covers only the events that
+name one, and says so. A refusal without `route` counts toward the 20 but
+never as a route of its own.
 
 The alerts tell our own client from others by its client ID, `boxel-cli`,
 written in their text: a client added to `pre-registered-clients.ts` is

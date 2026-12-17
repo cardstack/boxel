@@ -933,12 +933,12 @@ module(basename(import.meta.filename), function () {
     test('warns past the alert mark or at the cap, at most once a minute', function (assert) {
       let nowMs = 0;
       let warnings: string[] = [];
-      let facts: RateLimitAlertFacts[] = [];
+      let raised: RateLimitAlertFacts[] = [];
       let alert = new UnconnectedClientAlert(1000, {
         now: () => nowMs,
-        warn: (message, limit) => {
+        warn: (message, facts) => {
           warnings.push(message);
-          facts.push(limit);
+          raised.push(facts);
         },
       });
       alert.note({ admitted: true, busy: false });
@@ -955,7 +955,7 @@ module(basename(import.meta.filename), function () {
       alert.note({ admitted: false, reason: 'full' });
       assert.strictEqual(warnings.length, 2, 'again a minute later');
       assert.deepEqual(
-        facts[0],
+        raised[0],
         { limit: 'unconnected-clients', alertMark: 800, refusedAt: 1000 },
         'naming the cap and its numbers, with no window',
       );

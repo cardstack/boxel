@@ -82,8 +82,8 @@ export type OAuthProviderEvent =
   // with the one whose browser finished the flow (`network-binding.ts`):
   // `other` is the exchange coming from another network than the one that
   // consented.
-  // Both name the grant's user, so an alert can count how many users'
-  // exchanges came from another network.
+  // A code exchange names the grant's user, so an alert can count how many
+  // users' exchanges came from another network.
   | {
       event: 'token-issued' | 'token-refreshed';
       client: string;
