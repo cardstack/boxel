@@ -2286,7 +2286,7 @@
         {
           "package": "@cardstack/boxel-ui@0.0.0",
           "module": "src/helpers/sanitize-html.ts",
-          "sha256": "c9c85faf46138ec34d51612f05a0516f6264a2c93ebf0d756fc7e2aa5dd9f208",
+          "sha256": "f35d6770459dc06858f8d098a2a94b2bf6063d5714dc5f0321d4f13bb8254e05",
           "size": 735
         },
         {
