@@ -56,6 +56,7 @@ import {
   type RealmIdentifier,
   type RealmResourceIdentifier,
 } from '@cardstack/runtime-common';
+import { indexVisitProducerNamed } from '@cardstack/runtime-common/index-runner/index-visit-producer';
 import { awaitPublishedHtmlReady } from '@cardstack/runtime-common/jobs/prerender-html';
 
 import CardPrerender from '@cardstack/host/components/card-prerender';
@@ -1672,6 +1673,7 @@ async function setupTestRealm({
     secretSeed: testRealmSecretSeed,
     realmServerMatrixUsername: testRealmServerMatrixUsername,
     prerenderer: localIndexer.prerenderer,
+    createIndexVisitProducer: indexVisitProducerNamed(ENV.indexVisitProducer),
     createPrerenderAuth,
   });
 

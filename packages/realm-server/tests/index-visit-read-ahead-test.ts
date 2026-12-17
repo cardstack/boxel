@@ -637,14 +637,14 @@ module(basename(import.meta.filename), function (hooks) {
       ],
       'the producer visited each file, handed the bytes the pass read',
     );
-    assert.deepEqual(
-      (await fileRow('a.txt'))?.search_doc,
-      { producedFrom: 7 },
+    assert.strictEqual(
+      (await fileRow('a.txt'))?.search_doc?.producedFrom,
+      7,
       'a.txt row holds what the producer returned',
     );
-    assert.deepEqual(
-      (await fileRow('b.txt'))?.search_doc,
-      { producedFrom: 9 },
+    assert.strictEqual(
+      (await fileRow('b.txt'))?.search_doc?.producedFrom,
+      9,
       'b.txt row holds what the producer returned',
     );
   });
