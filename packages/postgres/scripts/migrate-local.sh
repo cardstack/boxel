@@ -23,9 +23,9 @@ set -euo pipefail
 
 cd "$(dirname "$0")/.."
 
-# The `{ "type": "commonjs" }` package.json in each migrations dir is not a
-# migration.
-IGNORE='package\.json'
+# The `{ "type": "commonjs" }` package.json in each migrations dir and any
+# dotfile (such as `.DS_Store`) are not migrations.
+IGNORE='\..*|package\.json'
 
 # node-pg-migrate for one phase: mig <dir> <table> <action> [extra-args...]
 mig() {

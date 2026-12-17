@@ -1862,9 +1862,10 @@ export class PgAdapter implements DBAdapter {
           count: Infinity,
           dir: join(import.meta.dirname, 'migrations'),
           // Ignore the `package.json` that pins this dir to `type:commonjs`
-          // (the CJS migration files use `exports.up`). It sits in the
-          // migrations dir but isn't a migration.
-          ignorePattern: 'package\\.json',
+          // (the CJS migration files use `exports.up`), and dotfiles such as
+          // `.DS_Store`. They sit in the migrations dir but aren't migrations.
+          // node-pg-migrate skips dotfiles only when no pattern is given.
+          ignorePattern: '\\..*|package\\.json',
           log: enableLogging ? (...args) => log.info(...args) : () => undefined,
         });
         await this.fixupEnvironmentModePermissions(config);
