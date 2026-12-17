@@ -83,12 +83,6 @@
       "referrer-policy": "no-referrer",
       "vary": "Origin"
     },
-    "799d85fcc2": {
-      "access-control-allow-origin": "*",
-      "access-control-expose-headers": "ETag, Location, Retry-After, Content-Range, Accept-Ranges, Content-Length, Content-Disposition, X-Boxel-Live-Search-Cache, WWW-Authenticate",
-      "content-type": "text/plain; charset=utf-8",
-      "vary": "Origin"
-    },
     "7e8a77885d": {
       "access-control-allow-origin": "*",
       "access-control-expose-headers": "ETag, Location, Retry-After, Content-Range, Accept-Ranges, Content-Length, Content-Disposition, X-Boxel-Live-Search-Cache, WWW-Authenticate",
@@ -528,16 +522,6 @@
       ],
       "telemetry": []
     },
-    "10b11f6857": {
-      "status": 500,
-      "headers": "799d85fcc2",
-      "body": "Internal Server Error",
-      "logs": [
-        "info realm:requests: <-- POST undefined <origin>/_stripe-webhook",
-        "info realm:requests: --> POST undefined <origin>/_stripe-webhook: 500 dur=<n>"
-      ],
-      "telemetry": []
-    },
     "11066fc292": {
       "status": 401,
       "headers": "257e0a35e1",
@@ -927,6 +911,16 @@
       "logs": [
         "info realm:requests: <-- POST undefined <origin>/_request-forward",
         "info realm:requests: --> POST undefined <origin>/_request-forward: 401 dur=<n>"
+      ],
+      "telemetry": []
+    },
+    "2fa039ad4a": {
+      "status": 400,
+      "headers": "f1fd6cd519",
+      "body": "{\"errors\":[\"Missing Stripe-Signature header\"]}",
+      "logs": [
+        "info realm:requests: <-- POST undefined <origin>/_stripe-webhook?token=REDACTED",
+        "info realm:requests: --> POST undefined <origin>/_stripe-webhook?token=REDACTED: 400 dur=<n>"
       ],
       "telemetry": []
     },
@@ -1410,6 +1404,16 @@
       "logs": [
         "info realm:requests: <-- POST application/json <origin>/_connect-preview",
         "info realm:requests: --> POST application/json <origin>/_connect-preview: 403 dur=<n>"
+      ],
+      "telemetry": []
+    },
+    "56e503dd1e": {
+      "status": 400,
+      "headers": "f1fd6cd519",
+      "body": "{\"errors\":[\"Missing Stripe-Signature header\"]}",
+      "logs": [
+        "info realm:requests: <-- POST undefined <origin>/_stripe-webhook",
+        "info realm:requests: --> POST undefined <origin>/_stripe-webhook: 400 dur=<n>"
       ],
       "telemetry": []
     },
@@ -2150,16 +2154,6 @@
         "info realm:requests: <-- GET application/vnd.api+json <origin>/_user-keys",
         "info boxel:oauth-provider: {\"channel\":\"boxel:oauth-provider\",\"event\":\"resource-refused\",\"reason\":\"unknown\",\"resource\":\"<origin>\",\"message\":\"token refused: unknown, resource <origin>, <n>ms\"}",
         "info realm:requests: --> GET application/vnd.api+json <origin>/_user-keys: 401 dur=<n>"
-      ],
-      "telemetry": []
-    },
-    "920bb978c9": {
-      "status": 500,
-      "headers": "799d85fcc2",
-      "body": "Internal Server Error",
-      "logs": [
-        "info realm:requests: <-- POST undefined <origin>/_stripe-webhook?token=REDACTED",
-        "info realm:requests: --> POST undefined <origin>/_stripe-webhook?token=REDACTED: 500 dur=<n>"
       ],
       "telemetry": []
     },
@@ -6170,46 +6164,46 @@
         "webhook signature": "6aeafc5fc4"
       },
       "POST /_stripe-webhook": {
-        "assume-user: realm's own user as reader": "10b11f6857",
-        "automation run token: acts as a revoked user": "10b11f6857",
-        "automation run token: acts as the realm's own user": "10b11f6857",
-        "automation run token: another realm": "10b11f6857",
-        "automation run token: finished run": "10b11f6857",
-        "automation run token: may only read this realm": "10b11f6857",
-        "automation run token: this realm": "10b11f6857",
-        "capture-URL token: reader": "920bb978c9",
-        "delegated session: reader, another realm": "10b11f6857",
-        "delegated session: reader, this realm": "10b11f6857",
-        "delegation signature": "10b11f6857",
-        "diagnostic session: reader": "10b11f6857",
-        "failed token: JWT-shaped": "10b11f6857",
-        "failed token: not a JWT": "10b11f6857",
-        "Grafana secret": "10b11f6857",
-        "monitoring token": "10b11f6857",
-        "none": "10b11f6857",
-        "OAuth tab token: capture": "10b11f6857",
-        "OAuth tab token: run-command": "10b11f6857",
-        "OAuth tab token: run-command, boxel:spend-credit": "10b11f6857",
-        "OAuth token: boxel:read": "10b11f6857",
-        "OAuth token: boxel:read, assuming the reader": "10b11f6857",
-        "OAuth token: boxel:spend-credit": "10b11f6857",
-        "OAuth token: boxel:write": "10b11f6857",
-        "operator token: system-keys": "10b11f6857",
-        "realm session: expired": "10b11f6857",
-        "realm session: owner": "10b11f6857",
-        "realm session: owner, carrying realm authority": "10b11f6857",
-        "realm session: reader": "10b11f6857",
-        "realm session: revoked": "10b11f6857",
-        "realm session: stale permissions": "10b11f6857",
-        "realm session: stranger": "10b11f6857",
-        "realm session: writer": "10b11f6857",
-        "realm-server session: expired": "10b11f6857",
-        "realm-server session: expired over a week ago": "10b11f6857",
-        "realm-server session: owner": "10b11f6857",
-        "realm-server session: revoked": "10b11f6857",
-        "realm's own Matrix user": "10b11f6857",
-        "render session: owner": "10b11f6857",
-        "webhook signature": "10b11f6857"
+        "assume-user: realm's own user as reader": "56e503dd1e",
+        "automation run token: acts as a revoked user": "56e503dd1e",
+        "automation run token: acts as the realm's own user": "56e503dd1e",
+        "automation run token: another realm": "56e503dd1e",
+        "automation run token: finished run": "56e503dd1e",
+        "automation run token: may only read this realm": "56e503dd1e",
+        "automation run token: this realm": "56e503dd1e",
+        "capture-URL token: reader": "2fa039ad4a",
+        "delegated session: reader, another realm": "56e503dd1e",
+        "delegated session: reader, this realm": "56e503dd1e",
+        "delegation signature": "56e503dd1e",
+        "diagnostic session: reader": "56e503dd1e",
+        "failed token: JWT-shaped": "56e503dd1e",
+        "failed token: not a JWT": "56e503dd1e",
+        "Grafana secret": "56e503dd1e",
+        "monitoring token": "56e503dd1e",
+        "none": "56e503dd1e",
+        "OAuth tab token: capture": "56e503dd1e",
+        "OAuth tab token: run-command": "56e503dd1e",
+        "OAuth tab token: run-command, boxel:spend-credit": "56e503dd1e",
+        "OAuth token: boxel:read": "56e503dd1e",
+        "OAuth token: boxel:read, assuming the reader": "56e503dd1e",
+        "OAuth token: boxel:spend-credit": "56e503dd1e",
+        "OAuth token: boxel:write": "56e503dd1e",
+        "operator token: system-keys": "56e503dd1e",
+        "realm session: expired": "56e503dd1e",
+        "realm session: owner": "56e503dd1e",
+        "realm session: owner, carrying realm authority": "56e503dd1e",
+        "realm session: reader": "56e503dd1e",
+        "realm session: revoked": "56e503dd1e",
+        "realm session: stale permissions": "56e503dd1e",
+        "realm session: stranger": "56e503dd1e",
+        "realm session: writer": "56e503dd1e",
+        "realm-server session: expired": "56e503dd1e",
+        "realm-server session: expired over a week ago": "56e503dd1e",
+        "realm-server session: owner": "56e503dd1e",
+        "realm-server session: revoked": "56e503dd1e",
+        "realm's own Matrix user": "56e503dd1e",
+        "render session: owner": "56e503dd1e",
+        "webhook signature": "56e503dd1e"
       },
       "POST /_webhooks/:path": {
         "assume-user: realm's own user as reader": "dfe1689661",
