@@ -21,4 +21,4 @@ A specifier built from a template literal, `String.raw` or `+` is read up to its
 
   A pattern ending in `/*` names every module under that scope or path, such as `@example/ui/*`. Any other pattern names one module exactly, such as `@example/ui`. Case is ignored, as `no-restricted-imports` ignores it by default. A group takes only `group` and `message`. A specifier is reported once, with the message of the first group it reaches.
 
-Pret UI passes the same groups to this rule and to `no-restricted-imports`, to keep boxel-ui out (`packages/pretui/eslint.config.mjs`).
+Pret UI passes the same groups to this rule and to `no-restricted-imports`, to keep boxel-ui out and to keep its own files from importing each other through `@cardstack/pretui/` (`packages/pretui/eslint.config.mjs`).
