@@ -325,8 +325,9 @@ to the one realm it is bound to. A diagnostic session verifies only at `identify
 what its scope allows: a `realm`-scoped session to a request naming its realm
 alone (`clearRealms` refuses any other 401 `TokenInvalid`), an
 `owner-read-set` session as the owner, whose unreadable realms are judged as
-for any of the owner's sessions. Each read Clear admits is logged on the
-diagnostic channel with its mint. Every `jwtMiddleware` route refuses it. A render session verifies only there too
+for any of the owner's sessions. Each use whose scope covers the realms named
+is logged on the diagnostic channel with its mint, whether or not Clear then
+admits it. Every `jwtMiddleware` route refuses it. A render session verifies only there too
 (`retrieveRenderSessionClaim`), as the user it names.
 
 Permissions and revocation state are both read **fresh from Postgres on every

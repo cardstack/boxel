@@ -978,8 +978,8 @@ export function createRoutes(args: CreateRoutesArgs) {
   );
   // The federated search, served from its procedure: the realms it names,
   // each host URL among them translated to its realm's URL first, are
-  // Clear's `realms` target, read by `identifyFederatedCaller` before it
-  // verifies the credential.
+  // Clear's `realms` target, read by the codec (`federatedRealmsTarget`)
+  // once `identifyFederatedCaller` has verified the credential.
   router.all(
     '/_federated-search',
     translateFederatedSearchAtHostURLs(args.hostURLResolver),
