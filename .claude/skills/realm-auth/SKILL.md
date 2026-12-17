@@ -321,10 +321,12 @@ decides what it may do. `jwtMiddleware` and `handle-download-realm` act as the
 user in full and refuse it outright (401 `TokenInvalid`) through
 `retrieveUserSessionClaim`. The realm server's Clear (`clearRealms`) holds it
 to the one realm it is bound to. A diagnostic session verifies only at `identifyFederatedCaller`
-(`retrieveDiagnosticSessionClaim`): a `realm`-scoped session only for a
-request naming its realm alone, an `owner-read-set` session as the owner,
-whose unreadable realms are judged as for any of the owner's sessions. Every
-`jwtMiddleware` route refuses it. A render session verifies only there too
+(`retrieveDiagnosticSessionClaim`), and the realm server's Clear holds it to
+what its scope allows: a `realm`-scoped session to a request naming its realm
+alone (`clearRealms` refuses any other 401 `TokenInvalid`), an
+`owner-read-set` session as the owner, whose unreadable realms are judged as
+for any of the owner's sessions. Each read Clear admits is logged on the
+diagnostic channel with its mint. Every `jwtMiddleware` route refuses it. A render session verifies only there too
 (`retrieveRenderSessionClaim`), as the user it names.
 
 Permissions and revocation state are both read **fresh from Postgres on every

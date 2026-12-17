@@ -4,7 +4,6 @@ import type { Requester } from '@cardstack/runtime-common/realm-procedures/reque
 import type Koa from 'koa';
 import type { Refusal } from '@cardstack/runtime-common/realm-procedures/refusal';
 import { requesterOfRequest, setContextResponse } from '../middleware/index.ts';
-import { getSearchRequestPayload } from '../middleware/identify-federated-caller.ts';
 import type { ServeCodec } from '../realm-procedures/http.ts';
 import type {
   CardTypeSummaries,
@@ -12,19 +11,22 @@ import type {
 } from '../realm-procedures/procedures/federated-reads.ts';
 import {
   federatedReadInput,
+  federatedPayloadOf,
   federatedRealmsTarget,
+  type FederatedTargetDeps,
   publicReadableHeaders,
 } from './federated-read-codec.ts';
 
 // `/_federated-types`: the route's codec around `readCardTypeSummaries`
 // (`realm-procedures/procedures/federated-reads.ts`), which `serve` runs. It
-// reads the filter and the page from the payload `identifyFederatedCaller`
-// parsed, and answers the summaries as a card-type-summary document, naming
+// reads the filter and the page from the payload its target read
+// (`federatedRealmsTarget`), and answers the summaries as a card-type-summary document, naming
 // the realms anyone may read in `x-boxel-realms-public-readable`.
 export const cardTypeSummariesCodec: ServeCodec<
   CardTypeSummariesInput,
   CardTypeSummaries,
-  Requester
+  Requester,
+  FederatedTargetDeps
 > = {
   target: federatedRealmsTarget,
   // The filter and the page are the payload's `searchKey`, a string, and
@@ -32,7 +34,7 @@ export const cardTypeSummariesCodec: ServeCodec<
   // `size` from 1. Either may be left out; one of any other shape is
   // refused, 400.
   async input(ctxt) {
-    let payload = getSearchRequestPayload(ctxt) as
+    let payload = federatedPayloadOf(ctxt) as
       | { searchKey?: unknown; page?: unknown }
       | undefined;
     let searchKey = payload?.searchKey;

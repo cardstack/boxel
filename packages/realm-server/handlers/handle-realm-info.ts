@@ -12,6 +12,7 @@ import type {
 import {
   federatedReadInput,
   federatedRealmsTarget,
+  type FederatedTargetDeps,
   publicReadableHeaders,
 } from './federated-read-codec.ts';
 
@@ -22,7 +23,8 @@ import {
 export const realmInfoCodec: ServeCodec<
   FederatedReadInput,
   PublicFederatedRead<RealmInfoEntry>,
-  Requester
+  Requester,
+  FederatedTargetDeps
 > = {
   target: federatedRealmsTarget,
   input: async (ctxt) => federatedReadInput(ctxt),

@@ -1,24 +1,15 @@
 import type Koa from 'koa';
 import { tagGuard } from '../lib/route-guards.ts';
-import type {
-  DBAdapter,
-  Realm,
-  VirtualNetwork,
-} from '@cardstack/runtime-common';
+import type { DBAdapter } from '@cardstack/runtime-common';
 import {
   acceptedDiagnosticClaim,
   acceptedCommandSessionClaim,
   acceptedRenderSessionClaim,
-  DIAGNOSTIC_SESSION_LOG_CHANNEL,
   isSessionRevoked,
   logger,
-  parseRealmsFromPayload,
-  registeredRealmURL,
-  parseSearchRequestPayload,
   presentsAsDiagnosticSession,
   presentsAsCommandSession,
   presentsAsRenderSession,
-  SearchRequestError,
 } from '@cardstack/runtime-common';
 import {
   AuthenticationError,
@@ -26,13 +17,11 @@ import {
 } from '@cardstack/runtime-common/router';
 import type { OAuthTabPurpose } from '@cardstack/runtime-common/oauth-tab-token';
 import type { Requester } from '@cardstack/runtime-common/realm-procedures/requester';
-import type { RealmRegistryReconciler } from '../lib/realm-registry-reconciler.ts';
 import {
   anonymousRequester,
   requesterFromOAuthCaller,
   requesterFromSessionClaim,
 } from '../realm-procedures/requester.ts';
-import { realmsNotFound, unregisteredRealms } from '../lib/realm-routing.ts';
 import {
   admitOAuthCaller,
   presentedCredential,
@@ -55,9 +44,6 @@ import {
   retrieveTokenClaim,
 } from '../utils/jwt.ts';
 import {
-  fetchRequestFromContext,
-  sendResponseForBadRequest,
-  sendResponseForNotFound,
   sendResponseForUnauthorizedRequest,
   setRequester,
 } from '../middleware/index.ts';
@@ -66,8 +52,7 @@ import {
 // log filters, the refusal matrix's harness and the oauth-provider skill
 // read it by that name.
 const log = logger('realm-server:multi-realm-authorization');
-const diagnosticLog = logger(DIAGNOSTIC_SESSION_LOG_CHANNEL);
-const SEARCH_REQUEST_PAYLOAD_STATE = 'searchRequestPayload';
+const DIAGNOSTIC_CLAIM_STATE = 'federatedDiagnosticClaim';
 
 // What the federated routes are built from.
 export interface FederatedDeps {
@@ -77,25 +62,28 @@ export interface FederatedDeps {
   boxelApi?: BoxelApi;
   dbAdapter: DBAdapter;
   realmSecretSeed: string;
-  realms: Realm[];
-  reconciler: RealmRegistryReconciler;
-  virtualNetwork: VirtualNetwork;
 }
 
-// What identifying a federated request finds: who is calling, and the realms
-// the request names (each registered, in the URL it is registered under).
+// A diagnostic session's mint, as its uses are logged.
+export interface DiagnosticClaim {
+  id: string;
+  card: string;
+  note: string;
+  user: string;
+}
+
+// What identifying a federated request finds: who is calling, and, for a
+// diagnostic session, its mint.
 interface FederatedCaller {
   requester: Requester;
-  realmList: string[];
+  diagnostic?: DiagnosticClaim;
 }
 
-const FEDERATED_CALLER_STATE = 'federatedCaller';
-
-// The federated routes' Identify (ADR 056 §1.5): reads the request's payload
-// (400 for one that won't parse), refuses a realm the registry doesn't hold
-// (404), and verifies the credential (401), in that order, then sets the
-// requester for `serve`. What the caller may read of the realms it names is
-// Clear's to judge, for a `realms` target.
+// The federated routes' Identify (ADR 056 §1.5): verifies the credential,
+// answering 401 for one that doesn't verify, or the OAuth refusal, and sets
+// the requester for `serve`. The realms the request names are the codec's
+// target (`federatedRealmsTarget`), and what the caller may read of them,
+// and what its credential allows there, is Clear's to judge.
 export function identifyFederatedCaller(
   deps: FederatedDeps,
 ): (ctxt: Koa.Context, next: Koa.Next) => Promise<void> {
@@ -105,8 +93,8 @@ export function identifyFederatedCaller(
       return;
     }
     setRequester(ctxt, identified.requester);
-    (ctxt.state as Record<string, unknown>)[FEDERATED_CALLER_STATE] =
-      identified;
+    (ctxt.state as Record<string, unknown>)[DIAGNOSTIC_CLAIM_STATE] =
+      identified.diagnostic;
     await next();
   };
   return tagGuard(guard, {
@@ -115,68 +103,27 @@ export function identifyFederatedCaller(
   });
 }
 
-// The realms a request `identifyFederatedCaller` identified names, each
-// registered, in the URL it is registered under, in the order named.
-export function federatedRealmsOf(ctxt: Koa.Context): string[] {
-  let identified = (ctxt.state as Record<string, unknown>)[
-    FEDERATED_CALLER_STATE
-  ] as FederatedCaller | undefined;
-  if (!identified) {
-    throw new Error(
-      'the federated caller was not identified: the route is wired without identifyFederatedCaller',
-    );
-  }
-  return identified.realmList;
+// The mint of the diagnostic session `identifyFederatedCaller` identified the
+// caller by, if it was one.
+export function diagnosticClaimOf(
+  ctxt: Koa.Context,
+): DiagnosticClaim | undefined {
+  return (ctxt.state as Record<string, unknown>)[DIAGNOSTIC_CLAIM_STATE] as
+    | DiagnosticClaim
+    | undefined;
 }
 
 // Identifies a federated request, answering it and returning nothing where
 // it refuses.
 async function identify(
   ctxt: Koa.Context,
-  {
-    dbAdapter,
-    realmSecretSeed,
-    realms,
-    reconciler,
-    virtualNetwork,
-    boxelApi,
-  }: FederatedDeps,
+  { dbAdapter, realmSecretSeed, boxelApi }: FederatedDeps,
 ): Promise<FederatedCaller | undefined> {
-  let request = await fetchRequestFromContext(ctxt);
-  let realmList: string[];
-  try {
-    let payload = await parseSearchRequestPayload(request);
-    // A realm may be named by its registered prefix or by the URL it is
-    // served from; every check below, and every handler after it, asks in
-    // the URL the realm is registered under.
-    realmList = parseRealmsFromPayload(payload, (realm) =>
-      registeredRealmURL(virtualNetwork, realm),
-    );
-    (ctxt.state as Record<string, unknown>)[SEARCH_REQUEST_PAYLOAD_STATE] =
-      payload;
-  } catch (e: any) {
-    if (e instanceof SearchRequestError) {
-      await sendResponseForBadRequest(ctxt, e.message);
-      return undefined;
-    }
-    throw e;
-  }
-
-  let unknownRealms = await unregisteredRealms(realmList, {
-    realms,
-    reconciler,
-    dbAdapter,
-  });
-  if (unknownRealms.length > 0) {
-    await sendResponseForNotFound(ctxt, realmsNotFound(unknownRealms));
-    return undefined;
-  }
-
   // An OAuth access token for the Boxel API is looked up here, once, and
   // judged before anything else about the request: the caller it yields is
   // a user like any session's, read with that user's permissions, and is
   // never a delegated session, a diagnostic session or a realm-authority
-  // principal. The body was read above, so only the query string is looked
+  // principal. The body is the payload, so only the query string is looked
   // through for a token sent outside the header.
   let oauthCaller: OAuthCaller | undefined;
   let tabPurpose: OAuthTabPurpose | undefined;
@@ -256,6 +203,7 @@ async function identify(
   // refuses; a builder never refuses, and Clear judges only a verified
   // credential or none.
   let requester: Requester;
+  let diagnostic: DiagnosticClaim | undefined;
   let authorization = ctxt.req.headers['authorization'];
   if (oauthCaller) {
     // An OAuth caller's user is the one its grant is for. Its grant's
@@ -292,14 +240,14 @@ async function identify(
       throw e;
     }
 
-    // A diagnostic session scoped to its card's realm authenticates here only
-    // for a request that names that realm alone. One scoped to the owner's
-    // read set authenticates as the owner, and the realms the owner can't
-    // read are judged by the clearance as they are for any of the owner's
-    // sessions. Each use is logged on the diagnostic channel with the mint
-    // it came from.
+    // A diagnostic session whose claim is malformed, or outlives the lifetime
+    // a mint may give it, authenticates no one. Which realms it may read is
+    // what it allows, which Clear judges: one scoped to its card's realm
+    // reads that realm alone, and one scoped to the owner's read set reads
+    // as the owner. Its mint is kept, so each read Clear admits is logged
+    // with it.
     if (session.diagnostic) {
-      let claim = acceptedDiagnosticClaim(session, realmList);
+      let claim = acceptedDiagnosticClaim(session, []);
       if (!claim) {
         await sendResponseForUnauthorizedRequest(
           ctxt,
@@ -307,9 +255,12 @@ async function identify(
         );
         return undefined;
       }
-      diagnosticLog.info(
-        `diagnostic session ${claim.id} read ${ctxt.method} ${ctxt.path} for realms ${realmList.join(', ')} as ${session.user}; minted for card ${claim.card}, operator note: ${JSON.stringify(claim.note)}`,
-      );
+      diagnostic = {
+        id: claim.id,
+        card: claim.card,
+        note: claim.note,
+        user: session.user,
+      };
     }
 
     // A render session reads as its user in any realm that user may read,
@@ -341,11 +292,5 @@ async function identify(
     // sessions, and each is scoped as its user.
     requester = requesterFromSessionClaim(session);
   }
-  return { requester, realmList };
-}
-
-export function getSearchRequestPayload(
-  ctxt: Koa.Context,
-): unknown | undefined {
-  return (ctxt.state as Record<string, unknown>)[SEARCH_REQUEST_PAYLOAD_STATE];
+  return { requester, ...(diagnostic ? { diagnostic } : {}) };
 }

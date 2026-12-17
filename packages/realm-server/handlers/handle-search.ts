@@ -28,10 +28,11 @@ import {
   setContextResponse,
   withSearchConnectionTenant,
 } from '../middleware/index.ts';
-import { getSearchRequestPayload } from '../middleware/identify-federated-caller.ts';
 import {
+  federatedPayloadOf,
   federatedReadInput,
   federatedRealmsTarget,
+  type FederatedTargetDeps,
 } from './federated-read-codec.ts';
 import type { RealmRegistryReconciler } from '../lib/realm-registry-reconciler.ts';
 import type { JobScopedSearchCache } from '../job-scoped-search-cache.ts';
@@ -85,14 +86,19 @@ export default function searchCodec(opts: {
   // defaults. A test supplies a `ttlMs: 0` cache (coalescing on, retention
   // off) to make two sequential callers each compute.
   liveSearchCache?: LiveSearchCache;
-}): ServeCodec<SearchEntriesInput, PreparedSearch, Requester> {
+}): ServeCodec<
+  SearchEntriesInput,
+  PreparedSearch,
+  Requester,
+  FederatedTargetDeps
+> {
   let { reconciler, searchCache, dbAdapter, virtualNetwork } = opts;
   let liveSearchCache = opts.liveSearchCache ?? new LiveSearchCache();
   return {
     target: federatedRealmsTarget,
     input: async (ctxt) => ({
       ...federatedReadInput(ctxt),
-      payload: getSearchRequestPayload(ctxt),
+      payload: federatedPayloadOf(ctxt),
       duringPrerender: ctxt.get(DURING_PRERENDER_HEADER).length > 0,
       jobPriority: sanitizeJobPriorityHeader(
         ctxt.get(PRERENDER_JOB_PRIORITY_HEADER),

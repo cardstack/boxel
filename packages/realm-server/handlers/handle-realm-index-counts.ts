@@ -10,6 +10,7 @@ import type {
 import {
   federatedReadInput,
   federatedRealmsTarget,
+  type FederatedTargetDeps,
 } from './federated-read-codec.ts';
 
 // `/_federated-index-counts`: the route's codec around
@@ -19,7 +20,8 @@ import {
 export const realmIndexCountsCodec: ServeCodec<
   FederatedReadInput,
   FederatedRead<RealmIndexCountsEntry>,
-  Requester
+  Requester,
+  FederatedTargetDeps
 > = {
   target: federatedRealmsTarget,
   input: async (ctxt) => federatedReadInput(ctxt),
