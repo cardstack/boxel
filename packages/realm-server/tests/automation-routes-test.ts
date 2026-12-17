@@ -95,6 +95,9 @@ import {
   testPricingEnv,
 } from './helpers/index.ts';
 import { setupCatalogTestSubset } from './helpers/catalog-test-subset.ts';
+import { mintOAuthToken } from './helpers/oauth-provider-flow.ts';
+import { testOAuthProviderConfig } from './helpers/oauth-provider.ts';
+import { oauthIssuer } from '../lib/oauth-provider/registry.ts';
 import { secureSessionAuth } from './helpers/secure-session.ts';
 import {
   keyApprovalNoticeSendsSettled,
@@ -382,6 +385,8 @@ module(basename(import.meta.filename), function (hooks) {
       }),
       [`${HOOKED}-script.js`]: `return 'ok';`,
     },
+    // A Boxel API token reads the automation status as its user does.
+    oauthProvider: testOAuthProviderConfig(),
     onRealmSetup(args) {
       realm = args.testRealm;
       dbAdapter = args.dbAdapter;
@@ -3677,6 +3682,49 @@ module(basename(import.meta.filename), function (hooks) {
         'a status read that does not ask checks nothing',
       );
       assert.false((await statusKeyApprovals(KEYED)).approved);
+    });
+
+    test('a boxel:read token reads the key approvals its user’s session reads, and a non-writer’s token none', async function (assert) {
+      async function boxelReadToken(user: string) {
+        await ensureTestUser(dbAdapter, user);
+        let { id: userId } = (await getUserByMatrixUserId(dbAdapter, user))!;
+        let { token } = await mintOAuthToken(dbAdapter, {
+          userId,
+          resource: oauthIssuer(realmURL.origin),
+          scope: 'boxel:read',
+        });
+        return `Bearer ${token}`;
+      }
+      let status = `${new URL(realm.url).pathname}_automation-status?${new URLSearchParams(
+        { automation: cardURL(KEYED), keyApprovals: 'true' },
+      )}`;
+      await switchOn(OWNER, KEYED);
+      let response = await request
+        .get(status)
+        .set('Accept', 'application/json')
+        .set('Authorization', await boxelReadToken(OWNER));
+      assert.strictEqual(response.status, 200, response.text);
+      let { keyApprovals } = response.body.data.attributes;
+      assert.false(keyApprovals.approved, 'the owner’s key isn’t approved yet');
+      assert.deepEqual(
+        keyApprovals,
+        await statusKeyApprovals(KEYED),
+        'the token reads what its user’s session reads',
+      );
+      let reader = await request
+        .get(status)
+        .set('Accept', 'application/json')
+        .set('Authorization', await boxelReadToken(READER));
+      assert.strictEqual(reader.status, 200, reader.text);
+      assert.false(
+        reader.body.meta.directWriter,
+        'the reader is told they aren’t a direct writer',
+      );
+      assert.strictEqual(
+        reader.body.data,
+        null,
+        'the reader is shown no status, so no key approvals',
+      );
     });
 
     test('every key approved: each slot names its key and when its owner approved the automation', async function (assert) {
