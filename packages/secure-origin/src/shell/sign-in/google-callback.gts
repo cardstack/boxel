@@ -15,6 +15,7 @@ import {
 import {
   accountSwitcherOn,
   adoptSession,
+  forgetSwitchRequest,
   noteAlreadyHere,
   noteOtherAccount,
   switchRequest,
@@ -156,16 +157,21 @@ export default class GoogleCallback extends Component {
       };
       return;
     }
+    let oauthPage = oauthResumeURL(resume);
     let switching = (accountSwitcherOn() ? switchRequest() : undefined) as
       | 'switch'
       | 'add'
       | undefined;
-    if (switching) {
+    if (switching && !oauthPage) {
       this.continueSwitch(switching, session);
       return;
     }
+    if (switching) {
+      // A sign-in that began on the authorize or device page belongs to that
+      // flow; a switch this tab left without finishing doesn't catch it.
+      forgetSwitchRequest();
+    }
     storeSession(session);
-    let oauthPage = oauthResumeURL(resume);
     if (oauthPage) {
       // Back to the flow's consent, or to the device page, signed in.
       navigation.replace(oauthPage);

@@ -1,5 +1,6 @@
-// One account in a list of the accounts this browser keeps: the chooser page
-// (`shell/sign-in/account-chooser.gts`) and the list the app's account menu
+// One account in a list of the accounts this browser keeps: the sign-in page's
+// chooser (`shell/sign-in/sign-in-page.gts`), the switch page
+// (`shell/sign-in/account-switch.gts`) and the list the app's account menu
 // frames (`accounts/account-list.gts`).
 //
 // - `kept`: an account set aside; picking it switches to it.

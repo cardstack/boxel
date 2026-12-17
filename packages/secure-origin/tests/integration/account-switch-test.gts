@@ -267,15 +267,14 @@ module('Integration | account switch', function (hooks) {
     await waitFor('[data-test-secure-switch-sign-in-again]');
 
     assert.dom('[data-test-secure-switch-sign-in-again]').includesText(BOB);
-    assert.strictEqual(storedSession(), undefined, 'the window is signed out');
+    assert.strictEqual(
+      storedSession()?.user,
+      ALICE,
+      'the window keeps its account until Bob signs in',
+    );
     assert.deepEqual(
-      otherAccounts()
-        .map((a) => [a.user, a.needsSignIn])
-        .sort(),
-      [
-        [ALICE, false],
-        [BOB, true],
-      ],
+      otherAccounts().map((a) => [a.user, a.needsSignIn]),
+      [[BOB, true]],
     );
 
     await fillIn('[data-test-secure-password]', 'a-password');

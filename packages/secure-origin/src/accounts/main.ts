@@ -51,7 +51,11 @@ async function frameOwner() {
 }
 
 // Whether this frame reads the same storage as the secure window. A browser
-// without the Storage Access API reads it as the window does.
+// without the Storage Access API reads it as the window does. Chrome answers
+// true for a frame under a page of another site while still partitioning its
+// localStorage, so there the frame finds no accounts rather than asking for
+// access. Only an app origin on another site than the secure origin meets
+// that; the app's own origins are on the same site.
 async function hasOwnOriginStorage(): Promise<boolean> {
   try {
     return document.hasStorageAccess ? await document.hasStorageAccess() : true;
