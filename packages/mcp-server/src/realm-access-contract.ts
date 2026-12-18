@@ -16,6 +16,7 @@ import {
   type CaptureInput,
   type RealmAccess,
   type Capabilities,
+  type CardDocument,
   type CheckCapabilitiesInput,
   type CreateWorkspaceInput,
   type LintReport,
@@ -494,11 +495,36 @@ export function realmAccessContract<C extends McpCaller>(
       let card = `${url}${READ_WORKSPACE.card}`;
       let outcome = await reads.readCard(reader, card);
       assert.ok(!isRealmRefusal(outcome), JSON.stringify(outcome));
-      let { data } = outcome as {
+      let { document } = outcome as CardDocument;
+      let { data } = document as {
         data: { id: string; attributes: Record<string, unknown> };
       };
       assert.strictEqual(data.id, card);
       assert.strictEqual(data.attributes.firstName, READ_WORKSPACE.firstName);
+    };
+    tests[
+      'readCard: a card carries its validator, and the version of its stored file that readFile answers'
+    ] = async (assert) => {
+      let { url, reader } = await readWorkspace();
+      let card = `${url}${READ_WORKSPACE.card}`;
+      let outcome = await reads.readCard(reader, card);
+      assert.ok(!isRealmRefusal(outcome), JSON.stringify(outcome));
+      let { document, etag } = outcome as CardDocument;
+      assert.ok(
+        typeof etag === 'string' && etag.length > 0,
+        `a validator: ${etag}`,
+      );
+      let version = (document.data as { meta?: { version?: unknown } } | null)
+        ?.meta?.version;
+      let file = await harness
+        .access()
+        .readFile({ url: `${card}.json` }, reader);
+      assert.ok(!isRealmRefusal(file), JSON.stringify(file));
+      assert.strictEqual(
+        version,
+        (file as SourceFile).version,
+        "the document's version is the stored file's",
+      );
     };
     tests['readCard: a card the workspace does not hold is not found'] = async (
       assert,

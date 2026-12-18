@@ -123,6 +123,56 @@ export function boundedResult<K extends string, T>(
   return toolResult(bounded);
 }
 
+// A tool's result with its text (`value[text]`) cut to as long a start as
+// keeps the result within the size limit, and `truncated` set where it was
+// cut, on the result's `metadata` and on the call's report. `alreadyCut` says
+// the text is already only the start of its source (a read that stopped at
+// its `maxBytes`), so the result says so even where it fits. The text is cut
+// between characters, never inside one, and escaping is counted: a text of
+// quotes or newlines takes more of the limit than its length.
+export function boundedTextResult<K extends string>(
+  value: Record<string, unknown> &
+    Record<K, string> & { metadata: Record<string, unknown> },
+  text: K,
+  report: McpCallReport,
+  { resultBytes }: Pick<Limits, 'resultBytes'>,
+  alreadyCut = false,
+): CallToolResult {
+  let characters = Array.from(value[text]);
+  let withLength = (count: number) => {
+    let truncated = alreadyCut || count < characters.length;
+    return {
+      ...value,
+      [text]:
+        count < characters.length
+          ? characters.slice(0, count).join('')
+          : value[text],
+      metadata: { ...value.metadata, ...(truncated ? { truncated } : {}) },
+    };
+  };
+  let fits = (count: number) =>
+    utf8Bytes(JSON.stringify(withLength(count))) <= resultBytes;
+  // The longest start that fits, found by halving: every shorter start of a
+  // text that fits fits too.
+  let count = characters.length;
+  if (!fits(count)) {
+    let low = 0;
+    let high = characters.length - 1;
+    while (low < high) {
+      let middle = Math.ceil((low + high) / 2);
+      if (fits(middle)) {
+        low = middle;
+      } else {
+        high = middle - 1;
+      }
+    }
+    count = low;
+  }
+  let bounded = withLength(count);
+  report.truncated = alreadyCut || count < characters.length;
+  return toolResult(bounded);
+}
+
 function utf8Bytes(text: string): number {
   return Buffer.byteLength(text, 'utf8');
 }

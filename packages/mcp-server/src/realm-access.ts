@@ -132,9 +132,41 @@ export interface SearchEntriesInput {
   realms?: readonly string[];
 }
 
-// Card `GET`, by the card's URL.
+// Card `GET`, by the card's URL. A `.json` spelling names the card the file
+// holds.
 export interface ReadCardInput {
   url: string;
+}
+
+// What card `GET` answers: the card's document, as its body carries it, and
+// the validator its `ETag` header carries, which a later card write names in
+// `ifMatch`. The route sends none where a validator would be unsafe (the card
+// reads another realm, say), and none for a path that holds a file rather than
+// a card, which is answered with the file's metadata document. The document's
+// `data.meta.version` is the content hash of the stored file, which an
+// `/_operations` write names as its base version.
+export interface CardDocument {
+  document: JsonApiDocument;
+  etag?: string;
+}
+
+// A card whose own index row records an error, because it failed to index:
+// the route answers the error, with its status, title and message, rather
+// than the card. It is a result, not a refusal, since it says what is wrong
+// with the card, which a fix to its source changes. A read refused with no
+// row behind it is a refusal.
+export interface CardError {
+  cardError: {
+    status: number;
+    title?: string;
+    message: string;
+  };
+}
+
+export type CardRead = CardDocument | CardError;
+
+export function isCardError(read: CardRead): read is CardError {
+  return 'cardError' in read;
 }
 
 // Source `GET`, by the file's URL. `maxBytes`, a positive whole number,
@@ -444,7 +476,7 @@ export interface RealmAccess<C extends McpCaller = McpCaller> {
     input: SearchEntriesInput,
     caller: C,
   ): Promise<Outcome<JsonApiDocument>>;
-  readCard(input: ReadCardInput, caller: C): Promise<Outcome<JsonApiDocument>>;
+  readCard(input: ReadCardInput, caller: C): Promise<Outcome<CardRead>>;
   readFile(input: ReadFileInput, caller: C): Promise<Outcome<SourceFile>>;
   listDirectory(
     input: ListDirectoryInput,
