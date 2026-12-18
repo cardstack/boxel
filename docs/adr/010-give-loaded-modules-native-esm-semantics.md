@@ -157,9 +157,10 @@ This is the closed list of ways the Loader departs from native ESM.
    that holds the host's current Loader
    (`packages/runtime-common/bundled-module-loader.ts`).
 
-   A package whose modules the host serves this way, from its own bundle,
-   MUST meet these rules, so that each module has one instance and a bundled
-   module behaves as the copy a Loader would evaluate:
+   A package that a realm also serves to card code, and whose modules the
+   host serves this way from its own bundle, MUST meet these rules, so that
+   each module has one instance and a bundled module behaves as the copy a
+   Loader would evaluate:
    - Every module the package's realm serves MUST be bundled, or listed as
      realm-only, with its reason, in the package's check.
    - A module of the package that anything in the host's bundle imports (a
@@ -179,8 +180,8 @@ This is the closed list of ways the Loader departs from native ESM.
      bundled module that imports another package, import by the package's
      name.
 
-   Each package the host bundles MUST have a check, run by the host's lint,
-   that enforces these rules. `packages/host/scripts/check-bundled-base.mjs`
+   Each such package MUST have a check, run by the host's lint, that
+   enforces these rules. `packages/host/scripts/check-bundled-base.mjs`
    and `packages/host/scripts/check-bundled-pretui.mjs` are the checks for
    base and Pret UI.
 
