@@ -2,7 +2,9 @@ import { on } from '@ember/modifier';
 import { action } from '@ember/object';
 import Component from '@glimmer/component';
 
-import { Button, ContextButton } from '@cardstack/boxel-ui/components';
+import { Button } from '@cardstack/boxel-ui/components';
+
+import ContextButton from '@cardstack/host/components/context-button';
 
 interface Signature {
   Args: {

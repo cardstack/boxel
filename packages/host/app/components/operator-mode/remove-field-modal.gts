@@ -4,13 +4,14 @@ import Component from '@glimmer/component';
 import { restartableTask } from 'ember-concurrency';
 import perform from 'ember-concurrency/helpers/perform';
 
-import { BoxelButton, Modal } from '@cardstack/boxel-ui/components';
-
+import { BoxelButton } from '@cardstack/boxel-ui/components';
 import { cssVar } from '@cardstack/boxel-ui/helpers';
 
 import { identifyCard } from '@cardstack/runtime-common';
 
 import type { ModuleSyntax } from '@cardstack/runtime-common/module-syntax';
+
+import Modal from '@cardstack/host/components/modal';
 
 import type { Ready } from '@cardstack/host/resources/file';
 

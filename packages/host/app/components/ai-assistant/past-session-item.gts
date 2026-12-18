@@ -13,12 +13,7 @@ import { format as formatDate, isSameDay, isSameYear } from 'date-fns';
 import { restartableTask, timeout } from 'ember-concurrency';
 import { modifier } from 'ember-modifier';
 
-import {
-  BoxelDropdown,
-  ContextButton,
-  Menu,
-  Tooltip,
-} from '@cardstack/boxel-ui/components';
+import { BoxelDropdown, Menu, Tooltip } from '@cardstack/boxel-ui/components';
 import { menuItem } from '@cardstack/boxel-ui/helpers';
 import {
   IconPencil,
@@ -26,6 +21,8 @@ import {
   IconCircle,
   Copy as CopyIcon,
 } from '@cardstack/boxel-ui/icons';
+
+import ContextButton from '@cardstack/host/components/context-button';
 
 import type { SessionRoomData } from '@cardstack/host/services/ai-assistant-panel-service';
 import type MatrixService from '@cardstack/host/services/matrix-service';
