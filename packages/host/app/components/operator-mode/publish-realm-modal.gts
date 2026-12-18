@@ -14,7 +14,7 @@ import { not } from '@cardstack/pretui/helpers';
 
 import { ignoredByPasswordManagers } from '@cardstack/pretui/password-managers';
 import { formatDistance } from 'date-fns';
-import { restartableTask } from 'ember-concurrency';
+import { rawTimeout, restartableTask } from 'ember-concurrency';
 import perform from 'ember-concurrency/helpers/perform';
 import { modifier } from 'ember-modifier';
 
@@ -70,6 +70,14 @@ import {
 } from '@cardstack/host/utils/publish-progress';
 
 import type * as CardAPI from '@cardstack/base/card-api';
+
+// While the publishability report says the workspace is still indexing, the
+// dialog asks again until it says otherwise, for at most this long. Each ask
+// waits on the server for the indexing, up to the endpoint's read budget, so
+// the pause between asks is short. The limit matches the publish tool's, and
+// past it the "Check again" control is still there.
+const INDEX_PENDING_RECHECK_TIMEOUT_MS = 300_000;
+const INDEX_PENDING_RECHECK_PAUSE_MS = 1_000;
 
 type CustomSubdomainSelection = {
   url: string;
@@ -131,6 +139,9 @@ export default class PublishRealmModal extends Component<Signature> {
     null;
   @tracked private warningTypes: string[] | null = null;
   @tracked private recheckRequested = false;
+  // Set once a report has said the workspace is still indexing, so the result
+  // that clears the warning is stated even when the dialog asked by itself.
+  @tracked private sawIndexPending = false;
   @tracked private danglingRoutingRules: DanglingRoutingRule[] | null = null;
 
   @tracked private initialSelectionsSet = false;
@@ -219,10 +230,12 @@ export default class PublishRealmModal extends Component<Signature> {
   }
 
   // A re-check that clears every warning removes the control it was started
-  // from, so the result is stated in the status region and takes focus.
+  // from, so the result is stated in the status region. It takes focus only
+  // when the person asked for the re-check, not when the dialog asked by
+  // itself.
   get shouldShowRecheckClean() {
     return (
-      this.recheckRequested &&
+      (this.recheckRequested || this.sawIndexPending) &&
       !this.isCheckingPrivateDependencies &&
       !this.privateDependencyCheckError &&
       !this.shouldShowIndexPendingWarning &&
@@ -231,9 +244,13 @@ export default class PublishRealmModal extends Component<Signature> {
     );
   }
 
-  private focusOnInsert = modifier((element: HTMLElement) => {
-    element.focus();
-  });
+  private focusOnInsert = modifier(
+    (element: HTMLElement, [shouldFocus]: [boolean]) => {
+      if (shouldFocus) {
+        element.focus();
+      }
+    },
+  );
 
   get isCheckingPrivateDependencies() {
     return this.checkPrivateDependenciesTask.isRunning;
@@ -615,20 +632,33 @@ export default class PublishRealmModal extends Component<Signature> {
     this.applyInitialSelections(claim);
   }
 
+  // A report answered while the workspace is still indexing can miss the
+  // violations the pending pass adds, so the task asks again until a report
+  // no longer says `index-pending`, showing each report as it arrives.
   private checkPrivateDependenciesTask = restartableTask(async () => {
     this.privateDependencyCheckError = null;
+    let deadline = Date.now() + INDEX_PENDING_RECHECK_TIMEOUT_MS;
     try {
-      let report = await this.realm.fetchPrivateDependencyReport(
-        this.currentRealmURL,
-      );
-      this.warningTypes = report.warningTypes ?? [];
-      let violations = report.publishable ? [] : report.violations;
-      this.privateDependencyViolations = violations.filter(
-        (violation) => violation.kind === 'private-dependency',
-      ) as PrivateDependencyViolation[];
-      this.errorDocumentViolations = violations.filter(
-        (violation) => violation.kind === 'error-document',
-      ) as ErrorDocumentViolation[];
+      for (;;) {
+        let report = await this.realm.fetchPrivateDependencyReport(
+          this.currentRealmURL,
+        );
+        this.warningTypes = report.warningTypes ?? [];
+        let violations = report.publishable ? [] : report.violations;
+        this.privateDependencyViolations = violations.filter(
+          (violation) => violation.kind === 'private-dependency',
+        ) as PrivateDependencyViolation[];
+        this.errorDocumentViolations = violations.filter(
+          (violation) => violation.kind === 'error-document',
+        ) as ErrorDocumentViolation[];
+        if (!this.shouldShowIndexPendingWarning || Date.now() >= deadline) {
+          return;
+        }
+        this.sawIndexPending = true;
+        // Off the run loop, so test helpers that wait for the app to settle
+        // do not also wait out every re-check until the deadline.
+        await rawTimeout(INDEX_PENDING_RECHECK_PAUSE_MS);
+      }
     } catch (error) {
       console.error(
         'Failed to check for private dependencies before publishing',
@@ -1093,7 +1123,7 @@ export default class PublishRealmModal extends Component<Signature> {
               <div
                 class='publish-warning info'
                 tabindex='-1'
-                {{this.focusOnInsert}}
+                {{this.focusOnInsert this.recheckRequested}}
                 data-test-recheck-clean
               >
                 Indexing finished. No private dependencies or cards that failed
