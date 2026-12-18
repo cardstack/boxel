@@ -338,6 +338,37 @@ module('github client', (hooks) => {
     );
   });
 
+  test("findPullRequest reads the head branch's most recent pull request in any state", async (assert) => {
+    let requestedUrls: string[] = [];
+    let pulls: { number: number; state: string }[] = [];
+    globalThis.fetch = async (input: RequestInfo | URL) => {
+      requestedUrls.push(typeof input === 'string' ? input : input.toString());
+      return jsonResponse(pulls);
+    };
+    let client = new OctokitGitHubClient('token');
+    let params = {
+      owner: 'cardstack',
+      repo: 'boxel-catalog',
+      head: 'a1b2c3-listing',
+    };
+
+    assert.strictEqual(await client.findPullRequest(params), null);
+    pulls = [{ number: 7, state: 'open' }];
+    assert.deepEqual(await client.findPullRequest(params), {
+      number: 7,
+      open: true,
+    });
+    pulls = [{ number: 8, state: 'closed' }];
+    assert.deepEqual(await client.findPullRequest(params), {
+      number: 8,
+      open: false,
+    });
+    assert.strictEqual(
+      requestedUrls[0],
+      'https://api.github.com/repos/cardstack/boxel-catalog/pulls?head=cardstack%3Aa1b2c3-listing&state=all&per_page=1',
+    );
+  });
+
   module('rate limits', () => {
     // Answers every request of a three-file write. `blobResponses` supplies
     // the blob answers in order; the rest succeed.

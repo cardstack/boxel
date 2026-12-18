@@ -17,6 +17,17 @@ export interface OpenPullRequestResult {
   html_url: string;
 }
 
+export interface FindPullRequestParams {
+  owner: string;
+  repo: string;
+  head: string;
+}
+
+export interface FoundPullRequest {
+  number: number;
+  open: boolean;
+}
+
 export interface CreateBranchParams {
   owner: string;
   repo: string;
@@ -71,6 +82,10 @@ export interface GitHubClient {
   openPullRequest(
     params: OpenPullRequestParams,
   ): Promise<OpenPullRequestResult>;
+  // The most recent pull request from `head`, in any state.
+  findPullRequest(
+    params: FindPullRequestParams,
+  ): Promise<FoundPullRequest | null>;
   createBranch(params: CreateBranchParams): Promise<CreateBranchResult>;
   writeFileToBranch(
     params: WriteFileToBranchParams,
@@ -157,6 +172,22 @@ export class OctokitGitHubClient implements GitHubClient {
       number: createdPR.number,
       html_url: createdPR.html_url,
     };
+  }
+
+  async findPullRequest(
+    params: FindPullRequestParams,
+  ): Promise<FoundPullRequest | null> {
+    let head = normalizeBranchName(params.head);
+    if (!head) {
+      throw new Error('head is required');
+    }
+    let pulls = await this.request<{ number: number; state: string }[]>({
+      action: 'find pull request',
+      method: 'GET',
+      path: `/repos/${params.owner}/${params.repo}/pulls?head=${encodeURIComponent(`${params.owner}:${head}`)}&state=all&per_page=1`,
+    });
+    let [pull] = pulls;
+    return pull ? { number: pull.number, open: pull.state === 'open' } : null;
   }
 
   async createBranch(params: CreateBranchParams): Promise<CreateBranchResult> {
