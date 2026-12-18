@@ -1011,14 +1011,15 @@ module('Acceptance | host mode tests', function (hooks) {
   });
 
   test('host mode fetches the card head from the search API and injects it', async function (assert) {
-    // The published page talks to its realm server directly (cookie creds), so
-    // the head prefetch goes through the global fetch rather than the virtual
-    // network. Intercept the head query, assert its shape, and answer with a
-    // entry doc whose `html` resource carries the head markup so the
-    // injection path is exercised end-to-end.
+    // The head prefetch goes to the realm server through the global fetch
+    // rather than the virtual network. Intercept the head query, assert where
+    // it went and its shape, and answer with an entry doc whose `html`
+    // resource carries the head markup so the injection path is exercised
+    // end-to-end.
     let cardUrl = `${testHostModeRealmURL}Pet/mango`;
     let htmlId = `${cardUrl}#head#${testHostModeRealmURL}pet/Pet`;
     let capturedHeadQuery: any;
+    let capturedHeadSearchURL: string | undefined;
     let realFetch = globalThis.fetch;
     globalThis.fetch = async (input: any, init?: any) => {
       let url = typeof input === 'string' ? input : (input?.url ?? '');
@@ -1026,6 +1027,7 @@ module('Acceptance | host mode tests', function (hooks) {
         let body = JSON.parse(init.body);
         if (body?.filter?.eq?.htmlQuery) {
           capturedHeadQuery = body;
+          capturedHeadSearchURL = url;
           return new Response(
             JSON.stringify({
               data: [
@@ -1070,6 +1072,15 @@ module('Acceptance | host mode tests', function (hooks) {
 
     try {
       await visit('/test/Pet/mango.json');
+
+      // A realm mounted at `/` on its host URL owns `/_federated-search`
+      // there, so the head search must not go to the host URL's origin.
+      assert.ok(capturedHeadSearchURL, 'the head search was sent');
+      assert.notStrictEqual(
+        new URL(capturedHeadSearchURL ?? 'about:blank').origin,
+        new URL(testHostModeRealmURL).origin,
+        'searches the realm server, not the host URL',
+      );
 
       // The request is the head query: html-only fieldset, the `head`
       // htmlQuery, scoped to the visited card.
