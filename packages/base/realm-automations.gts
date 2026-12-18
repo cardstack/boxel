@@ -567,7 +567,7 @@ function glanceText(automation: Automation): string | undefined {
     case 'paused':
       return pausedBecause(automation);
     case 'waiting-for-credits':
-      return 'A run didn’t start because the payer’s available credits were below its minimum balance; Boxel checks again each minute';
+      return 'A run didn’t start because the payer’s available credits were below the run’s minimum balance; Boxel checks again each minute';
     case 'waiting-for-key-approval':
       return 'Boxel has paused every run until someone approves the automation’s use of each key';
     case 'done':
