@@ -7,6 +7,7 @@
 import type { Limits, McpCallReport, McpTool } from '../types.ts';
 import type { Docs } from '../docs.ts';
 import {
+  docsTopics,
   OWN_SKILL_NAME,
   pagesOf,
   searchDocs,
@@ -108,16 +109,7 @@ export const docsTool: McpTool = {
 };
 
 function index(docs: Docs, report: McpCallReport, limits: Limits) {
-  let topics = [
-    ...docs.skills.map(({ name, description }) => ({
-      topic: name,
-      description,
-    })),
-    ...docs.listedFiles.map(({ topic }) => ({
-      topic,
-      description: 'What the words the skills use mean.',
-    })),
-  ];
+  let topics = docsTopics(docs);
   return boundedResult(
     {
       ...(docs.source !== undefined

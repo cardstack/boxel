@@ -120,6 +120,11 @@ jobs:
               - 'packages/host/**'
               # The realm server is this package's consumer (ADR 053 §1.5).
               - 'packages/mcp-server/**'
+              # The realm server's image clones the boxel-skills release the
+              # marketplace pins, for `/mcp`'s `boxel_docs`, so moving the pin
+              # deploys.
+              - '.claude-plugin/marketplace.json'
+              - 'packages/boxel-cli/scripts/boxel-skills.mts'
               # The realm server, the worker and realm-historian run this
               # package's code, and the deploy migrates its schema.
               - 'packages/postgres/**'
@@ -147,10 +152,10 @@ jobs:
               - *shared
               - 'packages/postgres/**'
               - 'packages/realm-historian/**'
-            # The package imports no workspace package. Its docs suite reads
-            # the boxel-skills release the marketplace pins, through
-            # boxel-cli's script, so moving the pin runs it. A change that
-            # adds an import updates this list (ADR 053 §1.5).
+            # The package's modules import no workspace package. Its docs
+            # suite reads the boxel-skills release the marketplace pins,
+            # through boxel-cli's script, so moving the pin runs it. A change
+            # that adds an import updates this list (ADR 053 §1.5).
             mcp-server:
               - *shared
               - 'packages/mcp-server/**'
@@ -245,7 +250,9 @@ jobs:
               # The realm server is this package's consumer (ADR 053 §1.5).
               - 'packages/mcp-server/**'
               # The realm server finds the boxel-skills release `/mcp` serves
-              # through this script (`lib/mcp-docs.ts`).
+              # through this script, from the pin in the marketplace
+              # (`lib/mcp-docs.ts`).
+              - '.claude-plugin/marketplace.json'
               - 'packages/boxel-cli/scripts/boxel-skills.mts'
               - 'packages/postgres/**'
               - 'packages/pretui/**'
