@@ -124,12 +124,13 @@ class SearchCardsResultIsolatedView extends Component<
       .fields {
         /* the values are text, so each label sits on their first line */
         --pretui-field-label-offset: 0;
+        overflow-wrap: break-word;
       }
       .fields > * + * {
-        margin-top: var(--boxel-sp-2xs);
+        margin-block-start: var(--boxel-sp-2xs);
       }
       .results {
-        margin-top: var(--boxel-sp);
+        margin-block-start: var(--boxel-sp);
       }
     </style>
   </template>

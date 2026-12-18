@@ -5,7 +5,8 @@ import StringField from './string';
 import CountryField from './country';
 import MapPinIcon from '@cardstack/boxel-icons/map-pin';
 import { startCase } from 'lodash-es';
-import { markdownEscape, not } from '@cardstack/boxel-ui/helpers';
+import { markdownEscape } from '@cardstack/boxel-ui/helpers';
+import { not } from '@cardstack/pretui/helpers';
 import { EntityDisplay } from '@cardstack/pretui/components/entity-display';
 import { Field } from '@cardstack/pretui/components/field';
 import { Fieldset } from '@cardstack/pretui/components/fieldset';
@@ -58,8 +59,9 @@ type TextPart =
   | 'postalCode'
   | 'poBoxNumber';
 
-// The parts in the order the default edit template showed them, with the
-// country picker between the postal code and the PO box.
+// The parts in the order the fields are declared, as the default edit template
+// would show them, with the country picker between the postal code and the PO
+// box.
 const PARTS_BEFORE_COUNTRY: { key: TextPart; label: string }[] = [
   { key: 'addressLine1', label: 'Address Line 1' },
   { key: 'addressLine2', label: 'Address Line 2' },
@@ -147,6 +149,14 @@ class Edit extends Component<typeof AddressField> {
           />
         </:default>
       </Field>
+      <Field
+        @label='Full Address'
+        @labelTag='span'
+        @reserveMessage={{false}}
+        data-test-field='fullAddress'
+      >
+        {{@model.fullAddress}}
+      </Field>
       {{#each-in @fields as |key PartField|}}
         {{#unless (this.isOwnField key)}}
           <Field
@@ -161,14 +171,6 @@ class Edit extends Component<typeof AddressField> {
           </Field>
         {{/unless}}
       {{/each-in}}
-      <Field
-        @label='Full Address'
-        @labelTag='span'
-        @reserveMessage={{false}}
-        data-test-field='fullAddress'
-      >
-        {{@model.fullAddress}}
-      </Field>
     </Fieldset>
     <style scoped>
       .address-edit {

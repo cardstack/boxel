@@ -604,18 +604,19 @@ class RealmSettingsEdit extends Component<typeof RealmSettingsField> {
         letter-spacing: 0.06em;
         text-transform: uppercase;
         color: var(--muted-foreground);
-        padding-bottom: var(--boxel-sp-2xs);
+        padding-block-end: var(--boxel-sp-2xs);
       }
       td {
         vertical-align: top;
-        padding: var(--boxel-sp-2xs) var(--boxel-sp-2xs) var(--boxel-sp-2xs) 0;
+        padding-block: var(--boxel-sp-2xs);
+        padding-inline: 0 var(--boxel-sp-2xs);
       }
       .key-cell {
         width: 34%;
       }
       .remove-cell {
         width: var(--boxel-form-control-height);
-        padding-right: 0;
+        padding-inline-end: 0;
       }
       /* as tall as the inputs in its row */
       .remove-setting {
@@ -628,8 +629,8 @@ class RealmSettingsEdit extends Component<typeof RealmSettingsField> {
       }
       .type-note {
         display: block;
-        padding-top: var(--boxel-sp-5xs);
-        padding-left: var(--boxel-sp-2xs);
+        padding-block-start: var(--boxel-sp-5xs);
+        padding-inline-start: var(--boxel-sp-2xs);
         font-size: var(--boxel-font-size-xs);
         line-height: var(--boxel-line-height-xs);
         color: var(--muted-foreground);
@@ -638,7 +639,7 @@ class RealmSettingsEdit extends Component<typeof RealmSettingsField> {
         font-size: var(--boxel-font-size-xs);
         line-height: var(--boxel-line-height-xs);
         color: var(--warning-ink);
-        padding-left: var(--boxel-sp-2xs);
+        padding-inline-start: var(--boxel-sp-2xs);
       }
       .empty {
         color: var(--muted-foreground);

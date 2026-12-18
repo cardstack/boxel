@@ -7,6 +7,7 @@ import { tracked } from '@glimmer/tracking';
 import { action } from '@ember/object';
 import { restartableTask } from 'ember-concurrency';
 import type Owner from '@ember/owner';
+import { startCase } from 'lodash-es';
 import { currencyCodeSymbolMapping } from './helpers/currency-symbols';
 
 export class Currency extends CardDef {
@@ -39,6 +40,12 @@ class CurrencyFieldEdit extends Component<typeof CurrencyField> {
     return this.args.model.code || 'USD';
   }
 
+  // The picker names itself after the field, in the words its label shows:
+  // a form may label the field with an element that names no control.
+  get label() {
+    return this.args.fieldName ? startCase(this.args.fieldName) : 'Currency';
+  }
+
   @action onSelectCurrency(code: string) {
     this.args.model.code = code;
   }
@@ -48,6 +55,7 @@ class CurrencyFieldEdit extends Component<typeof CurrencyField> {
       Loading currencies...
     {{else}}
       <Select
+        @label={{this.label}}
         @placeholder='Choose a currency'
         @options={{this.currencies}}
         @value={{this.code}}

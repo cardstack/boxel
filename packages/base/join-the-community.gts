@@ -122,6 +122,8 @@ export class SocialMediaLink extends FieldDef {
            which a card of text needs. */
         .community-card {
           --pretui-button-px: var(--boxel-sp);
+          /* a card surface on the tray, in either scheme */
+          --pretui-button-secondary-bg: var(--card);
           display: grid;
           justify-content: stretch;
           width: 100%;
@@ -225,7 +227,7 @@ export class JoinTheCommunity extends CardDef {
           gap: var(--boxel-sp);
           width: 100%;
           padding: var(--boxel-sp);
-          background-color: var(--boxel-light-100);
+          background-color: var(--muted);
           border-radius: var(--boxel-border-radius);
         }
       </style>

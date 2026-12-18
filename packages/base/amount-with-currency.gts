@@ -5,7 +5,7 @@ import { action } from '@ember/object';
 import { on } from '@ember/modifier';
 import { tracked } from '@glimmer/tracking';
 import { startCase } from 'lodash-es';
-import { not } from '@cardstack/boxel-ui/helpers';
+import { not } from '@cardstack/pretui/helpers';
 import { Field } from '@cardstack/pretui/components/field';
 import { NumberInput } from '@cardstack/pretui/components/number-input';
 import { VisuallyHidden } from '@cardstack/pretui/components/visually-hidden';
