@@ -958,8 +958,8 @@ const MODULE_CHECK_UNAVAILABLE =
 // A card read's answer as the connector's: the card's document with the
 // validator the route sends as its `ETag`, the error a card's own index row
 // records, or the refusal the card+json route words as a status. An `/mcp`
-// read is never a run's and offers no validator, so it is never answered from
-// what a run staged or with a 304, and a read the route would redirect
+// read is never a run's and sends no `If-None-Match`, so it is never answered
+// from what a run staged or with a 304, and a read the route would redirect
 // elsewhere is a card this URL doesn't name.
 function cardDocumentOf(
   read: ProcedureCardRead,

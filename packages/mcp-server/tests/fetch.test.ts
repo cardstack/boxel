@@ -47,7 +47,12 @@ function fileMeta(url: string, name: string, contentType: string): CardRead {
       data: {
         id: url,
         type: 'file-meta',
-        attributes: { name, contentType, contentSize: 2048 },
+        attributes: {
+          name,
+          contentType,
+          contentSize: 2048,
+          contentHash: `hash-of-${name}`,
+        },
         meta: { realmURL: REALM },
       },
     },
@@ -152,7 +157,7 @@ test('a module is its text, with its version as its etag and its media type', as
   );
 });
 
-test('an image is its metadata alone, and its bytes are never read', async () => {
+test('an image is its metadata alone, its content hash as its etag, and its bytes are never read', async () => {
   let seen = { fileReads: [] as { url: string; maxBytes?: number }[] };
   let result = await call(
     { id: IMAGE },
@@ -164,12 +169,43 @@ test('an image is its metadata alone, and its bytes are never read', async () =>
     title: 'photo.png',
     url: IMAGE,
     text: '',
-    metadata: { contentType: 'image/png', size: 2048, binary: true },
+    metadata: {
+      etag: 'hash-of-photo.png',
+      contentType: 'image/png',
+      size: 2048,
+      binary: true,
+    },
   });
   assert.equal(seen.fileReads.length, 0);
 });
 
-test('a file the read answers as base64 is its metadata alone', async () => {
+test('an SVG image is text, and is read', async () => {
+  let url = `${REALM}logo.svg`;
+  let svg = '<svg xmlns="http://www.w3.org/2000/svg"><circle r="4"/></svg>';
+  let result = await call(
+    { id: url },
+    answering(
+      { [url]: fileMeta(url, 'logo.svg', 'image/svg+xml') },
+      {
+        [url]: {
+          url,
+          content: svg,
+          contentType: 'image/svg+xml',
+          version: 'svg-1',
+        },
+      },
+    ),
+  );
+  let value = result.structuredContent as {
+    text: string;
+    metadata: Record<string, unknown>;
+  };
+  assert.equal(value.text, svg);
+  assert.equal(value.metadata.etag, 'svg-1');
+  assert.equal('binary' in value.metadata, false);
+});
+
+test('a file the read answers as base64 is its metadata alone, with its version as its etag', async () => {
   let url = `${REALM}data.bin`;
   let result = await call(
     { id: url },
@@ -193,6 +229,7 @@ test('a file the read answers as base64 is its metadata alone', async () => {
   assert.equal(value.text, '');
   assert.equal(value.metadata.binary, true);
   assert.equal(value.metadata.contentType, 'application/x-thing');
+  assert.equal(value.metadata.etag, 'v');
 });
 
 test('a card in an error state is its stored file, with the error in its metadata', async () => {

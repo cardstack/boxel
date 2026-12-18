@@ -102,22 +102,7 @@ export function boundedResult<K extends string, T>(
   });
   let fits = (count: number) =>
     utf8Bytes(JSON.stringify(withItems(count))) <= resultBytes;
-  // The most items that fit, found by halving: every prefix shorter than one
-  // that fits fits too.
-  let count = items.length;
-  if (!fits(count)) {
-    let low = 0;
-    let high = items.length - 1;
-    while (low < high) {
-      let middle = Math.ceil((low + high) / 2);
-      if (fits(middle)) {
-        low = middle;
-      } else {
-        high = middle - 1;
-      }
-    }
-    count = low;
-  }
+  let count = longestFitting(items.length, fits);
   let bounded = withItems(count);
   report.truncated = bounded.truncated;
   return toolResult(bounded);
@@ -152,25 +137,30 @@ export function boundedTextResult<K extends string>(
   };
   let fits = (count: number) =>
     utf8Bytes(JSON.stringify(withLength(count))) <= resultBytes;
-  // The longest start that fits, found by halving: every shorter start of a
-  // text that fits fits too.
-  let count = characters.length;
-  if (!fits(count)) {
-    let low = 0;
-    let high = characters.length - 1;
-    while (low < high) {
-      let middle = Math.ceil((low + high) / 2);
-      if (fits(middle)) {
-        low = middle;
-      } else {
-        high = middle - 1;
-      }
-    }
-    count = low;
-  }
+  let count = longestFitting(characters.length, fits);
   let bounded = withLength(count);
   report.truncated = alreadyCut || count < characters.length;
   return toolResult(bounded);
+}
+
+// The largest count, up to `total`, that `fits`, found by halving: `fits` holds
+// for every count below one it holds for, as a shorter start of a list or a
+// text takes no more room. 0 when nothing fits.
+function longestFitting(total: number, fits: (count: number) => boolean) {
+  if (fits(total)) {
+    return total;
+  }
+  let low = 0;
+  let high = total - 1;
+  while (low < high) {
+    let middle = Math.ceil((low + high) / 2);
+    if (fits(middle)) {
+      low = middle;
+    } else {
+      high = middle - 1;
+    }
+  }
+  return low;
 }
 
 function utf8Bytes(text: string): number {

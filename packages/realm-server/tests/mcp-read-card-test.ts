@@ -214,6 +214,11 @@ module(basename(import.meta.filename), function (hooks) {
     >;
     assert.true(imageMetadata.binary, 'no bytes');
     assert.strictEqual(imageMetadata.contentType, 'image/png');
+    assert.strictEqual(
+      imageMetadata.etag,
+      computeContentHash(PNG),
+      'its version, though its bytes were not read',
+    );
   });
 
   test("a workspace the caller can't read is refused with the realm's code, by both tools", async function (assert) {
