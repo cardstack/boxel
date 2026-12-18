@@ -15,7 +15,7 @@ scope:
   - docs/card-def-field-def-relationships.md
 ---
 
-# 066. Write card definitions in a lint-enforced subset of TypeScript, and never refuse a write for its syntax
+# 066. Write card definitions in a lint-enforced subset of TypeScript
 
 Card and field definitions are TypeScript modules that use the card API's
 decorators, and the browser runs them as written. The Node definition builder
@@ -52,13 +52,22 @@ reaches it from that definition.
 The parser MUST treat a local binding as a platform name only when the module
 imports it from the module that exports it:
 
-| Names                                                                                         | Module                            |
-| --------------------------------------------------------------------------------------------- | --------------------------------- |
-| `field`, `contains`, `containsMany`, `linksTo`, `linksToMany`, and the other card API exports | `@cardstack/base/card-api`        |
-| `operation`                                                                                   | `@cardstack/base/operations`      |
-| `enumField`, the default export                                                               | `@cardstack/base/enum`            |
-| `markDefinition`                                                                              | `@cardstack/base/mark-definition` |
-| `bxl`, `fx`, `jq`, and `bxl`'s aliases `expression` and `expr`                                | `@cardstack/bxl`                  |
+| Names                                                                    | Module                            |
+| ------------------------------------------------------------------------ | --------------------------------- |
+| `field`, `contains`, `containsMany`, `linksTo`, `linksToMany`            | `@cardstack/base/card-api`        |
+| `primitive`, `serialize`, `deserialize`, `queryableValue`, `formatQuery` | `@cardstack/base/card-api`        |
+| `fieldSerializer`                                                        | `@cardstack/runtime-common`       |
+| `operation`                                                              | `@cardstack/base/operations`      |
+| `enumField`, the default export                                          | `@cardstack/base/enum`            |
+| `markDefinition`                                                         | `@cardstack/base/mark-definition` |
+| `bxl`, `fx`, `jq`, and `bxl`'s aliases `expression` and `expr`           | `@cardstack/bxl`                  |
+
+No other export is a platform name. The parser MUST treat any other import
+from these modules as an address only. A class the base realm exports, such
+as `CardDef`, `FieldDef` or `StringField`, is not a platform name: the
+resolver reads it as a base realm definition (§1.4). `fieldSerializer` is
+recognized as a symbol only; the parser reads nothing else from
+`@cardstack/runtime-common`.
 
 A base realm module counts under its `@cardstack/base/` prefix and under its
 `https://cardstack.com/base/` URL. `markDefinition` counts only under the
@@ -79,9 +88,9 @@ another binding, passing it as an argument, wrapping it in a function, or
 reaching it through a computed member is rejecting, with
 `platform-name-not-static`.
 
-The other platform names, such as `CardDef`, `FieldDef`, the base field
-classes and the serialization symbols, are ordinary references. They MAY be
-used as a field type, an `extends` target or a computed class key.
+The symbols in §1.2 MAY be used only as computed class keys (§1.6). Base
+realm classes MAY be used as a field type or an `extends` target, like any
+other class reference.
 
 ### 1.4. Only realm modules and the base realm export definitions
 
