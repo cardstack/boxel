@@ -14,11 +14,7 @@ import { FakeMediaCacheAdapter } from '../helpers/fake-media-cache-adapter.ts';
 import { mintOAuthToken } from '../helpers/oauth-provider-flow.ts';
 import { registerServedRealm } from '../helpers/capture-route.ts';
 import { inProcessHostFor } from '../helpers/workspace-list.ts';
-import {
-  DBRateLimitStore,
-  type Job,
-  type QueuePublisher,
-} from '@cardstack/runtime-common';
+import { DBRateLimitStore } from '@cardstack/runtime-common';
 import { DEFAULT_LIMITS } from '@cardstack/mcp-server/src/limits';
 import type { McpCallReport } from '@cardstack/mcp-server/src/types';
 import { VIEW_TOOL_NAME, viewTool } from '@cardstack/mcp-server/src/tools/view';
@@ -602,19 +598,6 @@ module(`server-endpoints/${basename(import.meta.filename)}`, function () {
         },
       );
       return { result, report };
-    }
-
-    function neverFinishingQueue(): QueuePublisher {
-      let nextId = 1;
-      return {
-        async publish<T>() {
-          return {
-            id: nextId++,
-            done: new Promise<T>(() => {}),
-          } as Job<T>;
-        },
-        async destroy() {},
-      } as unknown as QueuePublisher;
     }
 
     test('boxel_view passes on a render still running when the wait ran out as unavailable, with its message', async function (assert) {
