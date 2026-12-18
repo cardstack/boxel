@@ -33,8 +33,11 @@ export const searchCardsTool: McpTool = {
       '- `query.sort` is a list of `{ by, on?, direction? }`, where `by` is a field name and `direction` is `asc` or `desc`.',
       `- \`query.page\` is \`{ number, size }\`: pages start at 0 and hold ${DEFAULT_CARDS_PAGE_SIZE} cards unless \`size\` says otherwise, up to ${MAX_CARDS_PAGE_SIZE}. \`total\` is how many cards match in all.`,
       "- `realms` lists the realm URLs to search, any the user can read, a public one such as the catalog included. Left out, the user's workspaces are searched.",
+      "- With several realms, `sort` and `page` apply within each realm, and the cards come realm by realm: a page holds up to `size` cards from each. `realmTotals` gives each realm's match count. To page through one realm, name it alone.",
+      "- `incomplete` is true when a realm could not be searched. The other realms' cards still come.",
+      '- `policyScopedRealms` lists realms you see only as much of as their policy shows you, which may be nothing.',
       '- Each card has its URL (`id`), its path in its realm, its card type, and its `attributes` and `relationships`.',
-      "- `truncated` is true when the page was cut short to fit the result's size limit: ask for a smaller page. A page of one card that is still cut short means that card is too large to answer here.",
+      "- `truncated` is true when the page was cut short to fit the result's size limit, and `cut` lists the URLs of the cards left out: ask for a smaller page. A card cut from a page of one is too large for a search to answer.",
       '- A card written moments ago may be missing until its workspace has indexed it.',
     ].join('\n'),
     inputSchema: {
@@ -90,15 +93,18 @@ export const searchCardsTool: McpTool = {
       let card = item ? cardOf(item) : undefined;
       return card ? [card] : [];
     });
-    let total = (outcome.meta?.page as { total?: unknown } | undefined)?.total;
-    return boundedResult(
+    let meta = outcome.meta ?? {};
+    let total = (meta.page as { total?: unknown } | undefined)?.total;
+    return boundedResult<'cards', ToolCard>(
       {
         cards,
         total: typeof total === 'number' ? total : cards.length,
+        ...searchMarksOf(meta),
       },
       'cards',
       report,
       limits,
+      { cutAs: (card) => card.id },
     );
   },
 };
@@ -143,6 +149,27 @@ function searchInputOf(
   return {
     query: { ...rest, page: { ...pageRest, size } },
     ...(realms !== undefined ? { realms: realms as string[] } : {}),
+  };
+}
+
+// What the search says of the realms it covered, as the `_federated-search`
+// route answers it in `meta`: each realm's match count, whether a realm
+// could not be searched, and the realms whose policy scoped what the caller
+// sees. Each is passed on only when the search gives it.
+function searchMarksOf(meta: Record<string, unknown>): {
+  realmTotals?: Record<string, number>;
+  incomplete?: true;
+  policyScopedRealms?: string[];
+} {
+  let { realmTotals, incomplete, policyScopedRealms } = meta;
+  return {
+    ...(realmTotals && typeof realmTotals === 'object'
+      ? { realmTotals: realmTotals as Record<string, number> }
+      : {}),
+    ...(incomplete === true ? { incomplete } : {}),
+    ...(Array.isArray(policyScopedRealms) && policyScopedRealms.length > 0
+      ? { policyScopedRealms: policyScopedRealms as string[] }
+      : {}),
   };
 }
 

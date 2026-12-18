@@ -95,9 +95,13 @@ is defined (ADR 021 §1.3).
 A tool call MUST finish within the connector's time limit and MUST keep its
 result within its size limit, by paginating or by truncating with
 `truncated: true` on its report. A tool MUST NOT buffer a whole realm's
-content to answer. The limits are the handler's `limits` (`src/limits.ts`). A
-tool that answers a list SHOULD cut it with `boundedResult`, which keeps its
-first items and sets `truncated`. The handler refuses a result still over the
+content to answer. A tool that pages MUST cap a page at 100 items, below what
+a realm allows, and MUST refuse a larger page as `invalid-input`: the result
+is held to the size limit anyway, so a larger page would only be cut. The
+limits are the handler's `limits` (`src/limits.ts`). A tool that answers a
+list SHOULD cut it with `boundedResult`, which keeps its first items and sets
+`truncated`, and SHOULD have it name the items it cut (`cutAs`), so that no
+item goes missing without a word. The handler refuses a result still over the
 size limit as `result-too-large`, never cutting its JSON, and answers a call
 still running at the time limit with what the tool knows (`timedOut`) or as
 `timed-out`, without stopping it. A tool MUST NOT apply a rate limit of its

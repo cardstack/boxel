@@ -131,6 +131,7 @@ interface CardsAnswer {
     attributes: Record<string, unknown>;
   }[];
   total: number;
+  realmTotals?: Record<string, number>;
   truncated: boolean;
 }
 
@@ -247,8 +248,9 @@ module(basename(import.meta.filename), function (hooks) {
       realms: [REALM],
     });
     assert.notOk(first.isError, JSON.stringify(first.structuredContent));
-    let { cards, total, truncated } = first.structuredContent!;
+    let { cards, total, realmTotals, truncated } = first.structuredContent!;
     assert.strictEqual(total, 5, 'every Person matches');
+    assert.deepEqual(realmTotals, { [REALM]: 5 }, 'and each realm’s count');
     assert.false(truncated);
     assert.deepEqual(
       cards.map((card) => card.attributes.firstName),
@@ -299,6 +301,11 @@ module(basename(import.meta.filename), function (hooks) {
     assert.strictEqual(cards[0].id, `${REALM}Spec/person`);
     assert.deepEqual(cards[0].type, SPEC_REF);
     assert.strictEqual(cards[0].attributes.specType, 'card');
+    assert.deepEqual(
+      cards[0].attributes.ref,
+      { module: `${REALM}person`, name: 'Person' },
+      'the type the spec describes is named in full, not relative to the spec',
+    );
   });
 
   test('search: ranks a title match first, and answers each result with its URL, title and the link that opens it', async function (assert) {

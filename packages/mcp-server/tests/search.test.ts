@@ -188,6 +188,18 @@ test('ranks results from several workspaces together, best match first, before k
   assert.ok(!results.some(({ id }) => id === `${other}Invoice/2`));
 });
 
+test('says when a workspace could not be searched', async () => {
+  let result = await call(
+    { query: 'mango' },
+    answering({ ...FOUND, meta: { page: { total: 3 }, incomplete: true } }),
+  );
+  assert.deepEqual(result.structuredContent, {
+    results: RESULTS,
+    incomplete: true,
+    truncated: false,
+  });
+});
+
 test('answers at most 50 results', async () => {
   let many: JsonApiDocument = {
     data: Array.from({ length: 60 }, (_, i) =>

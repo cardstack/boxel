@@ -30,6 +30,7 @@ export const searchTool: McpTool = {
       "Search the user's Boxel workspaces for cards, files and specs that match some text.",
       'Rules:',
       `- Answers at most ${MAX_SEARCH_RESULTS} results, best match first, each with its URL (\`id\`), its title, and a \`url\` that opens it in the Boxel app.`,
+      '- `incomplete` is true when a workspace could not be searched. The results of the others still come.',
       '- To find cards by their type or fields, or in a realm that is not a workspace of the user (such as the catalog), use `boxel_search_cards`.',
       '- A card written moments ago may be missing until its workspace has indexed it.',
     ].join('\n'),
@@ -80,7 +81,15 @@ export const searchTool: McpTool = {
       )
       .slice(0, MAX_SEARCH_RESULTS)
       .map(({ id, item }) => entryOf(id, titleOf(item, id)));
-    return boundedResult({ results }, 'results', report, limits);
+    return boundedResult(
+      {
+        results,
+        ...(outcome.meta?.incomplete === true ? { incomplete: true } : {}),
+      },
+      'results',
+      report,
+      limits,
+    );
   },
 };
 

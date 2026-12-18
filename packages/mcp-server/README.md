@@ -43,7 +43,11 @@ implementation to. ADR 057 has the rules a tool and an implementation follow.
 - `boxel_search_cards` (`boxel:read`): the cards a card query (`filter`,
   `sort`, `page`) finds in the user's workspaces, or in the realms it names,
   a public one such as the catalog included. Each card comes with its URL, its
-  path in its realm, its card type, and its fields, in pages of 50 and at most 100.
+  path in its realm, its card type, and its fields. A page holds 50 cards
+  unless `size` says otherwise, at most 100. Over several realms, the query
+  applies within each realm, so a page holds up to `size` cards from each, and
+  `realmTotals` gives each realm's match count. A page cut to fit the result's
+  size limit names the cards it left out in `cut`.
 - `search` (`boxel:read`): up to 50 cards, files and specs in the user's
   workspaces that match some text, best match first, each with its URL, its
   title and a link that opens it in the Boxel app, as ChatGPT's

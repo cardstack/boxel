@@ -9,6 +9,7 @@ import { DEFAULT_LIMITS } from '../src/limits.ts';
 import {
   realmAccessWith,
   type JsonApiDocument,
+  type JsonApiResource,
   type RealmAccess,
   type RealmRefusal,
   type SearchCardsInput,
@@ -223,9 +224,14 @@ test("keeps a module in its canonical form, and leaves out the path of a card th
   });
 });
 
-test('cuts a page over the size limit short, and marks it truncated', async () => {
+test('cuts a page over the size limit short, marks it truncated, and names the cards cut', async () => {
   let report: McpCallReport = {};
-  let first = { cards: [CARDS[0]], total: 7, truncated: true };
+  let first = {
+    cards: [CARDS[0]],
+    total: 7,
+    truncated: true,
+    cut: [`${REALM}Person/2`],
+  };
   let resultBytes = Buffer.byteLength(JSON.stringify(first), 'utf8');
   let result = await call({}, answering(FOUND), report, {
     ...DEFAULT_LIMITS,
@@ -234,6 +240,65 @@ test('cuts a page over the size limit short, and marks it truncated', async () =
   assert.equal(result.isError, undefined);
   assert.deepEqual(result.structuredContent, first);
   assert.deepEqual(report, { truncated: true });
+});
+
+test('names a card too large to answer even alone, instead of answering nothing', async () => {
+  let large = cardResource('Person/1', 'Ann');
+  large.attributes.firstName = 'x'.repeat(70_000);
+  let document: JsonApiDocument = {
+    ...FOUND,
+    data: (FOUND.data as JsonApiResource[]).slice(0, 1),
+    included: [large],
+    meta: { page: { total: 1 } },
+  };
+  let report: McpCallReport = {};
+  let result = await call(
+    { query: { page: { size: 1 } } },
+    answering(document),
+    report,
+  );
+  assert.deepEqual(result.structuredContent, {
+    cards: [],
+    total: 1,
+    truncated: true,
+    cut: [`${REALM}Person/1`],
+  });
+  assert.match(
+    searchCardsTool.definition.description ?? '',
+    /`cut` lists the URLs of the cards left out/,
+  );
+});
+
+test("passes on what the search says of its realms: each realm's count, a realm it couldn't search, and the realms its policy scoped", async () => {
+  let other = 'https://boxel.example/u/work/';
+  let document: JsonApiDocument = {
+    ...FOUND,
+    meta: {
+      page: { total: 7 },
+      realmTotals: { [REALM]: 7, [other]: 0 },
+      incomplete: true,
+      policyScopedRealms: [other],
+    },
+  };
+  let result = await call({ realms: [REALM, other] }, answering(document));
+  assert.deepEqual(result.structuredContent, {
+    cards: CARDS,
+    total: 7,
+    realmTotals: { [REALM]: 7, [other]: 0 },
+    incomplete: true,
+    policyScopedRealms: [other],
+    truncated: false,
+  });
+  let description = searchCardsTool.definition.description ?? '';
+  assert.match(
+    description,
+    /With several realms, `sort` and `page` apply within each realm/,
+  );
+  assert.match(
+    description,
+    /`incomplete` is true when a realm could not be searched/,
+  );
+  assert.match(description, /`policyScopedRealms` lists realms/);
 });
 
 test('passes a refusal on as an error result, and reports its code', async () => {
