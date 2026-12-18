@@ -1,6 +1,6 @@
 ---
 name: bxl-engine
-description: Architecture of the BXL expression engine (`packages/bxl`) — how a formula gets from readable syntax to a value, how the builtin registry resolves libraries, and the invariants a change must preserve. Leads with the ones that fail silently rather than turning a test red — a coverage recorder that keeps passing while exercising a different dispatch route than production, a second `IF`/`IFS` implementation that registry-enumerated coverage structurally cannot see, a fast-path allowlist that truncates multi-output filters, and execution-profile safety lists that nothing checks against the registry. Use when editing or reviewing anything under `packages/bxl/src`, adding or fixing a builtin, writing or changing function-coverage cases, or working out why a formula behaves differently in the suite than it does in a card.
+description: Architecture of the BXL expression engine (`packages/bxl`) — how a formula gets from readable syntax to a value, how the builtin registry resolves libraries, and the invariants a change must preserve. Leads with the ones that fail silently rather than turning a test red — a coverage recorder that keeps passing while exercising a different dispatch route than production, a second `IF`/`IFS` implementation that registry-enumerated coverage structurally cannot see, a fast-path allowlist that truncates multi-output filters, and execution-profile safety lists that nothing checks against the registry. Use when editing or reviewing anything under `packages/bxl/src`, adding or fixing a builtin, writing or changing function-coverage cases, or working out why a formula behaves differently in the suite than it does in a card. Also covers evaluating formulas that read through links over stored cards and a host-supplied reader (`createLinkedEvaluationPass`), and its null and `computed-cycle` rules.
 ---
 
 # BXL engine — architecture and the invariants a change must preserve
@@ -320,6 +320,53 @@ instead of tearing down an indexing render. The materialization depth-cap error
 is deliberately excluded from that catch, so a fail-fast error is not demoted to
 a blank field by a card property named after a sentinel.
 
+## Link evaluation over stored cards
+
+`createLinkedEvaluationPass(reader)` (`src/bxl/bridge/linked-cards.ts`) is the
+entry point for a host that holds cards as stored data rather than card-api
+instances, such as the Node indexer. The host supplies a `LinkedCardReader`
+whose `read(id)` resolves to `found` (the target's stored fields from its file,
+plus its resolved type's flattened fields), `not-found` or `error`. The pass
+does what `beginComputePass` does in the browser, with BXL in place of
+JavaScript.
+
+**How a synchronous evaluator reads asynchronously.** Each card becomes a
+stand-in carrying the `getFields` stamp under the cross-realm symbol, so the
+formula meets it through `materializeCardInput` like a live card. An attempt
+runs the formula against what the pass already holds. A link whose target
+hasn't been read, or a formula not yet prepared, reads as `null` for that
+attempt and is queued. If the attempt queued anything, its result is
+discarded, the queue drains in parallel, and the formula runs again. Only an
+attempt that queued nothing is kept, so a map over many links reads all of them
+in one round. Two rules keep this correct:
+
+- **A nested computed whose run queued anything must not be memoized.** It saw
+  a placeholder `null`. The pass counts every queuing (`#queuings`), not just
+  new keys, because a key queued earlier in the same attempt still means this
+  run saw a placeholder.
+- **Preparation is queued work too**, because loading a lazy formula family is
+  async. Formulas are checked against the `derive` profile on the parsed tree
+  before preparing, as `bxl()` does.
+
+**Null rules.** A missing or broken target reads as `null`. An evaluation error
+makes only the field it happened in `null`, with `reason: 'evaluation-error'`,
+so a bad formula on a linked card blanks that field rather than failing the
+card reading it; a formula that violates `derive` is an evaluation error too. A
+computed field whose evaluation re-enters the same card and field is a computed
+cycle: every frame on the loop is marked, and each of those fields is `null`
+with `reason: 'computed-cycle'`. Today's browser render recurses until it
+fails, so the spec lists this as an allowed difference in row parity.
+
+**One memo per pass.** Every kept evaluation is stored per card and field and
+shared by every card evaluated through the pass. A memo hit re-records the
+cards that value read, so each result's `cardsRead` (the card's index deps from
+links) is complete however the value was reached. A reader that rejects is a
+host failure and rejects the evaluation; it is never turned into `null`.
+
+Outputs are JSON: a linked card in a result is written `{ id }`, a compound
+value as its stored data. Browser evaluation through `bxl()` does not use this
+path. `tests/boxel/linked-cards.ts` pins it with an in-memory reader.
+
 ## Package conventions
 
 - **Strict layering**: `jqtools/` and `formulajs/` import neither each other nor
@@ -359,6 +406,7 @@ Paths are relative to `packages/bxl/`.
 - `src/bxl/bridge/formula-contrib-jq.ts` / `-native.ts` — the Excel library
 - `src/bxl/profiles/function-safety.ts` — per-profile call classification
 - `src/bxl/bridge/card-input.ts` — the lazy, cycle-guarded card view
+- `src/bxl/bridge/linked-cards.ts` — link evaluation over stored cards and a host reader
 - `src/jqtools/evaluate/runtimeState.ts` — limits, budget, output accounting
 - `tests/unit/function-coverage-cli.ts` — the registry-enumerated coverage gate
 - `tests/unit/fixtures/function-coverage/` — `runner.ts` (recording, zones),
