@@ -1,4 +1,3 @@
-delete process.env.BOXEL_ENVIRONMENT; // LOCAL-ONLY
 import QUnit from 'qunit';
 const { module, test } = QUnit;
 import { writeFileSync } from 'fs';
@@ -162,6 +161,22 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function (hooks) {
     let response = await read('module=../elsewhere/pet&name=Pet');
     assert.strictEqual(response.status, 400, response.text);
     assert.true(response.text.includes('is not in the realm'), response.text);
+  });
+
+  // The realm checks a module's spelling, and the lookup reads the module it
+  // resolves to as that module's own realm's owner, so a spelling inside this
+  // realm that resolves outside it must be refused before any lookup.
+  test('a module spelled inside the realm that resolves outside it is a bad request', async function (assert) {
+    for (let module of [
+      `${realmURL.href}../elsewhere/pet`,
+      `${realmURL.href}%2e%2e/elsewhere/pet`,
+      `${realmURL.href}pet%2F..%2F..%2Felsewhere%2Fpet`,
+    ]) {
+      let response = await read(
+        `module=${encodeURIComponent(module)}&name=Pet`,
+      );
+      assert.strictEqual(response.status, 400, `${module}: ${response.text}`);
+    }
   });
 
   test('a type in a module that does not load is unprocessable, with why', async function (assert) {
