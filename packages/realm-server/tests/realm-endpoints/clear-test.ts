@@ -2066,7 +2066,16 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function (hooks) {
             }
             let route: unknown;
             if (response.status === 200) {
-              route = JSON.parse(await response.text());
+              // The document, with the validator the route sends as its
+              // `ETag`, without the part naming its reader, which a
+              // conditional write takes off again.
+              let etag = response.headers
+                .get('ETag')
+                ?.replace(/~r[0-9a-f]{16}"$/, '"');
+              route = {
+                document: JSON.parse(await response.text()),
+                ...(etag !== undefined ? { etag } : {}),
+              };
             } else if (response.status === 404) {
               // The inverse never reads a 404, which the route words alike
               // for a card that isn't there and one Disclose masks.
@@ -2203,8 +2212,10 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function (hooks) {
         );
         return isRealmRefusal(read)
           ? read.refused
-          : (read.data as { attributes?: { firstName?: string } }).attributes
-              ?.firstName;
+          : 'document' in read
+            ? (read.document.data as { attributes?: { firstName?: string } })
+                .attributes?.firstName
+            : read.cardError.message;
       };
       assert.strictEqual(
         await readThroughMcp(),

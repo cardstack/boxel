@@ -9,6 +9,8 @@ import {
   getOrCreateUser,
   param,
   query,
+  SKIP_INDEX_WAIT_HEADER,
+  SupportedMimeType,
   type RateLimitStore,
 } from '@cardstack/runtime-common';
 import { createAutomationRun } from '@cardstack/runtime-common/automation-runs';
@@ -30,6 +32,8 @@ import type {
 import type { OAuthCaller } from '@cardstack/runtime-common/oauth-route-admission';
 import {
   isRealmRefusal,
+  type CardDocument,
+  type CardError,
   type RealmRefusal,
   type RealmRefusalCode,
 } from '@cardstack/mcp-server/src/realm-access';
@@ -40,6 +44,10 @@ import {
   type WorkspaceSeed,
 } from '@cardstack/mcp-server/src/realm-access-contract';
 import { listWorkspacesTool } from '@cardstack/mcp-server/src/tools/list-workspaces';
+import { readCardTool } from '@cardstack/mcp-server/src/tools/read-card';
+import { fetchTool } from '@cardstack/mcp-server/src/tools/fetch';
+import type { McpTool } from '@cardstack/mcp-server/src/types';
+import { computeContentHash } from '@cardstack/runtime-common/content-hash';
 import {
   connectorRefusal,
   inProcessRealmAccess,
@@ -76,10 +84,12 @@ import {
   setSearchAdmissionForTests,
 } from '../search-inflight.ts';
 import {
+  createJWT,
   ensureMatrixAdminUser,
   realmSecretSeed,
   setupPermissionedRealmCached,
 } from './helpers/index.ts';
+import type { SuperTest, Test } from 'supertest';
 import {
   inProcessHostFor,
   realmsOf,
@@ -118,6 +128,11 @@ const READ_REALM_FILES = {
     import StringField from "@cardstack/base/string";
     export class Person extends CardDef {
       @field firstName = contains(StringField);
+      @field greeting = contains(StringField, {
+        computeVia: function (this: Person) {
+          return 'Hello, ' + this.firstName;
+        },
+      });
     }
   `,
   [`${READ_WORKSPACE.card}.json`]: JSON.stringify({
@@ -213,6 +228,7 @@ module(basename(import.meta.filename), function (hooks) {
   let db: PgAdapter;
   let readRealm: Realm;
   let readRealmPath: string;
+  let readRealmRequest: SuperTest<Test>;
 
   hooks.before(async function () {
     await ensureMatrixAdminUser();
@@ -227,10 +243,11 @@ module(basename(import.meta.filename), function (hooks) {
       [READ_REALM_WRITER]: ['read', 'write'],
     },
     fileSystem: READ_REALM_FILES,
-    onRealmSetup: ({ dbAdapter, testRealm, testRealmPath }) => {
+    onRealmSetup: ({ dbAdapter, testRealm, testRealmPath, request }) => {
       db = dbAdapter;
       readRealm = testRealm;
       readRealmPath = testRealmPath;
+      readRealmRequest = request;
     },
   });
 
@@ -315,6 +332,167 @@ module(basename(import.meta.filename), function (hooks) {
     });
   }
 
+  // The read tools over this access, on a card the realm indexed: the
+  // `/mcp` end-to-end module (`mcp-read-card-test.ts`) serves its realm at
+  // port 0, where the stack's renderer can't index a card.
+  async function callTool(
+    tool: McpTool<RealmServerMcpCaller>,
+    args: Record<string, unknown>,
+    caller: RealmServerMcpCaller,
+  ) {
+    let result = await tool.call(
+      args,
+      caller,
+      {},
+      {
+        realmAccess: inProcessRealmAccess(mcpHost(db, readRealm)),
+        limits: DEFAULT_LIMITS,
+      },
+    );
+    return result as {
+      isError?: boolean;
+      structuredContent: Record<string, unknown>;
+    };
+  }
+
+  test("boxel_read_card answers a card with its computed fields, the route's validator, its stored file's version, and what the token may do", async function (assert) {
+    let card = `${READ_REALM}${READ_WORKSPACE.card}`;
+    let reader = callerOf(READ_REALM_READER, ['boxel:read']);
+    let read = await callTool(readCardTool, { url: card }, reader);
+    assert.notOk(read.isError, JSON.stringify(read.structuredContent));
+    let value = read.structuredContent;
+    assert.strictEqual(value.id, card);
+    assert.strictEqual(value.path, READ_WORKSPACE.card);
+    assert.deepEqual(value.type, {
+      module: `${READ_REALM}person`,
+      name: 'Person',
+    });
+    let attributes = value.attributes as Record<string, unknown>;
+    assert.strictEqual(attributes.firstName, READ_WORKSPACE.firstName);
+    assert.strictEqual(
+      attributes.greeting,
+      `Hello, ${READ_WORKSPACE.firstName}`,
+      'a computed field',
+    );
+    assert.strictEqual(
+      value.contentVersion,
+      computeContentHash(READ_REALM_FILES[`${READ_WORKSPACE.card}.json`]),
+      'the version of the stored bytes',
+    );
+    let route = await readRealmRequest
+      .get(`/read/${READ_WORKSPACE.card}`)
+      .set('Accept', 'application/vnd.card+json')
+      .set(
+        'Authorization',
+        `Bearer ${createJWT(readRealm, READ_REALM_READER, ['read'])}`,
+      );
+    assert.strictEqual(route.status, 200, route.text);
+    // The route folds its reader into the validator, which a conditional
+    // write takes off again: the card's validator is the rest.
+    assert.strictEqual(
+      value.etag,
+      route.headers['etag'].replace(/~r[0-9a-f]{16}"$/, '"'),
+      "the validator is the route's ETag, without the reader's part",
+    );
+    assert.deepEqual(value.can, [], 'a reader may not update or delete it');
+
+    let writer = callerOf(READ_REALM_WRITER, ['boxel:read', 'boxel:write']);
+    let asWriter = await callTool(readCardTool, { url: card }, writer);
+    assert.deepEqual(
+      asWriter.structuredContent.can,
+      ['update', 'delete'],
+      'a writer with a write token may do both',
+    );
+    let readOnlyWriter = callerOf(READ_REALM_WRITER, ['boxel:read']);
+    let asReadOnlyWriter = await callTool(
+      readCardTool,
+      { url: card },
+      readOnlyWriter,
+    );
+    assert.deepEqual(
+      asReadOnlyWriter.structuredContent.can,
+      [],
+      'and neither over a read token',
+    );
+  });
+
+  test('boxel_read_card after a write waits for that write to index, then answers the card as written with a clean check', async function (assert) {
+    let card = `${READ_REALM}${READ_WORKSPACE.card}`;
+    let writer = callerOf(READ_REALM_WRITER, ['boxel:read', 'boxel:write']);
+    let writeId = 'mcp-read-after-write';
+    let write = await readRealmRequest
+      .patch(`/read/${READ_WORKSPACE.card}`)
+      .set('Accept', SupportedMimeType.CardJson)
+      .set(
+        'Authorization',
+        `Bearer ${createJWT(readRealm, READ_REALM_WRITER, ['read', 'write'])}`,
+      )
+      // The write answers before its indexing finishes, so the read is what
+      // waits for it.
+      .set(SKIP_INDEX_WAIT_HEADER, 'true')
+      .set('X-Boxel-Client-Request-Id', writeId)
+      .send({
+        data: {
+          type: 'card',
+          attributes: { firstName: 'Paper' },
+          meta: { adoptsFrom: { module: './person', name: 'Person' } },
+        },
+      });
+    assert.strictEqual(write.status, 200, write.text);
+
+    let read = await callTool(
+      readCardTool,
+      { url: card, afterWrite: writeId },
+      writer,
+    );
+    assert.notOk(read.isError, JSON.stringify(read.structuredContent));
+    let value = read.structuredContent;
+    let check = value.check as Record<string, unknown>;
+    assert.strictEqual(check.checks, 'ok', JSON.stringify(check));
+    assert.true(check.indexed);
+    let attributes = value.attributes as Record<string, unknown>;
+    assert.strictEqual(attributes.firstName, 'Paper', 'the card as written');
+    assert.strictEqual(
+      attributes.greeting,
+      'Hello, Paper',
+      'its computed fields recomputed',
+    );
+  });
+
+  test('fetch answers a card as its JSON with both versions, and a file as its text with its version', async function (assert) {
+    let reader = callerOf(READ_REALM_READER, ['boxel:read']);
+    let card = `${READ_REALM}${READ_WORKSPACE.card}`;
+    let fetched = await callTool(fetchTool, { id: card }, reader);
+    assert.notOk(fetched.isError, JSON.stringify(fetched.structuredContent));
+    let { id, url, text, metadata } = fetched.structuredContent as {
+      id: string;
+      url: string;
+      text: string;
+      metadata: Record<string, unknown>;
+    };
+    assert.strictEqual(id, card);
+    assert.strictEqual(url, card);
+    let json = JSON.parse(text) as { attributes: Record<string, unknown> };
+    assert.strictEqual(json.attributes.firstName, READ_WORKSPACE.firstName);
+    assert.strictEqual(typeof metadata.etag, 'string');
+    assert.strictEqual(
+      metadata.contentVersion,
+      computeContentHash(READ_REALM_FILES[`${READ_WORKSPACE.card}.json`]),
+    );
+
+    let file = `${READ_REALM}${READ_WORKSPACE.directory}/${READ_WORKSPACE.file}`;
+    let markdown = await callTool(fetchTool, { id: file }, reader);
+    assert.notOk(markdown.isError, JSON.stringify(markdown.structuredContent));
+    assert.strictEqual(
+      markdown.structuredContent.text,
+      READ_WORKSPACE.fileContent,
+    );
+    assert.strictEqual(
+      (markdown.structuredContent.metadata as { etag?: string }).etag,
+      computeContentHash(READ_WORKSPACE.fileContent),
+    );
+  });
+
   // A read takes no more of a file than a result can hold
   // (`readBytesWithin`), whether it names no `maxBytes` or one past that.
   test('a read takes at most what a result can hold, whatever maxBytes it asks for', async function (assert) {
@@ -376,29 +554,21 @@ module(basename(import.meta.filename), function (hooks) {
     );
   });
 
-  test("a card whose index row records an error is refused by the error's status, and as unavailable where the route would not mirror it", async function (assert) {
+  test('a card whose index row records an error is answered with the error, whatever its status, and a healthy card with its validator', async function (assert) {
     let access = inProcessRealmAccess(mcpHost(db, readRealm));
     let caller = callerOf(READ_REALM_READER, ['boxel:read']);
     let url = `${READ_REALM}${READ_WORKSPACE.card}`;
-    let cases: [number, RealmRefusalCode][] = [
-      [400, 'invalid-input'],
-      [401, 'authentication-required'],
-      [403, 'forbidden'],
-      [409, 'version-conflict'],
-      [422, 'invalid-input'],
-      [429, 'rate-limited'],
-      [500, 'unavailable'],
-      // A status in range that no refusal names, and one past the range.
-      [520, 'unavailable'],
-      [600, 'unavailable'],
-      // The route keeps 404 for a card that isn't there, and answers an
-      // errored row's 404 as a 500.
-      [404, 'unavailable'],
-      // No HTTP error at all: a fetch failure recorded as 0, and a success.
-      [0, 'unavailable'],
-      [200, 'unavailable'],
-    ];
-    for (let [status, refused] of cases) {
+    let healthy = await access.readCard({ url }, caller);
+    assert.false(isRealmRefusal(healthy), JSON.stringify(healthy));
+    assert.strictEqual(
+      typeof (healthy as CardDocument).etag,
+      'string',
+      `a validator: ${JSON.stringify(healthy)}`,
+    );
+    // Each a status the route would mirror, one it keeps for a card that
+    // isn't there, and ones no HTTP error has: the error is the card's,
+    // whatever status it was recorded with.
+    for (let status of [400, 403, 404, 422, 500, 520, 0]) {
       // The instance row is keyed by its `.json` URL, with the card's URL as
       // its alias.
       await db.execute(
@@ -417,12 +587,15 @@ module(basename(import.meta.filename), function (hooks) {
           ],
         },
       );
-      let outcome = refusalIn(await access.readCard({ url }, caller));
-      assert.strictEqual(outcome.refused, refused, `status ${status}`);
+      let outcome = await access.readCard({ url }, caller);
+      assert.false(isRealmRefusal(outcome), `status ${status}: not refused`);
+      let { cardError } = outcome as CardError;
+      assert.strictEqual(cardError?.title, 'Some Error', `status ${status}`);
       assert.true(
-        outcome.message.includes('boom'),
-        `status ${status}: the message carries the error's: ${outcome.message}`,
+        cardError.message.includes('boom'),
+        `status ${status}: the message is the error's: ${cardError.message}`,
       );
+      assert.strictEqual(typeof cardError.status, 'number');
     }
   });
 
@@ -539,9 +712,9 @@ module(basename(import.meta.filename), function (hooks) {
     let ids = [];
     for (let url of [cardURL, cardURL.replace(/^http:/, 'https:')]) {
       let outcome = (await access.readCard({ url }, caller)) as {
-        data?: { id?: string };
+        document?: { data?: { id?: string } };
       };
-      ids.push(outcome.data?.id);
+      ids.push(outcome.document?.data?.id);
     }
     assert.deepEqual(
       ids,
