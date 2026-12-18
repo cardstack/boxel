@@ -731,5 +731,18 @@ module(basename(import.meta.filename), function () {
         undefined,
       );
     });
+
+    test('merges two host_urls events into one', function (assert) {
+      let hostURLs: RealmEventContent = {
+        eventName: 'host_urls',
+        realmURL: REALM_A,
+      };
+      assert.deepEqual(coalesce(hostURLs, { ...hostURLs }), hostURLs);
+      assert.strictEqual(
+        coalesce(hostURLs, incremental(REALM_A, 'a')),
+        undefined,
+        'not with another kind of event',
+      );
+    });
   });
 });
