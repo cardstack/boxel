@@ -79,6 +79,15 @@ implementation to. ADR 057 has the rules a tool and an implementation follow.
   a file it links to, in pages when it is longer than the size limit; with
   `query`, the passages that best match. It makes no realm call: it reads the
   `docs` the handler is built with (`src/docs.ts`).
+- `boxel_read_card` (`boxel:read`): one card, by its URL, with its fields
+  (computed ones included), its `etag` and `contentVersion` (the two versions
+  a later write sends back), and `can`, what the connection may do to it
+  (`update`, `delete`), from a capability check. A card that failed to index
+  is answered with its error.
+- `fetch` (`boxel:read`): any card or file, by its URL, as ChatGPT's
+  search/fetch convention shapes an item: `{ id, title, text, url, metadata }`.
+  A card's text is its JSON and a file's its text, cut to the size limit; a
+  binary file is answered with its metadata alone.
 - `boxel_check` (`boxel:read`): whether writes to one workspace indexed
   cleanly, by the workspace and the writeIds the writes answered with, within
   30 seconds: `ok`, `errors` (listed, the cards that use what was written
