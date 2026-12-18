@@ -1335,8 +1335,8 @@ module(`server-endpoints/${basename(import.meta.filename)}`, function () {
 
           assert.strictEqual(
             response.status,
-            500,
-            'HTTP 500 status, so the deploy fails',
+            200,
+            'HTTP 200 status, so the release goes on',
           );
           assert.ok(
             response.body.reindexRequestsError,

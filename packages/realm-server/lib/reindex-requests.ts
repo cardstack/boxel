@@ -2,12 +2,13 @@ import fs from 'fs';
 import path from 'path';
 
 // A reindex request is a file a PR adds to `reindex-requests/` at the repo
-// root when its change must reach the prerendered HTML of cards indexed before
-// the deploy. The post-deployment hook queues one full reindex for every
-// request this environment hasn't seen, and records them as seen in a file on
-// the persistent volume (AWS EFS), so each request triggers one reindex per
-// environment. An environment with no record has seen none, so the folder
-// starts out holding only its README and introducing it queues nothing.
+// root when its change would leave the prerendered HTML or indexed data of
+// cards indexed before the deploy wrong or broken. The post-deployment hook
+// queues one full reindex for every request this environment hasn't seen, and
+// records them as seen in a file on the persistent volume (AWS EFS), so each
+// request triggers one reindex per environment. An environment with no record
+// has seen none, so the folder starts out holding only its README and
+// introducing it queues nothing.
 
 const README = 'README.md';
 

@@ -50,8 +50,10 @@ export default function handlePostDeployment({
       boxelUiChangeCheckerResult.previousChecksum;
 
     // Requests that can't be read wait for a later deploy rather than keep the
-    // checksum's reindex from being queued. The hook still answers 500, so the
-    // deploy fails where someone will see it.
+    // checksum's reindex from being queued. The error goes to Sentry and into
+    // the response body, but the hook still answers 200: a failed hook fails
+    // the whole release, which in production skips the jobs that wait on it
+    // (ADR 063 §1.6).
     let seenReindexRequests = new Set<string>();
     let newReindexRequests: string[] = [];
     let reindexRequestsError: string | undefined;
@@ -110,7 +112,6 @@ export default function handlePostDeployment({
           2,
         ),
         {
-          status: reindexRequestsError ? 500 : 200,
           headers: { 'content-type': SupportedMimeType.JSON },
         },
       ),
