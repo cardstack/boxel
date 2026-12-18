@@ -59,8 +59,41 @@ implementation to. ADR 057 has the rules a tool and an implementation follow.
   default), or for `fitted` the box it is fitted into (250x170 by default).
   Each view takes from the connection's `capture` rate bucket as well as
   `call`.
+- `boxel_docs` (`boxel:read`): the skills that teach building in Boxel. With
+  no arguments, the topic index, `boxel-mcp` first; with `topic`, one skill or
+  a file it links to, in pages when it is longer than the size limit; with
+  `query`, the passages that best match. It makes no realm call: it reads the
+  `docs` the handler is built with (`src/docs.ts`).
+
+## Docs and instructions
+
+`initialize` answers with the server's instructions (`src/instructions.ts`):
+what Boxel holds, where to start, the `boxel_docs` topic to read before
+writing, and the write, check and fix loop, within 512 characters, the most
+OpenAI advises. They name only tools the server serves.
+
+`boxel_docs` serves two folders, which whoever mounts the handler reads with
+`loadDocs` and passes in as `docs`:
+
+- the server's own skill, `boxel-mcp`, in `plugin/skills/boxel-mcp/`, at the
+  server's commit. Its Tools table names exactly the tools in `src/tools.ts`,
+  which a test checks.
+- the Boxel skills, from the boxel-skills release the marketplace pins
+  (`.claude-plugin/marketplace.json`). The realm server's image clones it when
+  it is built (`realm-server.Dockerfile`), and the realm server reads it from
+  there (`packages/realm-server/lib/mcp-docs.ts`). Moving the pin changes what
+  the next image serves; nothing else changes.
+
+A skill whose front matter says `boxel.surface: app` is written for the Boxel
+app's own assistant, so it is neither listed, read nor searched. boxel-skills'
+`index.md` routes that assistant, so it is readable by its path but neither
+listed nor searched.
 
 ## Connect locally
+
+`boxel_docs` serves the Boxel skills only once a checkout has the pinned
+release; fetch it once with `pnpm --dir packages/boxel-cli fetch:skills`.
+Without it, the realm server logs a warning and serves only `boxel-mcp`.
 
 The local realm server runs with the OAuth provider on, so `/mcp` is served
 with open client registration: an MCP client registers itself, sends the
@@ -84,7 +117,9 @@ npx @modelcontextprotocol/inspector
 
 Open the URL it prints, choose transport "Streamable HTTP", enter `<url>/mcp`,
 and connect: it sends you to Boxel's sign-in and consent page, then lists the
-tools. Run `boxel_list_workspaces` to see your workspaces.
+tools. Run `boxel_list_workspaces` to see your workspaces. The server's
+instructions are on the connection pane, and `boxel_docs` with no arguments
+lists the topics.
 
 **Claude Code**:
 
@@ -165,3 +200,7 @@ filters to update when the package gains an import or a consumer.
 pnpm test   # node --test; needs no stack
 pnpm lint   # ESLint and a type-check
 ```
+
+The docs suite's last test reads the pinned boxel-skills release, and is
+skipped outside CI when the checkout doesn't have it (`pnpm --dir
+packages/boxel-cli fetch:skills`).

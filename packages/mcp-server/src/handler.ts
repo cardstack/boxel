@@ -2,8 +2,9 @@
 // MCP request over Streamable HTTP, statelessly: plain JSON responses, no
 // session and no event stream, so any replica can answer any request.
 //
-// It answers `initialize`, `ping`, `tools/list` and `tools/call`, one message
-// per request: a JSON-RPC batch is refused. Each tool names the scope it needs
+// It answers `initialize`, with the server's instructions
+// (`instructions.ts`), `ping`, `tools/list` and `tools/call`, one message per
+// request: a JSON-RPC batch is refused. Each tool names the scope it needs
 // (ADR 021 §1.3): `tools/list` lists only the tools whose scope the caller
 // holds, itself or through a scope that includes it (`scopeIncludes`), and a
 // call to any other tool is refused before it runs, as an `McpScopeRefusal`
@@ -45,6 +46,7 @@ import {
   type CallToolResult,
 } from '@modelcontextprotocol/sdk/types.js';
 
+import { MCP_INSTRUCTIONS } from './instructions.ts';
 import { MCP_TOOLS } from './tools.ts';
 import { resultImageBytes, resultTextBytes } from './limits.ts';
 import { failedResult, limitResult, refusedResult } from './tool-results.ts';
@@ -69,7 +71,11 @@ export function createMcpHandler<C extends McpCaller = McpCaller>(
 ): McpHandler<C> {
   let tools = servedTools<C>(options.tools ?? MCP_TOOLS);
   let { telemetry, limits } = options;
-  let context: ToolContext<C> = { realmAccess: options.realmAccess, limits };
+  let context: ToolContext<C> = {
+    realmAccess: options.realmAccess,
+    limits,
+    docs: options.docs,
+  };
   let holds = holdsWith<C>(options.scopeIncludes ?? {});
   return async function handleMcpRequest(
     request: Request,
@@ -408,7 +414,7 @@ function buildServer<C extends McpCaller>(
 ): Server {
   let server = new Server(
     { name: MCP_SERVER_NAME, version: MCP_SERVER_VERSION },
-    { capabilities: { tools: {} } },
+    { capabilities: { tools: {} }, instructions: MCP_INSTRUCTIONS },
   );
   server.setRequestHandler(ListToolsRequestSchema, async () => ({
     tools: [...tools.values()]

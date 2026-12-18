@@ -147,11 +147,15 @@ jobs:
               - *shared
               - 'packages/postgres/**'
               - 'packages/realm-historian/**'
-            # The package imports no workspace package. A change that adds an
-            # import updates this list (ADR 053 §1.5).
+            # The package imports no workspace package. Its docs suite reads
+            # the boxel-skills release the marketplace pins, through
+            # boxel-cli's script, so moving the pin runs it. A change that
+            # adds an import updates this list (ADR 053 §1.5).
             mcp-server:
               - *shared
               - 'packages/mcp-server/**'
+              - '.claude-plugin/marketplace.json'
+              - 'packages/boxel-cli/scripts/boxel-skills.mts'
             eslint-plugin-boxel:
               - *shared
               - 'packages/eslint-plugin-boxel/**'
@@ -240,6 +244,9 @@ jobs:
               - 'packages/matrix/support/synapse/**'
               # The realm server is this package's consumer (ADR 053 §1.5).
               - 'packages/mcp-server/**'
+              # The realm server finds the boxel-skills release `/mcp` serves
+              # through this script (`lib/mcp-docs.ts`).
+              - 'packages/boxel-cli/scripts/boxel-skills.mts'
               - 'packages/postgres/**'
               - 'packages/pretui/**'
               - 'packages/realm-historian/**'
@@ -428,6 +435,10 @@ jobs:
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
       - uses: ./.github/actions/init
+      # The docs suite serves the boxel-skills release the marketplace pins.
+      - name: Fetch the pinned boxel-skills release
+        run: pnpm fetch:skills
+        working-directory: packages/boxel-cli
       - name: MCP Server test suite
         run: pnpm test
         working-directory: packages/mcp-server

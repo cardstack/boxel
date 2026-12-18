@@ -16,6 +16,7 @@ import { registerServedRealm } from '../helpers/capture-route.ts';
 import { inProcessHostFor } from '../helpers/workspace-list.ts';
 import { DBRateLimitStore } from '@cardstack/runtime-common';
 import { DEFAULT_LIMITS } from '@cardstack/mcp-server/src/limits';
+import { NO_DOCS } from '@cardstack/mcp-server/src/docs';
 import type { McpCallReport } from '@cardstack/mcp-server/src/types';
 import { VIEW_TOOL_NAME, viewTool } from '@cardstack/mcp-server/src/tools/view';
 import type { McpLimits } from '../../lib/mcp-limits.ts';
@@ -612,6 +613,7 @@ module(`server-endpoints/${basename(import.meta.filename)}`, function () {
         {
           realmAccess: access,
           limits: DEFAULT_LIMITS,
+          docs: NO_DOCS,
         },
       );
       return { result, report };
