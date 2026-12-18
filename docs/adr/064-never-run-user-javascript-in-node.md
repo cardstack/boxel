@@ -3,6 +3,7 @@ status: proposed
 date: 2026-12-16
 scope:
   - packages/realm-server/**
+  - packages/ai-bot/**
   - packages/runtime-common/index-runner/**
   - packages/runtime-common/definition-builder.ts
   - packages/runtime-common/definition-lookup.ts
@@ -42,13 +43,14 @@ JavaScript.
 
 ### 1.2. No Node process runs user JavaScript
 
-The realm server, the worker, the prerender server and the prerender manager
-MUST NOT run user JavaScript, in their main thread, a worker thread or a
-child process, except in a QuickJS sandbox that §1.6 allows, or inside a
-browser sandbox. They MUST NOT `import` it or load it through a `Loader`.
-They MUST NOT pass it to `eval`, `new Function`, `node:vm`, `isolated-vm`
-or any other embedded engine, even when the compiled result is never called,
-as in a syntax check.
+Every Node process the platform runs as a service MUST NOT run user
+JavaScript. This covers the realm server, the worker, the prerender server,
+the prerender manager and ai-bot, and every service added later. They MUST NOT
+run it in their main thread, a worker thread or a child process, except in a
+QuickJS sandbox that §1.6 allows, or inside a browser sandbox. They MUST NOT
+`import` it or load it through a `Loader`. They MUST NOT pass it to `eval`,
+`new Function`, `node:vm`, `isolated-vm` or any other embedded engine, even
+when the compiled result is never called, as in a syntax check.
 
 ### 1.3. Node reads user JavaScript only by parsing it
 
@@ -126,7 +128,7 @@ with only the engine's isolation around it [2], so each use needs an ADR of
 its own that weighs that risk against running in a tab. We chose to keep that
 option open rather than close it now [10].
 
-The catalog counts as user JavaScript because the project decided so [4], and
+The catalog counts as user JavaScript because we decided so [4], and
 because its code doesn't ship with the platform. Its source lives in
 cardstack/boxel-catalog, and it reaches staging on every catalog merge and
 production through its own deploy workflow [6]. The base realm's source is in
@@ -134,17 +136,16 @@ this repository and ships in the platform's build.
 
 BXL is platform code interpreting declarative input. It does no I/O and meters
 its own evaluation [3], and the `derive` profile bans clock and random reads
-[4], so evaluating it reads nothing beyond what the indexer hands it. Metering
-doesn't bound a single regular expression match, because BXL's `test`, `match`
-and `LIKE` compile authored patterns for JavaScript's `RegExp` [3]. So the
-budget is enforced from outside the evaluating thread, and the pool keeps a
-runaway formula from stalling the pass [4]. `Worker.terminate()` stops a
-worker thread in the middle of a regular expression match: on Node 24.22.1,
-the version `.mise.toml` pins, it ended a worker stuck backtracking on
-`/^(a+)+$/` in about 2 ms [11]. In the browser `bxl.with` receives
-helpers as values, but in Node the parser reads only each helper's import
-address, and the resolver reads the helper's `def` from its module's parsed
-form [4].
+[12], so evaluating it reads nothing beyond what the indexer hands it.
+Metering doesn't bound a single regular expression match, because BXL's
+`test`, `match` and `LIKE` compile authored patterns for JavaScript's `RegExp`
+[3]. So the budget is enforced from outside the evaluating thread, and the
+pool keeps a runaway formula from stalling the pass [4]. `Worker.terminate()`
+stops a worker thread in the middle of a regular expression match: on Node
+24.22.1, the version `.mise.toml` pins, it ended a worker stuck backtracking
+on `/^(a+)+$/` in about 2 ms [11]. In the browser `bxl.with` receives helpers
+as values, but in Node the parser reads only each helper's import address, and
+the resolver reads the helper's `def` from its module's parsed form [4].
 
 ## 3. Considered options
 
@@ -181,11 +182,12 @@ form [4].
 1. ADR 051, its summary and §2.
 2. ADR 025 §2 and §3.
 3. ADR 015 §1.1, §2 and §3.
-4. Indexing Speed Up spec: §1.2 (templates are user JavaScript), §2.3 (the
-   spike), §3.1 (the invariant and the `derive` profile), §3.2.4 (`bxl.with`),
-   §3.4 (parsing never follows an import), §3.9 (the BXL thread pool), the
-   summary (no card module loaded) and decision 10 (the catalog is user
-   JavaScript). The Module IR format, §1 and §2.
+4. Luke Melia, 2026-12-16, settling the design of moving the index pass into
+   Node: no card module is loaded, templates stay in the tab because they are
+   user JavaScript, the parser never follows an import, `bxl.with` passes
+   helpers by import, BXL runs in a thread pool in the worker, and the catalog
+   is user JavaScript. A spike on 2026-12-17 reproduced index rows from parsed
+   modules. Both are recorded in the project's private tracker.
 5. `packages/runtime-common/card-operations/types.ts`, the comment on the
    lowered form, and `packages/runtime-common/card-operations/lowering.ts`.
 6. `.agents/skills/catalog-deploy/SKILL.md`.
@@ -200,6 +202,9 @@ form [4].
 11. A test run on 2026-12-18: a worker thread started on
     `/^(a+)+$/.test('a'.repeat(40) + 'b')`, terminated from the main thread
     after 500 ms.
+12. `packages/bxl/src/bxl/profiles/function-safety.ts`:
+    `BXL_DERIVE_DENIED_CALLS` includes `BXL_VOLATILE_CALLS` (`NOW`, `RAND`,
+    `TODAY`).
 
 ## 5. Remediation
 
