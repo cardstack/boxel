@@ -30,9 +30,13 @@ import {
   type Lane,
 } from './lane-family.ts';
 import { v4 as uuidv4 } from '@lukeed/uuid';
+import { logger } from '../log.ts';
+import type { IndexPhaseTimings } from '../worker.ts';
 import { isObjectLike } from 'lodash-es';
 
 export const INCREMENTAL_INDEX_JOB_TIMEOUT_SEC = 10 * 60;
+
+const log = logger('index-jobs');
 
 // The name of a realm's index lane family (see `QueuePublishRequest.laneFamily`),
 // and of the family's exclusive lane. A job published to this group runs with
@@ -594,6 +598,13 @@ export async function awaitRealmIndexSettled(
 //   rewrote, spelled as `boxel_index.url` (a card keeps its `.json`, a module
 //   its extension). `writers` is who the write was made by, as its caller
 //   entry records it, so a caller can tell its own write from another's.
+//   They are Matrix user ids, so an answer that carries them to anyone but
+//   their owner is held to ADR 011.
+//
+// A write to a realm's ignore rules (`.gitignore`, `.boxelignore`) also
+// starts a from-scratch index pass, which carries no caller, so it is not
+// part of the write's indexing here: the write reads as indexed once its own
+// incremental pass lands.
 export type WriteIndexOutcome =
   | { kind: 'no-index-pass' }
   | { kind: 'pending'; jobIds: number[] }
@@ -641,23 +652,32 @@ export async function awaitWriteIndexed(
   if (dbAdapter.kind !== 'pg') {
     return { kind: 'no-index-pass' };
   }
-  let outcome: WriteIndexOutcome = { kind: 'no-index-pass' };
+  // The answer of the check that settled the wait, or, when the wait ran out,
+  // the latest check's. Kept apart so a check that read the jobs before the
+  // settling one can never replace its answer.
+  let settledOutcome: WriteIndexOutcome | undefined;
+  let latestOutcome: WriteIndexOutcome = { kind: 'no-index-pass' };
   await waitForJobsFinished(
     dbAdapter,
     async () => {
-      outcome = await readWriteIndexOutcome(
+      let outcome = await readWriteIndexOutcome(
         dbAdapter,
         realmURL,
         clientRequestId,
       );
-      return outcome.kind !== 'pending';
+      latestOutcome = outcome;
+      if (outcome.kind === 'pending') {
+        return false;
+      }
+      settledOutcome ??= outcome;
+      return true;
     },
     {
       timeoutMs: Math.max(0, opts.timeoutMs),
       pollIntervalMs: opts.pollIntervalMs ?? 1000,
     },
   );
-  return outcome;
+  return settledOutcome ?? latestOutcome;
 }
 
 // The realm's index jobs that carry a write's client request id among their
@@ -696,14 +716,9 @@ async function readWriteIndexOutcome(
     if (!Array.isArray(row.callers)) {
       continue;
     }
-    for (let caller of row.callers) {
-      if (
-        isObjectLike(caller) &&
-        (caller as Record<string, unknown>).clientRequestId ===
-          clientRequestId &&
-        typeof (caller as Record<string, unknown>).initiatedBy === 'string'
-      ) {
-        writers.add((caller as Record<string, unknown>).initiatedBy as string);
+    for (let caller of parseCoalescedCallers(row.callers)) {
+      if (caller.clientRequestId === clientRequestId && caller.initiatedBy) {
+        writers.add(caller.initiatedBy);
       }
     }
   }
@@ -744,17 +759,24 @@ async function readWriteIndexOutcome(
           urls.add(url);
         }
       }
-      let phaseTimings = isObjectLike(result.phaseTimings)
-        ? (result.phaseTimings as Record<string, unknown>)
-        : {};
-      for (let key of ['dependentsJobId', 'followUpJobId']) {
-        if (typeof phaseTimings[key] === 'number') {
-          next.push(phaseTimings[key] as number);
+      let { dependentsJobId, followUpJobId } = (
+        isObjectLike(result.phaseTimings) ? result.phaseTimings : {}
+      ) as Pick<IndexPhaseTimings, 'dependentsJobId' | 'followUpJobId'>;
+      for (let leftTo of [dependentsJobId, followUpJobId]) {
+        if (typeof leftTo === 'number') {
+          next.push(leftTo);
         }
       }
     }
     let unseen = [...new Set(next)].filter((id) => !seen.has(id));
     let room = WRITE_INDEX_JOBS_LIMIT - seen.size;
+    if (unseen.length > Math.max(room, 0)) {
+      log.warn(
+        `the indexing of write ${clientRequestId} in ${realmURL} leads to more than ${WRITE_INDEX_JOBS_LIMIT} index jobs; jobs ${unseen
+          .slice(Math.max(room, 0))
+          .join(', ')} are left out of its report`,
+      );
+    }
     if (unseen.length === 0 || room <= 0) {
       break;
     }
@@ -822,17 +844,37 @@ async function waitForJobsFinished(
       ready.fulfill(value);
     }
   };
+  // One check at a time: a signal that arrives while one runs asks for one
+  // more after it, so a burst of finished jobs costs two checks, not one each.
+  let checking = false;
+  let checkAgain = false;
   let recheck = () => {
-    check().then(
-      (done) => {
-        if (done) {
-          settle(true);
+    if (settled) {
+      return;
+    }
+    if (checking) {
+      checkAgain = true;
+      return;
+    }
+    checking = true;
+    check()
+      .then(
+        (done) => {
+          if (done) {
+            settle(true);
+          }
+        },
+        () => {
+          // A transient query error just waits for the next signal / poll tick.
+        },
+      )
+      .finally(() => {
+        checking = false;
+        if (checkAgain) {
+          checkAgain = false;
+          recheck();
         }
-      },
-      () => {
-        // A transient query error just waits for the next signal / poll tick.
-      },
-    );
+      });
   };
 
   let subscription: { unsubscribe: () => Promise<void> } | undefined;

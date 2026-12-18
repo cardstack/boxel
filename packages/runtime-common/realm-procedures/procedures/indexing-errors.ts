@@ -73,9 +73,8 @@ export const DEFAULT_WRITE_WAIT_MS = 10_000;
 // - `pending`: its indexing had not finished when the wait ran out. Ask
 //   again.
 // - `index-failed`: one of its index jobs was rejected; `failure` says why.
-// - `no-index-pass`: no index job of this realm carries the id. Either the
-//   write changed nothing (a write of the bytes already stored queues no
-//   indexing), or the id names no write of this realm.
+// - `no-index-pass`: no index job of this realm carries the id (see
+//   `WriteIndexOutcome`).
 export type WriteOutcome =
   | 'clean'
   | 'errors'
@@ -175,29 +174,15 @@ async function report(
 ): Promise<IndexingErrorsReport | Refusal> {
   let invalid = invalidWriteFilter(touchedBy, waitMs);
   if (invalid) {
-    return {
-      refusal: true,
-      kind: 'final',
-      reason: { code: 'invalid-input' },
-      requester: clearance.requester,
-      ...(clearance.effectiveUser
-        ? { effectiveUser: clearance.effectiveUser }
-        : {}),
-      message: invalid,
-    };
+    return refusal(clearance, { code: 'invalid-input' }, invalid);
   }
   let { run } = clearance;
   if (run && (await host.runHasStaged(run))) {
-    return {
-      refusal: true,
-      kind: 'final',
-      reason: { code: 'run-staged', id: url },
-      requester: clearance.requester,
-      ...(clearance.effectiveUser
-        ? { effectiveUser: clearance.effectiveUser }
-        : {}),
-      message: runStagedMessage('indexing errors'),
-    };
+    return refusal(
+      clearance,
+      { code: 'run-staged', id: url },
+      runStagedMessage('indexing errors'),
+    );
   }
   if (touchedBy !== undefined) {
     return await writeReport(
@@ -220,6 +205,24 @@ async function report(
       ...(indexPending ? { indexPending: true } : {}),
       transientRenderRetriesExhausted: retriesExhaustedCount(data),
     },
+  };
+}
+
+// A final refusal of the call the clearance names.
+function refusal(
+  clearance: Clearance,
+  reason: Refusal['reason'],
+  message: string,
+): Refusal {
+  return {
+    refusal: true,
+    kind: 'final',
+    reason,
+    requester: clearance.requester,
+    ...(clearance.effectiveUser
+      ? { effectiveUser: clearance.effectiveUser }
+      : {}),
+    message,
   };
 }
 

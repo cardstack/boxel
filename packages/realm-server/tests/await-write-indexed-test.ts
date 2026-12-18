@@ -2,10 +2,17 @@ import QUnit from 'qunit';
 const { module, test } = QUnit;
 import { basename } from 'path';
 import type { PgAdapter } from '@cardstack/postgres';
-import type { Expression } from '@cardstack/runtime-common';
+import {
+  getQueueJobCoalesceHandler,
+  type Expression,
+  type QueueCoalesceCandidate,
+  type QueueJobSpec,
+} from '@cardstack/runtime-common';
+import '@cardstack/runtime-common/tasks/indexer';
 import {
   awaitWriteIndexed,
   indexingConcurrencyGroup,
+  makeIncrementalArgsWithCallerMetadata,
   writeIndexCarriersQuery,
 } from '@cardstack/runtime-common/jobs/indexing';
 import { setupDB } from './helpers/index.ts';
@@ -316,5 +323,84 @@ module(basename(import.meta.filename), function (hooks) {
       plan.includes(INDEX),
       `the lookup should use ${INDEX}; got: ${plan}`,
     );
+  });
+
+  // A report on one write finds it only if the job that indexes it records
+  // its id. The one way into a job that records nothing is attaching to a job
+  // a worker already holds, which updates no args; the write paths that send
+  // an id set `announcesOwnWrite`, which the rule never lets attach that way.
+  module('the incremental coalesce rule and client request ids', function () {
+    let coalesce = getQueueJobCoalesceHandler('incremental-index')!;
+    let family = indexingConcurrencyGroup(realmURL);
+
+    function publish(
+      clientRequestId: string,
+      flags: { readsOwnWrite?: boolean; announcesOwnWrite?: boolean },
+    ): QueueJobSpec {
+      return {
+        jobType: 'incremental-index',
+        priority: 10,
+        timeout: 600,
+        concurrencyGroup: `${family}#user:@writer:localhost`,
+        laneFamily: family,
+        args: makeIncrementalArgsWithCallerMetadata(
+          {
+            realmURL,
+            realmUsername: 'owner',
+            changes: [{ url: `${realmURL}a.json`, operation: 'update' }],
+            ignoreData: {},
+            ...flags,
+          },
+          clientRequestId,
+          { initiatedBy: '@writer:localhost' },
+        ),
+      } as QueueJobSpec;
+    }
+
+    function job(id: number, clientRequestId: string): QueueCoalesceCandidate {
+      return { ...publish(clientRequestId, { announcesOwnWrite: true }), id };
+    }
+
+    function idsIn(args: unknown): (string | null)[] {
+      return (
+        (args as { coalescedCallers: { clientRequestId: string | null }[] })
+          .coalescedCallers ?? []
+      ).map((caller) => caller.clientRequestId);
+    }
+
+    for (let [name, flags] of [
+      ['a write that announces its pass', { announcesOwnWrite: true }],
+      [
+        'a write that reads its own write and announces its pass',
+        { readsOwnWrite: true, announcesOwnWrite: true },
+      ],
+    ] as const) {
+      test(`${name} never attaches to a running job, which would not record its id`, function (assert) {
+        let decision = coalesce({
+          incoming: publish('this-write', flags),
+          candidates: [],
+          inFlightCandidates: [job(41, 'earlier-write')],
+        });
+        assert.strictEqual(
+          decision.type,
+          'insert',
+          'it gets a job of its own, whose args carry its id',
+        );
+      });
+
+      test(`${name} joining a pending job adds its id to that job`, function (assert) {
+        let decision = coalesce({
+          incoming: publish('this-write', flags),
+          candidates: [job(42, 'earlier-write')],
+          inFlightCandidates: [job(41, 'running-write')],
+        });
+        assert.strictEqual(decision.type, 'join');
+        assert.strictEqual((decision as { jobId: number }).jobId, 42);
+        assert.deepEqual(
+          idsIn((decision as { update?: { args?: unknown } }).update?.args),
+          ['earlier-write', 'this-write'],
+        );
+      });
+    }
   });
 });

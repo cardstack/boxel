@@ -241,12 +241,7 @@ export function realmAccessContract<C extends McpCaller>(
     tests[
       'indexingErrors: a filter to one write is answered as a report on that write'
     ] = async (assert) => {
-      if (!harness.readWorkspace) {
-        throw new Error(
-          'a harness that serves indexingErrors supplies readWorkspace',
-        );
-      }
-      let { url, reader } = await harness.readWorkspace();
+      let { url, reader } = await readWorkspace();
       let outcome = await harness
         .access()
         .indexingErrors(
@@ -268,12 +263,7 @@ export function realmAccessContract<C extends McpCaller>(
     tests[
       'indexingErrors: a filter that is not well formed is refused invalid-input'
     ] = async (assert) => {
-      if (!harness.readWorkspace) {
-        throw new Error(
-          'a harness that serves indexingErrors supplies readWorkspace',
-        );
-      }
-      let { url, reader } = await harness.readWorkspace();
+      let { url, reader } = await readWorkspace();
       for (let filter of [
         { waitMs: 1 },
         { touchedBy: 'client-request-1', waitMs: -1 },

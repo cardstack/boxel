@@ -4595,9 +4595,6 @@ export interface ServedRealm {
   mount(): Promise<Realm | undefined>;
 }
 
-// An index row or rendering whose run of transient render failures has used up
-// its retries (`transientRenderRetriesExhausted`). Postgres only, like the
-// `_indexing-errors` query that reads it.
 // Narrows a query of an index table to the rows at `urls`, or leaves it
 // whole where there are none to narrow to. One parameter however many URLs a
 // write's indexing rewrote, since a module's fan-out can reach more rows than
@@ -4614,6 +4611,9 @@ function urlsPredicate(urls: string[] | undefined): Expression {
   ];
 }
 
+// An index row or rendering whose run of transient render failures has used up
+// its retries (`transientRenderRetriesExhausted`). Postgres only, like the
+// `_indexing-errors` query that reads it.
 const transientRetriesExhaustedSQL = `(jsonb_typeof(diagnostics->'transientRenderFailure') = 'array' AND COALESCE((diagnostics->>'transientRenderFailureRenders')::int, 1) > ${TRANSIENT_RENDER_FAILURE_RETRY_CAP})`;
 // A codec's redirect (`RealmCodec.redirect`), raised by `Realm.serve`'s
 // decode once Clear has admitted the call, so the work never runs, and

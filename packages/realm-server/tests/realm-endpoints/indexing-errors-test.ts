@@ -1043,6 +1043,76 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function () {
       assert.strictEqual(response.body.meta.write.outcome, 'clean');
     });
 
+    test('a request that asks not to wait answers at once, whatever waitMs it names', async function (assert) {
+      let release = await holdIndexingLane(dbAdapter, realmURL.href);
+      try {
+        let write = await patchPerson('Paper', 'no-wait-write');
+        assert.strictEqual(write.status, 200, write.text);
+        let started = Date.now();
+        let response = await report('no-wait-write', 30_000).set(
+          SKIP_INDEX_WAIT_HEADER,
+          'true',
+        );
+        assert.strictEqual(response.status, 200, response.text);
+        assert.strictEqual(response.body.meta.write.outcome, 'pending');
+        assert.ok(
+          Date.now() - started < 5_000,
+          'the report did not wait for the held indexing',
+        );
+      } finally {
+        await release();
+      }
+    });
+
+    test('a rendering of what the write indexed whose transient render failures used up their retries makes it errors, not clean', async function (assert) {
+      let write = await patchPerson('Paper', 'stale-render-write');
+      assert.strictEqual(write.status, 200, write.text);
+      let response = await report('stale-render-write', 30_000);
+      assert.strictEqual(response.body.meta.write.outcome, 'clean');
+      // Any rendering job in flight lands first, so it cannot overwrite the
+      // row this test stamps.
+      await settlePrerenderHtmlJobs(dbAdapter, realmURL.href, {
+        timeout: 60_000,
+      });
+      let cardURL = `${realmURL.href}person-1.json`;
+      await dbAdapter.execute(
+        `INSERT INTO prerendered_html (url, file_alias, realm_url, type, generation, diagnostics)
+         VALUES ($1, $1, $2, 'instance', 0, $3::jsonb)
+         ON CONFLICT (url, realm_url, type)
+         DO UPDATE SET error_doc = NULL, diagnostics = EXCLUDED.diagnostics`,
+        {
+          bind: [
+            cardURL,
+            realmURL.href,
+            JSON.stringify({
+              transientRenderFailure: ['instance'],
+              transientRenderFailureRenders:
+                TRANSIENT_RENDER_FAILURE_RETRY_CAP + 1,
+              transientRenderError: {
+                status: 504,
+                message: 'Render timed-out after 60000 ms',
+              },
+            }),
+          ],
+        },
+      );
+
+      response = await report('stale-render-write', 0);
+      assert.strictEqual(response.status, 200, response.text);
+      assert.strictEqual(response.body.meta.write.outcome, 'errors');
+      assert.deepEqual(
+        response.body.data.map(
+          (finding: {
+            type: string;
+            attributes: { channel: string; url: string };
+          }) =>
+            `${finding.type}:${finding.attributes.channel}:${finding.attributes.url}`,
+        ),
+        [`transient-render-retries-exhausted:html:${cardURL}`],
+      );
+      assert.strictEqual(response.body.meta.transientRenderRetriesExhausted, 1);
+    });
+
     test('two writes merged into one index job are each found by their own id', async function (assert) {
       let release = await holdIndexingLane(dbAdapter, realmURL.href);
       try {
