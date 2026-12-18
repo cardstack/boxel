@@ -374,7 +374,31 @@ hasn't been read, or a formula not yet prepared, reads as `null` for that
 attempt and is queued. If the attempt queued anything, its result is
 discarded, the queue drains in parallel, and the formula runs again. Only an
 attempt that queued nothing is kept, so a map over many links reads all of them
-in one round. Three rules keep this correct:
+in one round.
+
+**What a round re-runs.** Each round discovers one more hop, because a hop's
+target is known only after the previous hop is read, so a chain through `d`
+links takes `d` rounds of reads. A round does not re-run the whole path. A
+computed whose run queued anything stays pending (`Pending`), with the pending
+computeds its run reached as its children. The next round resumes the leaves
+of that tree on their own (`#resume`), and runs a computed again only once
+every pending computed below it has a kept result, in the same round. So each
+formula on a chain runs about three times (nested in the run that first
+reaches its card, resumed while its link is read, and once more when
+everything below it is kept): a 40-card chain takes about 120 runs, where
+re-running the root and every nested computed each round took 820. Resuming a
+computed on its own is safe because a kept value depends only on its card's
+data and the memo, never on which frames were above it. The exception is a
+cycle, so a resumed computed runs with its pending ancestors standing on the
+stack below it (frames with `resumes` set), and reaching one of them makes the
+pass discard the run and re-run that ancestor from its start (`#rerunFrom`).
+That ancestor's run then sees the cycle exactly as a run from the root does, so
+the loop's `computed-cycle` verdicts and their `cardsRead` are unchanged. For
+the same reason the outermost frame of a cycle seen in a run keeps no pending
+children: it resumes from its start, instead of resuming computeds that would
+only re-enter it.
+
+Four rules keep this correct:
 
 - **A nested computed whose run queued anything must not be memoized.** It saw
   a placeholder `null`. The pass counts every queuing (`#queuings`), not just
