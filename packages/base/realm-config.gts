@@ -49,20 +49,21 @@ import {
 } from '@cardstack/runtime-common';
 import { getCardDirectoryName } from '@cardstack/runtime-common/helpers/card-directory-name';
 import {
-  BoxelInput,
-  Button,
+  BoxelButton,
   FieldContainer,
   Header,
-  IconButton,
+  IconButton as BoxelIconButton,
   LoadingIndicator,
   Pill,
 } from '@cardstack/boxel-ui/components';
 import { eq, not } from '@cardstack/boxel-ui/helpers';
-import {
-  IconMinusCircle,
-  IconPlus,
-  IconTrash,
-} from '@cardstack/boxel-ui/icons';
+import { IconMinusCircle } from '@cardstack/boxel-ui/icons';
+import PlusIcon from '@cardstack/boxel-icons/plus';
+import TrashIcon from '@cardstack/boxel-icons/trash-2';
+import { Button } from '@cardstack/pretui/components/button';
+import { IconButton } from '@cardstack/pretui/components/icon-button';
+import { Input } from '@cardstack/pretui/components/input';
+import { VisuallyHidden } from '@cardstack/pretui/components/visually-hidden';
 import { ignoredByPasswordManagers } from './components/password-managers';
 import AlertTriangleIcon from '@cardstack/boxel-icons/alert-triangle';
 import CircleCheckIcon from '@cardstack/boxel-icons/circle-check';
@@ -128,7 +129,7 @@ class RoutingRuleAtom extends Component<typeof RoutingRuleField> {
       }
       .path,
       .redirect-target {
-        font-family: var(--boxel-font-family-mono, monospace);
+        font-family: var(--font-mono);
       }
       .arrow,
       .children {
@@ -486,7 +487,7 @@ class RealmSettingsEdit extends Component<typeof RealmSettingsField> {
               <th scope='col'>Setting</th>
               <th scope='col'>Value</th>
               {{#if @canEdit}}
-                <th scope='col'><span class='visually-hidden'>Remove</span></th>
+                <th scope='col'><VisuallyHidden>Remove</VisuallyHidden></th>
               {{/if}}
             </tr>
           </thead>
@@ -494,25 +495,29 @@ class RealmSettingsEdit extends Component<typeof RealmSettingsField> {
             {{#each this.displayRows key='id' as |row|}}
               <tr data-test-realm-setting-row={{row.index}}>
                 <td class='key-cell'>
-                  <BoxelInput
+                  <Input
                     @value={{row.key}}
                     @onInput={{fn this.setKey row.index}}
-                    @onChange={{this.commitKeys}}
                     @disabled={{not @canEdit}}
                     @placeholder='approver'
+                    aria-label='Setting name'
+                    {{on 'change' this.commitKeys}}
                     {{ignoredByPasswordManagers}}
                     data-test-setting-key={{row.index}}
                   />
                 </td>
                 <td class='value-cell'>
-                  <BoxelInput
-                    @value={{row.text}}
-                    @onInput={{fn this.setText row.index}}
-                    @disabled={{not @canEdit}}
-                    @placeholder={{this.valuePlaceholder}}
-                    {{ignoredByPasswordManagers}}
-                    data-test-setting-value={{row.index}}
-                  />
+                  <div class='value-input'>
+                    <Input
+                      @value={{row.text}}
+                      @onInput={{fn this.setText row.index}}
+                      @disabled={{not @canEdit}}
+                      @placeholder={{this.valuePlaceholder}}
+                      aria-label='Setting value'
+                      {{ignoredByPasswordManagers}}
+                      data-test-setting-value={{row.index}}
+                    />
+                  </div>
                   {{#if row.typeNote}}
                     <span
                       class='type-note'
@@ -526,11 +531,11 @@ class RealmSettingsEdit extends Component<typeof RealmSettingsField> {
                 {{#if @canEdit}}
                   <td class='remove-cell'>
                     <IconButton
-                      @icon={{IconTrash}}
-                      @width='18px'
-                      @height='18px'
+                      @label='Remove setting'
+                      @icon={{TrashIcon}}
+                      @appearance='plain'
+                      class='remove-setting'
                       {{on 'click' (fn this.remove row.index)}}
-                      aria-label='Remove setting'
                       data-test-remove-setting={{row.index}}
                     />
                   </td>
@@ -566,12 +571,13 @@ class RealmSettingsEdit extends Component<typeof RealmSettingsField> {
       {{/if}}
       {{#if @canEdit}}
         <Button
-          @kind='secondary'
-          @size='small'
+          @tone='neutral'
+          @appearance='outlined'
+          @size='s'
+          @icon={{PlusIcon}}
           {{on 'click' this.add}}
           data-test-add-setting
         >
-          <IconPlus width='12px' height='12px' role='presentation' />
           Add setting
         </Button>
       {{/if}}
@@ -581,6 +587,9 @@ class RealmSettingsEdit extends Component<typeof RealmSettingsField> {
         display: grid;
         justify-items: start;
         gap: var(--boxel-sp-xs);
+        /* the app's full control size, as the rest of the edit form has */
+        --pretui-field-h: var(--boxel-form-control-height);
+        --pretui-field-font-size: var(--boxel-font-size-sm);
       }
       .settings {
         width: 100%;
@@ -588,34 +597,40 @@ class RealmSettingsEdit extends Component<typeof RealmSettingsField> {
         table-layout: fixed;
       }
       th {
-        text-align: left;
+        text-align: start;
         font-weight: 600;
         font-size: var(--boxel-font-size-xs);
         line-height: var(--boxel-line-height-xs);
         letter-spacing: 0.06em;
         text-transform: uppercase;
         color: var(--muted-foreground);
-        padding-bottom: var(--boxel-sp-xxs);
+        padding-block-end: var(--boxel-sp-2xs);
       }
       td {
         vertical-align: top;
-        padding: var(--boxel-sp-xxs) var(--boxel-sp-xxs) var(--boxel-sp-xxs) 0;
+        padding-block: var(--boxel-sp-2xs);
+        padding-inline: 0 var(--boxel-sp-2xs);
       }
       .key-cell {
         width: 34%;
       }
       .remove-cell {
-        width: var(--boxel-icon-med);
-        padding-right: 0;
+        width: var(--boxel-form-control-height);
+        padding-inline-end: 0;
       }
-      .settings :deep(input) {
-        font-family: var(--boxel-font-family-mono, monospace);
-        min-width: 0;
+      /* as tall as the inputs in its row */
+      .remove-setting {
+        --pretui-button-h: var(--boxel-form-control-height);
+      }
+      /* Input sets its font to inherit, so the cell carries the mono face */
+      .key-cell,
+      .value-input {
+        font-family: var(--font-mono);
       }
       .type-note {
         display: block;
-        padding-top: var(--boxel-sp-5xs);
-        padding-left: var(--boxel-sp-xxs);
+        padding-block-start: var(--boxel-sp-5xs);
+        padding-inline-start: var(--boxel-sp-2xs);
         font-size: var(--boxel-font-size-xs);
         line-height: var(--boxel-line-height-xs);
         color: var(--muted-foreground);
@@ -623,20 +638,11 @@ class RealmSettingsEdit extends Component<typeof RealmSettingsField> {
       .settings-warning {
         font-size: var(--boxel-font-size-xs);
         line-height: var(--boxel-line-height-xs);
-        color: var(--boxel-warning-foreground, var(--muted-foreground));
-        padding-left: var(--boxel-sp-xxs);
+        color: var(--warning-ink);
+        padding-inline-start: var(--boxel-sp-2xs);
       }
       .empty {
-        margin: 0;
         color: var(--muted-foreground);
-      }
-      .visually-hidden {
-        position: absolute;
-        width: 0.0625rem;
-        height: 0.0625rem;
-        overflow: hidden;
-        clip-path: inset(50%);
-        white-space: nowrap;
       }
     </style>
   </template>
@@ -700,7 +706,7 @@ class RealmSettingsEmbedded extends Component<typeof RealmSettingsField> {
         font-weight: 600;
       }
       .value {
-        font-family: var(--boxel-font-family-mono, monospace);
+        font-family: var(--font-mono);
       }
       .empty {
         margin: 0;
@@ -1101,7 +1107,7 @@ class PolicyStanding extends GlimmerComponent<PolicyStandingSignature> {
         color: var(--foreground, var(--boxel-dark));
       }
       .issues code {
-        font-family: var(--boxel-font-family-mono, monospace);
+        font-family: var(--font-mono);
         background: var(--background, var(--boxel-light));
         padding: 0 var(--boxel-sp-5xs);
         border-radius: var(--boxel-border-radius-xs);
@@ -1275,7 +1281,7 @@ class PolicyCard extends GlimmerComponent<PolicyCardSignature> {
         display: contents;
       }
       .pointer {
-        font-family: var(--boxel-font-family-mono, monospace);
+        font-family: var(--font-mono);
         font-size: var(--boxel-font-size-2xs);
         color: var(--muted-foreground, var(--boxel-450));
         opacity: 0.75;
@@ -1464,7 +1470,7 @@ class PolicyPointerEditor extends GlimmerComponent<PolicyPointerEditorSignature>
             />
           </div>
           {{#if this.canWrite}}
-            <IconButton
+            <BoxelIconButton
               @icon={{IconMinusCircle}}
               @width='20px'
               @height='20px'
@@ -1476,7 +1482,7 @@ class PolicyPointerEditor extends GlimmerComponent<PolicyPointerEditorSignature>
           {{/if}}
         </div>
       {{else if this.canWrite}}
-        <Button
+        <BoxelButton
           class='choose'
           @kind='secondary'
           @size='tall'
@@ -1485,7 +1491,7 @@ class PolicyPointerEditor extends GlimmerComponent<PolicyPointerEditorSignature>
           data-test-realm-config-policy-choose
         >
           Link Realm Policy
-        </Button>
+        </BoxelButton>
       {{else}}
         <p class='empty'>No policy.</p>
       {{/if}}
@@ -1865,7 +1871,7 @@ class RealmConfigIsolated extends Component<typeof RealmConfig> {
         gap: var(--boxel-sp-xxs);
       }
       .rule {
-        font-family: var(--boxel-font-family-mono, monospace);
+        font-family: var(--font-mono);
         font-size: var(--boxel-font-size-sm);
       }
       .empty {

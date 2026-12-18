@@ -1,6 +1,6 @@
-import { FieldContainer } from '@cardstack/boxel-ui/components';
 import { eq } from '@cardstack/boxel-ui/helpers';
 import { IconSearchThick } from '@cardstack/boxel-ui/icons';
+import { Field } from '@cardstack/pretui/components/field';
 import { type Query, primitive } from '@cardstack/runtime-common';
 import {
   CardDef,
@@ -76,16 +76,29 @@ class SearchCardsResultIsolatedView extends Component<
         </p>
       </header>
       <div class='fields'>
-        <FieldContainer @label='Description'>
+        <Field
+          @label='Description'
+          @labelTag='span'
+          @orientation='horizontal'
+          @reserveMessage={{false}}
+          data-test-search-result-field='description'
+        >
           {{@model.cardDescription}}
-        </FieldContainer>
-        <FieldContainer @label='Results' class='results'>
+        </Field>
+        <Field
+          @label='Results'
+          @labelTag='span'
+          @orientation='horizontal'
+          @reserveMessage={{false}}
+          class='results'
+          data-test-search-result-field='results'
+        >
           <CardList
             @cardIds={{this.cardIds}}
             @format='fitted'
             @context={{@context}}
           />
-        </FieldContainer>
+        </Field>
       </div>
     </section>
     <style scoped>
@@ -96,23 +109,32 @@ class SearchCardsResultIsolatedView extends Component<
         margin-top: var(--boxel-sp-lg);
       }
       h3 {
-        margin: 0;
-        font: 600 var(--boxel-font-lg);
+        font-size: var(--boxel-font-size-lg);
+        font-weight: 600;
+        line-height: var(--boxel-line-height-lg);
       }
       pre {
         margin: 0;
         white-space: pre-wrap;
       }
       .result-count {
-        margin: 0;
         font-weight: 500;
-        color: var(--boxel-450);
+        color: var(--subtle-foreground);
+      }
+      .fields {
+        /* the values are text, so each label sits on their first line */
+        --pretui-field-label-offset: 0;
+        overflow-wrap: break-word;
+      }
+      /* the rows hold no controls, so each is only as tall as its content */
+      .fields > * {
+        min-block-size: auto;
       }
       .fields > * + * {
-        margin-top: var(--boxel-sp-xxs);
+        margin-block-start: var(--boxel-sp-2xs);
       }
       .results {
-        margin-top: var(--boxel-sp);
+        margin-block-start: var(--boxel-sp);
       }
     </style>
   </template>
