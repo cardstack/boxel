@@ -110,6 +110,12 @@ serializer [7]. It must stay in the catalog [8]. Pass-through needs no name,
 because it runs no code. `StringField` and the realm primitives in
 `packages/experiments-realm` take that path today [2].
 
+The rule costs realms little. A scan of the compiled modules of four
+production realms, the catalog among them, found one class that declares
+`[primitive]`, `PolicyPredicateField`, which names a registered serializer.
+No class in them overrides any of the four hooks, on a primitive or a
+composite [11].
+
 ## 3. Considered options
 
 - **Choose a primitive's behavior only by naming a registered serializer
@@ -135,9 +141,10 @@ because it runs no code. `StringField` and the realm primitives in
 
 ## 4. Open questions
 
-- How many production realms declare a primitive that overrides a hook? The
-  spec's first task for shadow module definitions, counting definitions that
-  rely on JavaScript outside computed fields, answers it [6]. Each one is a
+- Does any realm outside the four scanned declare a primitive that overrides
+  a hook, or names a serializer the registry lacks? The spec's first task for
+  shadow module definitions, counting definitions that rely on JavaScript
+  outside computed fields, scans every realm [6]. Each one it finds is a
   backlog entry the codemod can't translate.
 
 ## 5. Sources
@@ -163,6 +170,10 @@ because it runs no code. `StringField` and the realm primitives in
    but serializers may not; `PolicyPredicateField` is a good example.
 10. Luke Melia, 2026-12-18: an unnamed serializer being a pass-through is
     fine.
+11. The Indexing Speed Up spike's export of compiled module bodies, scanned
+    2026-12-18: the modules with a body in four production realms (1,458 in
+    all), read with a syntax tree for computed class keys. It doesn't cover
+    modules the export holds no body for.
 
 ## 6. Remediation
 
