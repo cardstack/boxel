@@ -110,7 +110,9 @@ step (ADR 055 §1.5).
 A tool's result MUST carry a URL only in a field whose name says it is one
 (`url`, `module`, `href`), and MUST take identifiers from the model in the
 form the route takes them, canonicalizing what the model sends (ADR 002
-§1.3).
+§1.3). A card's or a file's `id` is its URL, as a realm's JSON:API resource
+and ChatGPT's `search`/`fetch` convention both name it, so `id` counts as
+such a field where it holds that URL.
 
 ## 2. Rationale
 
