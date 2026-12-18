@@ -12,6 +12,18 @@ versions may change syntax behavior until `1.0.0`.
 
 ### Added
 
+- **Evaluating formulas that read through links, without card-api.**
+  `createLinkedEvaluationPass(reader, options)` evaluates a computed field
+  over cards held as stored data, reading each linked card through a
+  host-supplied async `LinkedCardReader`. It reads only the cards on the
+  paths the formula follows, evaluates a linked card's own computed fields
+  when the path reaches them, and keeps one memo for the whole pass. A
+  missing or broken target reads as `null`, an evaluation error makes the
+  field it happened in `null` with the reason `evaluation-error`, and a
+  computed field that reaches the same card and field again is `null` with
+  the reason `computed-cycle`. Each result lists every linked card it read.
+  Browser evaluation through `bxl()` is unchanged.
+
 - **Request-context builtins for card operations.** A new eager
   `request-context` library gives a program what one request carries:
   `params("key")` reads the payload the caller sent, `actor()` returns the

@@ -280,6 +280,24 @@ export type {
 
 export { loadAllFormulaExtensions } from './bxl/bridge/lazy-formulas.ts';
 
+export { createLinkedEvaluationPass } from './bxl/bridge/linked-cards.ts';
+export type {
+  LinkedCard,
+  LinkedCardRead,
+  LinkedCardReader,
+  LinkedCardType,
+  LinkedComputed,
+  LinkedEvaluationPass,
+  LinkedEvaluationPassOptions,
+  LinkedEvaluationStats,
+  LinkedFieldDefinition,
+  LinkedFieldEvaluation,
+  LinkedFieldKind,
+  LinkedFields,
+  LinkedNullReason,
+  LinkedStoredFields,
+} from './bxl/bridge/linked-cards.ts';
+
 export {
   BXL_AUTHORIZATION_IR_SCHEMA,
   BXL_AUTHORIZATION_SCHEMA,
