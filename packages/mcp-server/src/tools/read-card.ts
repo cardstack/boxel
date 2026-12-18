@@ -37,7 +37,8 @@ export const readCardTool: McpTool = {
       'and its `attributes` and `relationships`, computed fields included. ' +
       '`etag` and `contentVersion` are the two versions of what you read: a ' +
       'write that changes the card sends one of them back, so it is refused ' +
-      'if the card changed since. `can` lists what you may do to the card ' +
+      'if the card changed since. `etag` is left out where the realm gives ' +
+      'none, as for a card that reads another workspace. `can` lists what you may do to the card ' +
       'now (`update`, `delete`); it is advisory, since each call is judged ' +
       'again when it is made. A card that failed to index is answered with ' +
       'its `error` instead of its fields: read its stored file with `fetch` ' +
