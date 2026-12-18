@@ -12,14 +12,17 @@
 // own at the status the write chose (`card-write-refused`), and a failure
 // (a 5xx) is thrown as a `ProcedureFailure`.
 //
-// What stays HTTP-shaped belongs to the route's codec: reading the body, the
-// response's status and headers, and the write-timing line, whose stages
-// the work times into the `RequestTimings` the codec hands it.
+// What stays HTTP-shaped belongs to the route's codec: reading the body and
+// the request's headers (`WriteCall`), the response's status and headers, and
+// the write-timing line, whose stages the work times into the
+// `RequestTimings` the codec hands it.
 
 import {
   ANONYMOUS_CARD_CREATE,
   ANONYMOUS_CARD_UPDATE,
+  type AnonymousSource,
 } from '../../anonymous-admission.ts';
+import type { WriteContext } from '../../realm-history.ts';
 import type { CardResource } from '../../resource-types.ts';
 import { isCardResource } from '../../card-document-shape.ts';
 import type { RequestTimings } from '../../request-timings.ts';
@@ -69,9 +72,41 @@ export interface CardWriteInput {
   url: string;
   // The request's document, as sent.
   body: string;
+  // What the write reads of the call beyond its document.
+  call: WriteCall;
   // The stages of the write, timed as it passes them, for the route's
   // write-timing line.
   timings: RequestTimings;
+}
+
+// What a write reads of the call it serves beyond its document, as the
+// route's adapter decodes it from the request (ADR 055 §1.1). The realm's
+// writes read it in the helpers they share: resolution and the policy gate,
+// the anonymous charge, the `If-Match` precondition and the commit's options.
+export interface WriteCall {
+  // The call's method and URL, as the write's refusals name them.
+  method: string;
+  url: string;
+  // The media types the caller accepts, as sent, which a refusal of a file
+  // the write can't serve names.
+  accept: string | null;
+  // `If-Match`, as sent: null where the call sent none.
+  ifMatch: string | null;
+  // The caller's own handle on the write, which the index event it produces
+  // echoes, as sent.
+  clientRequestId: string | null;
+  // The write answers without waiting for its own index pass: its caller
+  // asked not to wait, or it is made from inside a render, whose pass would
+  // need the render slot that caller holds.
+  skipsIndexWait: boolean;
+  // Who and what the write is made through, for the realm's history.
+  writeContext: WriteContext;
+  // The confirmation a write that changes what a policy shares sends, if
+  // any.
+  policyAuditConfirmation: string | null;
+  // Where the call comes from, for the count of a caller the realm admitted
+  // without a session.
+  anonymousSource: AnonymousSource;
 }
 
 // The document a create writes: the card, and the cards it side-loads.
@@ -123,6 +158,7 @@ async function create(
   return await host.createCard(clearance, {
     url: input.url,
     document,
+    call: input.call,
     timings: input.timings,
   });
 }

@@ -763,6 +763,7 @@ import {
   type CardCreateDocument,
   type CardWriteInput,
   type CardWritten,
+  type WriteCall,
 } from './realm-procedures/procedures/card-write.ts';
 import {
   entryHtml,
@@ -941,6 +942,8 @@ import {
 } from './spliced-content.ts';
 import {
   POLICY_OPENS_SHARES_CODE,
+  policyAuditConfirmation,
+  policyAuditOptions,
   policyAuditOptionsFor,
   type PolicyAuditOptions,
   type PolicyShareAudit,
@@ -1642,13 +1645,31 @@ function skipsIndexWait(request: Request): boolean {
 // PATCH), and for at most `indexWaitBudgetMs` on one whose answer is not
 // (`/_operations`, a card DELETE).
 function indexWaitOptions(
-  request: Request,
+  { skipsIndexWait }: Pick<WriteCall, 'skipsIndexWait'>,
   { bounded }: { bounded: boolean },
 ): { waitForIndex?: false; indexWaitBudgetMs?: number } {
-  if (skipsIndexWait(request)) {
+  if (skipsIndexWait) {
     return { waitForIndex: false };
   }
   return bounded ? { indexWaitBudgetMs: indexWaitBudgetMs() } : {};
+}
+
+// What a write reads of the HTTP request it came in on beyond its document
+// (see `WriteCall`): what a write route's adapter decodes, and what the
+// realm's handlers that are still HTTP-shaped hand the helpers they share
+// with the card writes.
+function writeCallOf(request: Request): WriteCall {
+  return {
+    method: request.method,
+    url: request.url,
+    accept: request.headers.get('accept'),
+    ifMatch: request.headers.get('if-match'),
+    clientRequestId: request.headers.get('X-Boxel-Client-Request-Id'),
+    skipsIndexWait: skipsIndexWait(request),
+    writeContext: writeContextFromHeaders(request.headers),
+    policyAuditConfirmation: policyAuditConfirmation(request.headers),
+    anonymousSource: anonymousSourceOf(request),
+  };
 }
 // Whether `work` settles within `ms`. A rejection counts as settling: the
 // caller awaits `work` itself to learn how it went, and that is where the
@@ -5053,10 +5074,6 @@ export class Realm {
   // The call each clearance was granted to, so a procedure's host can answer
   // who that call reads other realms as (`crossRealmReader`).
   #clearedContexts = new WeakMap<Clearance, RequestContext>();
-  // The HTTP request each call a served route admitted came in on, for the
-  // host members whose realm code reads the request rather than values
-  // decoded from it (the card writes': see `#servedRequestOf`).
-  #servedRequests = new WeakMap<RequestContext, Request>();
   // The draft of each call Clear is judging, until it has judged it.
   #drafts = new WeakMap<RequestContext, ClearanceDraft>();
   // The route each procedure-served handler stands for (`Realm.serve`),
@@ -10173,7 +10190,7 @@ export class Realm {
     // One row peek per target for the whole request: entries often name the
     // same card, and which behavior a name resolves to is read off the
     // target's stored type.
-    let caller = this.#callerOf(request, requestContext);
+    let caller = this.#callerOf(writeCallOf(request), requestContext);
     let coarseDeclined = this.#coarseDeclined(requestContext);
     // A run's batch resolves, is gated and reads against the realm as the run
     // sees it, with the cards it staged as it staged them (see
@@ -10459,7 +10476,7 @@ export class Realm {
       // outside the realm is counted before it sends, since a request that
       // has gone cannot be refused afterwards.
       let anonymousCommit = this.#anonymous.commitOptions(
-        request,
+        anonymousSourceOf(request),
         requestContext,
         scope,
         () => entries.length,
@@ -10576,7 +10593,10 @@ export class Realm {
           // when the caller asks, so a stalled pool costs the caller a
           // pending generation rather than an answer to a write that has
           // already landed.
-          ...indexWaitOptions(request, { bounded: true }),
+          ...indexWaitOptions(
+            { skipsIndexWait: skipsIndexWait(request) },
+            { bounded: true },
+          ),
           ...this.#mintPosture(coarseDeclined),
           ...anonymousCommit,
         });
@@ -11852,24 +11872,14 @@ export class Realm {
     return address ? { callApiAnonymous: { address } } : {};
   }
 
-  // The HTTP call a clearance was granted to, for a host member whose realm
-  // code reads the request: the card writes, whose resolution, gate,
-  // anonymous charge, conditional precondition and commit options read the
-  // request's headers in helpers they share with the realm's other writes
-  // (a gap ADR 055's remediation lists under §1.1). Only a served route's call
-  // has one; `/mcp` runs no card write.
-  #servedRequestOf(clearance: Clearance): {
-    request: Request;
-    requestContext: RequestContext;
-  } {
+  // The call a clearance was granted to, for a host member that acts as that
+  // call: the card writes, which write as its caller, under its run's overlay.
+  #clearedContextOf(clearance: Clearance): RequestContext {
     let requestContext = this.#clearedContexts.get(clearance);
-    let request = requestContext && this.#servedRequests.get(requestContext);
-    if (!requestContext || !request) {
-      throw new Error(
-        `a card write runs only for an HTTP call this realm cleared`,
-      );
+    if (!requestContext) {
+      throw new Error(`a card write runs only for a call this realm cleared`);
     }
-    return { request, requestContext };
+    return requestContext;
   }
 
   // Who this request's read is served to, which a card it reaches in another
@@ -11903,14 +11913,14 @@ export class Realm {
   // caller's own handle on this request, echoed on the index event a write
   // produces so the client can tell its own event from anyone else's.
   #callerOf(
-    request: Request,
+    call: Pick<WriteCall, 'clientRequestId' | 'policyAuditConfirmation'>,
     requestContext: RequestContext,
   ): OperationsCaller {
     return {
       actor: requestContext.authenticatedUser ?? '',
-      clientRequestId: request.headers.get('X-Boxel-Client-Request-Id') ?? '',
-      policyAudit: policyAuditOptionsFor(
-        request,
+      clientRequestId: call.clientRequestId ?? '',
+      policyAudit: policyAuditOptions(
+        call.policyAuditConfirmation,
         requestContext.authenticatedUser,
         { oauthCaller: Boolean(requestContext.oauthCaller) },
       ),
@@ -13880,7 +13890,7 @@ export class Realm {
       let source: OperationSourceResult | undefined;
       try {
         source = await this.#readStoredSource(
-          this.#callerOf(request, requestContext),
+          this.#callerOf(writeCallOf(request), requestContext),
           fileRef.path,
           {
             // Nothing here holds on to the bytes, so a `HEAD` asks only for
@@ -13992,7 +14002,7 @@ export class Realm {
       localPath,
       fileRef,
       etag,
-      this.#callerOf(request, requestContext),
+      this.#callerOf(writeCallOf(request), requestContext),
     );
   }
 
@@ -14030,7 +14040,7 @@ export class Realm {
     if (fileRef[Symbol.for('shimmed-module')]) {
       return notThere();
     }
-    let caller = this.#callerOf(request, requestContext);
+    let caller = this.#callerOf(writeCallOf(request), requestContext);
     let admitted: OperationSourceResult | undefined;
     try {
       admitted = await this.#readStoredSource(caller, fileRef.path, {
@@ -21004,10 +21014,9 @@ export class Realm {
   // lost-update guard the commit doesn't keep, and the run's own staged card
   // has no validator to compare. `*`, or no `If-Match`, asks nothing.
   #runConditionalWrite(
-    request: Request,
+    { method, ifMatch }: Pick<WriteCall, 'method' | 'ifMatch'>,
     url: URL,
   ): (() => Promise<void>) | undefined {
-    let ifMatch = request.headers.get('if-match');
     if (ifMatch === null || ifMatch.trim() === '*') {
       return undefined;
     }
@@ -21018,7 +21027,7 @@ export class Realm {
         code: 'version-conflict',
         title: 'Precondition Failed',
         detail:
-          `${request.method} of ${url.href} sent If-Match: ${ifMatch}, and ` +
+          `${method} of ${url.href} sent If-Match: ${ifMatch}, and ` +
           `an automation run's write is staged until the run commits, so ` +
           `it can't be made conditional on a card's version`,
       });
@@ -21404,14 +21413,19 @@ export class Realm {
   // write of a document the procedure has already found to be a card
   // document, under the directory the call names.
   async #createCard(
-    request: Request,
     requestContext: RequestContext,
     clearance: Clearance,
     {
       url,
       document,
+      call,
       timings,
-    }: { url: string; document: CardCreateDocument; timings: RequestTimings },
+    }: {
+      url: string;
+      document: CardCreateDocument;
+      call: WriteCall;
+      timings: RequestTimings;
+    },
   ): Promise<CardWritten | Refusal> {
     // A skip-index-wait caller (see SKIP_INDEX_WAIT_HEADER) gets the same
     // write-side treatment as a prerender write: index deferred, answer from
@@ -21424,7 +21438,7 @@ export class Realm {
     // the checks every staged write meets (see `#runBatchCore`). The overlay
     // is never indexed, so the run is answered from the echo too.
     let run = this.#runOverlay(requestContext);
-    let answerFromEcho = skipsIndexWait(request) || run !== undefined;
+    let answerFromEcho = call.skipsIndexWait || run !== undefined;
     let { data: primaryResource, included: maybeIncluded } = document;
     let lid =
       typeof primaryResource.lid === 'string' ? primaryResource.lid : undefined;
@@ -21440,7 +21454,7 @@ export class Realm {
     let result: BatchEntryResult;
     try {
       admission = await this.#admitCardWrite(
-        request,
+        call,
         requestContext,
         () => this.#createTarget(primaryResource, requestContext),
         'create',
@@ -21484,10 +21498,10 @@ export class Realm {
           [entry],
           {
             ...admission.batch,
-            clientRequestId: request.headers.get('X-Boxel-Client-Request-Id'),
-            history: writeContextFromHeaders(request.headers),
-            policyAudit: policyAuditOptionsFor(
-              request,
+            clientRequestId: call.clientRequestId,
+            history: call.writeContext,
+            policyAudit: policyAuditOptions(
+              call.policyAuditConfirmation,
               requestContext.authenticatedUser,
               { oauthCaller: Boolean(requestContext.oauthCaller) },
             ),
@@ -21506,7 +21520,7 @@ export class Realm {
             // the module off disk rather than out of the index, and the commit
             // drops a rewritten module's cached definition as it writes the
             // bytes.
-            ...indexWaitOptions(request, { bounded: false }),
+            ...indexWaitOptions(call, { bounded: false }),
             reportStoredContent: answerFromEcho,
             // A side-load claiming another realm is not this realm's to
             // create, and a `POST` carrying one has always stored the card
@@ -21519,7 +21533,7 @@ export class Realm {
     } catch (err: unknown) {
       return this.#cardWriteRefusalValue(
         await admission.seenBy(err),
-        request,
+        call.url,
         requestContext,
         clearance,
         { lid },
@@ -21670,10 +21684,9 @@ export class Realm {
   // because the document depends on another realm — fails the precondition:
   // "this is the card you saw" is a claim the realm cannot make.
   #conditionalWrite(
-    request: Request,
+    { method, ifMatch }: Pick<WriteCall, 'method' | 'ifMatch'>,
     url: URL,
   ): (() => Promise<void>) | undefined {
-    let ifMatch = request.headers.get('if-match');
     // `null` is an absent header, `''` a present one whose value is empty.
     // Only the first asks for nothing, so they cannot share a test — see the
     // refusal below for what the second means.
@@ -21687,7 +21700,7 @@ export class Realm {
         code: 'version-conflict',
         title: 'Precondition Failed',
         detail:
-          `${request.method} of ${url.href} requires the card to match ` +
+          `${method} of ${url.href} requires the card to match ` +
           `If-Match: ${ifMatch}, and it does not`,
       });
     };
@@ -21727,7 +21740,7 @@ export class Realm {
           code: 'version-conflict',
           title: 'Precondition Failed',
           detail:
-            `${request.method} of ${url.href} sent an If-Match naming no ` +
+            `${method} of ${url.href} sent an If-Match naming no ` +
             `validator, so nothing can match it; re-read the card and send ` +
             `the ETag that read returns`,
         });
@@ -21787,7 +21800,7 @@ export class Realm {
         });
         if (!settled) {
           this.#log.warn(
-            `conditional ${request.method} of ${url.href} refused: ` +
+            `conditional ${method} of ${url.href} refused: ` +
               `the index lane family ${indexingConcurrencyGroup(this.url)} did not settle, so the ` +
               `index cannot be compared against`,
           );
@@ -21867,14 +21880,14 @@ export class Realm {
 
   // The card+json `PATCH`, for `updateCard` (see `RealmProcedureHost`).
   async #patchCardInstance(
-    request: Request,
     requestContext: RequestContext,
     clearance: Clearance,
     {
       url,
       body,
+      call,
       timings,
-    }: { url: string; body: string; timings: RequestTimings },
+    }: { url: string; body: string; call: WriteCall; timings: RequestTimings },
   ): Promise<CardWritten | Refusal> {
     let localPath = this.paths.local(new URL(url));
     let instanceURL = this.paths.fileURL(localPath).href.replace(/\.json$/, '');
@@ -21886,13 +21899,13 @@ export class Realm {
       // First, so a caller the realm ACL declined is told nothing about what
       // the path holds before the gate has admitted them to the card there.
       admission = await this.#admitCardWrite(
-        request,
+        call,
         requestContext,
         () => ({ kind: 'instance', url: instanceURL }),
         'update',
       );
       return await this.#patchAdmittedCard(
-        request,
+        call,
         requestContext,
         clearance,
         timings,
@@ -21901,7 +21914,7 @@ export class Realm {
     } catch (err: unknown) {
       return this.#cardWriteRefusalValue(
         await admission.seenBy(err),
-        request,
+        call.url,
         requestContext,
         clearance,
         { id: instanceURL },
@@ -21914,7 +21927,7 @@ export class Realm {
   // batch runs passes through `admission.answer`, which the gate's refusal
   // replaces for a caller who may not be told it.
   async #patchAdmittedCard(
-    request: Request,
+    call: WriteCall,
     requestContext: RequestContext,
     clearance: Clearance,
     timings: RequestTimings,
@@ -21941,14 +21954,14 @@ export class Realm {
       return await admission.answer(
         cardWriteRefused(clearance, {
           status: 415,
-          detail: `request for ${request.url} can't be fulfilled for accept header ${request.headers.get('accept')}`,
+          detail: `request for ${call.url} can't be fulfilled for accept header ${call.accept}`,
         }),
       );
     }
     let notAllowed = () =>
       cardWriteRefused(clearance, {
         status: 405,
-        detail: `${request.method} not allowed for ${request.url}`,
+        detail: `${call.method} not allowed for ${call.url}`,
       });
     if (localPath.startsWith('_')) {
       return await admission.answer(notAllowed());
@@ -21970,7 +21983,7 @@ export class Realm {
     // meets the checks every staged write meets (see `#runBatchCore`). The
     // overlay is never indexed, so the run is answered from the echo, also
     // for a patch that changed nothing.
-    let answerFromEcho = skipsIndexWait(request) || run !== undefined;
+    let answerFromEcho = call.skipsIndexWait || run !== undefined;
 
     // A body that isn't JSON is the caller's mistake, and gets a 400 like the
     // other bodies this route can't use. JSON that isn't an object has no
@@ -22000,8 +22013,8 @@ export class Realm {
     // refused anyway still gets the 400 naming what is wrong with it and a
     // 412 means only that the card moved. It runs inside the commit's lock.
     let precondition = run
-      ? this.#runConditionalWrite(request, new URL(instanceURL))
-      : this.#conditionalWrite(request, new URL(instanceURL));
+      ? this.#runConditionalWrite(call, new URL(instanceURL))
+      : this.#conditionalWrite(call, new URL(instanceURL));
 
     // The merge belongs to the update this stages: arrays replacing rather
     // than merging into what is there, the realm-managed `meta` keys a client
@@ -22043,10 +22056,10 @@ export class Realm {
           ],
           {
             ...admission.batch,
-            clientRequestId: request.headers.get('X-Boxel-Client-Request-Id'),
-            history: writeContextFromHeaders(request.headers),
-            policyAudit: policyAuditOptionsFor(
-              request,
+            clientRequestId: call.clientRequestId,
+            history: call.writeContext,
+            policyAudit: policyAuditOptions(
+              call.policyAuditConfirmation,
               requestContext.authenticatedUser,
               { oauthCaller: Boolean(requestContext.oauthCaller) },
             ),
@@ -22055,7 +22068,7 @@ export class Realm {
               : {}),
             // The same trade a create makes, for the same two reasons — see
             // `createCard`, where the deadlock this avoids is spelled out.
-            ...indexWaitOptions(request, { bounded: false }),
+            ...indexWaitOptions(call, { bounded: false }),
             // Read by both answers a patch can give that do not come from the
             // index: the deferred write's echo, and the browser-test fallback
             // below.
@@ -22384,7 +22397,7 @@ export class Realm {
   // whose grant on this card reaches none of them. The operations envelope
   // carries each as a create entry of its own, judged by its own grants.
   async #admitCardWrite(
-    request: Request,
+    call: WriteCall,
     requestContext: RequestContext,
     // Undefined for a create whose type can't be named before the card lands
     // (see `#createTarget`).
@@ -22406,11 +22419,11 @@ export class Realm {
     let core = run
       ? this.#runOperationCore(run, requestContext.automationRun!)
       : this.operationCore;
-    let caller = this.#callerOf(request, requestContext);
+    let caller = this.#callerOf(call, requestContext);
     let scope = newOperationScope(core, {
       caller: scopeCallerFor(caller.actor),
       coarseDeclined,
-      route: cardJsonRoute(request.method),
+      route: cardJsonRoute(call.method),
       anonymousRequest: this.#anonymous.anonymousRequestFor(requestContext),
     });
     let target = targetOf();
@@ -22482,7 +22495,12 @@ export class Realm {
     // refusal here says no more than the gate's own.
     let batch = {
       ...this.#mintPosture(coarseDeclined),
-      ...this.#anonymous.commitOptions(request, requestContext, scope, () => 1),
+      ...this.#anonymous.commitOptions(
+        call.anonymousSource,
+        requestContext,
+        scope,
+        () => 1,
+      ),
     };
     let assertDestination = (directory: string) => {
       if (batch.mintIds && directory !== '') {
@@ -22714,7 +22732,7 @@ export class Realm {
       : this.operationCore;
     let storedAt = (path: LocalPath) =>
       this.#storedForVerbatimWrite(path, core);
-    let caller = this.#callerOf(request, requestContext);
+    let caller = this.#callerOf(writeCallOf(request), requestContext);
     let scope = newOperationScope(core, {
       caller: scopeCallerFor(caller.actor),
       coarseDeclined,
@@ -23285,7 +23303,7 @@ export class Realm {
   // refusal is logged here in the same words, where it is decided.
   #cardWriteRefusalValue(
     err: unknown,
-    request: Request,
+    url: string,
     requestContext: RequestContext,
     clearance: Clearance,
     identity: { id?: string; lid?: string } = {},
@@ -23297,8 +23315,8 @@ export class Realm {
       case 'not-found':
         return workRefusal(
           clearance,
-          { code: 'not-found', id: request.url },
-          `Could not find ${request.url}`,
+          { code: 'not-found', id: url },
+          `Could not find ${url}`,
         );
       case 'sign-in':
         return disclose(
@@ -24310,7 +24328,12 @@ export class Realm {
       input: async (request) => {
         let timings = new RequestTimings();
         clocks.set(request, { timings, startedAt: Date.now() });
-        return { url: request.url, body: await request.text(), timings };
+        return {
+          url: request.url,
+          body: await request.text(),
+          call: writeCallOf(request),
+          timings,
+        };
       },
       encode: (written, { requestContext }) =>
         createResponse({
@@ -24865,6 +24888,7 @@ export class Realm {
     // soft delete, through the run's batch (see `#runBatchCore`). A run that
     // may only read removes nothing.
     let run = this.#runOverlay(requestContext);
+    let call = writeCallOf(request);
     let requestedPath = this.paths.local(new URL(request.url));
     let reqURL = request.url.replace(/\.json$/, '');
     // strip off query params
@@ -24877,7 +24901,7 @@ export class Realm {
       // First, so a caller the realm ACL declined is told nothing about what
       // the path holds before the gate has admitted them to the card there.
       admission = await this.#admitCardWrite(
-        request,
+        call,
         requestContext,
         () => ({ kind: 'instance', url: url.href }),
         'delete',
@@ -24907,8 +24931,8 @@ export class Realm {
         { href: url.href },
       );
       let precondition = run
-        ? this.#runConditionalWrite(request, url)
-        : this.#conditionalWrite(request, url);
+        ? this.#runConditionalWrite(call, url)
+        : this.#conditionalWrite(call, url);
       await this.#sealAdmittedCardWrite(requestContext, admission);
       // Whether there is a card here is settled by the stored file, read
       // inside the same lock the removal happens under. That is what makes a
@@ -24926,7 +24950,7 @@ export class Realm {
           history: writeContextFromHeaders(request.headers),
           // A 204 reads nothing from the index, so the removal's own pass is
           // waited for only as long as `indexWaitOptions` allows.
-          ...indexWaitOptions(request, { bounded: true }),
+          ...indexWaitOptions(call, { bounded: true }),
           ...(requestContext.authenticatedUser
             ? { actor: requestContext.authenticatedUser }
             : {}),
@@ -25041,9 +25065,6 @@ export class Realm {
               // raises it, which stops `executeProcedure` before the work,
               // and it is answered below (see `CodecRedirect`).
               input: async () => {
-                if (state.context) {
-                  this.#servedRequests.set(state.context, request);
-                }
                 let location = codec.redirect?.(request);
                 if (location !== undefined) {
                   throw new CodecRedirect(location);
@@ -25467,24 +25488,18 @@ export class Realm {
           ? await this.#crossRealmReaderOf(context)
           : { anonymous: true };
       },
-      createCard: async (clearance, write) => {
-        let { request, requestContext } = this.#servedRequestOf(clearance);
-        return await this.#createCard(
-          request,
-          requestContext,
+      createCard: async (clearance, write) =>
+        await this.#createCard(
+          this.#clearedContextOf(clearance),
           clearance,
           write,
-        );
-      },
-      updateCard: async (clearance, write) => {
-        let { request, requestContext } = this.#servedRequestOf(clearance);
-        return await this.#patchCardInstance(
-          request,
-          requestContext,
+        ),
+      updateCard: async (clearance, write) =>
+        await this.#patchCardInstance(
+          this.#clearedContextOf(clearance),
           clearance,
           write,
-        );
-      },
+        ),
       runHasStagedAnywhere: (run) => this.#runHasStagedAnywhere(run),
       withStagedCards: async (run, body) =>
         JSON.stringify(

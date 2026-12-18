@@ -23,6 +23,7 @@ import {
   createCard,
   updateCard,
   type CardWritten,
+  type WriteCall,
 } from '@cardstack/runtime-common/realm-procedures/procedures/card-write';
 import { cardTypeSummary } from '@cardstack/runtime-common/realm-procedures/procedures/card-type-summary';
 import {
@@ -73,6 +74,26 @@ import type { SearchEntryFieldset } from '@cardstack/runtime-common/search-entry
 // it asks of the realm.
 
 const REALM = 'http://realm.test/';
+
+// What a write's adapter decodes of its call (`WriteCall`): here a `POST`
+// whose caller asked not to wait for indexing, with no `If-Match`.
+const CALL: WriteCall = {
+  method: 'POST',
+  url: `${REALM}people/`,
+  accept: 'application/vnd.card+json',
+  ifMatch: null,
+  clientRequestId: 'client-request-1',
+  skipsIndexWait: true,
+  writeContext: { channel: 'api' },
+  policyAuditConfirmation: null,
+  anonymousSource: {
+    authorization: true,
+    clientIP: null,
+    infra: false,
+    loggedRoute: 'POST /people/',
+    correlationId: null,
+  },
+};
 const USER = '@views-user:example.test';
 
 const requester: UserRequester = {
@@ -247,7 +268,12 @@ module(`realm-procedures/${basename(import.meta.filename)}`, function () {
     async function refusedFor(body: string): Promise<Refusal> {
       let { executed } = await execute(
         createCard,
-        { url: `${REALM}people/`, body, timings: new RequestTimings() },
+        {
+          url: `${REALM}people/`,
+          body,
+          call: CALL,
+          timings: new RequestTimings(),
+        },
         refusingHost,
       );
       return refusalOf(executed);
@@ -298,7 +324,7 @@ module(`realm-procedures/${basename(import.meta.filename)}`, function () {
       );
     });
 
-    test('a card document reaches the realm parsed, with the url and the timings', async function (assert) {
+    test('a card document reaches the realm parsed, with the url, the call and the timings', async function (assert) {
       let asked: Parameters<RealmProcedureHost['createCard']>[] = [];
       let host: Host = {
         createCard: async (...args) => {
@@ -313,6 +339,7 @@ module(`realm-procedures/${basename(import.meta.filename)}`, function () {
         {
           url: `${REALM}people/`,
           body: JSON.stringify({ data: PERSON, included: [PET] }),
+          call: CALL,
           timings,
         },
         host,
@@ -334,6 +361,7 @@ module(`realm-procedures/${basename(import.meta.filename)}`, function () {
       }
       assert.strictEqual(write.url, `${REALM}people/`);
       assert.deepEqual(write.document, { data: PERSON, included: [PET] });
+      assert.strictEqual(write.call, CALL);
       assert.strictEqual(write.timings, timings);
     });
 
@@ -351,6 +379,7 @@ module(`realm-procedures/${basename(import.meta.filename)}`, function () {
         {
           url: REALM,
           body: JSON.stringify({ data: PERSON }),
+          call: CALL,
           timings: new RequestTimings(),
         },
         host,
@@ -362,8 +391,14 @@ module(`realm-procedures/${basename(import.meta.filename)}`, function () {
 
   module('updateCard', function () {
     type Host = ProcedureHost<typeof updateCard>;
+    const PATCH_CALL: WriteCall = {
+      ...CALL,
+      method: 'PATCH',
+      url: `${REALM}people/1`,
+      ifMatch: '"abc"',
+    };
 
-    test('forwards the url, the body as sent and the timings, and returns what the realm wrote', async function (assert) {
+    test('forwards the url, the body as sent, the call and the timings, and returns what the realm wrote', async function (assert) {
       let asked: Parameters<RealmProcedureHost['updateCard']>[] = [];
       let updated: CardWritten = {
         kind: 'updated',
@@ -385,7 +420,12 @@ module(`realm-procedures/${basename(import.meta.filename)}`, function () {
       // the call, so a body that isn't JSON still reaches it.
       let { executed, cleared } = await execute(
         updateCard,
-        { url: `${REALM}people/1`, body: '{ not json', timings },
+        {
+          url: `${REALM}people/1`,
+          body: '{ not json',
+          call: PATCH_CALL,
+          timings,
+        },
         host,
         { target: `${REALM}people/1` },
       );
@@ -398,8 +438,10 @@ module(`realm-procedures/${basename(import.meta.filename)}`, function () {
       assert.deepEqual(asked[0][1], {
         url: `${REALM}people/1`,
         body: '{ not json',
+        call: PATCH_CALL,
         timings,
       });
+      assert.strictEqual(asked[0][1].call, PATCH_CALL);
       assert.strictEqual(asked[0][1].timings, timings);
     });
 
@@ -421,6 +463,7 @@ module(`realm-procedures/${basename(import.meta.filename)}`, function () {
         {
           url: `${REALM}people/1`,
           body: JSON.stringify({ data: PERSON }),
+          call: CALL,
           timings: new RequestTimings(),
         },
         host,

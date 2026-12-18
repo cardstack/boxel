@@ -51,6 +51,7 @@ import type { RequestTimings } from '../request-timings.ts';
 import type {
   CardCreateDocument,
   CardWritten,
+  WriteCall,
 } from './procedures/card-write.ts';
 
 // What a realm procedure declares about itself, beside its code: its name,
@@ -291,15 +292,17 @@ export interface RealmProcedureHost {
   // disk say where the index has no row for it; undefined for no file.
   fileMeta(path: LocalPath): Promise<SingleFileMetaDocument | undefined>;
   // A card+json create of `write.document` under the directory `write.url`
-  // names, as the call the clearance was granted to: resolved, judged by the
-  // policy gate where the caller needs it, sealed where the realm is
-  // archived, and committed (staged in its overlay for a run). A refusal is
-  // returned; a failure (a 5xx) is thrown as a `ProcedureFailure`.
+  // names, as the call the clearance was granted to, with what the write
+  // reads of that call (`write.call`): resolved, judged by the policy gate
+  // where the caller needs it, sealed where the realm is archived, and
+  // committed (staged in its overlay for a run). A refusal is returned; a
+  // failure (a 5xx) is thrown as a `ProcedureFailure`.
   createCard(
     clearance: Clearance,
     write: {
       url: string;
       document: CardCreateDocument;
+      call: WriteCall;
       timings: RequestTimings;
     },
   ): Promise<CardWritten | Refusal>;
@@ -308,7 +311,12 @@ export interface RealmProcedureHost {
   // gate admits before the document is read. As `createCard` otherwise.
   updateCard(
     clearance: Clearance,
-    write: { url: string; body: string; timings: RequestTimings },
+    write: {
+      url: string;
+      body: string;
+      call: WriteCall;
+      timings: RequestTimings;
+    },
   ): Promise<CardWritten | Refusal>;
 }
 
