@@ -168,6 +168,7 @@ export function registerOAuthProviderRoutes(
       realmAccess: inProcessRealmAccess({
         ...server,
         oauthResource: {
+          id: resource.id,
           scopes: resource.scopes,
           challenge: (options) => bearerChallenge(issuer, resource, options),
         },

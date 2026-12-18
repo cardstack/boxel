@@ -630,6 +630,73 @@ module(`server-endpoints/${basename(import.meta.filename)}`, function () {
           .set('stripe-signature', signature);
         waitForBillingNotification(assert, assert.async());
       });
+
+      test('refuses a delivery without a signature with a 400', async function (assert) {
+        let response = await request
+          .post('/_stripe-webhook')
+          .send(JSON.stringify({ id: 'evt_unsigned', type: 'ping' }))
+          .set('Accept', 'application/json')
+          .set('Content-Type', 'application/json');
+
+        assert.strictEqual(response.status, 400, 'HTTP 400 status');
+        assert.deepEqual(JSON.parse(response.text), {
+          errors: ['Missing Stripe-Signature header'],
+        });
+      });
+
+      test('refuses a delivery signed with another secret with a 400, and records nothing', async function (assert) {
+        await insertPlan(dbAdapter, 'Creator', 12, 2500, 'prod_creator');
+        let payload = JSON.stringify({
+          id: 'evt_forged',
+          object: 'event',
+          type: 'invoice.payment_succeeded',
+          data: {
+            object: {
+              id: 'in_forged',
+              object: 'invoice',
+              amount_paid: 12,
+              billing_reason: 'subscription_create',
+              period_end: 1638465600,
+              period_start: 1635873600,
+              subscription: 'sub_forged',
+              customer: 'cus_123',
+              lines: {
+                data: [
+                  {
+                    amount: 12,
+                    type: 'subscription',
+                    proration: false,
+                    price: { product: 'prod_creator' },
+                    period: { start: 1635873600, end: 1638465600 },
+                  },
+                ],
+              },
+            },
+          },
+        });
+        let signature = Stripe.webhooks.generateTestHeaderString({
+          payload,
+          secret: 'whsec_not_the_servers_secret',
+          timestamp: Math.floor(Date.now() / 1000),
+        });
+
+        let response = await request
+          .post('/_stripe-webhook')
+          .send(payload)
+          .set('Accept', 'application/json')
+          .set('Content-Type', 'application/json')
+          .set('stripe-signature', signature);
+
+        assert.strictEqual(response.status, 400, 'HTTP 400 status');
+        assert.deepEqual(JSON.parse(response.text), {
+          errors: ['Invalid Stripe signature'],
+        });
+        let subscriptions = await fetchSubscriptionsByUserId(
+          dbAdapter,
+          user.id,
+        );
+        assert.strictEqual(subscriptions.length, 0, 'no subscription recorded');
+      });
     });
   });
 });

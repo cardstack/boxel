@@ -1874,7 +1874,7 @@ module(basename(import.meta.filename), function (hooks) {
         .set('Authorization', authorization);
     }
 
-    test('a boxel:read token lists a direct writer the automation’s runs, and nothing is refused', async function (assert) {
+    test('a boxel:read token lists a direct writer the automation’s runs and reads each run’s card, and nothing is refused', async function (assert) {
       let run = await createAutomationRun(dbAdapter, {
         automationId: rri(AUTOMATION),
         realm: ri(REALM_URL),
@@ -1884,8 +1884,13 @@ module(basename(import.meta.filename), function (hooks) {
       });
       let { token } = await oauthToken(OWNER, { scope: 'boxel:read' });
       let response: supertest.Response | undefined;
+      let runCard: supertest.Response | undefined;
       let lines = await logLinesDuring(['boxel:oauth-provider'], async () => {
         response = await viewWith(RUNS, `Bearer ${token}`);
+        runCard = await request()
+          .get(`/_automation-runs/${run.id}`)
+          .set('Accept', SupportedMimeType.CardJson)
+          .set('Authorization', `Bearer ${token}`);
       });
       assert.strictEqual(response!.status, 200, response!.text);
       assert.true(
@@ -1896,6 +1901,12 @@ module(basename(import.meta.filename), function (hooks) {
         response!.body.data.map(({ id }: { id: string }) => id),
         [run.id],
         'the run is listed',
+      );
+      assert.strictEqual(runCard!.status, 200, runCard!.text);
+      assert.strictEqual(
+        runCard!.body.data.id,
+        `${REALM_URL}_automation-runs/${run.id}`,
+        'the run is read as its card',
       );
       assert.deepEqual(
         oauthEvents(lines).filter(({ event }) => event === 'resource-refused'),

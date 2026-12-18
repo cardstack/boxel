@@ -1,8 +1,10 @@
 import { createHash, createHmac } from 'node:crypto';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import type { Server as HttpServer } from 'node:http';
 import { join } from 'path';
 import { dirSync } from 'tmp';
 import jwt from 'jsonwebtoken';
+import QUnit from 'qunit';
 import supertest from 'supertest';
 import type { Test } from 'supertest';
 import {
@@ -60,6 +62,10 @@ import {
   testRealmServerMatrixUserId,
 } from '../helpers/index.ts';
 import { logLinesDuring, withLogDefinition } from '../helpers/log-capture.ts';
+import {
+  CLOSING_LINE_WORST_CASE_MS,
+  watchClosingLine,
+} from './closing-line.ts';
 import { insertBoxelApiAccessToken } from '../server-endpoints/helpers.ts';
 import {
   testOAuthProviderConfig,
@@ -1161,6 +1167,7 @@ export async function sendCell(
   let responseHeaders: Record<string, string> = {};
   let text = '';
   let lines: { channel: string; level: string; message: string }[] = [];
+  let closingLine = watchClosingLine(started.server as HttpServer);
   try {
     lines = await withLogDefinition('realm:requests', 'info', () =>
       logLinesDuring(LOG_CHANNELS, async (captured) => {
@@ -1191,28 +1198,15 @@ export async function sendCell(
           status = response.status;
           responseHeaders = { ...(response.headers as Record<string, string>) };
           text = response.text ?? '';
-          // The request log's last line is written as the response ends,
-          // which can be just after the client has it. On a busy machine a
-          // write can take several seconds to end, so the wait is generous.
-          let ended = () =>
-            captured.some(
-              (line) =>
-                line.channel === 'realm:requests' &&
-                line.message.startsWith('-->'),
-            );
-          let deadline = Date.now() + 30_000;
-          while (!ended()) {
-            if (Date.now() > deadline) {
-              throw new Error(
-                `${probe.method} ${fullPath} with ${credential.label}: the request log's closing line didn't come within 30 seconds of the response`,
-              );
-            }
-            await new Promise((resolve) => setTimeout(resolve, 5));
-          }
+          await closingLine.wait(
+            captured,
+            `${probe.method} ${fullPath} with ${credential.label}`,
+          );
         }
       }),
     );
   } finally {
+    closingLine.stop();
     setPolicyDecisionSink(undefined);
     setCapabilityCheckSink(undefined);
     setPolicySearchScopeSink(undefined);
@@ -1253,7 +1247,11 @@ export async function sendCell(
       )
       .map((line) =>
         normalize(`${line.level} ${line.channel}: ${line.message}`).replace(
-          /dur=\S+/,
+          // The client can have every declared byte of a file before the
+          // server ends the response, and hang up first. Which side gets there
+          // first is timing, not the request's outcome, so the closing line's
+          // `aborted` mark isn't recorded.
+          /dur=\S+( aborted)?/,
           'dur=<n>',
         ),
       ),
@@ -1466,6 +1464,13 @@ export async function runMatrix(
     realmRoute: boolean;
   },
 ): Promise<void> {
+  // A cell whose closing line doesn't come spends up to
+  // `CLOSING_LINE_WORST_CASE_MS` before it fails with its report. The test
+  // gets that on top of the suite's usual budget, so the report fails this
+  // test rather than landing after QUnit has timed it out and moved on.
+  assert.timeout(
+    (QUnit.config.testTimeout ?? 60_000) + CLOSING_LINE_WORST_CASE_MS,
+  );
   let tokens = await mintTokens(started);
   let all = credentials(tokens).filter(
     (credential) => realmRoute || !credential.realmInternal,
