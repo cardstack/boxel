@@ -106,7 +106,7 @@ The coverage gate (`tests/unit/fixtures/function-coverage/gate.ts`) checks all
 of this before any case runs, in both directions, so a drift fails loudly.
 
 **Shadowing is a decision, not an accident.** The default card set resolves
-`core` then `formula`, so Excel's `INDEX/2` wins over jq's object-builder —
+`core`, then `formula`, then `js-semantics`, so Excel's `INDEX/2` wins over jq's object-builder —
 and takes jq's `INDEX/1` with it, since that definition delegates to whichever
 `INDEX/2` resolved:
 
@@ -120,6 +120,36 @@ platform answers to, checked in both directions — an unrecorded collision fail
 and so does a recorded one that no longer happens. The linter reports the
 two-argument jq call shape as `jq-index-shadowed-by-excel`. A coverage case
 reaches a shadowed builtin by narrowing its `libraries`.
+
+### The JavaScript-semantics helpers exist for translated code
+
+The `js-semantics` library (`src/bxl/bridge/js-semantics-native.ts`) holds
+`js_truthy/1`, `js_string/1`, `js_add/2` and `js_round/1`. They reproduce
+JavaScript's `Boolean(v)`, `String(v)`, `a + b` and `Math.round(v)`, coercions
+included, for the translator that turns JavaScript `computeVia` bodies into
+BXL: a translation must give the value the JavaScript did (spec 3.11), and
+BXL's own rules differ in exactly these places. jq truthiness makes `0` and
+`""` true, `tostring` prints an array as JSON, `+` refuses a number and a
+string, and Excel's `ROUND` rounds `-2.5` to `-3` where `Math.round` gives
+`-2`. Hand-written formulas aren't expected to call them.
+
+- They are in `DEFAULT_BUILTIN_LIBRARIES`, so a translated card formula
+  resolves them, and they are classified `boundedScalar`, so `derive` allows
+  them explicitly rather than by the unclassified default.
+- Each yields exactly once, so all four are in
+  `SINGLE_OUTPUT_BARE_NATIVE_FILTERS` and a translated body stays on the
+  compiled scalar path.
+- They read arrays and objects element by element instead of calling
+  `String()` on them, because a card's arrays and objects reach them as
+  `materializeCardInput` proxies.
+- BXL has no `undefined`, so a value JavaScript read as `undefined` arrives as
+  `null` and coerces as `null` does (`"null"`, `0`). The translator has to
+  account for that where the two differ.
+- Their coverage cases (`tests/unit/fixtures/function-coverage/js-semantics.ts`)
+  compute every expected value by running the JavaScript operator on the same
+  input. Keep it that way: a case written down from what the helper returned
+  would ratify a divergence from JavaScript, which is the one defect these
+  helpers exist to prevent.
 
 ## Silent-failure invariants
 
