@@ -25567,6 +25567,10 @@ export class Realm {
         isSessionRevoked(this.#dbAdapter, user, issuedAt),
       indexingErrorRows: () => this.#indexingErrorRows(),
       staleRenderingRows: () => this.#staleRenderingRows(),
+      cachedDefinitionEntry: (codeRef) =>
+        this.#definitionLookup.lookupCachedDefinitionEntry(codeRef),
+      definitionEntry: (codeRef) =>
+        this.#requestDefinitionLookup.lookupDefinitionEntry(codeRef),
       stagedFile: async (run, path) => {
         let key = overlay(run);
         return key

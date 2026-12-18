@@ -19,11 +19,11 @@ import type { Limits, McpCallReport } from './types.ts';
 // The values a server starts with. The rate buckets are conservative: a
 // model working at its usual pace stays well inside `call`, and the buckets
 // for work that reaches the prerender pool are tighter, since every replica's
-// renders share that pool. Nothing takes from `capture`, `prerender-module`
-// or `definition-miss` yet: no tool renders or loads a definition. A tool
-// that does names its bucket on its procedure's descriptor
-// (`limits.bucket`), or takes it from its work (`WorkLimits.take`) when only
-// the work can tell it needs one.
+// renders share that pool. A procedure names its bucket on its descriptor
+// (`limits.bucket`), as the module check names `prerender-module`, or takes
+// it from its work (`WorkLimits.take`) when only the work can tell it needs
+// one, as a definition read takes `definition-miss` on a cache miss. Nothing
+// takes from `capture` yet.
 export const DEFAULT_LIMITS: Limits = {
   resultBytes: 60_000,
   callTimeoutMs: 55_000,
