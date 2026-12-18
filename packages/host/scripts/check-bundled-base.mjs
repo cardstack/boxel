@@ -1,23 +1,11 @@
-// Enforces the three rules `BUNDLED_BASE_MODULES` rests on. Nothing else in
-// the build can see them, and none fails loudly when broken.
+// Checks that `BUNDLED_BASE_MODULES` meets the rules for a package host
+// serves from its bundle (ADR 010 §1.4.2). Nothing else in the build sees
+// them, and none fails loudly when broken.
 //
-// The set is every module in packages/base. A module missing from the table
-// is fetched from the realm instead, which still works, so nothing else
-// notices one left out, including a new module nothing bundled imports.
-//
-// The set is closed under imports. The bundler resolves a bundled module's
-// imports inside its chunk and the loader is never asked for them, so a module
-// reachable from a bundled one but missing from the table is compiled into
-// that chunk AND served by the realm, leaving two copies of each class it
-// declares, which disagree only where something compares them.
-//
-// A bundled module uses nothing only the loader provides. The loader's
-// transform rewrites a served module's bare `fetch(...)` and `import(...)` to
-// go through the loader, and gives it its realm URL as `import.meta.url`. A
-// bundled copy gets none of that: its `fetch` skips the virtual network, its
-// `import()` belongs to the bundler, and its `import.meta.url` is the chunk's
-// URL under the host's assets. Reach the loader with `import.meta.loader`, and
-// build code refs from `baseRealmRRI`.
+// Base has no realm-only modules, so the bundled set is every module in
+// packages/base. A bundled module reaches the loader with
+// `import.meta.loader`, and builds code refs from `baseRealmRRI` rather than
+// `import.meta.url`.
 //
 // Attribution needs no rule: a bundled module publishes the classes it
 // declares as it is evaluated, and the loader reads that before its own
@@ -164,9 +152,10 @@ const LOADER_ONLY = {
   'import.meta.url': /import\.meta[^;\n]{0,24}\.url\b/g,
 };
 
-// Uses of a loader-only construct a bundled module keeps, each with the
-// reason it is safe. Keyed by module, then construct, so a new use of a
-// different construct in the same module is still reported.
+// Uses of a loader-only construct a bundled module keeps, each with its
+// reason: one ADR 010 §1.4.2 allows, or a gap its remediation file lists.
+// Keyed by module, then construct, so a new use of a different construct in
+// the same module is still reported.
 const LOADER_ONLY_ALLOWED = {
   'file-formats/model3d-preview': {
     'dynamic import':
@@ -176,20 +165,10 @@ const LOADER_ONLY_ALLOWED = {
       "fetches the file's own content URL; moving it to the loader's fetch " +
       'is pending',
   },
-  'file-formats/file-resources': {
-    'bare fetch':
-      "fetches a file's content URL; moving it to the loader's fetch is " +
-      'pending',
-  },
   'file-formats/file-presentation': {
     'bare fetch':
       "fetchRealmFile fetches a file's content URL; moving it to the " +
       "loader's fetch is pending",
-  },
-  'file-formats/html-preview': {
-    'bare fetch':
-      "fetches the file's source URL; moving it to the loader's fetch is " +
-      'pending',
   },
   'file-formats/model3d-captures': {
     'bare fetch':
