@@ -389,7 +389,7 @@ export async function runPrerenderHtmlPass({
   // Read before any publicly readable prerender starts, so a change to what a
   // visitor who isn't signed in may read that lands while this pass renders
   // leaves its copies stale, and the reconcile sweep renders them again.
-  let publiclyReadablePrerenderEpoch = batch.makesPubliclyReadablePrerender
+  let publiclyReadablePrerenderEpoch = batch.rendersPubliclyReadablePrerender
     ? await batch.readPubliclyReadablePrerenderEpoch()
     : undefined;
   // When a card such a visitor could read under this epoch no longer is, the
@@ -479,7 +479,7 @@ export async function runPrerenderHtmlPass({
             mediaCacheAdapter,
             writtenFileRereads,
             publiclyReadablePrerenderEpoch,
-            onBecameUnreadable: bumpEpochOnce,
+            onBecameUnreadableToAnonymous: bumpEpochOnce,
           });
         } catch (err) {
           await handleVisitFailure({
@@ -489,7 +489,7 @@ export async function runPrerenderHtmlPass({
             reader,
             virtualNetwork,
             publiclyReadablePrerenderEpoch,
-            onBecameUnreadable: bumpEpochOnce,
+            onBecameUnreadableToAnonymous: bumpEpochOnce,
             jobInfo,
             stats,
             log,
@@ -1087,14 +1087,14 @@ async function visitForPrerenderedHtml({
   mediaCacheAdapter,
   writtenFileRereads,
   publiclyReadablePrerenderEpoch,
-  onBecameUnreadable,
+  onBecameUnreadableToAnonymous,
 }: {
   url: URL;
   realmURL: URL;
   // Set when the batch makes publicly readable prerenders: the realm's
   // anonymous-access epoch the copies are stamped with.
   publiclyReadablePrerenderEpoch?: number;
-  onBecameUnreadable?: (url: string) => Promise<void>;
+  onBecameUnreadableToAnonymous?: (url: string) => Promise<void>;
   // See `renderScopeForJob`. Absent when neither this job nor a spawning pass
   // has a real queue job to key on.
   renderScope: string | undefined;
@@ -1319,7 +1319,7 @@ async function visitForPrerenderedHtml({
           batch,
           virtualNetwork,
           publiclyReadablePrerenderEpoch,
-          onBecameUnreadable,
+          onBecameUnreadableToAnonymous,
         })),
       });
       stats.instanceErrors++;
@@ -1364,7 +1364,7 @@ async function visitForPrerenderedHtml({
           : diagnostics;
       let publiclyReadablePrerender: PubliclyReadablePrerender | undefined;
       if (
-        batch.makesPubliclyReadablePrerender &&
+        batch.rendersPubliclyReadablePrerender &&
         publiclyReadablePrerenderEpoch !== undefined
       ) {
         publiclyReadablePrerender = await renderPubliclyReadablePrerender({
@@ -1389,12 +1389,12 @@ async function visitForPrerenderedHtml({
           },
           log,
         });
-        await noteIfBecameUnreadable({
+        await noteIfBecameUnreadableToAnonymous({
           url,
           batch,
           publiclyReadablePrerender,
           publiclyReadablePrerenderEpoch,
-          onBecameUnreadable,
+          onBecameUnreadableToAnonymous,
         });
       }
       await batch.updatePrerenderedHtmlEntry(url, {
@@ -1526,7 +1526,7 @@ async function handleVisitFailure({
   reader,
   virtualNetwork,
   publiclyReadablePrerenderEpoch,
-  onBecameUnreadable,
+  onBecameUnreadableToAnonymous,
   jobInfo,
   stats,
   log,
@@ -1537,7 +1537,7 @@ async function handleVisitFailure({
   reader: Reader;
   virtualNetwork: VirtualNetwork;
   publiclyReadablePrerenderEpoch: number | undefined;
-  onBecameUnreadable: (url: string) => Promise<void>;
+  onBecameUnreadableToAnonymous: (url: string) => Promise<void>;
   jobInfo: JobInfo;
   stats: Stats;
   log: ReturnType<typeof logger>;
@@ -1603,7 +1603,7 @@ async function handleVisitFailure({
         batch,
         virtualNetwork,
         publiclyReadablePrerenderEpoch,
-        onBecameUnreadable,
+        onBecameUnreadableToAnonymous,
       })),
     });
     stats.instanceErrors++;
@@ -1614,7 +1614,7 @@ async function handleVisitFailure({
 // says whether such a visitor may read it, and what they are served: the card
 // with the links they may not read or load left out. A refusal makes the card
 // unreadable to them; any other answer that isn't 200 leaves it unknown.
-async function readAsVisitor(
+async function readAsAnonymousVisitor(
   url: URL,
   virtualNetwork: VirtualNetwork,
 ): Promise<
@@ -1664,18 +1664,18 @@ async function readAsVisitor(
 
 // Moves the realm's publicly readable prerender epoch when a card such a
 // visitor could read under it no longer is (see `bumpEpochOnce`).
-async function noteIfBecameUnreadable({
+async function noteIfBecameUnreadableToAnonymous({
   url,
   batch,
   publiclyReadablePrerender,
   publiclyReadablePrerenderEpoch,
-  onBecameUnreadable,
+  onBecameUnreadableToAnonymous,
 }: {
   url: URL;
   batch: Batch;
   publiclyReadablePrerender: PubliclyReadablePrerender;
   publiclyReadablePrerenderEpoch: number;
-  onBecameUnreadable?: (url: string) => Promise<void>;
+  onBecameUnreadableToAnonymous?: (url: string) => Promise<void>;
 }): Promise<void> {
   if (publiclyReadablePrerender.status !== 'unreadable') {
     return;
@@ -1685,7 +1685,7 @@ async function noteIfBecameUnreadable({
     prior?.status === 'rendered' &&
     prior.epoch === publiclyReadablePrerenderEpoch
   ) {
-    await onBecameUnreadable?.(url.href);
+    await onBecameUnreadableToAnonymous?.(url.href);
   }
 }
 
@@ -1699,30 +1699,30 @@ async function publiclyReadablePrerenderOnError({
   batch,
   virtualNetwork,
   publiclyReadablePrerenderEpoch,
-  onBecameUnreadable,
+  onBecameUnreadableToAnonymous,
 }: {
   url: URL;
   batch: Batch;
   virtualNetwork: VirtualNetwork;
   publiclyReadablePrerenderEpoch: number | undefined;
-  onBecameUnreadable?: (url: string) => Promise<void>;
+  onBecameUnreadableToAnonymous?: (url: string) => Promise<void>;
 }): Promise<{ publiclyReadablePrerender?: PubliclyReadablePrerender }> {
   if (
-    !batch.makesPubliclyReadablePrerender ||
+    !batch.rendersPubliclyReadablePrerender ||
     publiclyReadablePrerenderEpoch === undefined
   ) {
     return {};
   }
-  let read = await readAsVisitor(url, virtualNetwork);
+  let read = await readAsAnonymousVisitor(url, virtualNetwork);
   if (read.status === 'readable') {
     return {};
   }
-  await noteIfBecameUnreadable({
+  await noteIfBecameUnreadableToAnonymous({
     url,
     batch,
     publiclyReadablePrerender: read,
     publiclyReadablePrerenderEpoch,
-    onBecameUnreadable,
+    onBecameUnreadableToAnonymous,
   });
   return { publiclyReadablePrerender: read };
 }
@@ -1770,7 +1770,7 @@ async function renderPubliclyReadablePrerender({
   renderOptions: RenderRouteOptions;
   log: ReturnType<typeof logger>;
 }): Promise<PubliclyReadablePrerender> {
-  let read = await readAsVisitor(url, virtualNetwork);
+  let read = await readAsAnonymousVisitor(url, virtualNetwork);
   if (read.status !== 'readable') {
     return read;
   }
@@ -1798,7 +1798,7 @@ async function renderPubliclyReadablePrerender({
       batchId,
       ...(renderScope !== undefined ? { renderScope } : {}),
       visitType: 'prerender-html',
-      renderOptions: { ...renderOptions, asVisitor: true },
+      renderOptions: { ...renderOptions, asAnonymousVisitor: true },
       cardSource: {
         ...withLinksAsServed(cardSource, served),
         linked: await linkedCardSources(

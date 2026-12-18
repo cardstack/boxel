@@ -282,7 +282,7 @@ export interface PrerenderedHtmlEntry {
   // manifest always reflects what THIS pass captured, never a stale one.
   captures?: CaptureManifest | null;
   // The card rendered as a visitor who isn't signed in, on a batch that makes
-  // publicly readable prerenders (`makesPubliclyReadablePrerender`). Absent on
+  // publicly readable prerenders (`rendersPubliclyReadablePrerender`). Absent on
   // a file row.
   publiclyReadablePrerender?: PubliclyReadablePrerender;
 }
@@ -994,7 +994,7 @@ export class Batch {
   // signed in and stores that copy beside the realm's own (see
   // `publicly-readable-prerender.ts`): an HTML batch of a realm with a host
   // URL.
-  get makesPubliclyReadablePrerender(): boolean {
+  get rendersPubliclyReadablePrerender(): boolean {
     return this.#prerenderHtmlOnly && this.#realmHasHostURL;
   }
 
@@ -2523,7 +2523,7 @@ export class Batch {
           diagnostics,
           captures: entry.captures ?? null,
           rendered_against_url: this.renderedAgainstURL,
-          ...(entry.type === 'instance' && this.makesPubliclyReadablePrerender
+          ...(entry.type === 'instance' && this.rendersPubliclyReadablePrerender
             ? this.#publiclyReadablePrerenderColumns(
                 url,
                 entry.publiclyReadablePrerender,
@@ -2693,7 +2693,7 @@ export class Batch {
           // The kept HTML names the URL its own render was made against, so
           // the row keeps that URL with it.
           rendered_against_url: production?.rendered_against_url ?? null,
-          ...(type === 'instance' && this.makesPubliclyReadablePrerender
+          ...(type === 'instance' && this.rendersPubliclyReadablePrerender
             ? entry.publiclyReadablePrerender
               ? this.#publiclyReadablePrerenderColumns(
                   url,

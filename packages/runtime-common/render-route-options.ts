@@ -36,7 +36,7 @@ export interface RenderRouteOptions {
   // URL serves them (ADR 062). A data request the realm refuses them is
   // something they can't see, as it is in the app once it takes over, so it
   // doesn't fail the render. Code it refuses them still does.
-  asVisitor?: true;
+  asAnonymousVisitor?: true;
   fileExtract?: true;
   fileRender?: true;
   fileDefCodeRef?: ResolvedCodeRef;
@@ -76,8 +76,8 @@ export function parseRenderRouteOptions(
     if (parsed.prerenderDefaultIndex) {
       options.prerenderDefaultIndex = true;
     }
-    if (parsed.asVisitor) {
-      options.asVisitor = true;
+    if (parsed.asAnonymousVisitor) {
+      options.asAnonymousVisitor = true;
     }
     if (parsed.fileExtract) {
       options.fileExtract = true;
@@ -128,8 +128,8 @@ export function serializeRenderRouteOptions(
   if (options.prerenderDefaultIndex) {
     serialized.prerenderDefaultIndex = true;
   }
-  if (options.asVisitor) {
-    serialized.asVisitor = true;
+  if (options.asAnonymousVisitor) {
+    serialized.asAnonymousVisitor = true;
   }
   if (options.fileExtract) {
     serialized.fileExtract = true;

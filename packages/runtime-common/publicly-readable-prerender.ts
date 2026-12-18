@@ -54,7 +54,7 @@ export interface PubliclyReadablePrerender {
 
 // Whether a realm has a host URL, and its publicly readable prerender epoch, as
 // one read. Always unhosted on SQLite, which has no host URLs.
-export async function publiclyReadablePrerenderScope(
+export async function readHostedAndEpoch(
   dbAdapter: DBAdapter,
   realmURL: string,
 ): Promise<{ hosted: boolean; epoch: number }> {

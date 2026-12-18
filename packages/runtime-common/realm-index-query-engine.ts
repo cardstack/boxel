@@ -36,7 +36,7 @@ import { DefinitionReadScope } from './definition-lookup.ts';
 import type { VirtualNetwork } from './virtual-network.ts';
 import { FILE_META_RESERVED_KEYS } from './realm.ts';
 import { RealmPaths } from './paths.ts';
-import { publiclyReadablePrerenderScope } from './publicly-readable-prerender.ts';
+import { readHostedAndEpoch } from './publicly-readable-prerender.ts';
 import type { RequestTimings } from './request-timings.ts';
 import type { PrerenderedHtmlFormat } from './prerendered-html-format.ts';
 import type {
@@ -494,7 +494,7 @@ export class RealmIndexQueryEngine {
     };
     let prerenderScope =
       opts?.publiclyReadablePrerender && fieldset.html
-        ? await publiclyReadablePrerenderScope(this.#dbAdapter, this.#realm.url)
+        ? await readHostedAndEpoch(this.#dbAdapter, this.#realm.url)
         : undefined;
     let engineOpts: Options = {
       ...opts,

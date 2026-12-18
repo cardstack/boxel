@@ -24545,7 +24545,7 @@ export class Realm {
     // admitted only to the grants that open the card's read. Nothing is
     // counted for it here: their browser's request is.
     let visitor = requestContext.anonymousCaller;
-    let codeCaller = visitor
+    let sourceReadCaller = visitor
       ? await this.#anonymous.callerFor(
           {
             authorization: false,
@@ -24561,14 +24561,14 @@ export class Realm {
     await Promise.all(
       files.map(async (file) => {
         let admitted: OperationSourceResult | undefined;
-        if (codeCaller) {
+        if (sourceReadCaller) {
           try {
             admitted = await this.#readStoredSource(
               { actor: '', clientRequestId: '' },
               this.paths.local(new URL(file)),
               {
                 coarseDeclined: true,
-                anonymousRequest: codeCaller.request,
+                anonymousRequest: sourceReadCaller.request,
                 route: byteRoute('module'),
                 headersOnly: true,
                 skipStoredFileMeta: true,
