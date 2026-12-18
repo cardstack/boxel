@@ -23,6 +23,8 @@ export interface NumberInputSignature {
     disabled?: boolean;
     required?: boolean;
     controlId?: string;
+    /** ids of elements that describe the control, read before its error */
+    describedBy?: string;
     onInput?: (value: number | null) => void;
     /**
      * Force the committed value back inside `@min`/`@max` (default true —
@@ -147,7 +149,7 @@ export class NumberInput extends Component<NumberInputSignature> {
       @errorMessage={{this.errorMessage}}
       data-range-state={{this.rangeState}}
       data-test-pretui-number-input
-      as |messages|
+      as |field|
     >
       <TextControl
         @id={{@controlId}}
@@ -159,8 +161,8 @@ export class NumberInput extends Component<NumberInputSignature> {
         @step={{@step}}
         @disabled={{this.disabled}}
         @required={{this.required}}
-        @invalid={{this.showsInvalid}}
-        @errorId={{messages.errorId}}
+        @field={{field}}
+        @describedBy={{@describedBy}}
         @onInput={{this.handleInput}}
         @onChange={{this.handleChange}}
         ...attributes

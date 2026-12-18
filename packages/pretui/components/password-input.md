@@ -44,7 +44,7 @@ Gaps, and the toggle is where most of them live:
 - **No accessible name of its own** for the field. Outside **Field**/**FormField** and without an explicit `aria-label`, it is unnamed.
 - **Never block paste**, and this does not — good, and worth stating because blocking paste is still common and actively harms password-manager users.
 - **Requirements must be available before submission** (**WCAG 3.3.2**). There is no `@hint`; use **FormField**'s `@description`, and reference it with `aria-describedby` so it is announced with the field rather than encountered after it.
-- **`@disabled` uses the native attribute**, removing the field from the tab order.
+- **Only the reveal toggle changes masking.** A caller-supplied `type` attribute cannot override it. Both `@disabled` and native `disabled` disable the field and its reveal toggle.
 
 ## Theming
 

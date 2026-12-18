@@ -2,12 +2,16 @@
 // and the typed inputs): the Optional label, the field's positioned box, and
 // the error and helper rows under it. A control renders its TextControl in
 // the block, plus any glyph or button of its own, and hands the TextControl
-// the ids the block yields, so the control is described by the rows that are
-// showing.
+// the validation state and ids of the rows that are showing.
 import Component from '@glimmer/component';
 import { guidFor } from '@ember/object/internals';
+import { tracked } from '@glimmer/tracking';
+import { modifier } from 'ember-modifier';
 
-export interface FieldMessageIds {
+export interface FieldState {
+  disabled: boolean;
+  filled: boolean;
+  invalid: boolean;
   /** the error row's id, while it shows */
   errorId: string | undefined;
   /** the helper row's id, while it shows */
@@ -17,24 +21,57 @@ export interface FieldMessageIds {
 interface FieldDressSignature {
   Args: {
     optional?: boolean;
+    /** A search field with text and a clear action. */
+    filled?: boolean;
     invalid?: boolean;
     disabled?: boolean;
     errorMessage?: string;
     helperText?: string;
   };
-  Blocks: { default: [FieldMessageIds] };
+  Blocks: { default: [FieldState] };
   Element: HTMLDivElement;
 }
 
 export class FieldDress extends Component<FieldDressSignature> {
   private guid = guidFor(this);
 
+  @tracked private nativeDisabled = false;
+
+  // A splatted disabled attribute and a disabled fieldset reach the native
+  // element without passing through @disabled. Keep its siblings in sync.
+  watchDisabled = modifier((box: HTMLElement) => {
+    let control = box.querySelector('input, textarea');
+    if (!control) return;
+    let sync = () => {
+      this.nativeDisabled = control.matches(':disabled');
+    };
+    let observer = new MutationObserver(sync);
+    observer.observe(control, { attributeFilter: ['disabled'] });
+    for (
+      let group = control.closest('fieldset');
+      group;
+      group = group.parentElement?.closest('fieldset') ?? null
+    ) {
+      observer.observe(group, { attributeFilter: ['disabled'] });
+    }
+    if (control.matches(':disabled')) this.nativeDisabled = true;
+    return () => observer.disconnect();
+  });
+
+  get disabled() {
+    return Boolean(this.args.disabled || this.nativeDisabled);
+  }
+  get invalid() {
+    return Boolean(this.args.invalid && !this.disabled);
+  }
+  get filled() {
+    return Boolean(this.args.filled && !this.disabled);
+  }
+
   // A disabled field can't be fixed, so it shows no error. Its helper stays,
   // since it often says why the field is disabled.
   get errorShown() {
-    return Boolean(
-      this.args.invalid && !this.args.disabled && this.args.errorMessage,
-    );
+    return Boolean(this.invalid && this.args.errorMessage);
   }
   get helperShown() {
     return Boolean(this.args.helperText);
@@ -45,19 +82,28 @@ export class FieldDress extends Component<FieldDressSignature> {
   get helperId() {
     return `${this.guid}-helper`;
   }
-  get ids(): FieldMessageIds {
+  get state(): FieldState {
     return {
+      disabled: this.disabled,
+      filled: this.filled,
+      invalid: this.invalid,
       errorId: this.errorShown ? this.errorId : undefined,
       helperId: this.helperShown ? this.helperId : undefined,
     };
   }
 
   <template>
-    <div class='pretui-inputwrap' ...attributes>
+    <div
+      class='pretui-inputwrap'
+      data-filled={{if this.filled 'true'}}
+      ...attributes
+    >
       {{#if @optional}}
         <span class='pretui-inputoptional'>Optional</span>
       {{/if}}
-      <div class='pretui-inputwrap-field'>{{yield this.ids}}</div>
+      <div class='pretui-inputwrap-field' {{this.watchDisabled}}>
+        {{yield this.state}}
+      </div>
       {{! present from the first render, so an error that appears in it later
           is announced }}
       <div class='pretui-inputmsg-live' aria-live='polite'>

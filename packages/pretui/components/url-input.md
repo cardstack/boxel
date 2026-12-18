@@ -5,7 +5,7 @@ A URL field with format validation that surfaces after the user has touched it. 
 ## The contract
 
 ```
-@value?, @placeholder?, @disabled?, @required?, @controlId?
+@value?, @placeholder?, @disabled?, @required?, @controlId?, @describedBy?
 @onInput?(value: string)
 @onValidation?(error: string | null)
 ```

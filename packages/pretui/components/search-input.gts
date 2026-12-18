@@ -11,7 +11,7 @@ import { emit, firstDefined } from '../pretui-primitives';
 import type { ControlAliasArgs } from '../pretui-primitives';
 import { SearchGlyph } from '../internal/search-glyph';
 import { Popup } from './popup';
-import { FieldDress } from '../internal/field-dress';
+import { FieldDress, type FieldState } from '../internal/field-dress';
 import { TextControl } from '../internal/text-control';
 import { IconButton } from './icon-button';
 
@@ -26,7 +26,7 @@ interface SearchFieldSignature {
     placeholder?: string;
     disabled?: boolean;
     controlId?: string;
-    showClear: boolean;
+    field: FieldState;
     onInput: (value: string) => void;
     onClear: (event: Event) => void;
   };
@@ -50,8 +50,8 @@ const SearchField: TemplateOnlyComponent<SearchFieldSignature> = <template>
     aria-label={{unless @controlId (if @placeholder @placeholder 'Search')}}
     ...attributes
   />
-  <SearchGlyph @dimmed={{@disabled}} />
-  {{#if @showClear}}
+  <SearchGlyph @dimmed={{@field.disabled}} />
+  {{#if @field.filled}}
     <IconButton
       class='pretui-searchclear'
       @label='Clear search'
@@ -261,10 +261,8 @@ export class SearchInput extends Component<SearchInputSignature> {
   get current() {
     return this.args.value ?? this.internal;
   }
-  get showClear() {
-    return (
-      (this.args.clearable ?? true) && this.current !== '' && !this.disabled
-    );
+  get filled() {
+    return (this.args.clearable ?? true) && this.current !== '';
   }
   get disabled() {
     return firstDefined(this.args.disabled, this.args.isDisabled);
@@ -331,11 +329,12 @@ export class SearchInput extends Component<SearchInputSignature> {
             <FieldDress
               @disabled={{this.disabled}}
               class='pretui-searchcollapse-field'
-              data-filled={{if this.showClear 'true'}}
+              @filled={{this.filled}}
               style={{this.openStyle}}
               {{this.focusOnOpen}}
               {{this.capOnResize}}
               data-test-pretui-search-field
+              as |field|
             >
               <SearchField
                 @value={{this.current}}
@@ -343,7 +342,7 @@ export class SearchInput extends Component<SearchInputSignature> {
                 @disabled={{this.disabled}}
                 @onInput={{this.handleInput}}
                 @controlId={{@controlId}}
-                @showClear={{this.showClear}}
+                @field={{field}}
                 @onClear={{this.clear}}
               />
             </FieldDress>
@@ -353,8 +352,9 @@ export class SearchInput extends Component<SearchInputSignature> {
     {{else}}
       <FieldDress
         @disabled={{this.disabled}}
-        data-filled={{if this.showClear 'true'}}
+        @filled={{this.filled}}
         data-test-pretui-search-input
+        as |field|
       >
         <SearchField
           @value={{this.current}}
@@ -362,7 +362,7 @@ export class SearchInput extends Component<SearchInputSignature> {
           @disabled={{this.disabled}}
           @onInput={{this.handleInput}}
           @controlId={{@controlId}}
-          @showClear={{this.showClear}}
+          @field={{field}}
           @onClear={{this.clear}}
           ...attributes
         />

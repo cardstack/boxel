@@ -763,7 +763,7 @@
       ]
     },
     "shared.css": {
-      "bytes": 23058,
+      "bytes": 23375,
       "sources": [
         {
           "package": "@cardstack/pretui@0.0.0",
@@ -771,7 +771,7 @@
         },
         {
           "package": "@cardstack/pretui@0.0.0",
-          "module": "components/ada56ff5bc.css"
+          "module": "components/2f3722e82d.css"
         },
         {
           "package": "@cardstack/pretui@0.0.0",
@@ -791,7 +791,7 @@
         },
         {
           "package": "@cardstack/pretui@0.0.0",
-          "module": "internal/a22dc99bf6.css"
+          "module": "internal/d081294999.css"
         },
         {
           "package": "@cardstack/secure-origin",
@@ -800,8 +800,14 @@
       ]
     },
     "shared.js": {
-      "bytes": 322399,
+      "bytes": 325092,
       "modules": [
+        {
+          "package": "@cardstack/boxel-icons@0.0.0",
+          "module": "dist/@cardstack/boxel-icons/v1/icons/alert-circle.js",
+          "sha256": "3724af89b5201d5bed19e1e1a122d5c59f44a153a0ae18e92e759b38ff3b4024",
+          "size": 894
+        },
         {
           "package": "@cardstack/boxel-icons@0.0.0",
           "module": "dist/@cardstack/boxel-icons/v1/icons/check.js",
@@ -841,14 +847,14 @@
         {
           "package": "@cardstack/pretui@0.0.0",
           "module": "components/field.gts",
-          "sha256": "c06600b67b4da0f09b32a505d71a354d17f338229d5410419416a810c619bd27",
+          "sha256": "ae993b89fa2b69fc16e57e448d666a0a82db23fc47c6e9d796f98e5e96a0d9d9",
           "size": 5474
         },
         {
           "package": "@cardstack/pretui@0.0.0",
           "module": "components/input.gts",
-          "sha256": "94b43a28bbb35b6f809bda37aff43764f1af5e37612bc73c546c87d4c25dfd64",
-          "size": 2031
+          "sha256": "e8cb931d8f9117a857dc6436ea7faf6f9704562c2cec7ea94ce87413ca0f627a",
+          "size": 1942
         },
         {
           "package": "@cardstack/pretui@0.0.0",
@@ -871,8 +877,8 @@
         {
           "package": "@cardstack/pretui@0.0.0",
           "module": "internal/field-dress.gts",
-          "sha256": "522f1ab5e7c9b5e9352e541a7e6dc2bdd59e95ef45d3ec3f64b690114f2ed5d0",
-          "size": 1999
+          "sha256": "de9054ee1e35d612c5452b040754ec7d2623fb1bda0bb01878538a2f5ef478f8",
+          "size": 3188
         },
         {
           "package": "@cardstack/pretui@0.0.0",
@@ -895,8 +901,8 @@
         {
           "package": "@cardstack/pretui@0.0.0",
           "module": "internal/text-control.gts",
-          "sha256": "b1386f009140c75b4b80d6db4ffa3fc1beba2d2da7cb9a15bb0e0230f9cd2e83",
-          "size": 2529
+          "sha256": "42f38976db35925ec054c884d81074a58a105a6697243a505aaa3cc00af6123f",
+          "size": 3034
         },
         {
           "package": "@cardstack/pretui@0.0.0",
@@ -924,6 +930,11 @@
           "package": "@glimmer/component@2.1.1",
           "module": "dist/index.js",
           "size": 2377
+        },
+        {
+          "package": "decorator-transforms@2.4.0",
+          "module": "dist/runtime--fcdnjmJ.js",
+          "size": 1815
         },
         {
           "package": "ember-modifier@4.3.0",
@@ -1018,7 +1029,7 @@
         {
           "package": "ember-source@6.10.1",
           "module": "dist/packages/@ember/-internals/views/lib/views/core_view.js",
-          "size": 1284
+          "size": 1288
         },
         {
           "package": "ember-source@6.10.1",
@@ -1243,12 +1254,12 @@
         {
           "package": "ember-source@6.10.1",
           "module": "dist/packages/@ember/routing/route.js",
-          "size": 16560
+          "size": 16564
         },
         {
           "package": "ember-source@6.10.1",
           "module": "dist/packages/@ember/routing/router-service.js",
-          "size": 3342
+          "size": 3362
         },
         {
           "package": "ember-source@6.10.1",
@@ -1393,7 +1404,7 @@
         {
           "package": "ember-source@6.10.1",
           "module": "dist/packages/shared-chunks/chunk-3SQBS3Y5-Cj4eryg1.js",
-          "size": 3258
+          "size": 3292
         },
         {
           "package": "ember-source@6.10.1",
@@ -1413,7 +1424,7 @@
         {
           "package": "ember-source@6.10.1",
           "module": "dist/packages/shared-chunks/index-DaCZcoCY.js",
-          "size": 69705
+          "size": 69733
         },
         {
           "package": "ember-source@6.10.1",
@@ -1904,7 +1915,7 @@
       ]
     },
     "shell.js": {
-      "bytes": 685795,
+      "bytes": 684822,
       "modules": [
         {
           "package": "@cardstack/boxel-icons@0.0.0",
@@ -2221,8 +2232,8 @@
         {
           "package": "@cardstack/pretui@0.0.0",
           "module": "components/textarea.gts",
-          "sha256": "b80869296514e1f29c44361e567ee5454296c5fb40464330515961a9962e55b0",
-          "size": 1782
+          "sha256": "75f196a5b6728d784b7644fcdffe613596b479fa398019d570aa99a33eed7983",
+          "size": 1693
         },
         {
           "package": "@cardstack/pretui@0.0.0",
@@ -2864,11 +2875,6 @@
           "package": "classnames@2.5.1",
           "module": "index.js",
           "size": 1417
-        },
-        {
-          "package": "decorator-transforms@2.4.0",
-          "module": "dist/runtime--fcdnjmJ.js",
-          "size": 1815
         },
         {
           "package": "dompurify@3.4.10",

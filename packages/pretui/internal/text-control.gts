@@ -4,6 +4,8 @@
 // the control to those rows.
 import Component from '@glimmer/component';
 import { on } from '@ember/modifier';
+import AlertCircleIcon from '@cardstack/boxel-icons/alert-circle';
+import type { FieldState } from './field-dress';
 
 // The text-entry types. Choice, file and color inputs are other controls.
 export const INPUT_TYPES = [
@@ -33,16 +35,13 @@ interface TextControlSignature {
     disabled?: boolean;
     readonly?: boolean;
     required?: boolean;
-    invalid?: boolean;
+    field?: FieldState;
     autocomplete?: string;
     min?: number;
     max?: number;
     step?: number;
     /** the caller's description ids, read before the error and helper rows */
     describedBy?: string;
-    /** FieldDress's row ids, while each row shows */
-    errorId?: string;
-    helperId?: string;
     /** a glyph sits at the start, or a button at the end, of the field */
     hasStart?: boolean;
     hasEnd?: boolean;
@@ -57,15 +56,26 @@ export class TextControl extends Component<TextControlSignature> {
   get type() {
     return this.args.type ?? 'text';
   }
+  // Focus swaps the error edge for the focus ring, so an invalid field that
+  // nothing describes keeps an icon. An error row, or any @describedBy id
+  // (taken to be the caller's message), stands in for it.
+  get showInvalidIcon() {
+    let { field, describedBy } = this.args;
+    return Boolean(field?.invalid && !field.errorId && !describedBy);
+  }
+  get hasEnd() {
+    return this.args.hasEnd || this.showInvalidIcon;
+  }
+  // A caller's own aria-describedby, splatted later, replaces this list.
   get describedBy() {
-    let ids = [this.args.describedBy, this.args.errorId, this.args.helperId]
+    let ids = [
+      this.args.describedBy,
+      this.args.field?.errorId,
+      this.args.field?.helperId,
+    ]
       .filter(Boolean)
       .join(' ');
     return ids || undefined;
-  }
-  // A disabled field can't be fixed, so it isn't announced as invalid.
-  get ariaInvalid() {
-    return this.args.invalid && !this.args.disabled ? 'true' : undefined;
   }
   handleInput = (event: Event) => {
     this.args.onInput?.(
@@ -89,10 +99,10 @@ export class TextControl extends Component<TextControlSignature> {
         readonly={{@readonly}}
         required={{@required}}
         autocomplete={{@autocomplete}}
-        aria-invalid={{this.ariaInvalid}}
-        aria-errormessage={{@errorId}}
+        aria-invalid={{if @field.invalid 'true'}}
+        aria-errormessage={{@field.errorId}}
         aria-describedby={{this.describedBy}}
-        data-has-end={{if @hasEnd 'true'}}
+        data-has-end={{if this.hasEnd 'true'}}
         {{on 'input' this.handleInput}}
         {{on 'change' this.handleChange}}
         {{on 'blur' this.handleBlur}}
@@ -113,16 +123,25 @@ export class TextControl extends Component<TextControlSignature> {
         readonly={{@readonly}}
         required={{@required}}
         autocomplete={{@autocomplete}}
-        aria-invalid={{this.ariaInvalid}}
-        aria-errormessage={{@errorId}}
+        aria-invalid={{if @field.invalid 'true'}}
+        aria-errormessage={{@field.errorId}}
         aria-describedby={{this.describedBy}}
         data-has-start={{if @hasStart 'true'}}
-        data-has-end={{if @hasEnd 'true'}}
+        data-has-end={{if this.hasEnd 'true'}}
         {{on 'input' this.handleInput}}
         {{on 'change' this.handleChange}}
         {{on 'blur' this.handleBlur}}
         data-test-pretui-text-control
         ...attributes
+      />
+    {{/if}}
+    {{#if this.showInvalidIcon}}
+      <AlertCircleIcon
+        class='pretui-invalid-icon'
+        width='14'
+        height='14'
+        aria-hidden='true'
+        data-test-pretui-text-control-invalid
       />
     {{/if}}
     <style scoped>
@@ -162,6 +181,14 @@ export class TextControl extends Component<TextControlSignature> {
         }
         .pretui-textcontrol[data-has-end] {
           padding-inline-end: 1.875rem;
+        }
+        .pretui-invalid-icon {
+          position: absolute;
+          top: calc(var(--_pretui-field-h) / 2);
+          translate: 0 -50%;
+          inset-inline-end: var(--boxel-sp-xs);
+          color: var(--destructive-ink);
+          pointer-events: none;
         }
         /* a search field draws the kit's magnifier and, in SearchInput, its
            own clear button, so not the browser's */

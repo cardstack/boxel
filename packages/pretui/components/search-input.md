@@ -11,7 +11,7 @@ A text field for filtering or querying, with a clear button that appears once it
 @onInput?(value: string)
 ```
 
-**The clear button appears only when there is text and the field is enabled** (`showClear` is `clearable && current !== '' && !disabled`), so an empty search field has no dead affordance.
+**The clear button appears only when the field contains text, is enabled and allows clearing.** In the default display, the input respects both `@disabled` and native `disabled`; with `@display='collapsed'`, use `@disabled`.
 
 **The internal value tracks even when controlled.** `@tracked internal = @value ?? ''`, and `handleInput` writes `internal` _and_ calls `@onInput` unconditionally — unlike the rest of the kit, which only writes internal state when the component is uncontrolled. That means a controlled SearchInput briefly holds two copies of the value. In practice it works because the field re-renders from `@value`, but it is a deviation from the kit-wide hybrid idiom and worth knowing if you see a stale clear button.
 
