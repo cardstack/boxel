@@ -402,9 +402,10 @@ export class AnonymousAdmission {
   // with: who it is made as, and its count. `cost` units are counted against
   // the caller's budget once every entry is admitted and before anything is
   // written, so a batch the gate refuses costs nothing, and one that doesn't
-  // fit is refused whole. Nothing for any other caller.
+  // fit is refused whole. Nothing for any other caller. `source` is where the
+  // call came from (`anonymousSourceOf`).
   commitOptions(
-    request: Request,
+    source: AnonymousSource,
     requestContext: RequestContext,
     scope: OperationScope,
     cost: () => number,
@@ -422,7 +423,7 @@ export class AnonymousAdmission {
       if (units < 1) {
         return;
       }
-      let counted = await this.chargeCaller(request, caller, units, {
+      let counted = await this.chargeFrom(source, caller, units, {
         actingUsers: scope.anonymousRequest.admitted,
       });
       if (counted.kind !== 'counted') {

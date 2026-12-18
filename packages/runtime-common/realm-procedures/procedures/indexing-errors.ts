@@ -34,6 +34,7 @@ import { transientRenderRetriesExhausted } from '../../error.ts';
 import { withoutQueueClaim } from '../../jobs/queue-claim.ts';
 import type { Clearance } from '../clearance.ts';
 import { defineProcedure } from '../contract.ts';
+import { invalidInput, workRefusal } from '../work-refusal.ts';
 import type { Refusal } from '../refusal-value.ts';
 import type {
   RealmDescriptor,
@@ -167,6 +168,20 @@ export function runStagedMessage(representation: string): string {
   return `${representation} unavailable: this run has staged files, and the index holds only what the realm made from the committed ones`;
 }
 
+// The refusal a run that has staged files in the realm is given for a report
+// on the whole realm from the index, naming the URL the call named.
+export function runStagedRefusal(
+  clearance: Clearance,
+  url: string,
+  representation: string,
+): Refusal {
+  return workRefusal(
+    clearance,
+    { code: 'run-staged', id: url },
+    runStagedMessage(representation),
+  );
+}
+
 async function report(
   { url, skipIndexWait, touchedBy, waitMs }: IndexingErrorsInput,
   clearance: Clearance,
@@ -174,15 +189,11 @@ async function report(
 ): Promise<IndexingErrorsReport | Refusal> {
   let invalid = invalidWriteFilter(touchedBy, waitMs);
   if (invalid) {
-    return refusal(clearance, { code: 'invalid-input' }, invalid);
+    return invalidInput(clearance, invalid);
   }
   let { run } = clearance;
   if (run && (await host.runHasStaged(run))) {
-    return refusal(
-      clearance,
-      { code: 'run-staged', id: url },
-      runStagedMessage('indexing errors'),
-    );
+    return runStagedRefusal(clearance, url, 'indexing errors');
   }
   if (touchedBy !== undefined) {
     return await writeReport(
@@ -205,24 +216,6 @@ async function report(
       ...(indexPending ? { indexPending: true } : {}),
       transientRenderRetriesExhausted: retriesExhaustedCount(data),
     },
-  };
-}
-
-// A final refusal of the call the clearance names.
-function refusal(
-  clearance: Clearance,
-  reason: Refusal['reason'],
-  message: string,
-): Refusal {
-  return {
-    refusal: true,
-    kind: 'final',
-    reason,
-    requester: clearance.requester,
-    ...(clearance.effectiveUser
-      ? { effectiveUser: clearance.effectiveUser }
-      : {}),
-    message,
   };
 }
 

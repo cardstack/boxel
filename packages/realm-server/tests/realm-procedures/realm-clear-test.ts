@@ -123,6 +123,7 @@ function fakeRealm(
     headReadRefusal?: Refusal;
     indexUnavailable?: boolean;
     turnedAway?: boolean;
+    runReadOnly?: boolean;
   } = {},
 ): Fake {
   let steps: string[] = [];
@@ -139,6 +140,7 @@ function fakeRealm(
     automation: answers.automation ?? false,
     realmURL: REALM,
     inRealm: (url) => url.startsWith(REALM),
+    localPath: (url) => url.slice(REALM.length),
     open: async (requester) => {
       steps.push('open');
       opened.push(requester);
@@ -168,8 +170,8 @@ function fakeRealm(
         actsAs:
           requester.kind === 'run' ? requester.bearer : '@owner:localhost',
         realm: REALM,
-        ownRealm: true,
-        readOnly: false,
+        ownRealm: !answers.runReadOnly,
+        readOnly: answers.runReadOnly ?? false,
       } as unknown as NonNullable<RequestContext['automationRun']>;
     },
     route: () => {
@@ -383,6 +385,98 @@ module(`realm-procedures/${basename(import.meta.filename)}`, function () {
         realm.steps.includes('recordCoarsePermission'),
         'the ACL is not asked',
       );
+    });
+
+    // A run acts as a direct writer of its realm, which run admission checks
+    // first, so these answer only a run the ACL declined after admission
+    // found its person a direct writer, and a read-only run that reached a
+    // removal: the step stands behind run admission.
+    test('a run’s staged write from a person the ACL declined is refused as not a direct writer, last', async function (assert) {
+      let realm = fakeRealm({
+        automation: true,
+        coarse: declined('acl-insufficient', 'Insufficient permissions'),
+        route: route({
+          takesRunWrites: true,
+          consumesCoarseOutcome: true,
+          stagesRunWrites: 'write',
+        }),
+        admitsDespite: true,
+      });
+      let outcome = await clearRealmCall(
+        {
+          kind: 'run',
+          bearer: '@owner:localhost',
+          run: { id: 'run-1', attempt: 1 },
+        },
+        WRITE,
+        target(),
+        'http',
+        realm.host,
+      );
+      if (!isRefusal(outcome)) {
+        throw new Error('expected a refusal');
+      }
+      assert.deepEqual(outcome.reason, { code: 'not-a-direct-writer' });
+      assert.strictEqual(
+        outcome.message,
+        "The person this run acts as is not a direct writer of this workspace, so the run's write was not staged",
+      );
+      assert.strictEqual(outcome.requester.kind, 'run');
+      assert.false(realm.steps.includes('grant'), 'nothing is granted');
+    });
+
+    test('a read-only run’s removal is refused as a write it can’t stage, naming the path', async function (assert) {
+      let realm = fakeRealm({
+        automation: true,
+        runReadOnly: true,
+        route: route({ takesRunWrites: true, stagesRunWrites: 'removal' }),
+      });
+      let outcome = await clearRealmCall(
+        {
+          kind: 'run',
+          bearer: '@owner:localhost',
+          run: { id: 'run-1', attempt: 1 },
+        },
+        WRITE,
+        target(),
+        'http',
+        realm.host,
+      );
+      if (!isRefusal(outcome)) {
+        throw new Error('expected a refusal');
+      }
+      assert.deepEqual(outcome.reason, { code: 'run-write-not-staged' });
+      assert.strictEqual(
+        outcome.message,
+        `an automation run may not remove ${URL_IN_REALM.slice(REALM.length)}: it may only read this realm`,
+      );
+    });
+
+    test('a run’s staged write from a direct writer is cleared, and a route that stages nothing is not asked', async function (assert) {
+      for (let stagesRunWrites of ['write', 'removal', undefined] as const) {
+        let realm = fakeRealm({
+          automation: true,
+          route: route({
+            takesRunWrites: true,
+            ...(stagesRunWrites ? { stagesRunWrites } : {}),
+          }),
+        });
+        let outcome = await clearRealmCall(
+          {
+            kind: 'run',
+            bearer: '@owner:localhost',
+            run: { id: 'run-1', attempt: 1 },
+          },
+          WRITE,
+          target(),
+          'http',
+          realm.host,
+        );
+        assert.false(
+          isRefusal(outcome),
+          `${stagesRunWrites ?? 'none'}: cleared`,
+        );
+      }
     });
 
     test('an OAuth refusal is final, before the ACL', async function (assert) {

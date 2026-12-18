@@ -1453,6 +1453,8 @@ module(`realm-procedures/${basename(import.meta.filename)}`, function (hooks) {
         [502, 'Bad Gateway'],
         [503, 'Service Unavailable'],
         [504, 'Gateway Timeout'],
+        [507, 'Insufficient Storage'],
+        [520, 'HTTP 520'],
       ] as const) {
         let response: supertest.Response;
         let lines = await logLinesDuring(['realm-server'], async () => {
@@ -1482,6 +1484,23 @@ module(`realm-procedures/${basename(import.meta.filename)}`, function (hooks) {
           lines.filter((line) => line.level === 'error'),
           [],
           `${status}: nothing reported`,
+        );
+      }
+    });
+
+    test('a failure is a 5xx: any 5xx, and nothing else', async function (assert) {
+      for (let status of [500, 504, 505, 507, 599]) {
+        assert.strictEqual(
+          new ProcedureFailure(status, 'failed').status,
+          status,
+          `${status} is a failure`,
+        );
+      }
+      for (let status of [404, 499, 600, 500.5]) {
+        assert.throws(
+          () => new ProcedureFailure(status, 'failed'),
+          /a procedure fails only with a 5xx status/,
+          `${status} is no failure`,
         );
       }
     });
@@ -1521,6 +1540,7 @@ module(`realm-procedures/${basename(import.meta.filename)}`, function (hooks) {
       for (let code of [
         'forbidden',
         'not-a-direct-writer',
+        'run-write-not-staged',
         'archived',
       ] as const) {
         let response = await answered(refusalWith({ code }));
