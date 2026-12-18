@@ -1,0 +1,454 @@
+// The harness the fault-injection tests share (`realm-history-*-test.ts`): a
+// recording test realm, an in-process realm-historian that a test can crash
+// and start again from Postgres, and the two checks every case ends with:
+//
+// * every event of the realm is covered by exactly one revision's
+//   `Boxel-Journal-Seq` range, so no event was recorded twice or skipped;
+// * once recording is idle, the files on disk are the files at HEAD.
+
+import { join } from 'path';
+import { mkdtemp, readdir, readFile, rm } from 'fs/promises';
+import { tmpdir } from 'os';
+import type { Test, SuperTest } from 'supertest';
+import type { PgAdapter } from '@cardstack/postgres';
+import { PostgresChangeJournal } from '@cardstack/postgres';
+import {
+  computeContentHash,
+  param,
+  query,
+  SupportedMimeType,
+  type Realm,
+} from '@cardstack/runtime-common';
+import { Historian } from '@cardstack/realm-historian/src/historian';
+import { Heartbeat } from '@cardstack/realm-historian/src/health';
+import { DEFAULT_GROUPING_LIMITS } from '@cardstack/realm-historian/src/grouper';
+import {
+  parseJournalSeq,
+  parseSizeOnlyMarker,
+  readMain,
+  readRevisions,
+  repoPath,
+  runGit,
+  SIZE_ONLY_MARKER_NAME,
+  type RevisionRecord,
+} from '@cardstack/realm-historian/src/repo-format';
+import { isSweptPath } from '@cardstack/realm-historian/src/sweeper';
+import {
+  __testOnlyBefore,
+  type StepHook,
+} from '@cardstack/realm-historian/src/testing';
+import type { RecorderStep } from '@cardstack/realm-historian/src/recorder';
+import {
+  createJWT,
+  setupPermissionedRealmCached,
+  waitUntil,
+  withRealmPath,
+  type RealmRequest,
+} from './index.ts';
+
+export const WAIT = { timeout: 20_000, interval: 50 };
+
+export const WRITER = '@writer:localhost';
+export const OTHER_WRITER = '@other-writer:localhost';
+
+export interface JournalEvent {
+  seq: number;
+  xid: string;
+}
+
+export interface RecordingRealmOptions {
+  realmURL: URL;
+  fileSystem?: Record<string, string>;
+}
+
+export class RecordingRealm {
+  realmURL: URL;
+  realm!: Realm;
+  request!: RealmRequest;
+  db!: PgAdapter;
+  realmsRoot!: string;
+  historyRoot!: string;
+  realmId!: string;
+  historian: Historian | undefined;
+  // What each historian's `run()` failed with: a crash a hook caused, or a
+  // failure the test didn't expect.
+  failures: unknown[] = [];
+  #generation = 0;
+  // How many failures there were when the current historian started.
+  #failuresAtStart = 0;
+
+  constructor(options: RecordingRealmOptions) {
+    this.realmURL = options.realmURL;
+  }
+
+  get directory(): string {
+    return join(this.realmsRoot, 'test');
+  }
+
+  get gitDir(): string {
+    return repoPath(this.historyRoot, this.realmId);
+  }
+
+  // Registers the test realm as the realm server's registry would, with
+  // recording on. Its files are `test/` under the realms root.
+  async register(): Promise<void> {
+    let { db } = this;
+    await query(db, [
+      'INSERT INTO realm_registry (url, kind, disk_id, owner_username, pinned) VALUES (',
+      param(this.realmURL.href),
+      ", 'source', 'test', ",
+      param(WRITER),
+      ', false) ON CONFLICT (url) DO NOTHING',
+    ]);
+    let [row] = await query(db, [
+      'SELECT id::text AS id FROM realm_registry WHERE url =',
+      param(this.realmURL.href),
+    ]);
+    this.realmId = row.id as string;
+    await query(db, [
+      'INSERT INTO realm_history_state (realm_id, enabled) VALUES (',
+      param(this.realmId),
+      '::uuid, true) ON CONFLICT (realm_id) DO UPDATE SET enabled = true',
+    ]);
+  }
+
+  // Starts a historian, as a new task would: from Postgres and the repos,
+  // with no background work, so only the realm's events change its history.
+  start(
+    controls: { before?: Partial<Record<RecorderStep, StepHook>> } = {},
+  ): Historian {
+    let historian = new Historian({
+      db: this.db,
+      historyRoot: this.historyRoot,
+      realmsRoot: this.realmsRoot,
+      heartbeat: new Heartbeat(),
+      pollMs: 50,
+      lease: {
+        shardCount: 1,
+        taskCount: 1,
+        renewMs: 200,
+        expiryMs: 5000,
+        holder: `realm-history-faults-${++this.#generation}`,
+      },
+      recording: {
+        limits: {
+          ...DEFAULT_GROUPING_LIMITS,
+          quietPeriodMs: 100,
+          maxAgeMs: 500,
+        },
+        clockGraceMs: 0,
+      },
+      background: { kinds: [] },
+      retention: false,
+    });
+    for (let [step, hook] of Object.entries(controls.before ?? {})) {
+      __testOnlyBefore(historian, step as RecorderStep, hook);
+    }
+    this.historian = historian;
+    this.#failuresAtStart = this.failures.length;
+    historian.run().catch((error) => this.failures.push(error));
+    return historian;
+  }
+
+  async stop(): Promise<void> {
+    await this.historian?.stop();
+    this.historian = undefined;
+  }
+
+  // Waits for the current historian to fail with a hook's error before
+  // `step`, which it may have done already, and discards it. Its lease is
+  // released, so the next task takes over at once, as ECS's replacement would
+  // once the lease expired. Any other failure is left for the test to report.
+  async crashed(step: RecorderStep): Promise<void> {
+    let start = this.#failuresAtStart;
+    let historian = this.historian;
+    await waitUntil(async () => this.failures.length > start, {
+      ...WAIT,
+      timeoutMessage: 'the historian never crashed',
+    });
+    await historian?.stop();
+    this.historian = undefined;
+    let [failure] = this.failures.slice(start);
+    if (!String(failure).includes(`stopped before ${step}`)) {
+      throw new Error(
+        `the historian failed with ${String(failure)}, not a crash before ${step}`,
+      );
+    }
+    this.failures.splice(start, 1);
+  }
+
+  auth(user: string): string {
+    return `Bearer ${createJWT(this.realm, user, ['read', 'write'])}`;
+  }
+
+  async write(
+    path: string,
+    content: string,
+    { author = WRITER } = {},
+  ): Promise<void> {
+    let response = await this.request
+      .post(`/${path}`)
+      .set('Accept', SupportedMimeType.CardSource)
+      .set('Content-Type', 'text/plain;charset=UTF-8')
+      .set('Authorization', this.auth(author))
+      .send(content);
+    if (response.status !== 204) {
+      throw new Error(
+        `writing ${path} answered ${response.status}: ${response.text}`,
+      );
+    }
+  }
+
+  // The realm's events, in the order the journal is read.
+  async events(): Promise<JournalEvent[]> {
+    let rows = await query(this.db, [
+      'SELECT seq, xid::text AS xid FROM realm_change_events WHERE realm_id =',
+      param(this.realmId),
+      '::uuid ORDER BY xid, seq',
+    ]);
+    return rows.map((row) => ({
+      seq: Number(row.seq),
+      xid: String(row.xid),
+    }));
+  }
+
+  // The cursor's position in journal order, `(xid, seq)`.
+  async cursor(): Promise<{ xid: string; seq: number }> {
+    let [row] = await query(this.db, [
+      'SELECT cursor_xid::text AS cursor_xid, cursor_seq FROM realm_history_state WHERE realm_id =',
+      param(this.realmId),
+      '::uuid',
+    ]);
+    return {
+      xid: String(row?.cursor_xid ?? '0'),
+      seq: Number(row?.cursor_seq ?? 0),
+    };
+  }
+
+  async head(): Promise<string | undefined> {
+    let [row] = await query(this.db, [
+      'SELECT head FROM realm_history_state WHERE realm_id =',
+      param(this.realmId),
+      '::uuid',
+    ]);
+    return (row?.head as string | null) ?? undefined;
+  }
+
+  // Waits until the historian has recorded every event the journal holds.
+  // The last event in journal order is the one the cursor reaches last.
+  async recorded(): Promise<void> {
+    let events = await this.events();
+    let last = events[events.length - 1];
+    if (!last) {
+      return;
+    }
+    let seen = await this.cursor();
+    await waitUntil(
+      async () => {
+        seen = await this.cursor();
+        return seen.xid === last.xid && seen.seq === last.seq;
+      },
+      {
+        ...WAIT,
+        timeoutMessage: () =>
+          `the cursor stayed at event ${seen.seq}, short of ${last.seq}`,
+      },
+    );
+  }
+
+  // The realm's revisions, oldest first.
+  async revisions(): Promise<RevisionRecord[]> {
+    let head = await this.head();
+    if (!head) {
+      return [];
+    }
+    return (await readRevisions(this.gitDir, [head])).reverse();
+  }
+
+  // The revisions' subject lines, oldest first.
+  async subjects(): Promise<string[]> {
+    return (await this.revisions()).map(
+      (revision) => revision.message.split('\n')[0],
+    );
+  }
+
+  // For each event, in journal order, the revisions whose
+  // `Boxel-Journal-Seq` range covers it. A range names the realm's events
+  // from its first through its last in journal order.
+  async coverage(): Promise<Map<number, string[]>> {
+    let events = await this.events();
+    let index = new Map(events.map((event, i) => [event.seq, i]));
+    let covered = new Map<number, string[]>(
+      events.map((event) => [event.seq, []]),
+    );
+    for (let revision of await this.revisions()) {
+      for (let value of revision.trailers.journalSeq ?? []) {
+        let range = parseJournalSeq(value);
+        let first = range ? index.get(range.first) : undefined;
+        let last = range ? index.get(range.last) : undefined;
+        if (first === undefined || last === undefined) {
+          throw new Error(
+            `${revision.id} covers ${value}, which names events the realm doesn't have`,
+          );
+        }
+        for (let i = first; i <= last; i++) {
+          covered.get(events[i].seq)!.push(revision.id);
+        }
+      }
+    }
+    return covered;
+  }
+
+  // Asserts that every event is covered by exactly one revision.
+  async assertExactlyOnce(assert: Assert): Promise<void> {
+    let wrong: string[] = [];
+    for (let [seq, revisions] of await this.coverage()) {
+      if (revisions.length !== 1) {
+        wrong.push(`event ${seq} is covered by ${revisions.length} revisions`);
+      }
+    }
+    assert.deepEqual(
+      wrong,
+      [],
+      'every event is covered by exactly one revision',
+    );
+  }
+
+  // The `content-hash.ts` fingerprint of each file history can hold, as the
+  // realm directory holds it.
+  async diskFingerprints(): Promise<Map<string, string>> {
+    let found = new Map<string, string>();
+    let walk = async (relative: string): Promise<void> => {
+      for (let entry of await readdir(join(this.directory, relative), {
+        withFileTypes: true,
+      })) {
+        let path = relative ? `${relative}/${entry.name}` : entry.name;
+        if (!isSweptPath(path)) {
+          continue;
+        }
+        if (entry.isDirectory()) {
+          await walk(path);
+        } else if (entry.isFile()) {
+          found.set(
+            path,
+            computeContentHash(await readFile(join(this.directory, path))),
+          );
+        }
+      }
+    };
+    await walk('');
+    return found;
+  }
+
+  // The fingerprint of each file at HEAD: of its blob, or the one a
+  // size-only entry keeps.
+  async headFingerprints(): Promise<Map<string, string>> {
+    let found = new Map<string, string>();
+    let head = await this.head();
+    if (!head) {
+      return found;
+    }
+    let listing = (
+      await runGit(this.gitDir, ['ls-tree', '-r', '-z', '--full-tree', head])
+    ).toString('utf8');
+    for (let record of listing.split('\0').filter(Boolean)) {
+      let tab = record.indexOf('\t');
+      let [, , id] = record.slice(0, tab).split(' ');
+      let path = record.slice(tab + 1);
+      let blob = await runGit(this.gitDir, ['cat-file', 'blob', id]);
+      if (path.endsWith(`/${SIZE_ONLY_MARKER_NAME}`)) {
+        let entry = parseSizeOnlyMarker(blob)!;
+        found.set(
+          path.slice(0, -SIZE_ONLY_MARKER_NAME.length - 1),
+          entry.fingerprint,
+        );
+      } else {
+        found.set(path, computeContentHash(blob));
+      }
+    }
+    return found;
+  }
+
+  // Asserts that disk matches HEAD, and that the path state matches both.
+  async assertDiskMatchesHead(assert: Assert): Promise<void> {
+    let disk = Object.fromEntries(await this.diskFingerprints());
+    let head = Object.fromEntries(await this.headFingerprints());
+    assert.deepEqual(head, disk, 'the files at HEAD are the files on disk');
+    let rows = await query(this.db, [
+      'SELECT path, content_hash FROM realm_history_path_state WHERE realm_id =',
+      param(this.realmId),
+      '::uuid',
+    ]);
+    assert.deepEqual(
+      Object.fromEntries(
+        rows.map((row) => [String(row.path), String(row.content_hash)]),
+      ),
+      head,
+      'the path state is HEAD',
+    );
+  }
+
+  // Both checks, once recording is idle.
+  async assertRecordedExactlyOnce(assert: Assert): Promise<void> {
+    await this.recorded();
+    assert.strictEqual(
+      await readMain(this.gitDir),
+      await this.head(),
+      'the repo and Postgres name the same HEAD',
+    );
+    await this.assertExactlyOnce(assert);
+    await this.assertDiskMatchesHead(assert);
+    await runGit(this.gitDir, ['fsck', '--strict', '--no-dangling']);
+  }
+}
+
+// A recording test realm, with a fresh history root, registry row and
+// historian state for each test. The test starts its historian itself, so it
+// can set hooks first, and every historian it starts is stopped after it.
+export function setupRecordingRealm(
+  hooks: NestedHooks,
+  options: RecordingRealmOptions,
+): RecordingRealm {
+  let recording = new RecordingRealm(options);
+  setupPermissionedRealmCached(hooks, {
+    realmURL: options.realmURL,
+    permissions: {
+      [WRITER]: ['read', 'write'],
+      [OTHER_WRITER]: ['read', 'write'],
+    },
+    fileSystem: options.fileSystem ?? {},
+    history: { journal: new PostgresChangeJournal() },
+    onRealmSetup(args: {
+      testRealm: Realm;
+      request: SuperTest<Test>;
+      dbAdapter: PgAdapter;
+      dir: { name: string };
+    }) {
+      recording.realm = args.testRealm;
+      recording.request = withRealmPath(args.request, options.realmURL);
+      recording.db = args.dbAdapter;
+      recording.realmsRoot = join(args.dir.name, 'realm_server_1');
+    },
+  });
+
+  hooks.beforeEach(async function () {
+    recording.failures = [];
+    recording.historyRoot = await mkdtemp(
+      join(tmpdir(), 'realm-history-faults-'),
+    );
+    await recording.register();
+  });
+
+  // Runs before the realm's own teardown, which closes the database.
+  hooks.afterEach(async function (assert) {
+    await recording.stop();
+    assert.deepEqual(
+      recording.failures.map(String),
+      [],
+      'no historian failed unexpectedly',
+    );
+    await rm(recording.historyRoot, { recursive: true, force: true });
+  });
+
+  return recording;
+}

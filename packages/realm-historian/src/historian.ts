@@ -88,6 +88,7 @@ import {
   expireJournal,
   RETENTION_SHARD,
 } from './journal-retention.ts';
+import { testControlsOf } from './testing.ts';
 
 const log = logger('realm-historian');
 
@@ -562,6 +563,10 @@ export class Historian {
       limits: recording?.limits,
       sizeOnlyThresholdBytes: recording?.sizeOnlyThresholdBytes,
       sizeOnlyAboveBytes: recording?.sizeOnlyAboveBytes,
+      testHooks: {
+        before: async (step) =>
+          await testControlsOf(this)?.before.get(step)?.(step, realm),
+      },
     });
   }
 
