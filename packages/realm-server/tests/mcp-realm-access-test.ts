@@ -428,32 +428,31 @@ module(basename(import.meta.filename), function (hooks) {
 
   // A workspace's indexing errors name its URL, looked up the same way; the
   // answers a realm gives are `clear-test.ts`'s ('reading indexing errors
-  // through /mcp'). The filter to one write is not served, whatever the
-  // workspace.
-  test('indexing errors of a workspace no realm on this server holds are not found, a URL that is none is invalid, and a filter is not implemented', async function (assert) {
+  // through /mcp'), and a report on one write is the route's
+  // (`indexing-errors-test.ts`). A filter to one write reaches no realm this
+  // server doesn't hold either.
+  test('indexing errors of a workspace no realm on this server holds are not found, filtered or not, and a URL that is none is invalid', async function (assert) {
     let access = inProcessRealmAccess(mcpHost(db, readRealm));
     let caller = callerOf('@mcp-indexing-errors:localhost', ['boxel:read']);
     let realm = 'http://127.0.0.1:4444/no-such-realm/';
-    let offServer = refusalIn(await access.indexingErrors({ realm }, caller));
-    assert.strictEqual(offServer.refused, 'not-found');
+    for (let filter of [
+      {},
+      { touchedBy: 'client-request-1' },
+      { touchedBy: 'client-request-1', waitMs: 1000 },
+    ]) {
+      let outcome = refusalIn(
+        await access.indexingErrors({ realm, ...filter }, caller),
+      );
+      assert.strictEqual(
+        outcome.refused,
+        'not-found',
+        `${JSON.stringify(filter)} is not found`,
+      );
+    }
     let notAURL = refusalIn(
       await access.indexingErrors({ realm: 'not a url' }, caller),
     );
     assert.strictEqual(notAURL.refused, 'invalid-input');
-    for (let filter of [
-      { touchedBy: 'client-request-1' },
-      { waitMs: 1000 },
-      { touchedBy: 'client-request-1', waitMs: 1000 },
-    ]) {
-      let filtered = refusalIn(
-        await access.indexingErrors({ realm, ...filter }, caller),
-      );
-      assert.strictEqual(
-        filtered.refused,
-        'not-implemented',
-        `${JSON.stringify(filter)} is not implemented`,
-      );
-    }
   });
 
   // A module check runs code the caller chose under the user's permissions,
