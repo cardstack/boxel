@@ -40,6 +40,19 @@ implementation to. ADR 057 has the rules a tool and an implementation follow.
   can open through the connection, each with its URL, whether it is archived,
   and the connection's permission there (`read` or `write`). A workspace's
   index card is at its URL followed by `index`.
+- `boxel_search_cards` (`boxel:read`): the cards a card query (`filter`,
+  `sort`, `page`) finds in the user's workspaces, or in the realms it names,
+  a public one such as the catalog included. Each card comes with its URL, its
+  path in its realm, its card type, and its fields. A page holds 50 cards
+  unless `size` says otherwise, at most 100. Over several realms, the query
+  applies within each realm, so a page holds up to `size` cards from each, and
+  `realmTotals` gives each realm's match count. A page cut to fit the result's
+  size limit names the cards it left out in `cut`.
+- `search` (`boxel:read`): up to 50 cards, specs and files (such as Markdown
+  documents) in the user's workspaces that match some text, best match first,
+  each with its URL, its title, whether it is a card or a file (`kind`), and a
+  link that opens it in the Boxel app, as ChatGPT's `search`/`fetch`
+  convention names them.
 
 ## Connect locally
 

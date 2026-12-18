@@ -137,7 +137,10 @@ import {
   connectStatusCodec,
 } from './handlers/handle-host-urls.ts';
 import handleUnlistedRealmPathRequest from './handlers/handle-unlisted-realm-path.ts';
-import handlePrerenderProxy from './handlers/handle-prerender-proxy.ts';
+import handlePrerenderProxy, {
+  prerenderModuleCodec,
+} from './handlers/handle-prerender-proxy.ts';
+import { prerenderModule } from './realm-procedures/procedures/prerender-module.ts';
 import searchCodec from './handlers/handle-search.ts';
 import type { JobScopedSearchCache } from './job-scoped-search-cache.ts';
 import type { LiveSearchCache } from './live-search-cache.ts';
@@ -475,6 +478,7 @@ export function createRoutes(args: CreateRoutesArgs) {
     ...args,
     matrixServerName: args.matrixClient.serverName,
     federatedRealms: federatedRealms(args),
+    createPrerenderAuth,
     reportRunChange: realmServerRunChangeReporter({
       ...args,
       background: true,
@@ -1028,16 +1032,13 @@ export function createRoutes(args: CreateRoutesArgs) {
       createPrerenderAuth,
     }),
   );
+  // The module check: a procedure whose Clear refuses every credential with
+  // a ceiling, since the module it loads is the caller's choice (ADR 021
+  // §1.5).
   router.post(
     '/_prerender-module',
     jwtMiddleware(args.realmSecretSeed, args.dbAdapter),
-    handlePrerenderProxy({
-      kind: 'module',
-      prerenderer: args.prerenderer,
-      dbAdapter: args.dbAdapter,
-      matrixServerName: args.matrixClient.serverName,
-      createPrerenderAuth,
-    }),
+    serve(prerenderModule, server, prerenderModuleCodec),
   );
   router.post(
     '/_prerender-file-extract',

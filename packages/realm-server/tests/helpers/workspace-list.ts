@@ -27,6 +27,7 @@ import { DEFAULT_LIMITS } from '@cardstack/mcp-server/src/limits';
 import { federatedRealms } from '../../lib/federated-realms.ts';
 import type { ClearHost } from '../../realm-procedures/clear.ts';
 import type { RealmServerDeps } from '../../realm-procedures/server.ts';
+import { buildCreatePrerenderAuth } from '../../prerender/auth.ts';
 import {
   matrixRegistrationSecret,
   matrixURL,
@@ -200,6 +201,7 @@ export function inProcessHostFor(
       scopes: mcp.scopes,
       challenge: (options) => bearerChallenge(issuer, mcp, options),
     },
+    createPrerenderAuth: buildCreatePrerenderAuth(realmSecretSeed, issuer),
     realmFor,
     mcpLimits,
   };

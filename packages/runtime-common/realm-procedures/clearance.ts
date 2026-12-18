@@ -1,4 +1,5 @@
 import type { AnonymousCaller } from '../anonymous-admission.ts';
+import type { CapabilityCaller } from '../card-operations/capabilities.ts';
 import {
   scopeCallerFor,
   type CoarseDeclined,
@@ -63,8 +64,9 @@ export type GateInputs = Pick<
   'caller' | 'coarseDeclined' | 'anonymousRequest'
 >;
 
-// The answer to asking a cleared call's permission again at another level
-// (`Clearance.ask`): allowed, or refused with the refusal's kind (the same
+// The answer to asking a call's permission again at another level, as a step
+// of Clear does once an earlier step admitted the call (a `HEAD`'s read
+// question, a capability check's write lane): allowed, or refused with the refusal's kind (the same
 // as the refusal's own, kept beside it so a caller branches on the answer
 // without opening the value) and the refusal as a value. `coarse` is the
 // ACL's own refusal where the ACL is what said no and a grant could still
@@ -103,15 +105,26 @@ export interface Clearance extends BaseClearance {
   // it has no write of its own in flight for a read to wait on.
   anonymous?: true;
   gateInputs: GateInputs;
-  // Asks whether the caller may act at `level`, after Clear admitted the call
-  // at its own: a `HEAD` asking whether it may read, `_capabilities` asking
-  // whether it may write. It asks, never enforces: a refusal is an answer
-  // the route has a use for, not the call's outcome, so it is never logged
-  // as a failed request, and the realm-wide `HEAD` exemption, which says
-  // nothing about the caller, is not taken. An OAuth caller is refused
-  // anything past its ceiling before the ACL is asked (ADR 056 §1.4).
-  ask(level: Level): Promise<Answer>;
+  // The call acts under a realm's own authority
+  // (`RequesterLimits.realmAuthority`), as Clear recorded it.
+  realmAuthority?: true;
+  // The call's write lane, which Clear settles for a route that asks about
+  // writes under a call judged as a read (`RouteOptions.settlesWriteLane`).
+  writeLane?: WriteLane;
 }
+
+// What the realm ACL declines a call's caller, lane by lane, and how the
+// realm's policy gate is to judge the writes it declines: by the policy, by
+// grants a caller who isn't signed in was admitted to, or not at all
+// (`writesDeclinedOutright`, `writesRefused`). See `CapabilityCaller`.
+export type WriteLane = Pick<
+  CapabilityCaller,
+  | 'coarseDeclined'
+  | 'writesRefused'
+  | 'writesDeclinedOutright'
+  | 'anonymousRequest'
+  | 'callApiAnonymous'
+>;
 
 // What Clear learns about a call's caller as its steps run, as a value: who
 // the caller is to this realm, the ACL's verdict, and what the procedure
@@ -394,12 +407,12 @@ export function clearanceFrom(
     level: Level;
     transport: Transport;
     rows: RealmPermissions;
-    ask: Clearance['ask'];
     // The user a capture-URL token Clear verified names.
     capturedAs?: string;
+    writeLane?: WriteLane;
   },
 ): Clearance {
-  let { level, transport, rows, ask } = call;
+  let { level, transport, rows } = call;
   let coarse = coarseVerdictOf(draft, level);
   let coarseDeclined: CoarseDeclined =
     typeof coarse === 'string' ? 'none' : coarse.declined;
@@ -419,6 +432,8 @@ export function clearanceFrom(
       ? { anonymousCaller: draft.anonymousCaller }
       : {}),
     ...(draft.anonymous ? { anonymous: true as const } : {}),
+    ...(draft.realmAuthority ? { realmAuthority: true as const } : {}),
+    ...(call.writeLane ? { writeLane: call.writeLane } : {}),
     gateInputs: {
       caller: scopeCallerFor(draft.authenticatedUser ?? ''),
       coarseDeclined,
@@ -426,7 +441,6 @@ export function clearanceFrom(
         ? { anonymousRequest: draft.anonymousCaller.request }
         : {}),
     },
-    ask,
   });
 }
 

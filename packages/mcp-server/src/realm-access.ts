@@ -15,8 +15,10 @@
 import type { McpCaller } from './types.ts';
 
 // Why a call was refused, as a code a tool passes on to the model (ADR 057
-// §1.2). The first nine are the refusals a realm or the realm server makes,
-// named as the connector names them; `rate-limit-unavailable` is for a call
+// §1.2). The first ten are the refusals a realm or the realm server makes,
+// named as the connector names them (`render-credential-unavailable`: the call
+// would run code the caller chose in a render, which nothing the connection's
+// grant could limit exists for yet); `rate-limit-unavailable` is for a call
 // whose connection's rate could not be counted, so it was not made;
 // `not-implemented` is this contract's own, for a call the implementation
 // does not serve; `unavailable` is for a call the implementation could not
@@ -31,6 +33,7 @@ export const REALM_REFUSAL_CODES = [
   'rate-limited',
   'version-conflict',
   'invalid-input',
+  'render-credential-unavailable',
   'rate-limit-unavailable',
   'not-implemented',
   'unavailable',
@@ -242,12 +245,74 @@ export interface LintInput {
 // `_lint`'s report, as the route answers it.
 export type LintReport = Record<string, unknown>;
 
-// `POST /_capabilities`: what the caller may do in the realm.
+// `POST /_capabilities`: what the caller may do in the workspace, asked
+// ahead of the calls, as the route's body asks it. `checks` are
+// `{ target, operation }` pairs, a target being a card's URL or a type's
+// `{ module, name }`; `grantedPaths` asks under which paths the caller may
+// invoke an operation on a type. Together they carry at most 100 questions;
+// a call that asks neither is answered with no answers. Questions the route
+// would reject, malformed or over that cap, are refused `invalid-input`.
 export interface CheckCapabilitiesInput {
   realm: string;
+  checks?: CapabilityQuestion[];
+  grantedPaths?: GrantedPathsQuestion[];
 }
 
-export type Capabilities = Record<string, unknown>;
+// A type, as a code ref names it.
+export interface TypeRef {
+  module: string;
+  name: string;
+}
+
+// One pair. A pair about a type may say where the card a create would make
+// goes: the `directory` it is aimed at, or the `creationPath` it is stored
+// at. `readiness` also asks whether a `callApi` would have the credentials
+// it sends.
+export interface CapabilityQuestion {
+  target: string | TypeRef;
+  operation: string;
+  readiness?: true;
+  directory?: string;
+  creationPath?: string;
+}
+
+export interface GrantedPathsQuestion {
+  type: TypeRef;
+  operation: string;
+}
+
+// The route's answer: one answer per pair and per path question, in the
+// order asked. An answer is advisory: the call is judged again when it is
+// made. `reason` and `conditional` are withheld from a caller who may not
+// read the workspace, and so is `grantedPaths`.
+export interface Capabilities {
+  checks: CapabilityAnswer[];
+  grantedPaths?: GrantedPathsAnswer[];
+}
+
+export interface CapabilityAnswer {
+  operation: string;
+  target: string | TypeRef;
+  directory?: string;
+  creationPath?: string;
+  allowed: boolean;
+  // A grant matched whose predicate runs against the card a create would
+  // make, so the call may still be refused.
+  conditional?: true;
+  // Why the call would be refused, as the code the call itself would carry.
+  reason?: string;
+  // Whether the call would have the credentials it sends, for a pair that
+  // asked and is allowed.
+  readiness?: string;
+}
+
+// `paths`: `none`, `every`, or the workspace-relative paths, a directory
+// ending in `/`.
+export interface GrantedPathsAnswer {
+  type: TypeRef;
+  operation: string;
+  paths: 'none' | 'every' | string[];
+}
 
 // `_indexing-errors`: what is wrong in the workspace's index. `touchedBy`
 // (a write's client request id) narrows it to what that write's index pass
@@ -289,7 +354,9 @@ export interface CaptureResult {
   bytes: Uint8Array;
 }
 
-// `/_prerender-module`.
+// `/_prerender-module`: load the module at `url` in a render of the realm
+// that holds it, and answer whether it evaluates. An OAuth caller is refused
+// `render-credential-unavailable` (ADR 021 §1.5).
 export interface PrerenderModuleInput {
   url: string;
 }

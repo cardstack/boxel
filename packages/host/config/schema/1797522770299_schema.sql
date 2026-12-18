@@ -141,7 +141,9 @@
    file_alias TEXT,
    url_hash TEXT GENERATED ALWAYS AS (url) STORED NOT NULL,
    diagnostics BLOB,
-   PRIMARY KEY ( url, cache_scope, auth_user_id ) 
+   builder TEXT DEFAULT 'tab' NOT NULL,
+   indexer_version TEXT DEFAULT '' NOT NULL,
+   PRIMARY KEY ( url, cache_scope, auth_user_id, builder, indexer_version ) 
 );
 
  CREATE TABLE IF NOT EXISTS prerendered_html (

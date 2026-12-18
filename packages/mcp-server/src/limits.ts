@@ -62,20 +62,27 @@ export function resultTextBytes(result: CallToolResult): number {
 
 // A tool's result with its list (`value[list]`) cut to as many of its first
 // items as keep the result within the size limit, and `truncated` saying
-// whether any were cut, on the result and on the call's report. The rest of
-// the value is kept as it is, so a value too large without any of the list
-// is left for the handler to refuse.
-export function boundedResult<K extends string>(
-  value: Record<string, unknown> & Record<K, readonly unknown[]>,
+// whether any were cut, on the result and on the call's report. With
+// `cutAs`, the items cut are named in `cut`, each as `cutAs` names it (a
+// card by its URL), so none is left out without a word: an item too large
+// to answer even alone is named there. The rest of the value is kept as it
+// is, so a value too large without any of the list is left for the handler
+// to refuse.
+export function boundedResult<K extends string, T>(
+  value: Record<string, unknown> & Record<K, readonly T[]>,
   list: K,
   report: McpCallReport,
   { resultBytes }: Pick<Limits, 'resultBytes'>,
+  { cutAs }: { cutAs?: (item: T) => string } = {},
 ): CallToolResult {
   let items = value[list];
   let withItems = (count: number) => ({
     ...value,
     [list]: items.slice(0, count),
     truncated: count < items.length,
+    ...(cutAs && count < items.length
+      ? { cut: items.slice(count).map(cutAs) }
+      : {}),
   });
   let fits = (count: number) =>
     utf8Bytes(JSON.stringify(withItems(count))) <= resultBytes;

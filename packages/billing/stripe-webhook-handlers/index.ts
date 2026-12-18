@@ -1,10 +1,16 @@
-import type { DBAdapter } from '@cardstack/runtime-common';
+import {
+  type DBAdapter,
+  logger,
+  SupportedMimeType,
+} from '@cardstack/runtime-common';
 import { handlePaymentSucceeded } from './payment-succeeded.ts';
 import { handleCheckoutSessionCompleted } from './checkout-session-completed.ts';
 
 import Stripe from 'stripe';
 import { handleSubscriptionDeleted } from './subscription-deleted.ts';
 import { getUserByStripeId } from '../billing-queries.ts';
+
+const log = logger('stripe-webhook');
 
 export type StripeEvent = {
   id: string;
@@ -111,8 +117,12 @@ export default async function stripeWebhookHandler({
 }): Promise<Response> {
   let signature = request.headers.get('stripe-signature');
 
+  // A delivery without a signature, or with one that doesn't verify, is the
+  // caller's fault, not the server's: it is refused 400, as Stripe's own
+  // examples refuse it, and nothing is reported to Sentry or logged as an
+  // error.
   if (!signature) {
-    throw new Error('No Stripe signature found in request headers');
+    return refuseDelivery('Missing Stripe-Signature header');
   }
 
   if (!process.env.STRIPE_WEBHOOK_SECRET) {
@@ -128,6 +138,13 @@ export default async function stripeWebhookHandler({
       process.env.STRIPE_WEBHOOK_SECRET,
     ) as StripeEvent;
   } catch (error) {
+    if (error instanceof Stripe.errors.StripeSignatureVerificationError) {
+      // A wrong STRIPE_WEBHOOK_SECRET refuses every real delivery here too,
+      // so the reason is logged: the first line of Stripe's message, which is
+      // a fixed string and never contains the secret.
+      log.warn(`refused a Stripe webhook: ${error.message.split('\n')[0]}`);
+      return refuseDelivery('Invalid Stripe signature');
+    }
     throw new Error(`Error verifying webhook signature: ${error}`);
   }
 
@@ -174,6 +191,13 @@ export default async function stripeWebhookHandler({
     }
   }
   return new Response('ok');
+}
+
+function refuseDelivery(message: string): Response {
+  return new Response(JSON.stringify({ errors: [message] }), {
+    status: 400,
+    headers: { 'content-type': SupportedMimeType.JSONAPI },
+  });
 }
 
 async function sendBillingNotification({

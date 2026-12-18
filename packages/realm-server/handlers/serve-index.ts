@@ -176,6 +176,24 @@ function isDefaultIndexPlaceholder(html: string, doc: Document): boolean {
   );
 }
 
+// The Vite dev server injects the host's own stylesheets from JavaScript, so a
+// prerendered page links them as one file the dev server serves
+// (`devHostStyles` in the host's vite.config.mjs), which a module from the dev
+// server removes at its first hot update. Only the dev server's index.html
+// loads `/@vite/client`; a built host, served by `vite preview` or in
+// production, links its stylesheets from index.html already and gets no link.
+export function devHostStylesLinks(
+  indexHTML: string,
+  assetsURL: URL,
+): string[] {
+  if (!indexHTML.includes('/@vite/client')) {
+    return [];
+  }
+  return [
+    `<link rel="stylesheet" data-boxel-dev-host-styles href="${new URL('_dev-host-styles.css', assetsURL).href}" />`,
+  ];
+}
+
 function escapeAttribute(value: string): string {
   return value
     .replace(/&/g, '&amp;')
@@ -1333,6 +1351,10 @@ export function createServeIndex(deps: ServeIndexDeps): ServeIndexHandlers {
       headFragments.push(
         `<style data-boxel-scoped-css>\n${pageScopedCSS}\n</style>`,
       );
+    }
+
+    if (isolatedHTML != null) {
+      headFragments.push(...devHostStylesLinks(indexHTML, assetsURL));
     }
 
     let headFragment =

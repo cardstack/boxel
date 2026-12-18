@@ -12,6 +12,7 @@
 // refusal, a malformed query) are answered with the search's error bodies.
 // Nothing here logs: a refusal is logged where it is decided.
 
+import { STATUS_CODES } from 'http';
 import type Koa from 'koa';
 import * as Sentry from '@sentry/node';
 import {
@@ -84,7 +85,9 @@ export async function answerRefusal(
       return;
     case 'forbidden':
     case 'not-a-direct-writer':
+    case 'run-write-not-staged':
     case 'archived':
+    case 'render-credential-unavailable':
       await sendResponseForForbiddenRequest(ctxt, message);
       return;
     case 'token-not-in-header':
@@ -155,9 +158,11 @@ export async function answerRefusal(
       await setContextResponse(ctxt, searchShedResponse(message));
       return;
     case 'run-staged':
+    case 'card-write-refused':
     case 'index-unavailable':
     case 'rate-limited':
     case 'count-unavailable':
+    case 'invalid-capability-check':
       throw new Error(
         `the realm server has no answer for a refusal of reason ${reason.code}`,
       );
@@ -168,13 +173,22 @@ export async function answerRefusal(
   }
 }
 
-// The reason phrase each status a procedure fails with is answered with.
-const FAILURE_STATUS_TEXT: Record<ProcedureFailureStatus, string> = {
+// The reason phrase a status a procedure fails with is answered with: the
+// server's own for the statuses its procedures word failures with, and
+// otherwise the standard one, or a generic one for a status that has none.
+const FAILURE_STATUS_TEXT: Partial<Record<ProcedureFailureStatus, string>> = {
   500: 'System Error',
+  501: 'Not Implemented',
   502: 'Bad Gateway',
   503: 'Service Unavailable',
   504: 'Gateway Timeout',
 };
+
+function failureStatusText(status: ProcedureFailureStatus): string {
+  return (
+    FAILURE_STATUS_TEXT[status] ?? STATUS_CODES[status] ?? `HTTP ${status}`
+  );
+}
 
 // The answer for a failure the work threw (ADR 055 §1.3): its status, and
 // its message as the server's usual error body. The work reported it where
@@ -186,7 +200,7 @@ export async function answerFailure(
   await sendResponseForError(
     ctxt,
     failure.status,
-    FAILURE_STATUS_TEXT[failure.status],
+    failureStatusText(failure.status),
     failure.message,
   );
 }
@@ -272,22 +286,35 @@ export function realmTarget(
       );
     }
     let realm = realmURL.href;
-    let [row] = (await query(dbAdapter, [
-      `SELECT id, disk_id, kind FROM realm_registry WHERE url =`,
-      param(realm),
-    ])) as { id: string; disk_id: string; kind: string }[];
-    if (!row) {
+    let target = await registeredRealmTarget(dbAdapter, realm);
+    if (!target) {
       return targetRefusal(
         ctxt,
         { code: 'not-found', id: realm },
         `Realm not found: ${realm}`,
       );
     }
-    return {
-      kind: 'realm',
-      realm,
-      registry: { id: row.id, diskId: row.disk_id, kind: row.kind },
-    };
+    return target;
+  };
+}
+
+// The target of a call about `realm`, a realm URL in its registered form, as
+// `realm_registry` records it; undefined where it records no such realm.
+export async function registeredRealmTarget(
+  dbAdapter: ClearHost['dbAdapter'],
+  realm: string,
+): Promise<Extract<Target, { kind: 'realm' }> | undefined> {
+  let [row] = (await query(dbAdapter, [
+    `SELECT id, disk_id, kind FROM realm_registry WHERE url =`,
+    param(realm),
+  ])) as { id: string; disk_id: string; kind: string }[];
+  if (!row) {
+    return undefined;
+  }
+  return {
+    kind: 'realm',
+    realm,
+    registry: { id: row.id, diskId: row.disk_id, kind: row.kind },
   };
 }
 

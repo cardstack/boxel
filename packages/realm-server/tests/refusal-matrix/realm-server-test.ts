@@ -277,8 +277,8 @@ const SERVER_PROBES: ServerProbe[] = [
     origin: SECURE_ORIGIN,
   },
   {
-    // A delivery without a `stripe-signature` header is answered 500 for
-    // every credential: the handler throws on the missing header.
+    // A delivery without a `stripe-signature` header is refused 400 for
+    // every credential: the handler checks the signature itself.
     label: 'POST /_stripe-webhook',
     lands: 'POST /_stripe-webhook',
     method: 'POST',

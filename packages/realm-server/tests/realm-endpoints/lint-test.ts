@@ -15,6 +15,7 @@ import type { TaskArgs } from '@cardstack/runtime-common/tasks';
 import {
   lintArgs,
   lintSource,
+  LINT_THREAD_START_TIMEOUT_MS,
   LintThread,
   type LintProgress,
 } from '@cardstack/runtime-common/tasks/lint';
@@ -49,6 +50,19 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function () {
         '@node-test_realm:localhost': ['read', 'realm-owner'],
       },
       onRealmSetup,
+    });
+
+    // The first lint in this process starts the shared lint thread, which
+    // loads every engine before it lints. On a busy CI runner that load has
+    // taken over 100 s, longer than a test's 60 s timeout but within the
+    // start limit lint-source itself allows. Starting the thread here, under
+    // that same limit, leaves each test below to measure only its own lints.
+    hooks.before(async function (assert) {
+      assert.timeout(LINT_THREAD_START_TIMEOUT_MS + 30_000);
+      await lintSource({
+        reportStatus() {},
+        log: { debug() {}, info() {}, warn() {} },
+      } as unknown as TaskArgs)({ source: '', filename: 'start.gts' });
     });
 
     test('parser inference logic is correct', function (assert) {
@@ -1768,6 +1782,16 @@ export class MyCard${i} extends CardDef {
         assert.true(
           (startup.readyAt ?? -1) >= lastLoadedAt,
           'the thread is ready once the last engine has loaded',
+        );
+        let ioOnlyMovesForward =
+          startup.ioAtReady!.fsRead >= startup.ioAtStart!.fsRead &&
+          startup.ioAtReady!.majorPageFault >=
+            startup.ioAtStart!.majorPageFault;
+        assert.true(
+          ioOnlyMovesForward,
+          `the start records what the process read and faulted on: ${JSON.stringify(
+            { start: startup.ioAtStart, ready: startup.ioAtReady },
+          )}`,
         );
         for (let [name, progress] of [
           ['.gts', gts],
