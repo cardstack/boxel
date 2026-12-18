@@ -1125,9 +1125,11 @@ module('Integration | ai-assistant-panel | tools', function (hooks) {
       ?.getAttribute('data-stack-card');
     const savedCard = `[data-test-card="${savedCardId}"] [data-test-tool-result-isolated]`;
     assert.dom(`${savedCard} header`).hasText('Search Results 8 Results');
-    assert.dom(`${savedCard} [data-test-boxel-field]`).exists({ count: 2 });
     assert
-      .dom(`${savedCard} [data-test-boxel-field]:nth-child(1)`)
+      .dom(`${savedCard} [data-test-search-result-field]`)
+      .exists({ count: 2 });
+    assert
+      .dom(`${savedCard} [data-test-search-result-field='description']`)
       .hasText(
         `Description Query: { "type": { "module": "http://test-realm/test/person", "name": "Person" } }`,
       );
@@ -1285,9 +1287,11 @@ module('Integration | ai-assistant-panel | tools', function (hooks) {
       ?.getAttribute('data-stack-card');
     const savedCard = `[data-test-card="${savedCardId}"] [data-test-tool-result-isolated]`;
     assert.dom(`${savedCard} header`).hasText('Search Results 8 Results');
-    assert.dom(`${savedCard} [data-test-boxel-field]`).exists({ count: 2 });
     assert
-      .dom(`${savedCard} [data-test-boxel-field]:nth-child(1)`)
+      .dom(`${savedCard} [data-test-search-result-field]`)
+      .exists({ count: 2 });
+    assert
+      .dom(`${savedCard} [data-test-search-result-field='description']`)
       .hasText(
         `Description Query: { "type": { "module": "http://test-realm/test/person", "name": "Person" } }`,
       );

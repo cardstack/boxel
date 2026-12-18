@@ -2,9 +2,9 @@ import GlimmerComponent from '@glimmer/component';
 import { tracked } from '@glimmer/tracking';
 import { on } from '@ember/modifier';
 import { action } from '@ember/object';
-import { Button } from '@cardstack/boxel-ui/components';
 import { eq } from '@cardstack/boxel-ui/helpers';
 import { IconMinusCircle, IconPlus } from '@cardstack/boxel-ui/icons';
+import { Button } from '@cardstack/pretui/components/button';
 import type { BaseDef } from '../card-api';
 import type { CardContext, Format } from '../card-api';
 
@@ -80,18 +80,14 @@ export class SearchResultList<T> extends GlimmerComponent<
       <div class='footer'>
         {{#if this.hasMore}}
           <Button
-            @size='small'
-            @kind='secondary'
+            @tone='neutral'
+            @appearance='outlined'
+            @size='s'
+            @icon={{if this.showAll IconMinusCircle IconPlus}}
             class='toggle-show'
             {{on 'click' this.toggle}}
             data-test-toggle-show-button
           >
-            {{#if this.showAll}}
-              <IconMinusCircle width='11px' height='11px' role='presentation' />
-            {{else}}
-              <IconPlus width='11px' height='11px' role='presentation' />
-            {{/if}}
-
             {{this.toggleText}}
           </Button>
         {{/if}}
@@ -110,12 +106,10 @@ export class SearchResultList<T> extends GlimmerComponent<
         text-overflow: ellipsis;
       }
       .toggle-show {
-        --boxel-button-padding: var(--boxel-sp-3xs) var(--boxel-sp-xs);
-        --boxel-button-font: 600 var(--boxel-font-xs);
+        /* the boxel-ui icons draw in these, not in currentColor */
         --icon-color: currentColor;
         --icon-border: currentColor;
         --icon-stroke-width: 2.5;
-        gap: var(--boxel-sp-3xs);
       }
     </style>
   </template>
