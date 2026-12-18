@@ -1450,7 +1450,10 @@ export async function takeWebhookDelivery(
 // Moves an active automation to *waiting for credits* (`waiting: true`), or a
 // waiting one back to active (`waiting: false`), when `payer` is still its
 // payer. A run's admission makes both moves: a run of the payer's that the
-// balance check refuses, and the next one it admits. An automation that is
+// balance check refuses, and the next one it admits. The tick makes the move
+// back too, once the payer's available credits cover a run
+// (`endCoveredCreditWaits`).
+// An automation that is
 // paused or *done*, or whose payer a resume changed, is left alone, so neither
 // move can undo a pause or a schedule that has ended. It is one conditional
 // UPDATE, so a pause or a *done* that commits first wins, and the move then
@@ -1486,6 +1489,74 @@ export async function setAutomationWaitingForCredits(
     realm: automation.realm,
   });
   return automation;
+}
+
+// Ends the waits for credits that a payer's available credits now cover.
+// Credits come back in ways a waiting automation never hears of: a purchase,
+// a grant, another run's hold ending or a batch settling. Without this, a wait
+// would stand until the automation's next run reached admission.
+//
+// The waiting automations are grouped by payer, oldest wait first, and each
+// payer's group goes to `endCreditWaits` once. It checks them in order against
+// the payer's available credits under the payer's cost lock, and calls `end`
+// for each while their minimum balances fit together, so one run's worth of
+// credits never ends several waits at once. `end` makes the move
+// (`setAutomationWaitingForCredits`) inside that lock, so admission can't
+// refuse a run for credits between the check and the move. A pause or a
+// change of payer that commits first still wins, and `end` then answers
+// false. A payer whose check throws is listed in `failed`, and the other
+// payers are still checked. Each automation that moved is reported to
+// `reporters` once the locks are released.
+export async function endCoveredCreditWaits(
+  dbAdapter: DBAdapter,
+  endCreditWaits: (
+    payer: string,
+    automations: AutomationRow[],
+    end: (automation: AutomationRow) => Promise<boolean>,
+  ) => Promise<void>,
+  reporters: AutomationReporters = {},
+): Promise<{
+  ended: AutomationRow[];
+  failed: { payer: string; error: unknown }[];
+}> {
+  let rows = await query(dbAdapter, [
+    'SELECT * FROM automations WHERE state =',
+    param('waiting-for-credits'),
+    'ORDER BY updated_at, automation_id',
+  ]);
+  let byPayer = new Map<string, AutomationRow[]>();
+  for (let row of rows) {
+    let automation = automationFromRow(row);
+    let group = byPayer.get(automation.payer) ?? [];
+    group.push(automation);
+    byPayer.set(automation.payer, group);
+  }
+  let ended: AutomationRow[] = [];
+  let failed: { payer: string; error: unknown }[] = [];
+  for (let [payer, automations] of byPayer) {
+    try {
+      await endCreditWaits(payer, automations, async (automation) => {
+        let active = await setAutomationWaitingForCredits(
+          dbAdapter,
+          automation.automationId,
+          { payer, waiting: false },
+        );
+        if (active) {
+          ended.push(active);
+        }
+        return active !== undefined;
+      });
+    } catch (error) {
+      failed.push({ payer, error });
+    }
+  }
+  for (let automation of ended) {
+    await reporters.reportAutomationChange?.({
+      automationId: automation.automationId,
+      realm: automation.realm,
+    });
+  }
+  return { ended, failed };
 }
 
 // The states an approval that stops matching moves to *waiting for key

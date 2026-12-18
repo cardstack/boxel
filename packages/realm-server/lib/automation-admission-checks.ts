@@ -4,7 +4,10 @@ import type {
 } from '@cardstack/runtime-common/automation-admission';
 import type { DBAdapter } from '@cardstack/runtime-common';
 import { getMatrixAdminToken, resolveAdminCreds } from '../synapse.ts';
-import { buildAdmitSpending } from './automation-spending.ts';
+import {
+  buildAdmitSpending,
+  buildEndCreditWaits,
+} from './automation-spending.ts';
 
 // What an automation run's admission asks of the realm server's side of the
 // worker (see `automation-admission.ts` in runtime-common): the Matrix
@@ -34,6 +37,7 @@ export function buildAutomationAdmissionChecks({
         user,
       ),
     admitSpending: buildAdmitSpending({ dbAdapter }),
+    endCreditWaits: buildEndCreditWaits({ dbAdapter }),
   };
 }
 
