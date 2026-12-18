@@ -6,6 +6,11 @@
 // the page never goes back to it first. A `return` that isn't on one of the
 // app's origins is dropped: the sign-in then hands over to nothing.
 //
+// While the account switcher is on, `all=1` beside `return` signs out of
+// every account the browser keeps too ("Sign out of all accounts"). Without
+// it only the window's own account is signed out, and the sign-in page then
+// offers the kept ones (ADR 005 §1.6).
+//
 // It says what it is doing as the app's own signing-out page does, with the
 // same busy message in the same place, so the move from the app to this
 // origin doesn't show.
@@ -19,7 +24,13 @@ import {
   keepReturn,
   returnFromFragment,
 } from '../../security/app-handoff.js';
-import { readConfig, signOut } from '../../security/session.js';
+import {
+  accountSwitcherOn,
+  forgetDisplayName,
+  forgetSwitchRequest,
+  removeAllAccounts,
+} from '../../security/accounts.js';
+import { readConfig, signOut, storedSession } from '../../security/session.js';
 import { navigation } from '../navigation.js';
 import { pageURL } from '../urls.js';
 
@@ -42,7 +53,23 @@ export default class SignOutPage extends Component {
       window.location.hash,
       appOrigins(this.config),
     );
+    let all =
+      new URLSearchParams(window.location.hash.replace(/^#/, '')).get('all') ===
+      '1';
     history.replaceState(null, '', window.location.pathname);
+    if (accountSwitcherOn()) {
+      forgetSwitchRequest();
+      if (all) {
+        await removeAllAccounts(this.config);
+      } else {
+        // The browser stops keeping the account signed out, so its name goes
+        // with it.
+        let user = storedSession()?.user;
+        if (user) {
+          forgetDisplayName(user);
+        }
+      }
+    }
     try {
       await signOut(this.config);
     } catch {

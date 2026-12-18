@@ -40,6 +40,7 @@ jobs:
     outputs:
       boxel: ${{ steps.filter.outputs.boxel }}
       claude-hooks: ${{ steps.filter.outputs.claude-hooks }}
+      measure-boxel-ui-usage: ${{ steps.filter.outputs.measure-boxel-ui-usage }}
       ai-bot: ${{ steps.filter.outputs.ai-bot }}
       bot-runner: ${{ steps.filter.outputs.bot-runner }}
       realm-historian: ${{ steps.filter.outputs.realm-historian }}
@@ -92,6 +93,14 @@ jobs:
               - '.github/workflows/test-web-assets.yaml'
             claude-hooks:
               - '.claude/hooks/**'
+            measure-boxel-ui-usage:
+              - 'scripts/measure-boxel-ui-usage/**'
+              # One test reads boxel-ui's source. The compiled-module tests
+              # use runtime-common's transpiler, content-tag resolves
+              # through runtime-common, and the mise task is under mise-tasks/,
+              # all in *shared.
+              - 'packages/boxel-ui/src/**'
+              - *shared
             boxel:
               - *shared
               # The host compiles this package's source as a workspace dependency,
@@ -483,6 +492,23 @@ jobs:
       # parsing with no dependencies, so Node alone runs it.
       - name: Hook suite
         run: node --test .claude/hooks/require-skill.test.mjs
+
+  measure-boxel-ui-usage-test:
+    name: Measure boxel-ui Usage Tests
+    needs: change-check
+    # The tests read a fixture, not boxel-ui; one checks only that boxel-ui's
+    # entry modules still exist and parse.
+    if: needs.change-check.outputs.measure-boxel-ui-usage == 'true' || github.ref == 'refs/heads/main' || needs.change-check.outputs.run_all == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    concurrency:
+      group: measure-boxel-ui-usage-test-${{ github.head_ref || github.run_id }}
+      cancel-in-progress: true
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+      - uses: ./.github/actions/init
+      - name: Measure boxel-ui usage suite
+        run: node --test scripts/measure-boxel-ui-usage/analyze.test.mts scripts/measure-boxel-ui-usage/psql.test.mts scripts/measure-boxel-ui-usage/measure.test.mts
 
   eslint-plugin-boxel-test:
     name: ESLint Plugin Boxel Tests
@@ -1925,7 +1951,7 @@ jobs:
         # Both waits can expire in the same run, so the bound is their sum
         # plus the work around them:
         #   READINESS_TIMEOUT_MS       40m  (realm readiness)
-        # + TEST_READINESS_TIMEOUT_MS  10m  (test-realm readiness)
+        # + TEST_READINESS_TIMEOUT_MS  10m  (test-realm readiness, HTML of the realms whose stylesheets are checked)
         # + service startup             2m
         # + dump, verify, gzip          4m
         # = 56m, so 60 leaves a small margin. Raising either budget in

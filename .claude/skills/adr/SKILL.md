@@ -86,7 +86,13 @@ listed, add it.
      told apart from one nobody surveyed.
 4. **Make the deletion pass** (§1.5). Reread the draft only to cut: restated
    mechanics a linked doc or skill already covers, Consequences that repeat
-   the Decision, and hedges. Expect a page or less.
+   the Decision, and hedges. Also cut wording that ties the ADR to when it
+   was written (ADR 001 §1.4): comparisons with the code before the
+   decision, and words such as "today", "now", "already", "is moving into",
+   "no new build step", and "keep" an earlier choice. State the decision as
+   it holds whenever it is read, and give evidence a date ("a December 2026
+   spike"). `evergreen-comments` doesn't catch this wording. Expect a page
+   or less.
 5. **Add the index row** in `docs/adr/README.md`.
 
 ## Backfilling a retroactive ADR

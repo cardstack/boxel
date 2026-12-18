@@ -34,6 +34,7 @@
     "operationalEndpoint": false,
     "aclOnly": false,
     "takesRunWrites": true,
+    "stagesRunWrites": "removal",
     "anonymous": {
       "operations": ["delete"],
       "counted": "by-handler"
@@ -49,7 +50,8 @@
     "admitsVerifiedNonReaders": false,
     "operationalEndpoint": false,
     "aclOnly": false,
-    "takesRunWrites": true
+    "takesRunWrites": true,
+    "stagesRunWrites": "removal"
   },
   {
     "method": "GET",
@@ -790,6 +792,7 @@
     "operationalEndpoint": false,
     "aclOnly": false,
     "takesRunWrites": true,
+    "stagesRunWrites": "write",
     "anonymous": {
       "operations": ["update"],
       "counted": "by-handler"
@@ -833,7 +836,8 @@
     "anonymous": {
       "operations": "any",
       "counted": "by-handler"
-    }
+    },
+    "settlesWriteLane": true
   },
   {
     "method": "POST",
@@ -905,7 +909,8 @@
     "admitsVerifiedNonReaders": false,
     "operationalEndpoint": false,
     "aclOnly": false,
-    "takesRunWrites": true
+    "takesRunWrites": true,
+    "stagesRunWrites": "write"
   },
   {
     "method": "POST",
@@ -917,7 +922,8 @@
     "admitsVerifiedNonReaders": false,
     "operationalEndpoint": false,
     "aclOnly": false,
-    "takesRunWrites": true
+    "takesRunWrites": true,
+    "stagesRunWrites": "write"
   },
   {
     "method": "POST",
@@ -1022,6 +1028,7 @@
     "operationalEndpoint": false,
     "aclOnly": false,
     "takesRunWrites": true,
+    "stagesRunWrites": "write",
     "anonymous": {
       "operations": ["create"],
       "counted": "by-handler"
@@ -1037,7 +1044,8 @@
     "admitsVerifiedNonReaders": false,
     "operationalEndpoint": false,
     "aclOnly": false,
-    "takesRunWrites": true
+    "takesRunWrites": true,
+    "stagesRunWrites": "write"
   },
   {
     "method": "QUERY",

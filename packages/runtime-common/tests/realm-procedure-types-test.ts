@@ -109,7 +109,6 @@ function cleared(
     level,
     transport: 'http',
     rows: ROWS,
-    ask: async () => 'allowed',
     ...(capturedAs !== undefined ? { capturedAs } : {}),
   });
 }
@@ -719,7 +718,7 @@ const tests = Object.freeze({
 
   'an allowed call clears at its level with the rows it was judged against':
     async (assert) => {
-      let { ask: _ask, ...clearance } = cleared(
+      let clearance = cleared(
         {
           authenticatedUser: WRITER,
           principal: WRITER,
@@ -728,7 +727,7 @@ const tests = Object.freeze({
         'write',
         sessionUser(WRITER),
       );
-      let expected = mint<Omit<Clearance, 'ask'>>({
+      let expected = mint<Clearance>({
         requester: { kind: 'user', bearer: WRITER, via: 'session', limits: {} },
         effectiveUser: WRITER,
         principal: WRITER,

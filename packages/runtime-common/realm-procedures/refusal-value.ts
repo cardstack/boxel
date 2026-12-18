@@ -30,10 +30,11 @@ export type RefusalKind = (typeof REFUSAL_KINDS)[number];
 // refusals the realm's permission check makes; the next seven are the OAuth
 // admission's refusals in the order they are checked (lookup, route map,
 // scope, ceiling, assume-user); then a target that is malformed or not there;
-// then the three a procedure's work refuses of what the call asked; then the
-// three that end a call for want of something the realm needs, not for want
+// then the three a procedure's work refuses of what the call asked, and a
+// card write's own refusal; then the three that end a call for want of something the realm needs, not for want
 // of permission: its index, and the anonymous budget; then the two a search
-// makes of the query it was sent. A reason is always the decision's own:
+// makes of the query it was sent, and the one a capability check makes of
+// its questions. A reason is always the decision's own:
 // what the caller is shown of it is Disclose's
 // (`Refusal.shown`).
 export type RefusalReason =
@@ -48,6 +49,9 @@ export type RefusalReason =
   // The person an automation run acts as is not a direct writer of the
   // run's realm; the run ends.
   | { code: 'not-a-direct-writer' }
+  // An automation run asked to remove a file in a realm it may only read,
+  // which has no overlay to stage the removal in. Nothing was staged.
+  | { code: 'run-write-not-staged' }
   // An OAuth token sent in the query string or a form body (RFC 6750 §2).
   | { code: 'token-not-in-header' }
   // A form body too large to look through for a token.
@@ -68,8 +72,9 @@ export type RefusalReason =
   | { code: 'assume-user' }
   // What the call named is not well formed: a URL that is none, a body that
   // isn't JSON. A codec's target reader and a procedure refuse it; answered
-  // 400 by each server's own wording.
-  | { code: 'invalid-input' }
+  // 400 by each server's own wording. `id` and `lid` name the card the
+  // malformed part belongs to, where the answer carries them.
+  | { code: 'invalid-input'; id?: string; lid?: string }
   // What the call named is not there: a realm this server doesn't serve, a
   // directory the realm doesn't hold. Answered 404 by each server's own
   // wording; `id` names what wasn't found, where the answer carries it.
@@ -86,6 +91,13 @@ export type RefusalReason =
   // find it: a batch still being answered before its deadline. Answered
   // 425.
   | { code: 'too-early' }
+  // A card write the realm refused, as the write decided it: the policy
+  // gate's "not permitted", a conditional write whose card moved, a policy
+  // audit's conflict, a document the card's type can't take, a path that
+  // holds no card. `error` is the refusal at the status the write chose,
+  // naming the card it is about: the one written, or the side-loaded card
+  // (`included`) the refusal is about.
+  | { code: 'card-write-refused'; error: CardWriteError }
   // An automation run asked for a report on the whole realm from the index
   // after staging files there (ADR 027 §1.3): the index holds only what the
   // realm made from its committed files, so the report would describe files
@@ -115,12 +127,35 @@ export type RefusalReason =
   // A search whose query or rendering is malformed, answered with the search
   // error body and the refusal's message.
   | { code: 'invalid-query' }
+  // A capability check whose questions are malformed or past the cap,
+  // refused whole: answered at the error's status with the error, as the
+  // capability check route words its own answers.
+  | { code: 'invalid-capability-check'; error: OperationError }
   // A connect session (ADR 052) the realm no longer accepts. `connectStatus`
   // tells the site whether the visitor signs in again or is signed out.
   | {
       code: 'connect-session-dead';
       connectStatus: 'sign-in-again' | 'signed-out';
-    };
+    }
+  // The call would run code the caller chose in a render, under a session
+  // holding the user's permissions, and the caller's credential has a
+  // ceiling (an OAuth grant, a connect session) that nothing on this path
+  // could hold that code to: only a tab token bounds such code (ADR 021
+  // §1.5), and the path has none. Final. Answered 403.
+  | { code: 'render-credential-unavailable' };
+
+// A card write's refusal (`card-write-refused`): its status, title and
+// detail, and the card it names, by URL (`id`) or by the local id the caller
+// sent (`lid`). `included` is the side-loaded card's resource where the
+// refusal is about that card rather than the one being written.
+export interface CardWriteError {
+  status: number;
+  title?: string;
+  detail: string;
+  id?: string;
+  lid?: string;
+  included?: Record<string, unknown>;
+}
 
 export type RefusalReasonCode = RefusalReason['code'];
 
@@ -129,6 +164,7 @@ export const REFUSAL_REASON_CODES = [
   'forbidden',
   'archived',
   'not-a-direct-writer',
+  'run-write-not-staged',
   'token-not-in-header',
   'form-body-too-large',
   'token-refused',
@@ -141,6 +177,7 @@ export const REFUSAL_REASON_CODES = [
   'conflict',
   'unprocessable',
   'too-early',
+  'card-write-refused',
   'run-staged',
   'index-unavailable',
   'rate-limited',
@@ -148,7 +185,9 @@ export const REFUSAL_REASON_CODES = [
   'overloaded',
   'operation-refused',
   'invalid-query',
+  'invalid-capability-check',
   'connect-session-dead',
+  'render-credential-unavailable',
 ] as const satisfies readonly RefusalReasonCode[];
 
 // Every code of the union is listed above: a code added to `RefusalReason`
