@@ -15,14 +15,13 @@ import { restartableTask } from 'ember-concurrency';
 import { modifier } from 'ember-modifier';
 import { Velcro } from 'ember-velcro';
 
-import {
-  ContextButton,
-  LoadingIndicator,
-} from '@cardstack/boxel-ui/components';
+import { LoadingIndicator } from '@cardstack/boxel-ui/components';
 import { cssVar } from '@cardstack/boxel-ui/helpers';
 
 import type { ResolvedCodeRef } from '@cardstack/runtime-common';
 import { aiBotUsername } from '@cardstack/runtime-common';
+
+import ContextButton from '@cardstack/host/components/context-button';
 
 import ENV from '@cardstack/host/config/environment';
 

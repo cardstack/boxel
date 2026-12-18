@@ -1,13 +1,11 @@
 import type { TemplateOnlyComponent } from '@ember/component/template-only';
 import { array } from '@ember/helper';
 
-import {
-  BoxelDropdown,
-  ContextButton,
-  Menu,
-} from '@cardstack/boxel-ui/components';
+import { BoxelDropdown, Menu } from '@cardstack/boxel-ui/components';
 import { menuDivider, menuItem } from '@cardstack/boxel-ui/helpers';
 import { Warning as WarningIcon } from '@cardstack/boxel-ui/icons';
+
+import ContextButton from '@cardstack/host/components/context-button';
 
 interface Signature {
   Args: {
