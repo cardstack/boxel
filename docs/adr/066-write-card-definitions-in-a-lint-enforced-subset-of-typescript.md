@@ -7,6 +7,9 @@ scope:
   - packages/eslint-plugin-boxel/lib/rules/definition-*.js
   - packages/runtime-common/tasks/lint*.ts
   - packages/runtime-common/realm.ts
+  - packages/bxl/src/index.ts
+  - packages/bxl/src/bxl/ast/index.ts
+  - packages/bxl/README.md
   - docs/card-definition-syntax.md
   - docs/computed-fields.md
   - docs/card-def-field-def-relationships.md
@@ -19,8 +22,9 @@ the same source with no new build step. The Node definition builder can't run
 that source (ADR 064 §1.2), so it reads it with a parser, and the parser
 understands only the subset this ADR lists. Every form is read, ignored or
 rejecting, and each rejecting form has one stable reason code that the parser,
-lint, the authoring reference and the codemod all use. Lint tells authors when
-they leave the subset. The realm server never refuses a write because of it.
+the resolver, lint, the authoring reference and the codemod all use. Lint
+tells authors when they leave the subset. The realm server never refuses a
+write because of it.
 
 ## 1. Decision
 
@@ -48,12 +52,13 @@ reaches it from that definition.
 The parser MUST treat a local binding as a platform name only when the module
 imports it from the module that exports it:
 
-| Names                                                                                                                                          | Module                            |
-| ---------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------- |
-| `field`, `contains`, `containsMany`, `linksTo`, `linksToMany`, `CardDef`, `FieldDef`, the serialization symbols and the other card API exports | `@cardstack/base/card-api`        |
-| `enumField`, the default export                                                                                                                | `@cardstack/base/enum`            |
-| `markDefinition`                                                                                                                               | `@cardstack/base/mark-definition` |
-| `bxl`, `fx`, `jq`                                                                                                                              | `@cardstack/bxl`                  |
+| Names                                                                                         | Module                            |
+| --------------------------------------------------------------------------------------------- | --------------------------------- |
+| `field`, `contains`, `containsMany`, `linksTo`, `linksToMany`, and the other card API exports | `@cardstack/base/card-api`        |
+| `operation`                                                                                   | `@cardstack/base/operations`      |
+| `enumField`, the default export                                                               | `@cardstack/base/enum`            |
+| `markDefinition`                                                                              | `@cardstack/base/mark-definition` |
+| `bxl`, `fx`, `jq`, and `bxl`'s aliases `expression` and `expr`                                | `@cardstack/bxl`                  |
 
 A base realm module counts under its `@cardstack/base/` prefix and under its
 `https://cardstack.com/base/` URL. `markDefinition` counts only under the
@@ -63,13 +68,20 @@ that only shares a platform name, and a platform name re-exported through a
 realm module, MUST be treated as ordinary code, because the parser never
 follows an import.
 
-### 1.3. Platform names appear only in static forms
+### 1.3. Platform functions appear only in static forms
 
-`@field` MUST be applied directly as a decorator through its import binding,
-and the field functions MUST be called directly as the field's initializer.
-Assigning a platform name to another binding, passing it as an argument,
-wrapping it in a function, or reaching it through a computed member is
-rejecting, with `platform-name-not-static`.
+The platform functions are `field`, `contains`, `containsMany`, `linksTo`,
+`linksToMany`, `operation`, `enumField`, `markDefinition`, `bxl` and its
+aliases, `fx` and `jq`. `@field` and `@operation` MUST be applied directly as
+decorators through their import bindings, and the other platform functions
+MUST be called or used as tags directly. Assigning a platform function to
+another binding, passing it as an argument, wrapping it in a function, or
+reaching it through a computed member is rejecting, with
+`platform-name-not-static`.
+
+The other platform names, such as `CardDef`, `FieldDef`, the base field
+classes and the serialization symbols, are ordinary references. They MAY be
+used as a field type, an `extends` target or a computed class key.
 
 ### 1.4. Only realm modules and the base realm export definitions
 
@@ -91,8 +103,8 @@ ask for it only while the compiler needs it to tag an export built by a call.
 | Static `import` with named, default or namespace bindings                                                   | Read, as an address only         |
 | `ns.Name` as a reference outside a formula (`extends ns.Base`, `contains(ns.MoneyField)`, `{ as: ns.Tag }`) | Read, as an address only         |
 | `export class Name extends Parent { … }`, `export default class …`                                          | Read                             |
-| A non-exported class that an exported definition uses as a field type                                       | Read, private to the module      |
-| `export { A, B as C }`, `export { A } from './x'`                                                           | Read, as aliases                 |
+| A non-exported class that an exported definition uses as a field type or a parent                           | Read, private to the module      |
+| `export { A, B as C }`, `export { A } from './x'`, `export * from './x'`, `export * as ns from './x'`       | Read, as aliases                 |
 | `enumField(Base, { … })` exported or as the default export, with or without `markDefinition(…)` around it   | Read; its `options` are ignored  |
 | `extends` naming anything but an identifier bound to an import or a class in the module, or `ns.Name`       | Rejecting: `non-literal-extends` |
 | A class built by any other function, a mixin or a class expression, `markDefinition` around any other call  | Rejecting: `class-factory`       |
@@ -101,18 +113,19 @@ ask for it only while the compiler needs it to tag an export built by a call.
 
 ### 1.6. Class members
 
-| Member                                                                                                                                               | Kind                                          |
-| ---------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------- |
-| `@field name = contains(Type, options?)`, and the same for `containsMany`, `linksTo`, `linksToMany`                                                  | Read                                          |
-| `@field` with any other initializer                                                                                                                  | Rejecting: `field-initializer`                |
-| `Type` as an identifier, `ns.Type`, or for links a thunk `() => Identifier`                                                                          | Read                                          |
-| Any other `Type` expression                                                                                                                          | Rejecting: `non-reference-type`               |
-| `@operation static name = { … } satisfies OperationDeclaration`, in the forms operation lowering accepts                                             | Read; any other: `operation-form`             |
-| `static displayName = 'literal'`                                                                                                                     | Read; any other: `non-literal-display-name`   |
-| `static icon = Identifier`                                                                                                                           | Read; any other: `non-literal-icon`           |
-| `[primitive]`, and `static [fieldSerializer] = 'literal'` (ADR 065 §1.2)                                                                             | Read; a non-literal: `non-literal-serializer` |
-| Overriding `[serialize]`, `[deserialize]`, `[queryableValue]` or `[formatQuery]` (ADR 065 §1.5)                                                      | Rejecting: `serializer-override`              |
-| Templates (`isolated`, `embedded`, `fitted`, `atom`, `edit`, `head`, `markdown` and others), methods, getters, undecorated properties, other statics | Ignored                                       |
+| Member                                                                                                                       | Kind                                          |
+| ---------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------- |
+| `@field name = contains(Type, options?)`, and the same for `containsMany`, `linksTo`, `linksToMany`                          | Read                                          |
+| `@field` with any other initializer                                                                                          | Rejecting: `field-initializer`                |
+| `Type` as an identifier, `ns.Type`, or for links a thunk `() => Identifier`                                                  | Read                                          |
+| Any other `Type` expression                                                                                                  | Rejecting: `non-reference-type`               |
+| `@operation static name = { … } satisfies OperationDeclaration`, in the forms operation lowering accepts                     | Read; any other: `operation-form`             |
+| `static displayName = 'literal'`                                                                                             | Read; any other: `non-literal-display-name`   |
+| `static icon = Identifier`                                                                                                   | Read; any other: `non-literal-icon`           |
+| `[primitive]`, and `static [fieldSerializer] = 'literal'` (ADR 065 §1.2)                                                     | Read; a non-literal: `non-literal-serializer` |
+| A `[fieldSerializer]` name the serializer registry doesn't have (ADR 065 §1.4)                                               | Rejecting: `unknown-serializer`               |
+| Overriding `[serialize]`, `[deserialize]`, `[queryableValue]` or `[formatQuery]` (ADR 065 §1.5)                              | Rejecting: `serializer-override`              |
+| Templates (`isolated`, `embedded`, `fitted`, `atom`, `edit`, `head`, `markdown` and others), methods, getters, other statics | Ignored                                       |
 
 A `static icon` that names a non-template value isn't rejecting. It resolves
 later, outside the parser.
@@ -139,9 +152,10 @@ rejecting with `non-literal-option`. Any other key is rejecting with
 
 A `computeVia` formula MUST take one of two forms, both from the `bxl` export
 of `@cardstack/bxl`: the tag, `` bxl`…` ``, or the call, ``bxl(fx`…`)`` or
-``bxl(jq`…`)``, with an optional `{ as: Identifier }`. Either form MAY follow
-`bxl.with({ … })`. These rules apply:
+``bxl(jq`…`)``. Either form MAY follow `bxl.with({ … })`. These rules apply:
 
+- The call's second argument MAY be `{ as: Identifier }`. Any other second
+  argument is rejecting with `bxl-options`.
 - `bxl('…')`, `expression`, `expr` and other plain-string forms are rejecting
   with `bxl-string-form`. Lint SHOULD fix them automatically.
 - A `${}` in a BXL literal, or BXL built by concatenation, is rejecting with
@@ -161,25 +175,39 @@ of `@cardstack/bxl`: the tag, `` bxl`…` ``, or the call, ``bxl(fx`…`)`` or
 - Every formula and every helper it reaches MUST pass BXL's `derive` profile.
   A failure is rejecting with the profile's own code.
 
+BXL MUST support these forms before the parser reads them as allowed: the
+`bxl` tag, `bxl.with`, and a `derive` profile that admits a `def` which is not
+recursive and whose body passes `derive`. Until then, a formula that uses a
+form BXL lacks fails in the browser as it does today.
+
 ### 1.9. Each rejecting form has one stable reason code
 
 Each rejecting form MUST have exactly one reason code, the one this ADR names
-for it. The parser's codes MUST be the Module IR's `unread` reasons. The
-other codes are the resolver's (`non-realm-definition`, `unknown-helper`,
-`recursive-helper`, the `derive` profile's) or lint's. A code MUST NOT change
-meaning once it ships, because lint messages, the authoring reference, the
-indexing backlog and the codemod's comments cite it.
+for it. The codes have these owners:
 
+- **Parser:** the Module IR's `unread` reasons. This ADR adds
+  `platform-name-not-static`, `non-literal-serializer` and `bxl-options` to
+  them, and narrows `serializer-override` to the four hooks in §1.6, so a
+  realm `[primitive]` is read (ADR 065 §1.2).
+- **Resolver:** `non-realm-definition`, `unknown-serializer`,
+  `helper-name-mismatch`, `with-key-mismatch`, `unknown-helper`,
+  `recursive-helper` and the `derive` profile's codes. Lint MAY report them
+  too.
+
+A code MUST NOT change meaning once it ships, because lint messages, the
+authoring reference, the indexing backlog and the codemod's comments cite it.
 A change that adds, removes or changes a form MUST change, in the same pull
-request, this ADR's tables, the parser and its `unread` reason, the Module IR
-format, the lint rule and the reference's documentation entry (§1.12).
+request, this ADR's tables, the parser or resolver, the Module IR format, the
+lint rule and the reference's documentation entry (§1.12).
 
 ### 1.10. Lint enforces the subset
 
 One lint engine MUST check the subset wherever authors write code: the realm's
 `_lint` endpoint, which the Boxel CLI and code mode call, and editors through
 `eslint-plugin-boxel`. It MUST report each rejecting form with its reason code
-and source span. Its severity MUST follow the rollout stage:
+and source span. Its severity MUST come from the same rollout-stage setting
+that routes definitions between the Node indexer and the browser, never from a
+severity written into the rule:
 
 | Stage                      | Lint                                                          |
 | -------------------------- | ------------------------------------------------------------- |
@@ -204,9 +232,9 @@ MUST have one entry for each reason code, with an allowed example, a rejected
 example, the code and the fix, at a stable anchor that lint messages link to.
 Its documentation form MUST change in the same pull request as any change to
 the subset, and the skill MUST follow in the next boxel-skills release this
-repository pins. It MUST say which rollout stage it describes. Documentation in this repository that
-shows how to write a definition MUST show only read forms, and SHOULD link to
-the reference.
+repository pins. It MUST say which rollout stage it describes. Documentation
+in this repository that shows how to write a definition MUST show only read
+forms, and SHOULD link to the reference.
 
 ## 2. Rationale
 
@@ -222,7 +250,7 @@ the same source.
 
 The subset is defined by import binding and by static forms because those are
 what a parser can decide alone. A spelling rule would misread a local `field`
-that isn't the platform's, and miss `import { field as f }`. A name passed
+that isn't the platform's, and miss `import { field as f }`. A function passed
 through a binding or a wrapper can only be followed by running the code [1].
 The parser stops at realm modules and the base realm because a module from
 npm or the host is code it can't keep up with, and in a sample of 11,925 realm
@@ -232,18 +260,18 @@ hook is code [3].
 
 Enforcement is lint, not write refusal, for three reasons. Production realms
 already hold definitions outside the subset, many of them copied from the
-catalog, and a refusal would block every edit to those modules, including
-the partial edits that move them toward the subset [1]. The rollout needs a
-stage where rejecting forms still work and authors only get warnings [1].
-And a module outside the subset already has somewhere to go: its definitions
-route to the browser, or index as error rows with their last good values, as
-a broken module's cards do today [1].
+catalog, and a refusal would block every edit to those modules, including the
+partial edits that move them toward the subset [1]. The rollout needs a stage
+where rejecting forms still work and authors only get warnings [1]. And a
+module outside the subset already has somewhere to go: its definitions route
+to the browser, or index as error rows with their last good values, as a
+broken module's cards do today [1].
 
-Stable reason codes tie the pieces together. The parser writes a code, the
-resolver reports it, lint shows it, the reference explains it and the codemod
-cites it [1]. Changing the subset in one place without the others would
-leave authors with a lint message that points nowhere, or a rule the parser
-doesn't keep, so they change together.
+Stable reason codes tie the pieces together. The parser or resolver writes a
+code, lint shows it, the reference explains it and the codemod cites it [1].
+Changing the subset in one place without the others would leave authors with
+a lint message that points nowhere, or a rule the parser doesn't keep, so they
+change together.
 
 ## 3. Considered options
 
@@ -260,16 +288,9 @@ doesn't keep, so they change together.
 - **TypeScript interfaces as schemas.** Types are erased before the browser
   runs the module, so the browser would need a second description of the same
   fields, and an interface can't carry `computeVia` or field options.
-- **Refuse writes that leave the subset.** See §2: it locks authors out of
-  their modules and leaves no stage for warnings.
-- **Recognize platform names by spelling.** It misreads local bindings that
-  share a name and misses aliases (§2).
-- **Parse every module in the graph, down into `node_modules`.** It reads
-  code the parser can't keep up with, and the sample found no definition
-  there to gain [1].
-- **Require `markDefinition` on every definition.** The resolver finds
-  definitions by following `extends`, so a marker adds a rule without adding
-  information [1].
+- **Refuse writes that leave the subset.** Rejected in §2.
+- **Recognize platform names by spelling, parse down into `node_modules`, or
+  require `markDefinition` on every definition.** Rejected in §2 and §1.4.
 
 ## 4. Sources
 
