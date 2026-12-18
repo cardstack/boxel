@@ -621,6 +621,11 @@ export async function errorDocForIndexEntry(
 // realm's next index pass, so the lane is never left holding one.
 // `changedURLs` is the change set the held job's args name, for a gate that
 // waits only for passes indexing particular files.
+//
+// At the default, system-tier priority it holds only system-tier passes: the
+// queue lets a writer's own pass, published at the user-initiated tier, past a
+// running system-tier job of its family. To hold a write's pass, hold at
+// `userInitiatedPriority`.
 export async function holdIndexingLane(
   dbAdapter: DBAdapter,
   realmURL: string,
@@ -628,15 +633,21 @@ export async function holdIndexingLane(
     jobType = 'incremental-index',
     workerId = 'held-lane-test-worker',
     changedURLs,
-  }: { jobType?: string; workerId?: string; changedURLs?: string[] } = {},
+    priority = 0,
+  }: {
+    jobType?: string;
+    workerId?: string;
+    changedURLs?: string[];
+    priority?: number;
+  } = {},
 ): Promise<() => Promise<void>> {
   let args = changedURLs
     ? { changes: changedURLs.map((url) => ({ url, operation: 'update' })) }
     : {};
   let [{ id: jobId }] = (await dbAdapter.execute(
     `WITH job AS (
-       INSERT INTO jobs (job_type, concurrency_group, args, status, timeout)
-       VALUES ($1, $2, $4::jsonb, 'unfulfilled', 7200)
+       INSERT INTO jobs (job_type, concurrency_group, args, status, timeout, priority)
+       VALUES ($1, $2, $4::jsonb, 'unfulfilled', 7200, $5)
        RETURNING id
      ), reservation AS (
        INSERT INTO job_reservations (job_id, worker_id, locked_until)
@@ -649,6 +660,7 @@ export async function holdIndexingLane(
         indexingConcurrencyGroup(realmURL),
         workerId,
         JSON.stringify(args),
+        priority,
       ],
     },
   )) as unknown as { id: string }[];

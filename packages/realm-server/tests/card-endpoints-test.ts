@@ -7073,10 +7073,10 @@ module(basename(import.meta.filename), function () {
           );
         });
 
-        test('the incremental index event carries no client request id, even when the request sends one', async function (assert) {
-          // Delete never reads `X-Boxel-Client-Request-Id`, so a client cannot
-          // recognize its own delete event the way it recognizes its own
-          // create or update.
+        test('the incremental index event carries the client request id the request sends', async function (assert) {
+          // The delete's index pass records the id, as a create's or an
+          // update's does, so a report on the write
+          // (`_indexing-errors?touchedBy=`) finds it and the event names it.
           let realmEventTimestampStart = Date.now();
 
           let response = await request
@@ -7093,7 +7093,7 @@ module(basename(import.meta.filename), function () {
               assert,
               getMessagesSince,
               realm: testRealmHref,
-              clientRequestId: ABSENT_OR_NULL_CLIENT_REQUEST_ID,
+              clientRequestId: 'delete-client-request-id',
               versions: 'absent',
             },
           );

@@ -1160,10 +1160,9 @@ module(basename(import.meta.filename), function () {
           ],
           excludes: [`${baseRealmRRI}markdown-file-def/MarkdownDef`],
         });
-        // A removal does not read `X-Boxel-Client-Request-Id`, so there is no
-        // id for a client to recognize its own delete by — the field is
-        // asserted as carrying none rather than compared, so it stays a true
-        // statement about that path whichever way it is spelled.
+        // The request sends no `X-Boxel-Client-Request-Id`, so the event
+        // carries none: asserted as absent rather than compared, so it stays
+        // true whichever way the absence is spelled.
         let carriesNoClientRequestId =
           content.clientRequestId === null ||
           content.clientRequestId === undefined;

@@ -4,7 +4,7 @@ import { basename } from 'path';
 import supertest from 'supertest';
 import type { SuperTest, Test } from 'supertest';
 import type { Realm } from '@cardstack/runtime-common';
-import { rri } from '@cardstack/runtime-common';
+import { rri, userInitiatedPriority } from '@cardstack/runtime-common';
 import {
   CachingDefinitionLookup,
   DEFAULT_PERMISSIONS,
@@ -1022,7 +1022,9 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function () {
     });
 
     test('a write whose indexing has not finished is pending within its wait', async function (assert) {
-      let release = await holdIndexingLane(dbAdapter, realmURL.href);
+      let release = await holdIndexingLane(dbAdapter, realmURL.href, {
+        priority: userInitiatedPriority,
+      });
       try {
         let write = await patchPerson('Paper', 'held-write');
         assert.strictEqual(write.status, 200, write.text);
@@ -1044,7 +1046,9 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function () {
     });
 
     test('a request that asks not to wait answers at once, whatever waitMs it names', async function (assert) {
-      let release = await holdIndexingLane(dbAdapter, realmURL.href);
+      let release = await holdIndexingLane(dbAdapter, realmURL.href, {
+        priority: userInitiatedPriority,
+      });
       try {
         let write = await patchPerson('Paper', 'no-wait-write');
         assert.strictEqual(write.status, 200, write.text);
@@ -1114,7 +1118,9 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function () {
     });
 
     test('two writes merged into one index job are each found by their own id', async function (assert) {
-      let release = await holdIndexingLane(dbAdapter, realmURL.href);
+      let release = await holdIndexingLane(dbAdapter, realmURL.href, {
+        priority: userInitiatedPriority,
+      });
       try {
         assert.strictEqual(
           (await patchPerson('Paper', 'first-write')).status,
@@ -1196,7 +1202,9 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function () {
         };
       };
       try {
-        let release = await holdIndexingLane(dbAdapter, realmURL.href);
+        let release = await holdIndexingLane(dbAdapter, realmURL.href, {
+          priority: userInitiatedPriority,
+        });
         try {
           let write = await writeSource(
             'person.gts',
