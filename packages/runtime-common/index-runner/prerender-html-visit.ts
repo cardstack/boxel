@@ -1380,7 +1380,12 @@ async function visitForPrerenderedHtml({
           reader,
           renderOptions: {
             cardRender: true,
-            loaderEpoch,
+            // The visitor's tab keeps the modules it loaded from one render to
+            // the next, and the policy can stop such a visitor loading one of
+            // them with no change to its bytes. Every such change moves the
+            // publicly readable epoch, so naming it here makes the tab drop
+            // those modules and ask the realm for each one again.
+            loaderEpoch: `${loaderEpoch}.${publiclyReadablePrerenderEpoch}`,
             ...(batch.prerenderDefaultIndex
               ? { prerenderDefaultIndex: true as const }
               : {}),

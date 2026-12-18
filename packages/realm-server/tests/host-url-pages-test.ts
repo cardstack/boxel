@@ -515,12 +515,12 @@ module(basename(import.meta.filename), function (hooks) {
   async function pageOnceRendered(
     path: string,
     host: string,
-    served: (text: string) => boolean,
+    served: (text: string, status: number) => boolean,
   ) {
     let deadline = Date.now() + 60_000;
     for (;;) {
       let response = await page(path, host);
-      if (served(response.text) || Date.now() > deadline) {
+      if (served(response.text, response.status) || Date.now() > deadline) {
         return response;
       }
       await new Promise((resolve) => setTimeout(resolve, 500));
@@ -710,6 +710,37 @@ module(basename(import.meta.filename), function (hooks) {
       'the reconcile sweep renders it again',
     );
     assert.false(again.text.includes('Top secret'));
+  });
+
+  test("a page whose card's own code the realm's policy stops visitors loading answers as not found once its markup is rendered again", async function (assert) {
+    let org = realms.find((realm) => realm.url === ORG)!;
+    let writePolicy = async (paths: string[]) => {
+      let policy = JSON.parse(GOVERNED_POLICY_CARD);
+      policy.data.attributes.rules[2].grants[0].paths = paths;
+      await org.write('policies/governed-site.json', JSON.stringify(policy));
+      await org.indexing();
+      await reconcilePrerenderedHtml(db, queuePublisher);
+    };
+
+    // Rendered again while visitors may load the card's module, so the tab
+    // that renders as them has loaded it.
+    await writePolicy(['front.gts', 'home.gts', 'secret.gts']);
+    let before = await pageOnceRendered('/front', GOVERNED_HOST, (text) =>
+      text.includes('Front page'),
+    );
+    assert.true(before.text.includes('Front page'), 'served before');
+
+    await writePolicy(['home.gts', 'secret.gts']);
+    let after = await pageOnceRendered(
+      '/front',
+      GOVERNED_HOST,
+      (text, status) => status === 404 || text.includes('Front page'),
+    );
+    assert.strictEqual(after.status, 404, after.text.slice(0, 300));
+    assert.false(
+      after.text.includes('Front page'),
+      "the card's markup is not served",
+    );
   });
 
   test("a card visitors could read becoming one they can't stops every page's markup rendered for visitors being served", async function (assert) {
