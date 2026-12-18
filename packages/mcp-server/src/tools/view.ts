@@ -3,7 +3,7 @@
 // (ADR 057 §1.1): the realm server finds the workspace that holds the URL,
 // decides whether the user may read it, takes the capture's rate-limit token
 // and draws it, and the tool passes its answer, or its refusal, on (ADR 057
-// §1.2). The tool refuses only arguments that aren't its own.
+// §1.2). The tool refuses only what is its own to decide (`viewOf`).
 
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 import type { McpTool } from '../types.ts';
@@ -16,7 +16,6 @@ export const VIEW_KINDS = ['card', 'file'] as const;
 export const VIEW_FORMATS = ['isolated', 'embedded', 'fitted'] as const;
 
 type ViewKind = (typeof VIEW_KINDS)[number];
-type ViewFormat = (typeof VIEW_FORMATS)[number];
 type Size = { width: number; height: number };
 
 // The largest side a view may ask for. Claude scales an image whose long
@@ -132,12 +131,17 @@ export const viewTool: McpTool = {
 interface View {
   url: string;
   kind: ViewKind;
-  format: ViewFormat;
-  viewport: Size;
+  // As the call gave them, defaults filled in: the realm decides whether
+  // they are a format and a size it draws (ADR 057 §1.2).
+  format: unknown;
+  viewport: unknown;
 }
 
 // The call's arguments as a view, with each default filled in, or why they
-// aren't one.
+// aren't one. The tool refuses only what is its own to decide: an argument
+// it doesn't take, a missing `url`, a `kind` other than a card or a file,
+// and a side over its cap. A format or a size the realm doesn't draw is the
+// realm's to refuse.
 function viewOf(args: Record<string, unknown>): View | { invalid: string } {
   let unknown = Object.keys(args).filter(
     (key) => !['url', 'kind', 'format', 'viewport'].includes(key),
@@ -151,30 +155,21 @@ function viewOf(args: Record<string, unknown>): View | { invalid: string } {
   let { url } = args;
   let kind = args.kind ?? 'card';
   let format = args.format ?? 'isolated';
-  let viewport = args.viewport ?? undefined;
+  let viewport =
+    args.viewport ??
+    (format === 'fitted' ? VIEW_DEFAULT_FITTED_BOX : VIEW_DEFAULT_VIEWPORT);
   if (typeof url !== 'string' || url === '') {
     return { invalid: '`url` is required: the URL of a card or a file' };
   }
   if (!isOneOf(VIEW_KINDS, kind)) {
     return { invalid: '`kind` must be "card" or "file"' };
   }
-  if (!isOneOf(VIEW_FORMATS, format)) {
+  if (overCap(viewport)) {
     return {
-      invalid: `\`format\` must be one of: ${VIEW_FORMATS.map((f) => `"${f}"`).join(', ')}`,
+      invalid: `\`viewport\` may be at most ${VIEW_MAX_SIDE} on each side`,
     };
   }
-  let size: Size;
-  if (viewport === undefined) {
-    size =
-      format === 'fitted' ? VIEW_DEFAULT_FITTED_BOX : VIEW_DEFAULT_VIEWPORT;
-  } else if (isSize(viewport)) {
-    size = { width: viewport.width, height: viewport.height };
-  } else {
-    return {
-      invalid: `\`viewport\` must be { width, height }, each a whole number from 1 to ${VIEW_MAX_SIDE}`,
-    };
-  }
-  return { url, kind, format, viewport: size };
+  return { url, kind, format, viewport };
 }
 
 // The capture a view asks for, named by its URL alone, so the realm server
@@ -183,9 +178,11 @@ function viewOf(args: Record<string, unknown>): View | { invalid: string } {
 // window.
 function captureOf({ url, kind, format, viewport }: View): CaptureInput {
   let source = kind === 'file' ? { fileURL: url } : { cardId: url };
+  // Passed on as given; the realm refuses a format or a size it doesn't draw.
+  let size = viewport as Size;
   let captureSpec: CaptureInput['captureSpec'] =
-    format === 'fitted' ? { envelope: viewport } : { viewport };
-  return { ...source, format, captureSpec };
+    format === 'fitted' ? { envelope: size } : { viewport: size };
+  return { ...source, format: format as string, captureSpec };
 }
 
 // The view's answer: the picture, as an MCP image, and what it is a picture
@@ -220,24 +217,14 @@ function isOneOf<T extends string>(
   );
 }
 
-function isSize(value: unknown): value is Size {
-  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+// Whether a size names a side over the cap, the one size rule that is the
+// tool's own: the realm draws larger, but the model is shown nothing more.
+function overCap(value: unknown): boolean {
+  if (typeof value !== 'object' || value === null) {
     return false;
   }
-  let keys = Object.keys(value);
   let { width, height } = value as Record<string, unknown>;
-  return (
-    keys.every((key) => key === 'width' || key === 'height') &&
-    isSide(width) &&
-    isSide(height)
-  );
-}
-
-function isSide(value: unknown): value is number {
-  return (
-    typeof value === 'number' &&
-    Number.isInteger(value) &&
-    value >= 1 &&
-    value <= VIEW_MAX_SIDE
+  return [width, height].some(
+    (side) => typeof side === 'number' && side > VIEW_MAX_SIDE,
   );
 }

@@ -550,6 +550,23 @@ module(`server-endpoints/${basename(import.meta.filename)}`, function () {
       );
     });
 
+    test("boxel_view through /mcp passes on the capture procedure's refusal of a format it does not draw", async function (assert) {
+      let result = await viewThroughMcp({
+        url: `${testRealmURL.href}Framed/red`,
+        format: 'atom',
+      });
+      assert.true(result.isError);
+      assert.strictEqual(
+        result.structuredContent?.refused,
+        'invalid-input',
+        JSON.stringify(result.structuredContent),
+      );
+      assert.ok(
+        result.structuredContent?.message?.startsWith('format must be one of'),
+        result.structuredContent?.message,
+      );
+    });
+
     test('boxel_view through /mcp answers a URL no workspace here holds not-found', async function (assert) {
       let result = await viewThroughMcp({
         url: 'http://127.0.0.1:1/nowhere/Framed/red',

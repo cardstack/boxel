@@ -202,20 +202,14 @@ test('passes each refusal on with its code, message and when to retry', async ()
   }
 });
 
-test('refuses arguments that are not its own as invalid input, before any capture', async () => {
+test('refuses the arguments that are its own to decide as invalid input, before any capture', async () => {
   for (let args of [
     {},
     { url: '' },
     { url: 42 },
     { url: CARD, kind: 'module' },
-    { url: CARD, format: 'atom' },
-    { url: CARD, format: 'edit' },
-    { url: CARD, viewport: { width: 0, height: 600 } },
     { url: CARD, viewport: { width: 1601, height: 600 } },
-    { url: CARD, viewport: { width: 800.5, height: 600 } },
-    { url: CARD, viewport: { width: 800 } },
-    { url: CARD, viewport: { width: 800, height: 600, scale: 2 } },
-    { url: CARD, viewport: [800, 600] },
+    { url: CARD, format: 'fitted', viewport: { width: 250, height: 2000 } },
     { url: CARD, workspace: 'https://boxel.example/u/notes/' },
   ]) {
     let { result, report, seen } = await view(args);
@@ -239,4 +233,42 @@ test('views a card at the largest viewport it takes', async () => {
   assert.deepEqual(seen.input?.captureSpec, {
     viewport: { width: 1600, height: 1600 },
   });
+});
+
+test('passes a format or a size the realm decides on to the realm, and its refusal back', async () => {
+  let refusal: RealmRefusal = {
+    refused: 'invalid-input',
+    message: 'format must be one of: "isolated", "embedded", "fitted"',
+  };
+  for (let [args, input] of [
+    [
+      { url: CARD, format: 'atom' },
+      {
+        cardId: CARD,
+        format: 'atom',
+        captureSpec: { viewport: { width: 800, height: 600 } },
+      },
+    ],
+    [
+      { url: CARD, viewport: { width: 0, height: 600 } },
+      {
+        cardId: CARD,
+        format: 'isolated',
+        captureSpec: { viewport: { width: 0, height: 600 } },
+      },
+    ],
+    [
+      { url: CARD, format: 'fitted', viewport: [250, 170] },
+      {
+        cardId: CARD,
+        format: 'fitted',
+        captureSpec: { envelope: [250, 170] },
+      },
+    ],
+  ] as const) {
+    let { result, report, seen } = await view({ ...args }, refusal);
+    assert.deepEqual(seen.input, input, JSON.stringify(args));
+    assert.deepEqual(result.structuredContent, refusal);
+    assert.equal(report.refused, 'invalid-input');
+  }
 });
