@@ -296,7 +296,8 @@ interface HostURLResource {
 
 // The reason that a realm-server refusal gives. The server sends a refusal as
 // `{"errors": [...]}`, where each error is a string or a JSON:API error
-// object. A body that is not such a document is the reason itself.
+// object, whose `detail` or `title` is its reason. Several reasons are joined
+// with "; ". A body that is not such a document is the reason itself.
 export function refusalReason(body: string): string {
   try {
     let errors: unknown = JSON.parse(body)?.errors;

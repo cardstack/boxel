@@ -1,11 +1,12 @@
 import { getService } from '@universal-ember/test-support';
 
-import ENV from '@cardstack/host/config/environment';
 import type {
-  ClaimedDomain,
-  HomePageCheck,
   HostURL,
-} from '@cardstack/host/services/realm-server';
+  HostURLHomePage,
+} from '@cardstack/runtime-common/realm-operations';
+
+import ENV from '@cardstack/host/config/environment';
+import type { ClaimedDomain } from '@cardstack/host/services/realm-server';
 import { HostURLRequestError } from '@cardstack/host/services/realm-server';
 
 import { testRealmURL } from './index';
@@ -16,7 +17,7 @@ const spaceDomain = ENV.publishedRealmBoxelSpaceDomain;
 // owner's Space.
 export const SPACE_URL = `https://testuser.${spaceDomain}/test/`;
 
-export const VIEWABLE: HomePageCheck = {
+export const VIEWABLE: HostURLHomePage = {
   homeCardId: `${testRealmURL}index`,
   homeCardReadable: true,
   homeCardStatus: 200,
@@ -24,13 +25,16 @@ export const VIEWABLE: HomePageCheck = {
   anonymousCanView: true,
 };
 
+// A host URL the fake keeps. The fake gives it the realm it is listed for.
+export type FakeHostURL = Omit<HostURL, 'realmURL'>;
+
 // A stand-in for the realm server's `/_host-urls` endpoints, set on the
 // realm-server service's methods. It keeps the realm's host URLs, records
 // each change in `calls`, and counts the reads of the list in `listCalls`.
 export class FakeHostURLs {
-  hostURLs: HostURL[] = [];
+  hostURLs: FakeHostURL[] = [];
   boxelSpaceURL: string | undefined = SPACE_URL;
-  homePage: HomePageCheck = VIEWABLE;
+  homePage: HostURLHomePage = VIEWABLE;
   calls: string[] = [];
   listCalls = 0;
   refusal: string | undefined;
@@ -45,28 +49,28 @@ export class FakeHostURLs {
       realmServer[name] = fn;
       this.#restore.push(() => (realmServer[name] = original));
     };
-    stub('listHostURLs', async () => {
+    stub('listHostURLs', async (realmURL: string) => {
       this.listCalls++;
       return {
-        hostURLs: this.hostURLs.map((h) => ({ ...h })),
+        hostURLs: this.hostURLs.map((h) => ({ realmURL, ...h })),
         boxelSpaceURL: this.boxelSpaceURL,
       };
     });
     stub('checkHomePage', async () => this.homePage);
     stub('fetchBoxelClaimedDomain', async () => this.claimedDomain);
-    stub('mountHostURL', async (_realmURL: string, url: string) => {
+    stub('mountHostURL', async (realmURL: string, url: string) => {
       this.calls.push(`mount ${url}`);
       if (this.refusal) {
         throw new HostURLRequestError(422, this.refusal);
       }
-      let hostURL: HostURL = {
+      let hostURL: FakeHostURL = {
         id: `host-url-${this.#nextId++}`,
         url,
         kind: url.includes(spaceDomain) ? 'boxel-space' : 'custom-domain',
         isCanonical: this.hostURLs.length === 0,
       };
       this.hostURLs.push(hostURL);
-      return hostURL;
+      return { realmURL, ...hostURL };
     });
     stub('setCanonicalHostURL', async (id: string) => {
       this.calls.push(`canonical ${id}`);
