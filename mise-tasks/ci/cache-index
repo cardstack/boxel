@@ -126,8 +126,16 @@ READINESS_START=$(date +%s)
 # self-signed mkcert leaf on https://localhost:42XX and wait-on's
 # in-process axios doesn't pick up NODE_EXTRA_CA_CERTS reliably on CI
 # runners. The actual services under test still validate normally.
+#
+# A readiness request can hold for about 10s, and wait-on starts a new one
+# every 250ms however many are still open; `-s 1` keeps one in flight per
+# URL. wait-on queues the ticks it skips, so the next request starts as
+# soon as one answers, and fast not-ready answers drain that queue back to
+# back. `--httpTimeout` drops a request that never answers, which would
+# otherwise hold the only slot until the overall timeout. The test-realm
+# wait below does the same.
 NODE_TLS_REJECT_UNAUTHORIZED=0 \
-  wait-on -t "$READINESS_TIMEOUT_MS" $(echo "$READINESS_URLS" | tr '|' ' ') &
+  wait-on -s 1 --httpTimeout 15s -t "$READINESS_TIMEOUT_MS" $(echo "$READINESS_URLS" | tr '|' ' ') &
 WAIT_ON_PID=$!
 
 while kill -0 "$WAIT_ON_PID" 2>/dev/null; do
@@ -195,11 +203,13 @@ esac
 # snapshot is cut from, which the full snapshot's dump checks. The other dev
 # realms aren't waited on: their stylesheets aren't checked, and waiting for
 # their HTML could take far longer than this budget.
+TEST_REALMS=(test node-test)
 HOST_CACHE_REALMS=(base skills openrouter)
-HTML_WAITED_REALMS="/test/, /node-test/$(printf ', /%s/' "${HOST_CACHE_REALMS[@]}")"
+HTML_WAITED_REALMS="$(printf '/%s/, ' "${TEST_REALMS[@]}" "${HOST_CACHE_REALMS[@]}")"
+HTML_WAITED_REALMS="${HTML_WAITED_REALMS%, }"
 HTML_READY_PARAM="&awaitPrerenderHtml=true"
 TEST_READINESS_URLS=""
-for realm in test node-test; do
+for realm in "${TEST_REALMS[@]}"; do
   TEST_READINESS_URLS="${TEST_READINESS_URLS:+${TEST_READINESS_URLS}|}${TEST_READY_SCHEME}://${TEST_HOST}/${realm}/${READY_PATH}${HTML_READY_PARAM}"
 done
 for realm in "${HOST_CACHE_REALMS[@]}"; do
@@ -220,7 +230,7 @@ TEST_READINESS_TIMEOUT_MS="${TEST_READINESS_TIMEOUT_MS:-600000}"
 TEST_READINESS_START=$(date +%s)
 
 NODE_TLS_REJECT_UNAUTHORIZED=0 \
-  wait-on -t "$TEST_READINESS_TIMEOUT_MS" $(echo "$TEST_READINESS_URLS" | tr '|' ' ') &
+  wait-on -s 1 --httpTimeout 15s -t "$TEST_READINESS_TIMEOUT_MS" $(echo "$TEST_READINESS_URLS" | tr '|' ' ') &
 TEST_WAIT_ON_PID=$!
 
 while kill -0 "$TEST_WAIT_ON_PID" 2>/dev/null; do
@@ -346,4 +356,4 @@ TEST_DB="${PGDATABASE_TEST:-boxel_test}"
 
 # Both realms must have indexed something: the mount paths are in
 # mise-tasks/services/test-realms.
-"$REPO_ROOT/scripts/dump-index-cache.sh" "$TEST_DB" /tmp/boxel-index-cache-test.sql.gz test node-test
+"$REPO_ROOT/scripts/dump-index-cache.sh" "$TEST_DB" /tmp/boxel-index-cache-test.sql.gz "${TEST_REALMS[@]}"
