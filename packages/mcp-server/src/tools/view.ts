@@ -75,8 +75,9 @@ export const viewTool: McpTool = {
       `${FITTED_SIZES}. Each side is at most ${VIEW_MAX_SIDE}. ` +
       'Refused `render-failed`: the card or its template is broken, and ' +
       "viewing it again won't help until its source changes. Refused " +
-      '`unavailable`: try again after the seconds it names. Views are ' +
-      'rate-limited, since each one may draw the card anew.',
+      '`unavailable`: the message says when, or whether, trying again ' +
+      'helps. Views are rate-limited, since each one may draw the card ' +
+      'anew.',
     inputSchema: {
       type: 'object',
       properties: {
