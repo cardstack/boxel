@@ -252,12 +252,12 @@ module(`server-endpoints/${basename(import.meta.filename)}`, function () {
             };
             static embedded = class extends Component<typeof this> {
               <template>
-                <img class='swatch' src={{@model.imageURL}} alt='swatch' />
+                <div class='embedded-swatch'></div>
                 <style scoped>
-                  .swatch {
-                    display: block;
+                  .embedded-swatch {
                     width: 800px;
                     height: 600px;
+                    background: #0000ff;
                   }
                 </style>
               </template>
@@ -515,10 +515,12 @@ module(`server-endpoints/${basename(import.meta.filename)}`, function () {
       return { width: png.readUInt32BE(16), height: png.readUInt32BE(20) };
     }
 
-    for (let [format, size] of [
-      ['isolated', { width: 800, height: 600 }],
-      ['embedded', { width: 800, height: 600 }],
-      ['fitted', { width: 250, height: 170 }],
+    // Each format's template draws its own color, so the picture shows which
+    // template was drawn.
+    for (let [format, size, color] of [
+      ['isolated', { width: 800, height: 600 }, [255, 0, 0]],
+      ['embedded', { width: 800, height: 600 }, [0, 0, 255]],
+      ['fitted', { width: 250, height: 170 }, [255, 0, 0]],
     ] as const) {
       test(`boxel_view through /mcp draws the card from the private realm, ${format}, named by its URL alone`, async function (assert) {
         let url = `${testRealmURL.href}Framed/red`;
@@ -529,10 +531,10 @@ module(`server-endpoints/${basename(import.meta.filename)}`, function () {
         image = image as { type: 'image'; data: string; mimeType: string };
         assert.strictEqual(image.mimeType, 'image/png');
         assert.deepEqual(pngSize(image.data), size, 'drawn at its size');
-        let coverage = colorCoverage(image.data, [255, 0, 0]);
+        let coverage = colorCoverage(image.data, [...color]);
         assert.true(
           coverage > 0.33,
-          `the image draws (${Math.round(coverage * 100)}% of the capture)`,
+          `the ${format} template draws (${Math.round(coverage * 100)}% of the capture)`,
         );
         assert.deepEqual(
           text?.type === 'text' ? JSON.parse(text.text) : undefined,
