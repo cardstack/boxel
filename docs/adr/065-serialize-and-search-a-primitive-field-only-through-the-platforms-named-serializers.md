@@ -69,34 +69,34 @@ cards then route to the browser, or index as
 
 ## 2. Rationale
 
-In the browser, primitives already work this way. `card-api.gts` and
-`card-serialization.ts` look up the field type's named serializer when they
-serialize, deserialize, build a queryable value and format a query value, and
-fall back to pass-through when it names none [1][2]. Definitions record the
-name [3]. The realm server's query engine already reads `serializerName` from
-the definition and calls the registry in Node, to format query values and to
-compare numbers as numbers [4]. So the serializers already run in Node, and a
-definition already carries what Node needs to choose one.
+The browser looks up the field type's named serializer in `card-api.gts` and
+`card-serialization.ts` when it serializes, deserializes, builds a queryable
+value and formats a query value, and falls back to pass-through when the type
+names none [1][2]. Definitions record the name [3]. The realm server's query
+engine reads `serializerName` from the definition and calls the registry in
+Node, to format query values and to compare numbers as numbers [4]. So the
+serializers run in Node, and a definition carries what Node needs to choose
+one.
 
-What the code doesn't enforce yet is that nothing else can change a
-primitive's behavior. Node can't load a realm's field module, because that is
+The registry is enough only if nothing else can change a primitive's
+behavior. Node can't load a realm's field module, because that is
 user JavaScript [5]. A hook a realm writes can't be reproduced in Node, so the
 definition has to leave Node, while a name is data the parser reads. Because
 both indexers call the same serializer code, a primitive's values match
 between them by construction, and row parity (spec §5.2) has no serializer
 differences to explain [6]. The spec reimplements the base realm's other hooks
-natively in the Node indexer [6]. For primitives the registry is already
-shared, so the two base primitives that still override a hook move into it
-instead of gaining a second implementation.
+natively in the Node indexer [6]. For primitives the registry is shared
+code, so a base primitive with other behavior registers a serializer instead
+of gaining a second implementation in the Node indexer.
 
 Realm primitives stay allowed because one is load-bearing and runs no realm
 code. The catalog's `PolicyPredicateField`, the `where` condition on an
 operation grant, declares `[primitive]` and names the `policy-predicate`
 serializer [7]. It must stay in the catalog [8]. Pass-through needs no name,
 because it runs no code. `StringField` and the realm primitives in
-`packages/experiments-realm` take that path today [2].
+`packages/experiments-realm` take that path [2].
 
-The rule costs realms little. A scan of the compiled modules of four
+The rule costs realms little. A December 2026 scan of the compiled modules of four
 production realms, the catalog among them, found one class that declares
 `[primitive]`, `PolicyPredicateField`, which names a registered serializer.
 No class in them overrides any of the four hooks, on a primitive or a
@@ -106,8 +106,8 @@ every realm [12].
 ## 3. Considered options
 
 - **Choose a primitive's behavior only by naming a registered serializer
-  (chosen).** It is how primitives already work, and it gives the Node
-  indexer the behavior as data.
+  (chosen).** The browser and the query engine choose a primitive's behavior
+  this way [1][4], and it gives the Node indexer the behavior as data.
 - **Let a realm define its own primitive serializer in JavaScript.** That is
   user JavaScript, which no Node process runs (ADR 064 §1.2). Running it in a
   QuickJS sandbox would need its own ADR (ADR 064 §1.6) and a sandbox call
@@ -119,7 +119,7 @@ every realm [12].
   that only names a serializer runs no realm code, so nothing is gained by
   rejecting it [9].
 - **Reimplement the base primitives' hooks natively in the Node indexer.**
-  That makes two implementations of one behavior that parity must keep equal,
+  That makes two implementations of one behavior that parity must hold equal,
   where a registered serializer gives one.
 - **Give pass-through a registered name as well,** so every primitive records
   a `serializerName`. That changes every tab-built definition of a
