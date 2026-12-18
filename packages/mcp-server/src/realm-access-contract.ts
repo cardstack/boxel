@@ -14,6 +14,8 @@ import {
   REALM_ACCESS_CALLS,
   isRealmRefusal,
   type RealmAccess,
+  type Capabilities,
+  type CheckCapabilitiesInput,
   type RealmAccessCall,
   type SourceFile,
   type Workspace,
@@ -52,7 +54,7 @@ export interface RealmAccessHarness<C extends McpCaller> {
   // The workspace the read cases read, holding what `READ_WORKSPACE`
   // describes, with a caller who may read it and one who may not. Where an
   // implementation serves `readCard`, `readFile` or `listDirectory`, it
-  // supplies one.
+  // supplies one. Where it serves `prerenderModule`, it supplies one too.
   readWorkspace?(): Promise<ReadWorkspace<C>>;
 }
 
@@ -76,6 +78,9 @@ export interface ReadWorkspace<C extends McpCaller> {
   reader: C;
   // A caller whose user may not.
   stranger: C;
+  // A caller whose user may write the workspace, over a connection that may
+  // only read (`boxel:read` alone).
+  readOnlyWriter: C;
 }
 
 export type ContractTests = Record<
@@ -575,6 +580,175 @@ export function realmAccessContract<C extends McpCaller>(
         assert,
         reads.listDirectory(reader, `${url}no-such-directory/`),
         'not-found',
+      );
+    };
+  }
+  // A capability check, where the implementation serves it. What the policy
+  // decides is the route's to test; these hold whatever a workspace's policy
+  // says: the shape of the answer, the request rejected whole, and a caller
+  // the workspace lets only read told no about a write.
+  if (served.has('checkCapabilities')) {
+    let check = (
+      caller: C,
+      input: Omit<CheckCapabilitiesInput, 'realm'>,
+      realm: string,
+    ) => harness.access().checkCapabilities({ realm, ...input }, caller);
+    tests['checkCapabilities: no questions are answered with no answers'] =
+      async (assert) => {
+        let { url, reader } = await readWorkspace();
+        assert.deepEqual(await check(reader, { checks: [] }, url), {
+          checks: [],
+        });
+      };
+    tests[
+      'checkCapabilities: a call that asks nothing is answered with no answers'
+    ] = async (assert) => {
+      let { url, reader } = await readWorkspace();
+      assert.deepEqual(await check(reader, {}, url), { checks: [] });
+    };
+    tests[
+      'checkCapabilities: a connection that may only read is told no about a write its user may make'
+    ] = async (assert) => {
+      let { url, readOnlyWriter } = await readWorkspace();
+      let target = `${url}${READ_WORKSPACE.card}`;
+      let outcome = await check(
+        readOnlyWriter,
+        {
+          checks: [
+            { target, operation: 'read' },
+            { target, operation: 'update' },
+          ],
+        },
+        url,
+      );
+      assert.ok(!isRealmRefusal(outcome), JSON.stringify(outcome));
+      assert.deepEqual(
+        (outcome as Capabilities).checks.map(({ operation, allowed }) => ({
+          operation,
+          allowed,
+        })),
+        [
+          { operation: 'read', allowed: true },
+          { operation: 'update', allowed: false },
+        ],
+      );
+    };
+    tests['checkCapabilities: a malformed pair is invalid input'] = async (
+      assert,
+    ) => {
+      let { url, reader } = await readWorkspace();
+      await refusedAs(
+        assert,
+        check(
+          reader,
+          {
+            checks: [{ target: `${url}${READ_WORKSPACE.card}`, operation: '' }],
+          },
+          url,
+        ),
+        'invalid-input',
+      );
+    };
+    tests['checkCapabilities: more than 100 questions are invalid input'] =
+      async (assert) => {
+        let { url, reader } = await readWorkspace();
+        let pair = {
+          target: `${url}${READ_WORKSPACE.card}`,
+          operation: 'read',
+        };
+        await refusedAs(
+          assert,
+          check(
+            reader,
+            { checks: Array.from({ length: 101 }, () => pair) },
+            url,
+          ),
+          'invalid-input',
+        );
+      };
+    tests[
+      "checkCapabilities: a workspace this server doesn't hold is not found"
+    ] = async (assert) => {
+      let { reader } = await readWorkspace();
+      await refusedAs(
+        assert,
+        check(reader, { checks: [] }, `${unique()}nowhere/`),
+        'not-found',
+      );
+    };
+    tests[
+      'checkCapabilities: a caller who may not read the workspace is refused'
+    ] = async (assert) => {
+      let { url, stranger } = await readWorkspace();
+      await refusedAs(
+        assert,
+        check(stranger, { checks: [] }, url),
+        'forbidden',
+      );
+    };
+    tests[
+      'checkCapabilities: a caller the workspace lets only read may read its card and not update it'
+    ] = async (assert) => {
+      let { url, reader } = await readWorkspace();
+      let target = `${url}${READ_WORKSPACE.card}`;
+      let outcome = await check(
+        reader,
+        {
+          checks: [
+            { target, operation: 'read' },
+            { target, operation: 'update' },
+          ],
+        },
+        url,
+      );
+      assert.ok(!isRealmRefusal(outcome), JSON.stringify(outcome));
+      let answers = (outcome as Capabilities).checks;
+      assert.deepEqual(
+        answers.map(({ operation, target, allowed }) => ({
+          operation,
+          target,
+          allowed,
+        })),
+        [
+          { operation: 'read', target, allowed: true },
+          { operation: 'update', target, allowed: false },
+        ],
+        'one answer per pair, in the order asked',
+      );
+    };
+  }
+
+  // The module check, where the implementation serves it. The connector's
+  // callers are all OAuth callers, and a module check runs code the caller
+  // chose under the user's permissions, which only a tab token could hold to
+  // the grant (ADR 021 §1.5): until the route has a tab-token path, a module
+  // in a workspace the caller reads is refused for the render.
+  if (served.has('prerenderModule')) {
+    let check = (caller: C, url: string) =>
+      harness.access().prerenderModule({ url }, caller);
+    tests['prerenderModule: a URL that is not one is invalid input'] = async (
+      assert,
+    ) => {
+      let { reader } = await readWorkspace();
+      await refusedAs(assert, check(reader, 'not a url'), 'invalid-input');
+    };
+    tests['prerenderModule: a URL no workspace here holds is not found'] =
+      async (assert) => {
+        let { reader } = await readWorkspace();
+        await refusedAs(
+          assert,
+          check(reader, `${unique()}nowhere/person.gts`),
+          'not-found',
+        );
+      };
+    tests[
+      'prerenderModule: a module in a workspace the caller reads is refused render-credential-unavailable'
+    ] = async (assert) => {
+      let { url, reader } = await readWorkspace();
+      await refusedAs(
+        assert,
+        check(reader, `${url}person.gts`),
+        'render-credential-unavailable',
       );
     };
   }

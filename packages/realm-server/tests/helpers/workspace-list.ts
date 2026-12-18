@@ -3,6 +3,7 @@ import { randomBytes } from 'node:crypto';
 import { v4 as uuidv4 } from 'uuid';
 import type { PgAdapter } from '@cardstack/postgres';
 import {
+  DBRateLimitStore,
   insertPermissions,
   param,
   query,
@@ -21,9 +22,12 @@ import {
 } from '../../lib/oauth-provider/registry.ts';
 import { resourcePath } from '../../lib/oauth-provider/resource.ts';
 import type { InProcessRealmAccessHost } from '../../lib/mcp-realm-access.ts';
+import type { McpLimits } from '../../lib/mcp-limits.ts';
+import { DEFAULT_LIMITS } from '@cardstack/mcp-server/src/limits';
 import { federatedRealms } from '../../lib/federated-realms.ts';
 import type { ClearHost } from '../../realm-procedures/clear.ts';
 import type { RealmServerDeps } from '../../realm-procedures/server.ts';
+import { buildCreatePrerenderAuth } from '../../prerender/auth.ts';
 import {
   matrixRegistrationSecret,
   matrixURL,
@@ -176,6 +180,11 @@ export function inProcessHostFor(
   issuer: string,
   realmFor: InProcessRealmAccessHost['realmFor'],
   search: SearchHost = noRealmsMounted(),
+  mcpLimits: McpLimits = {
+    rate: DEFAULT_LIMITS.rate,
+    resultBytes: DEFAULT_LIMITS.resultBytes,
+    store: new DBRateLimitStore(dbAdapter),
+  },
 ): InProcessRealmAccessHost {
   let mcp = buildRegistry(issuer).find(
     (resource) => resourcePath(resource) === MCP_RESOURCE_PATH,
@@ -192,7 +201,9 @@ export function inProcessHostFor(
       scopes: mcp.scopes,
       challenge: (options) => bearerChallenge(issuer, mcp, options),
     },
+    createPrerenderAuth: buildCreatePrerenderAuth(realmSecretSeed, issuer),
     realmFor,
+    mcpLimits,
   };
 }
 

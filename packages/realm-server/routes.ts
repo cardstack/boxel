@@ -1,3 +1,4 @@
+import type { CallerLimit } from './lib/oauth-provider/caller-limit.ts';
 import { bearerChallenge } from './lib/oauth-provider/resource.ts';
 import { findOrMountRealm } from './lib/realm-routing.ts';
 import type {
@@ -136,7 +137,10 @@ import {
   connectStatusCodec,
 } from './handlers/handle-host-urls.ts';
 import handleUnlistedRealmPathRequest from './handlers/handle-unlisted-realm-path.ts';
-import handlePrerenderProxy from './handlers/handle-prerender-proxy.ts';
+import handlePrerenderProxy, {
+  prerenderModuleCodec,
+} from './handlers/handle-prerender-proxy.ts';
+import { prerenderModule } from './realm-procedures/procedures/prerender-module.ts';
 import searchCodec from './handlers/handle-search.ts';
 import type { JobScopedSearchCache } from './job-scoped-search-cache.ts';
 import type { LiveSearchCache } from './live-search-cache.ts';
@@ -411,6 +415,8 @@ export type CreateRoutesArgs = {
   // the secure origin is answered only for requests from its origin, and key
   // write tickets are minted for requests from its origin and for the CLI.
   secureOriginURL?: URL;
+  // The caller limit on first-time account setups. Unset, `ACCOUNT_SETUP_LIMIT`.
+  accountSetupCallerLimit?: CallerLimit;
   // The Google client the secure window signs in with. Unset, the secure
   // window offers only a password.
   googleSignIn?: GoogleSignInConfig;
@@ -472,6 +478,7 @@ export function createRoutes(args: CreateRoutesArgs) {
     ...args,
     matrixServerName: args.matrixClient.serverName,
     federatedRealms: federatedRealms(args),
+    createPrerenderAuth,
     reportRunChange: realmServerRunChangeReporter({
       ...args,
       background: true,
@@ -1025,16 +1032,13 @@ export function createRoutes(args: CreateRoutesArgs) {
       createPrerenderAuth,
     }),
   );
+  // The module check: a procedure whose Clear refuses every credential with
+  // a ceiling, since the module it loads is the caller's choice (ADR 021
+  // §1.5).
   router.post(
     '/_prerender-module',
     jwtMiddleware(args.realmSecretSeed, args.dbAdapter),
-    handlePrerenderProxy({
-      kind: 'module',
-      prerenderer: args.prerenderer,
-      dbAdapter: args.dbAdapter,
-      matrixServerName: args.matrixClient.serverName,
-      createPrerenderAuth,
-    }),
+    serve(prerenderModule, server, prerenderModuleCodec),
   );
   router.post(
     '/_prerender-file-extract',

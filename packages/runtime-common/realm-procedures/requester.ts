@@ -226,8 +226,9 @@ export interface AnonymousRequester {
 export interface RealmInternalRequester {
   kind: 'realm-internal';
   // Who the credential the realm's own call carried identifies, if it
-  // carried one. No ACL judges the call, but a route that asks again
-  // (`Clearance.ask`) asks about this caller.
+  // carried one. No ACL judges the call, but a step of Clear that asks again
+  // (a `HEAD`'s read question, a capability check's write lane) asks about
+  // this caller.
   credential?: UserRequester | UnidentifiedRequester;
 }
 

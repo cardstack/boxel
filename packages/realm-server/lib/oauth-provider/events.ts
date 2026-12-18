@@ -162,13 +162,16 @@ export type ConfirmationCodeProblem = 'missing' | 'malformed' | 'unexpected';
 // - `new-clients`: clients registered or first fetched by their metadata
 //   document (`new-client-limit.ts`);
 // - `unconnected-clients`: registered clients that never connected
-//   (`unconnected-client-cap.ts`).
+//   (`unconnected-client-cap.ts`);
+// - `account-setups`: Boxel accounts set up for the first time
+//   (`session-room.ts`).
 export type RateLimitAlertName =
   | 'flows-started'
   | 'device-codes-entered'
   | 'failed-token-requests'
   | 'new-clients'
-  | 'unconnected-clients';
+  | 'unconnected-clients'
+  | 'account-setups';
 
 // A limit's warning in numbers: past `alertMark` it warns, at `refusedAt` it
 // refuses everyone, both within `windowSeconds` for a limit that refills (a

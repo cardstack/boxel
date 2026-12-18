@@ -9,9 +9,8 @@ import {
   ts,
 } from '../../eslint/shared.mjs';
 
-// The migration runner treats every file in these directories as a
-// migration, so their lint config lives here rather than beside them. They
-// get only the block below, not the package's other rules.
+// The migration directories get only the migrations block below, not the
+// package's other rules.
 const MIGRATIONS = ['migrations/**', 'migrations-removal/**'];
 
 const isGlobalIgnore = (config) =>
@@ -24,6 +23,9 @@ export default defineConfig([
       : { ...config, ignores: [...(config.ignores ?? []), ...MIGRATIONS] },
   ),
   qunitTests(['tests/**/*-test.{js,ts}']),
+  // Lint config for migrations lives in this file, not in the migration
+  // directories, because the migration runners load every file there except
+  // dotfiles and package.json as a migration.
   {
     files: MIGRATIONS.map((dir) => `${dir}/*.js`),
     extends: [n.configs['flat/recommended-script']],

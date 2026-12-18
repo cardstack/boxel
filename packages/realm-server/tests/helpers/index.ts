@@ -408,6 +408,7 @@ import {
   oauthIssuer,
 } from '../../lib/oauth-provider/registry.ts';
 import type { RealmOAuthResource } from '@cardstack/runtime-common/oauth-route-admission';
+import { testIndexVisitProducer } from './index-visit-producer.ts';
 export { realmInfoExtraKeys, withoutRealmInfoExtras };
 
 // Asserts the realm-lifecycle timestamps `/_federated-info` adds on top of the
@@ -1910,6 +1911,7 @@ export async function createRealm({
       secretSeed: realmSecretSeed,
       realmServerMatrixUsername: testRealmServerMatrixUsername,
       prerenderer,
+      createIndexVisitProducer: testIndexVisitProducer(),
       createPrerenderAuth: testCreatePrerenderAuth,
       createOAuthTabAuth: testCreateOAuthTabAuth,
       mintRunToken: buildMintRunToken(realmSecretSeed),
@@ -2166,6 +2168,7 @@ export async function runTestRealmServer({
     secretSeed: realmSecretSeed,
     realmServerMatrixUsername: testRealmServerMatrixUsername,
     prerenderer,
+    createIndexVisitProducer: testIndexVisitProducer(),
     createPrerenderAuth: testCreatePrerenderAuth,
     createOAuthTabAuth: testCreateOAuthTabAuth,
     mintRunToken: buildMintRunToken(realmSecretSeed),
@@ -2426,6 +2429,7 @@ export async function runTestRealmServerWithRealms({
     secretSeed: realmSecretSeed,
     realmServerMatrixUsername: testRealmServerMatrixUsername,
     prerenderer,
+    createIndexVisitProducer: testIndexVisitProducer(),
     createPrerenderAuth: testCreatePrerenderAuth,
     createOAuthTabAuth: testCreateOAuthTabAuth,
     mintRunToken: buildMintRunToken(realmSecretSeed),
@@ -4190,6 +4194,7 @@ export async function startSimpleRealmServer({
   domainsForPublishedRealms,
   secureOriginURL,
   googleSignIn,
+  clientAddress,
   accountSwitcherEnabled,
   matrixModuleSecret,
 }: {
@@ -4203,6 +4208,7 @@ export async function startSimpleRealmServer({
   >[0]['domainsForPublishedRealms'];
   secureOriginURL?: URL;
   googleSignIn?: Parameters<typeof runTestRealmServer>[0]['googleSignIn'];
+  clientAddress?: Parameters<typeof runTestRealmServer>[0]['clientAddress'];
   accountSwitcherEnabled?: boolean;
   matrixModuleSecret?: string;
 }): Promise<Server> {
@@ -4222,6 +4228,7 @@ export async function startSimpleRealmServer({
     domainsForPublishedRealms,
     secureOriginURL,
     googleSignIn,
+    clientAddress,
     accountSwitcherEnabled,
     matrixModuleSecret,
   });

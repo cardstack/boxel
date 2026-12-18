@@ -4,7 +4,13 @@ import { basename, join } from 'path';
 import fsExtra from 'fs-extra';
 const { writeFileSync } = fsExtra;
 import { v4 as uuidv4 } from 'uuid';
-import { getOrCreateUser, param, query } from '@cardstack/runtime-common';
+import {
+  DBRateLimitStore,
+  getOrCreateUser,
+  param,
+  query,
+  type RateLimitStore,
+} from '@cardstack/runtime-common';
 import { MatrixClient } from '@cardstack/runtime-common/matrix-client';
 import {
   REFUSAL_REASON_CODES,
@@ -35,8 +41,18 @@ import { listWorkspacesTool } from '@cardstack/mcp-server/src/tools/list-workspa
 import {
   connectorRefusal,
   inProcessRealmAccess,
+  mcpCallTaker,
   type InProcessRealmAccessHost,
 } from '../lib/mcp-realm-access.ts';
+import { takeMcpBucket, type McpLimits } from '../lib/mcp-limits.ts';
+import {
+  DEFAULT_LIMITS,
+  readBytesWithin,
+} from '@cardstack/mcp-server/src/limits';
+import {
+  mint,
+  type BaseClearance,
+} from '@cardstack/runtime-common/realm-procedures/contract';
 import {
   MCP_CHANNEL,
   type RealmServerMcpCaller,
@@ -91,6 +107,7 @@ const MCP = buildRegistry(SERVER).find(
 const READ_REALM = `${SERVER}read/`;
 const READ_REALM_READER = '@mcp-read-reader:localhost';
 const READ_REALM_STRANGER = '@mcp-read-stranger:localhost';
+const READ_REALM_WRITER = '@mcp-read-writer:localhost';
 
 const READ_REALM_FILES = {
   'person.gts': `
@@ -111,11 +128,30 @@ const READ_REALM_FILES = {
     READ_WORKSPACE.fileContent,
 };
 
+// The test server mounts the read workspace without the `realm_registry` row
+// a deployment gives it; a realm-server procedure that names it as its target
+// finds it there.
+async function registerReadRealm(db: PgAdapter): Promise<void> {
+  await query(db, [
+    `INSERT INTO realm_registry (url, kind, disk_id, owner_username) VALUES (`,
+    param(READ_REALM),
+    `, 'source', 'test/read', 'test-owner') ON CONFLICT (url) DO NOTHING`,
+  ]);
+}
+
 // The read workspace is the only realm a URL names here: a call that names
 // any other is not found.
-function mcpHost(db: PgAdapter, realm: Realm): InProcessRealmAccessHost {
-  return inProcessHostFor(db, SERVER, async (url) =>
-    String(url).startsWith(realm.url) ? realm : undefined,
+function mcpHost(
+  db: PgAdapter,
+  realm: Realm,
+  mcpLimits?: McpLimits,
+): InProcessRealmAccessHost {
+  return inProcessHostFor(
+    db,
+    SERVER,
+    async (url) => (String(url).startsWith(realm.url) ? realm : undefined),
+    undefined,
+    mcpLimits,
   );
 }
 
@@ -123,7 +159,8 @@ function oauthCaller(user: string, scopes: readonly string[]): OAuthCaller {
   return {
     user,
     userId: uuidv4(),
-    grantId: 'unused',
+    // A grant of its own, so no two callers share a rate bucket.
+    grantId: uuidv4(),
     clientId: 'test-client',
     scopes,
     grantCreatedAt: ISSUED_AT,
@@ -184,6 +221,7 @@ module(basename(import.meta.filename), function (hooks) {
       // The realm's own user, which its indexer reads it as.
       '@node-test_realm:localhost': ['read', 'write', 'realm-owner'],
       [READ_REALM_READER]: ['read'],
+      [READ_REALM_WRITER]: ['read', 'write'],
     },
     fileSystem: READ_REALM_FILES,
     onRealmSetup: ({ dbAdapter, testRealm, testRealmPath }) => {
@@ -202,12 +240,16 @@ module(basename(import.meta.filename), function (hooks) {
       'readCard',
       'indexingErrors',
       'readFile',
+      'checkCapabilities',
+      'prerenderModule',
     ],
     async readWorkspace() {
+      await registerReadRealm(db);
       return {
         url: READ_REALM,
         reader: callerOf(READ_REALM_READER, ['boxel:read']),
         stranger: callerOf(READ_REALM_STRANGER, ['boxel:read']),
+        readOnlyWriter: callerOf(READ_REALM_WRITER, ['boxel:read']),
       };
     },
     async userWith(seeds: readonly WorkspaceSeed[], { readOnly = false } = {}) {
@@ -264,6 +306,38 @@ module(basename(import.meta.filename), function (hooks) {
       await run(assert);
     });
   }
+
+  // A read takes no more of a file than a result can hold
+  // (`readBytesWithin`), whether it names no `maxBytes` or one past that.
+  test('a read takes at most what a result can hold, whatever maxBytes it asks for', async function (assert) {
+    let resultBytes = 2048;
+    let ceiling = readBytesWithin(resultBytes);
+    writeFileSync(join(readRealmPath, 'long.txt'), 'a'.repeat(ceiling * 2));
+    let access = inProcessRealmAccess(
+      mcpHost(db, readRealm, {
+        rate: DEFAULT_LIMITS.rate,
+        resultBytes,
+        store: new DBRateLimitStore(db),
+      }),
+    );
+    let reader = callerOf(READ_REALM_READER, ['boxel:read']);
+    for (let maxBytes of [undefined, ceiling * 3]) {
+      let read = await access.readFile(
+        { url: `${READ_REALM}long.txt`, maxBytes },
+        reader,
+      );
+      if (isRealmRefusal(read)) {
+        assert.ok(false, `refused: ${read.message}`);
+        continue;
+      }
+      assert.strictEqual(
+        read.content.length,
+        ceiling,
+        `maxBytes ${maxBytes}: cut at the ceiling`,
+      );
+      assert.true(read.truncated, `maxBytes ${maxBytes}: says it was cut`);
+    }
+  });
 
   // What an `/mcp` card read is told when the card's assembly ends short of
   // a document (`cardDocumentOf`): a card whose source the index hasn't
@@ -372,6 +446,48 @@ module(basename(import.meta.filename), function (hooks) {
         `${JSON.stringify(filter)} is not implemented`,
       );
     }
+  });
+
+  // A module check runs code the caller chose under the user's permissions,
+  // which only a tab token could hold to the grant (ADR 021 §1.5): Clear
+  // refuses every `/mcp` caller before the prerenderer is asked, whatever the
+  // connection's scopes.
+  test('refuses a module check for a read or a write connection, without rendering', async function (assert) {
+    await registerReadRealm(db);
+    let rendered: string[] = [];
+    let access = inProcessRealmAccess({
+      ...mcpHost(db, readRealm),
+      prerenderer: {
+        async prerenderModule(args) {
+          rendered.push(args.url);
+          throw new Error('a refused module check never renders');
+        },
+        async prerenderVisit() {
+          throw new Error('not used by a module check');
+        },
+        async runCommand() {
+          throw new Error('not used by a module check');
+        },
+      },
+    });
+    for (let scopes of [['boxel:read'], ['boxel:read', 'boxel:write']]) {
+      let refusal = refusalIn(
+        await access.prerenderModule(
+          { url: `${READ_REALM}person.gts` },
+          callerOf(READ_REALM_READER, scopes),
+        ),
+      );
+      assert.strictEqual(
+        refusal.refused,
+        'render-credential-unavailable',
+        scopes.join(' '),
+      );
+      assert.true(
+        refusal.message.includes('render'),
+        `the refusal says why: ${refusal.message}`,
+      );
+    }
+    assert.deepEqual(rendered, [], 'the prerenderer is never asked');
   });
 
   // The procedure refuses a caller whose credential can't list, and the
@@ -510,6 +626,7 @@ module(basename(import.meta.filename), function (hooks) {
       'form-body-too-large': 'invalid-input',
       forbidden: 'forbidden',
       'not-a-direct-writer': 'forbidden',
+      'run-write-not-staged': 'forbidden',
       'route-not-mapped': 'forbidden',
       'insufficient-scope': 'forbidden',
       'assume-user': 'forbidden',
@@ -520,25 +637,39 @@ module(basename(import.meta.filename), function (hooks) {
       conflict: 'version-conflict',
       unprocessable: 'invalid-input',
       'too-early': 'unavailable',
+      'card-write-refused': 'version-conflict',
       'run-staged': 'invalid-input',
       'index-unavailable': 'unavailable',
       'rate-limited': 'rate-limited',
-      'count-unavailable': 'unavailable',
+      'count-unavailable': 'rate-limit-unavailable',
+      overloaded: 'unavailable',
       'operation-refused': 'not-found',
       'invalid-query': 'invalid-input',
+      'invalid-capability-check': 'invalid-input',
       'connect-session-dead': 'authentication-required',
+      'render-credential-unavailable': 'render-credential-unavailable',
     };
     for (let code of REFUSAL_REASON_CODES) {
       let reason = (
         code === 'insufficient-scope' || code === 'ceiling-exceeded'
           ? { code, scope: ['boxel:write'] }
-          : code === 'rate-limited'
+          : code === 'rate-limited' || code === 'overloaded'
             ? { code, retryAfterSeconds: 5 }
-            : code === 'operation-refused'
+            : code === 'operation-refused' ||
+                code === 'invalid-capability-check'
               ? { code, error: operationError(404, 'unknown-operation') }
-              : code === 'run-staged'
-                ? { code, id: 'http://127.0.0.1:4444/realm/_indexing-errors' }
-                : { code }
+              : code === 'card-write-refused'
+                ? {
+                    code,
+                    error: {
+                      status: 412,
+                      title: 'Precondition Failed',
+                      detail: 'the card moved',
+                    },
+                  }
+                : code === 'run-staged'
+                  ? { code, id: 'http://127.0.0.1:4444/realm/_indexing-errors' }
+                  : { code }
       ) as RefusalReason;
       assert.strictEqual(
         connectorRefusal(refusalWith(reason)).refused,
@@ -620,6 +751,11 @@ module(basename(import.meta.filename), function (hooks) {
           shed.message.includes('concurrent searches'),
           `${call}'s refusal says why: ${shed.message}`,
         );
+        assert.strictEqual(
+          shed.next,
+          'Wait 1 second, then call this tool again.',
+          `${call}'s refusal says what to do`,
+        );
       }
       held!();
       held = null;
@@ -641,6 +777,204 @@ module(basename(import.meta.filename), function (hooks) {
       held?.();
       resetSearchAdmissionForTests();
     }
+  });
+
+  module('the connection’s rate', function () {
+    // One call, then empty for a minute.
+    const ONE_CALL = { burst: 1, refillPerMinute: 1 };
+
+    function limitsWith(
+      rate: Partial<McpLimits['rate']>,
+      store: RateLimitStore = new DBRateLimitStore(db),
+    ): McpLimits {
+      return {
+        rate: { ...DEFAULT_LIMITS.rate, ...rate },
+        resultBytes: DEFAULT_LIMITS.resultBytes,
+        store,
+      };
+    }
+
+    async function workspaceUser(name: string) {
+      let user = await registerListUser(name);
+      await getOrCreateUser(db, user.userId);
+      let { realm, grant } = realmsOf(db, `${SERVER}rate-${uuidv4()}`);
+      await grant('notes', { [user.userId]: ['read'] });
+      await setWorkspaceListOf(user, [realm('notes')]);
+      return user;
+    }
+
+    function events(lines: { message: string }[]) {
+      return lines.flatMap(({ message }) => {
+        try {
+          let parsed = JSON.parse(message);
+          return parsed.event === 'tool-call' ? [] : [parsed];
+        } catch {
+          return [];
+        }
+      });
+    }
+
+    // The handler takes each tool call's token through `mcpCallTaker`
+    // before the tool runs; that a refused call's tool never runs is the
+    // handler's own test.
+    test('a connection past its call bucket is refused rate-limited, saying when to call again, and another connection is not', async function (assert) {
+      let user = await workspaceUser('mcp-rate');
+      let takeCall = mcpCallTaker(limitsWith({ call: ONE_CALL }));
+      let caller = callerOf(user.userId, ['boxel:read']);
+      assert.strictEqual(await takeCall(caller), undefined, 'the first call');
+
+      let second: unknown;
+      let lines = await logLinesDuring([MCP_CHANNEL], async () => {
+        second = await takeCall(caller);
+      });
+      let refusal = refusalIn(second);
+      assert.strictEqual(refusal.refused, 'rate-limited');
+      assert.strictEqual(
+        refusal.message,
+        'This connection has made more calls than its limit allows for now.',
+      );
+      let wait = refusal.retryAfterSeconds;
+      let saysWhen = typeof wait === 'number' && wait > 0 && wait <= 60;
+      assert.true(saysWhen, `it says when: ${wait}`);
+      assert.strictEqual(
+        refusal.next,
+        `Wait ${wait} seconds, then call this tool again.`,
+      );
+      assert.deepEqual(events(lines), [
+        {
+          channel: MCP_CHANNEL,
+          event: 'rate-limited',
+          bucket: 'call',
+          client: 'test-client',
+          user: pseudonym(caller.oauthCaller.userId),
+          grant: pseudonym(caller.oauthCaller.grantId),
+          retryAfterSeconds: wait,
+          message: `rate limit: call refused, client test-client, retry after ${wait}s`,
+        },
+      ]);
+      assert.false(
+        lines.some(({ message }) => message.includes(user.userId)),
+        'the line holds no Matrix ID',
+      );
+
+      assert.strictEqual(
+        await takeCall(callerOf(user.userId, ['boxel:read'])),
+        undefined,
+        'the same user through another grant has a bucket of its own',
+      );
+    });
+
+    // However many procedures a call runs, they take nothing from the call's
+    // bucket: the handler took its one token already.
+    test("a call's procedures take no token from its connection's call bucket", async function (assert) {
+      // A realm this server is registered as, so the search can name it.
+      let url = `${SERVER}rate-${uuidv4()}/notes/`;
+      let caller = await harness.userWith([{ url, permission: 'read' }], {
+        readOnly: true,
+      });
+      let limits = limitsWith({ call: ONE_CALL });
+      assert.strictEqual(
+        await mcpCallTaker(limits)(caller),
+        undefined,
+        "the call's token, which empties the bucket",
+      );
+      let access = inProcessRealmAccess(mcpHost(db, readRealm, limits));
+      let list = await access.listWorkspaces({}, caller);
+      assert.false(isRealmRefusal(list), JSON.stringify(list));
+      // A search that names no realms lists the workspaces, then searches.
+      let search = await access.searchCards({ query: {} }, caller);
+      assert.false(isRealmRefusal(search), JSON.stringify(search));
+    });
+
+    test('a call whose bucket cannot be read is refused rate-limit-unavailable', async function (assert) {
+      let user = await workspaceUser('mcp-rate-unavailable');
+      let unreadable: RateLimitStore = {
+        async take() {
+          return { admitted: false, unavailable: true };
+        },
+        async peek() {
+          throw new Error('not used');
+        },
+        async spend() {
+          throw new Error('not used');
+        },
+        async budget() {
+          throw new Error('not used');
+        },
+        async refund() {
+          return false;
+        },
+        async unspend() {
+          return false;
+        },
+      };
+      let takeCall = mcpCallTaker(limitsWith({}, unreadable));
+      let caller = callerOf(user.userId, ['boxel:read']);
+      let answer: unknown;
+      let lines = await logLinesDuring([MCP_CHANNEL], async () => {
+        answer = await takeCall(caller);
+      });
+      assert.deepEqual(refusalIn(answer), {
+        refused: 'rate-limit-unavailable',
+        message:
+          "This connection's calls could not be counted, so this one was not made.",
+        next: 'Try again in a few seconds.',
+      });
+      assert.deepEqual(
+        events(lines).map(({ event, bucket, unavailable }) => ({
+          event,
+          bucket,
+          unavailable,
+        })),
+        [{ event: 'rate-limited', bucket: 'call', unavailable: true }],
+      );
+    });
+
+    test('a bucket for the prerender pool is counted apart from calls, and its use is logged', async function (assert) {
+      let limits = limitsWith({ call: ONE_CALL, capture: ONE_CALL });
+      let caller = callerOf('@mcp-pool:localhost', [
+        'boxel:read',
+        'boxel:write',
+      ]);
+      let clearance = mint<BaseClearance>({
+        requester: caller.requester,
+        effectiveUser: caller.requester.bearer,
+        level: 'read',
+        transport: 'mcp',
+      });
+      assert.strictEqual(
+        await takeMcpBucket(caller, limits, clearance, 'call'),
+        undefined,
+      );
+      let call = await takeMcpBucket(caller, limits, clearance, 'call');
+      assert.strictEqual(
+        call?.reason.code,
+        'rate-limited',
+        'calls are used up',
+      );
+      let lines = await logLinesDuring([MCP_CHANNEL], async () => {
+        assert.strictEqual(
+          await takeMcpBucket(caller, limits, clearance, 'capture'),
+          undefined,
+          'a render still has its own bucket',
+        );
+      });
+      assert.deepEqual(
+        events(lines).map(({ event, bucket }) => ({ event, bucket })),
+        [{ event: 'prerender-pool-use', bucket: 'capture' }],
+      );
+      let capture = await takeMcpBucket(caller, limits, clearance, 'capture');
+      assert.strictEqual(capture?.reason.code, 'rate-limited');
+      assert.strictEqual(
+        capture?.message,
+        'This connection has made more renders of cards and files than its limit allows for now.',
+      );
+      assert.strictEqual(
+        await takeMcpBucket(caller, limits, clearance, 'definition-miss'),
+        undefined,
+        'and each prerender bucket is apart from the others',
+      );
+    });
   });
 
   test('every /mcp token holding the tool’s scope has a ceiling', function (assert) {

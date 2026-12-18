@@ -28,7 +28,6 @@ import {
 
 const STORAGE_KEY = 'boxel-secure-session';
 const PASSWORD = 'mypassword1!';
-const INVITE_CODE = 'good-invite-code';
 const OPEN_FLOWS = [{ stages: ['m.login.email.identity', 'm.login.dummy'] }];
 const CLI = {
   url: 'http://127.0.0.1:4567/callback',
@@ -39,9 +38,9 @@ const field = (name: string) => `[data-test-secure-field="${name}"]`;
 const error = (name: string) =>
   `${field(name)} :is([data-test-boxel-input-error-message], [data-test-boxel-input-group-error-message])`;
 
-// A Matrix server that asks for an invite code, then for the email to be
-// validated, which it is once `validated()` is called.
-function invitingServer(servers: MockServers) {
+// A Matrix server that lets anyone register once their email is validated,
+// which it is once `validated()` is called.
+function openServer(servers: MockServers) {
   let emailValidated = false;
   servers.realmServer('GET _secure-origin', () => ({
     data: { attributes: { matrixServerName: 'localhost' } },
@@ -51,17 +50,12 @@ function invitingServer(servers: MockServers) {
   servers.matrix('POST register', (body) => {
     let auth = body.auth;
     if (!auth) {
-      return interactiveAuth([]);
-    }
-    if (auth.type === 'm.login.registration_token') {
-      return auth.token === INVITE_CODE
-        ? interactiveAuth(['m.login.registration_token'])
-        : interactiveAuth([]);
+      return interactiveAuth([], OPEN_FLOWS);
     }
     if (auth.type === 'm.login.email.identity' && emailValidated) {
       return { user_id: '@new-user:localhost', access_token: 'reg-token' };
     }
-    return interactiveAuth(['m.login.registration_token']);
+    return interactiveAuth([], OPEN_FLOWS);
   });
   servers.matrix(
     `PUT profile/${encodeURIComponent('@new-user:localhost')}/displayname`,
@@ -113,13 +107,12 @@ module('Integration | register', function (hooks) {
       ),
     ),
     PASSWORD,
-    INVITE_CODE,
     'new-user@example.com',
     'longenough1',
   ]);
 
-  test('registers with an invite code, waiting by itself for the email to be validated', async function (assert) {
-    let server = invitingServer(servers);
+  test('registers, waiting by itself for the email to be validated', async function (assert) {
+    let server = openServer(servers);
     servers.realmServer('POST _secure-session', () =>
       secureSession('@new-user:localhost'),
     );
@@ -141,17 +134,8 @@ module('Integration | register', function (hooks) {
     );
     await triggerEvent('[data-test-register-form]', 'submit');
 
-    await waitFor('[data-test-token-field]');
-    assert.dom('[data-test-token-field]').isFocused();
-    assertEnterSubmits(
-      assert,
-      '[data-test-token-page]',
-      '[data-test-next-btn]',
-    );
-    await fillIn('[data-test-token-field]', INVITE_CODE);
-    await click('[data-test-next-btn]');
-
     await waitFor('[data-test-email-validation]');
+    assert.dom('[data-test-token-field]').doesNotExist('no invite step');
     assert
       .dom('[data-test-email-validation]')
       .hasText('Please check your email to complete registration');
@@ -190,7 +174,6 @@ module('Integration | register', function (hooks) {
       username: '@new-user:localhost',
       password: PASSWORD,
       client: 'window',
-      registrationToken: INVITE_CODE,
     });
     assert.strictEqual(
       JSON.parse(localStorage.getItem(STORAGE_KEY)!).token,
@@ -244,13 +227,10 @@ module('Integration | register', function (hooks) {
   });
 
   test('resends the email validation message', async function (assert) {
-    invitingServer(servers);
+    openServer(servers);
     await render(<template><Register @signInURL='sign-in' /></template>);
     await fillRegistration();
     await click('[data-test-register-btn]');
-    await waitFor('[data-test-token-field]');
-    await fillIn('[data-test-token-field]', INVITE_CODE);
-    await click('[data-test-next-btn]');
     await waitFor('[data-test-resend-validation]');
     await click('[data-test-resend-validation]');
     let sends = servers.requests('matrix', 'POST register/email/requestToken');
@@ -368,7 +348,7 @@ module('Integration | register', function (hooks) {
   });
 
   test('a username taken by the time the account is made is shown on its field', async function (assert) {
-    invitingServer(servers);
+    openServer(servers);
     servers.matrix('POST register', () => ({
       status: 400,
       body: { errcode: 'M_USER_IN_USE', error: 'User ID already taken.' },
@@ -382,7 +362,7 @@ module('Integration | register', function (hooks) {
   });
 
   test('an email address another account holds is refused on its field', async function (assert) {
-    invitingServer(servers);
+    openServer(servers);
     servers.matrix('POST register/email/requestToken', () => ({
       status: 400,
       body: { errcode: 'M_THREEPID_IN_USE', error: 'Email is in use' },
@@ -397,7 +377,7 @@ module('Integration | register', function (hooks) {
   });
 
   test('an error from the register request is shown on the form', async function (assert) {
-    invitingServer(servers);
+    openServer(servers);
     servers.matrix('POST register', () => ({
       status: 403,
       body: { errcode: 'M_FORBIDDEN', error: 'Registration has been disabled' },
@@ -416,46 +396,21 @@ module('Integration | register', function (hooks) {
       .isNotDisabled('it can be tried again');
   });
 
-  test('an invalid invite code is asked for again', async function (assert) {
-    invitingServer(servers);
+  test('a server that still asks for an invite code is reported as closed', async function (assert) {
+    openServer(servers);
+    servers.matrix('POST register', () => interactiveAuth([]));
     await render(<template><Register @signInURL='sign-in' /></template>);
     await fillRegistration();
     await click('[data-test-register-btn]');
-    await waitFor('[data-test-token-field]');
-    await fillIn('[data-test-token-field]', 'not-an-invite-code');
-    await click('[data-test-next-btn]');
-    await waitFor(error('token'));
+    await waitFor('[data-test-register-user-error]');
     assert
-      .dom(error('token'))
-      .hasText(
-        'This registration token does not exist or has exceeded its usage limit.',
-      );
-    await fillIn('[data-test-token-field]', INVITE_CODE);
-    assert.dom(error('token')).doesNotExist('typing clears the error');
+      .dom('[data-test-register-user-error]')
+      .hasText('Registration is not open right now. Please try again later.');
+    assert.dom('[data-test-token-field]').doesNotExist();
   });
 
-  test('an error from submitting the invite code is shown on its field', async function (assert) {
-    invitingServer(servers);
-    let first = true;
-    servers.matrix('POST register', () => {
-      if (first) {
-        first = false;
-        return interactiveAuth([]);
-      }
-      return { network: 'down' };
-    });
-    await render(<template><Register @signInURL='sign-in' /></template>);
-    await fillRegistration();
-    await click('[data-test-register-btn]');
-    await waitFor('[data-test-token-field]');
-    await fillIn('[data-test-token-field]', INVITE_CODE);
-    await click('[data-test-next-btn]');
-    await waitFor(error('token'));
-    assert.dom(error('token')).hasText('Could not connect to server');
-  });
-
-  test('a failed first sign-in is tried again with the same password and invite code', async function (assert) {
-    let server = invitingServer(servers);
+  test('a failed first sign-in is tried again with the same password', async function (assert) {
+    let server = openServer(servers);
     server.validated();
     let attempts = 0;
     servers.realmServer('POST _secure-session', () => {
@@ -479,9 +434,6 @@ module('Integration | register', function (hooks) {
     await render(<template><Register @signInURL='sign-in' /></template>);
     await fillRegistration();
     await click('[data-test-register-btn]');
-    await waitFor('[data-test-token-field]');
-    await fillIn('[data-test-token-field]', INVITE_CODE);
-    await click('[data-test-next-btn]');
     await waitFor('[data-test-secure-retry-sign-in]', { timeout: 5000 });
     assert
       .dom('[data-test-secure-error]')
@@ -493,13 +445,12 @@ module('Integration | register', function (hooks) {
       .map(({ body }) => body.data.attributes);
     assert.deepEqual(second, first, 'the same sign-in, tried again');
     assert.strictEqual(second!.password, PASSWORD);
-    assert.strictEqual(second!.registrationToken, INVITE_CODE);
   });
 
   test('a registration a CLI started hands the CLI its session, even from a browser that already holds one', async function (assert) {
     let held = { token: 'held-token', user: '@someone-else:localhost' };
     localStorage.setItem(STORAGE_KEY, JSON.stringify(held));
-    let server = invitingServer(servers);
+    let server = openServer(servers);
     server.validated();
     servers.realmServer('POST _secure-session', () =>
       secureSession('@new-user:localhost', 'cli-token'),
@@ -519,9 +470,6 @@ module('Integration | register', function (hooks) {
     await fillIn('[data-test-password-field]', PASSWORD);
     await fillIn('[data-test-confirm-password-field]', PASSWORD);
     await click('[data-test-register-btn]');
-    await waitFor('[data-test-token-field]');
-    await fillIn('[data-test-token-field]', INVITE_CODE);
-    await click('[data-test-next-btn]');
 
     let [form] = submitted;
     assert.strictEqual(form!.method, 'post');

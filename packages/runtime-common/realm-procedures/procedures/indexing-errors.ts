@@ -26,6 +26,7 @@ import { transientRenderRetriesExhausted } from '../../error.ts';
 import { withoutQueueClaim } from '../../jobs/queue-claim.ts';
 import type { Clearance } from '../clearance.ts';
 import { defineProcedure } from '../contract.ts';
+import { workRefusal } from '../work-refusal.ts';
 import type { Refusal } from '../refusal-value.ts';
 import type {
   RealmDescriptor,
@@ -116,6 +117,20 @@ export function runStagedMessage(representation: string): string {
   return `${representation} unavailable: this run has staged files, and the index holds only what the realm made from the committed ones`;
 }
 
+// The refusal a run that has staged files in the realm is given for a report
+// on the whole realm from the index, naming the URL the call named.
+export function runStagedRefusal(
+  clearance: Clearance,
+  url: string,
+  representation: string,
+): Refusal {
+  return workRefusal(
+    clearance,
+    { code: 'run-staged', id: url },
+    runStagedMessage(representation),
+  );
+}
+
 async function report(
   { url, skipIndexWait }: IndexingErrorsInput,
   clearance: Clearance,
@@ -123,16 +138,7 @@ async function report(
 ): Promise<IndexingErrorsReport | Refusal> {
   let { run } = clearance;
   if (run && (await host.runHasStaged(run))) {
-    return {
-      refusal: true,
-      kind: 'final',
-      reason: { code: 'run-staged', id: url },
-      requester: clearance.requester,
-      ...(clearance.effectiveUser
-        ? { effectiveUser: clearance.effectiveUser }
-        : {}),
-      message: runStagedMessage('indexing errors'),
-    };
+    return runStagedRefusal(clearance, url, 'indexing errors');
   }
   // A caller that pushes a fix and polls the report straight away sees the
   // error the fix cleared go, or a fresh failure from the same write.

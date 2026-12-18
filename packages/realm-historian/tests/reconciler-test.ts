@@ -38,6 +38,11 @@ import {
   type TestRealm,
 } from './helpers.ts';
 import { fsck } from './git-objects-test.ts';
+import {
+  setRealmHistorySink,
+  type RealmHistoryRecord,
+  type RevisionRecord as RevisionTelemetry,
+} from '../src/telemetry.ts';
 
 const HOLDER = 'reconciler-test-task';
 const BOB = '@bob:localhost';
@@ -531,11 +536,51 @@ module('reconciler', (hooks) => {
     await setEnabled(true);
     assert.true(await gapPending(), 'turning it back on marks the gap');
 
-    assert.strictEqual(await reconcile(target), 'ran');
+    let records: RealmHistoryRecord[] = [];
+    setRealmHistorySink((record) => records.push(record));
+    try {
+      assert.strictEqual(await reconcile(target), 'ran');
+    } finally {
+      setRealmHistorySink(undefined);
+    }
     let [revision] = await history();
     assert.strictEqual(revision.message.split('\n')[0], 'Unattributed changes');
     assert.deepEqual(revision.trailers.gap, ['true']);
     assert.deepEqual(revision.changedPaths, ['a.json']);
+    let recorded = records.find(
+      (record): record is RevisionTelemetry => record.kind === 'revision',
+    );
+    assert.deepEqual(
+      {
+        revision: recorded?.revision,
+        subject: recorded?.subject,
+        paths: recorded?.paths,
+        events: recorded?.events,
+      },
+      { revision: revision.id, subject: 'gap', paths: 1, events: 0 },
+      'the gap revision is recorded as one',
+    );
+    assert.deepEqual(
+      records
+        .filter((record) => record.kind === 'reconcile')
+        .map(({ mismatches, read, recorded, gap, outcome }) => ({
+          mismatches,
+          read,
+          recorded,
+          gap,
+          outcome,
+        })),
+      [
+        {
+          mismatches: 1,
+          read: 1,
+          recorded: 1,
+          gap: true,
+          outcome: 'recorded',
+        },
+      ],
+      'the pass is recorded',
+    );
     assert.false(await gapPending(), 'the gap revision clears the flag');
   });
 
@@ -700,12 +745,28 @@ module('journal retention', (hooks) => {
     let late = String((await event(published, 'late.json', OLD)).seq);
     kept.push(late);
 
-    let deleted = await expireJournal({
-      db: database.db,
-      holder: HOLDER,
-      batchSize: 2,
-    });
+    let records: RealmHistoryRecord[] = [];
+    setRealmHistorySink((record) => records.push(record));
+    let deleted: number;
+    try {
+      deleted = await expireJournal({
+        db: database.db,
+        holder: HOLDER,
+        batchSize: 2,
+      });
+    } finally {
+      setRealmHistorySink(undefined);
+    }
     assert.strictEqual(deleted, expired.length);
+    assert.deepEqual(
+      records.map((record) =>
+        record.kind === 'retention'
+          ? { kind: record.kind, deleted: record.deleted }
+          : record,
+      ),
+      [{ kind: 'retention', deleted: expired.length }],
+      'the run is recorded',
+    );
     let left = await remaining();
     assert.deepEqual(
       left.events,

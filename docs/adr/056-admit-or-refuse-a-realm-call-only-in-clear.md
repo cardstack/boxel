@@ -63,13 +63,21 @@ run-write gate; the capture-URL token or the realm ACL, whose decision is
 recorded; the archived seal for a caller the ACL allowed; policy and anonymous
 admission for a caller the ACL declined, then the seal for one they admit; a
 non-reader's `HEAD`; the index being available; the read question for a
-`HEAD` its route answers with a read's headers; and the anonymous budget. A
-new check MUST be added inside Clear, at its place in that order, and MUST NOT
+`HEAD` its route answers with a read's headers; the anonymous budget; for a
+route that stages a run's write, the run acting as a direct writer (a run
+whose person the ACL declined is refused) or, for a removal, the run being one
+that may write; and the write lane of a route that asks about writes under a
+call judged as a read. A new check MUST be added inside Clear, at its place in that order, and MUST NOT
 be added to a route or an entry point. Two refusals carry out a decision Clear
 made at a point only the route knows, and are not admission checks: the seal
 Clear defers to a route (`Clearance.seal`), and the anonymous budget counted
 once the call's cost is known or settled once it has run (Settle, §1.7),
-which MAY replace the answer when the budget is spent.
+which MAY replace the answer when the budget is spent. A limit on the
+server's load or on a caller's rate across calls (search shedding, a
+connection's rate bucket) is not an admission check either: it is refused by
+the Limits step that runs after Clear, or, for a connection's own rate, by
+its transport before any procedure runs (ADR 055 §1.5), since it decides
+whether the server takes the call now, not whether the caller may make it.
 
 ### 1.2. A value, never a response
 
@@ -95,9 +103,11 @@ made, which the mapper and the refusal matrix read.
 After Clear, a route, a handler or a dispatch MUST NOT verify a credential and
 MUST NOT run a check Clear ran. A route that needs the ACL's answer at another
 level or posture (a `HEAD` that answers a read, the capabilities check, a byte
-serve a grant may reach) MAY ask again, and MUST do so through the clearance
-it holds (`Clearance.ask`). A re-ask MUST decide from the requester Identify
-found, and MUST NOT verify its credential again. The policy gate judges an
+serve a grant may reach) MUST have Clear ask again, as a step its route options
+switch on (`RouteOptions.headAsksRead`, `RouteOptions.settlesWriteLane`), and
+MUST read the answer from Clear's outcome, never ask again itself. A re-ask
+MUST decide from the requester Identify found, and MUST NOT verify its
+credential again. The policy gate judges an
 operation under the clearance's inputs (`Clearance.gateInputs`); it is not a
 second admission.
 
@@ -128,7 +138,8 @@ the ceiling refused, on a public realm as on any other.
 ### 1.5. The realm server's Clear
 
 The realm server MUST admit or refuse a call only in its own Clear, `clear`
-(`packages/realm-server/realm-procedures/clear.ts`), a free function of the
+(`packages/realm-server/realm-procedures/clear.ts`), apart from the limits on
+load and rate that §1.1 leaves to the Limits step. Clear is a free function of the
 requester, the descriptor, the target the call names (its caller, one realm,
 several realms, or the server itself), the transport and a host. It MUST
 return a `ServerClearance` or a `Refusal`, and §1.2 and §1.3 hold for it. It

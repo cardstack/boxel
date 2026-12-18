@@ -5,7 +5,11 @@
 // serves), cleared by that server's Clear and served by that route's
 // procedure (ADR 057 §1.1, ADR 056 §1.5),
 // with the requester the `/mcp` controller built for the caller, so a tool and
-// the route give one answer for one user. The calls served are the ones named
+// the route give one answer for one user. Each procedure a call runs is held
+// to `/mcp`'s Limits step (`mcp-limits.ts`): the prerender pool's rate
+// bucket its descriptor names, and, for a search, the search admission gate.
+// The tool call's own token, from the connection's `call` bucket, was taken
+// before the tool ran (`mcpCallTaker`). The calls served are the ones named
 // below; every other call is refused `not-implemented` as a value
 // (`realmAccessWith`).
 //
@@ -29,6 +33,7 @@ import {
 import {
   isRealmRefusal,
   realmAccessWith,
+  type Capabilities,
   type JsonApiDocument,
   type RealmAccess,
   type RealmRefusal,
@@ -36,6 +41,7 @@ import {
   type SourceFile,
   type Workspace,
 } from '@cardstack/mcp-server/src/realm-access';
+import { readBytesWithin } from '@cardstack/mcp-server/src/limits';
 import {
   ProcedureFailure,
   type ProcedureHost,
@@ -60,6 +66,10 @@ import {
   type IndexingErrorsReport,
 } from '@cardstack/runtime-common/realm-procedures/procedures/indexing-errors';
 import {
+  checkCapabilities,
+  type CapabilityCheckResult,
+} from '@cardstack/runtime-common/realm-procedures/procedures/check-capabilities';
+import {
   connectorReadFor,
   type FileRead,
   type ReadFileInput,
@@ -76,7 +86,15 @@ import {
   LIST_WORKSPACES_FAILURE,
   listWorkspaces,
 } from '../realm-procedures/procedures/list-workspaces.ts';
-import { reportFailure } from '../realm-procedures/http.ts';
+import {
+  registeredRealmTarget,
+  reportFailure,
+} from '../realm-procedures/http.ts';
+import {
+  PRERENDER_MODULE_FAILURE,
+  prerenderModule,
+  prerenderModuleDocument,
+} from '../realm-procedures/procedures/prerender-module.ts';
 import type { ServerProcedure } from '../realm-procedures/procedure.ts';
 import type { Target } from '../realm-procedures/clearance.ts';
 import {
@@ -88,15 +106,8 @@ import {
 } from '../realm-procedures/procedures/search-entries.ts';
 import { execute, type RealmServerDeps } from '../realm-procedures/server.ts';
 import { realmsNotFound } from './realm-routing.ts';
-import {
-  SEARCH_SHED_RETRY_AFTER_SECONDS,
-  withRealmsConnectionTenant,
-} from '../middleware/index.ts';
-import {
-  admitSearch,
-  beginSearchRequest,
-  getSearchAdmissionLimit,
-} from '../search-inflight.ts';
+import { withRealmsConnectionTenant } from '../middleware/index.ts';
+import { mcpCallLimits, takeMcpBucket, type McpLimits } from './mcp-limits.ts';
 
 // What a search reads of the realm server.
 type SearchReads = ProcedureHost<typeof searchEntries>;
@@ -111,8 +122,11 @@ const log = logger(MCP_CHANNEL);
 export type InProcessRealmAccessHost = ClearHost &
   Pick<RealmServerDeps, 'oauthResource'> &
   ProcedureHost<typeof listWorkspaces> &
-  ProcedureHost<typeof searchEntries> & {
+  ProcedureHost<typeof searchEntries> &
+  ProcedureHost<typeof prerenderModule> & {
     realmFor(url: URL): Promise<Realm | undefined>;
+    // The rate buckets every call is held to, and where they are counted.
+    mcpLimits: McpLimits;
   };
 
 export function inProcessRealmAccess(
@@ -171,6 +185,12 @@ export function inProcessRealmAccess(
           log: 'read a card',
         },
       }),
+    // Through the realm server's `execute`, as `/_prerender-module` is
+    // served, for the realm that holds the module: its Clear refuses every
+    // OAuth caller (`rendersCallersCode`), so a connector's module check is
+    // refused `render-credential-unavailable` until the route has a tab-token
+    // path (ADR 021 §1.5).
+    prerenderModule: (input, caller) => runModuleCheck(host, input.url, caller),
     // Through the realm's own `execute`, as the indexing errors route is
     // served, waiting on indexing as a request that doesn't ask to skip the
     // wait does. The filter to one write's pass is not served.
@@ -193,6 +213,29 @@ export function inProcessRealmAccess(
         },
       });
     },
+    // Through the realm's own `execute`, as the capability check route is
+    // served, under the clearance Clear grants the call for the workspace
+    // the call names (ADR 057 §1.1). The questions reach the check as the
+    // route's body carries them, so a body the route would reject is
+    // rejected here, and a call that asks neither kind of question is
+    // answered with no answers, as the route answers `{}`. An `/mcp` caller is
+    // always a signed-in user, so no anonymous source goes with them.
+    checkCapabilities: ({ realm, checks, grantedPaths }, caller) =>
+      runInRealm(host, realm, checkCapabilities, caller, {
+        input: () => ({
+          body: {
+            json: {
+              ...(checks !== undefined ? { checks } : {}),
+              ...(grantedPaths !== undefined ? { grantedPaths } : {}),
+            },
+          },
+        }),
+        answer: capabilitiesOf,
+        failure: {
+          answer: 'The capabilities could not be checked. Try again.',
+          log: 'check capabilities',
+        },
+      }),
     // Through the realm's own `execute`, as the card+source route is served,
     // under the procedure that serves the path (`connectorReadFor`), so a
     // path's posture and level are the route's, but at the permissions path,
@@ -212,11 +255,15 @@ export function inProcessRealmAccess(
           message: `maxBytes must be a positive whole number, not ${maxBytes}`,
         };
       }
+      // No read takes more of a file than a result can hold, whatever it
+      // asks for.
+      let ceiling = readBytesWithin(host.mcpLimits.resultBytes);
+      let bound = Math.min(maxBytes ?? ceiling, ceiling);
       let read = (url: string) =>
         runInRealm(host, url, sourceReadOf, caller, {
           input: ({ url }) => ({ url, clientRequestId: '' }),
           answer: (result, url, realm) =>
-            sourceFileOf(result, url, realm, maxBytes),
+            sourceFileOf(result, url, realm, bound),
           failure: {
             answer: 'The file could not be read. Try again.',
             log: 'read a file',
@@ -295,41 +342,37 @@ async function runInRealm<I, O, T>(
     failure: { answer: string; log: string };
   },
 ): Promise<T | RealmRefusal> {
-  let url: URL;
-  try {
-    url = new URL(named);
-  } catch {
-    return { refused: 'invalid-input', message: `${named} is not a URL` };
-  }
   let { requester } = caller;
   if (requester.kind !== 'user' || !requester.oauth) {
     throw new Error('/mcp called a realm without an OAuth caller');
   }
   try {
-    let realm = await host.realmFor(url);
-    // The lookup matches a realm whatever the URL's scheme, so the URL is
-    // named as the realm names itself before anything reads it.
-    let inRealm = new URL(url.href);
-    if (realm) {
-      inRealm.protocol = new URL(realm.url).protocol;
+    let holding = await realmHolding(host, named);
+    if ('refused' in holding) {
+      return holding;
     }
-    if (!realm || !realm.paths.inRealm(inRealm)) {
-      return {
-        refused: 'not-found',
-        message: `no workspace on this server holds ${named}`,
-      };
-    }
+    let { realm, url: inRealm } = holding;
     let target = { url: inRealm.href };
     let chosen =
       typeof procedure === 'function'
         ? procedure(realm.paths.local(inRealm))
         : procedure;
-    let executed = await realm.execute(chosen, {
-      requester,
-      target,
-      input: async () => input(target),
-      transport: 'mcp',
-    });
+    let limits = mcpCallLimits(caller, host.mcpLimits);
+    let executed;
+    try {
+      executed = await realm.execute(
+        chosen,
+        {
+          requester,
+          target,
+          input: async () => input(target),
+          transport: 'mcp',
+        },
+        limits.step,
+      );
+    } finally {
+      limits.release();
+    }
     if (isRefusal(executed)) {
       return connectorRefusal(executed);
     }
@@ -347,6 +390,33 @@ async function runInRealm<I, O, T>(
   }
 }
 
+// The realm this server serves that holds the URL `named`, with the URL as
+// that realm names it: the lookup matches a realm whatever the URL's scheme,
+// so the URL takes the realm's before anything reads it. A name that is no
+// URL is invalid input, and one no realm here holds is not found.
+async function realmHolding(
+  host: InProcessRealmAccessHost,
+  named: string,
+): Promise<{ realm: Realm; url: URL } | RealmRefusal> {
+  let url: URL;
+  try {
+    url = new URL(named);
+  } catch {
+    return { refused: 'invalid-input', message: `${named} is not a URL` };
+  }
+  let realm = await host.realmFor(url);
+  if (realm) {
+    url.protocol = new URL(realm.url).protocol;
+  }
+  if (!realm || !realm.paths.inRealm(url)) {
+    return {
+      refused: 'not-found',
+      message: `no workspace on this server holds ${named}`,
+    };
+  }
+  return { realm, url };
+}
+
 // Runs a realm-server procedure for a call: the realm server's counterpart of
 // `runInRealm`. The realm server's `execute` clears the call with its Clear,
 // as the route's is cleared, for the requester the `/mcp` controller built.
@@ -356,7 +426,7 @@ async function runInRealm<I, O, T>(
 // Clear or in the work, is `unavailable` worded by `failure`, as the route
 // words its 503.
 async function runOnServer<I, O, H extends Partial<RealmServerDeps>>(
-  host: ClearHost & NoInfer<H>,
+  host: ClearHost & NoInfer<H> & { mcpLimits: McpLimits },
   procedure: ServerProcedure<I, O | undefined, 'user', H>,
   caller: RealmServerMcpCaller,
   call: { target: Target; input: I },
@@ -368,13 +438,19 @@ async function runOnServer<I, O, H extends Partial<RealmServerDeps>>(
     failure: { answer: string; log: string };
   },
 ): Promise<O | RealmRefusal> {
+  let limits = mcpCallLimits(caller, host.mcpLimits);
   try {
-    let executed = await execute(host, procedure, {
-      requester: caller.requester,
-      target: call.target,
-      input: async () => call.input,
-      transport: 'mcp',
-    });
+    let executed = await execute(
+      host,
+      procedure,
+      {
+        requester: caller.requester,
+        target: call.target,
+        input: async () => call.input,
+        transport: 'mcp',
+      },
+      limits.step,
+    );
     if (isRefusal(executed)) {
       return connectorRefusal(executed);
     }
@@ -392,8 +468,59 @@ async function runOnServer<I, O, H extends Partial<RealmServerDeps>>(
       e,
     );
     return { refused: 'unavailable', message: failure.answer };
+  } finally {
+    limits.release();
   }
 }
+
+// A module check for the connector: the realm that holds `named` is its
+// target, and the check runs through `runOnServer`. The answer is the route's
+// document. Clear refuses every OAuth caller here, so its refusal is worded
+// for the model: what the check would need, not the route's words.
+async function runModuleCheck(
+  host: InProcessRealmAccessHost,
+  named: string,
+  caller: RealmServerMcpCaller,
+): Promise<JsonApiDocument | RealmRefusal> {
+  let holding: Awaited<ReturnType<typeof realmHolding>>;
+  let target: Target | undefined;
+  try {
+    holding = await realmHolding(host, named);
+    if ('refused' in holding) {
+      return holding;
+    }
+    target = await registeredRealmTarget(host.dbAdapter, holding.realm.url);
+  } catch (e: unknown) {
+    reportFailure(
+      log,
+      `could not ${PRERENDER_MODULE_FAILURE.log} for user ${pseudonym(caller.oauthCaller.userId)}`,
+      e,
+    );
+    return { refused: 'unavailable', message: PRERENDER_MODULE_FAILURE.answer };
+  }
+  let notHere = `no workspace on this server holds ${named}`;
+  if (!target) {
+    return { refused: 'not-found', message: notHere };
+  }
+  let url = holding.url.href;
+  let checked = await runOnServer(
+    host,
+    prerenderModule,
+    caller,
+    { target, input: { url } },
+    { notFound: notHere, failure: PRERENDER_MODULE_FAILURE },
+  );
+  if (isRealmRefusal(checked)) {
+    return checked.refused === 'render-credential-unavailable'
+      ? { refused: checked.refused, message: MODULE_CHECK_UNAVAILABLE }
+      : checked;
+  }
+  return prerenderModuleDocument(url, checked);
+}
+
+// What the model is told of a module check the connector can't make.
+const MODULE_CHECK_UNAVAILABLE =
+  'A module check runs the module in a render with all of your Boxel permissions in its workspace, which no credential this connection holds can limit, so the connector does not offer it yet.';
 
 // A card read's answer as the connector's: the card's document, or the
 // refusal the card+json route words as a status. An `/mcp` read is never a
@@ -446,8 +573,8 @@ function cardDocumentOf(
 }
 
 // What a search in process reads of a request: none of the headers a
-// render or an instrumented client sends. `runSearch` puts it through the
-// search admission gate, so its database work runs as the tenant of the
+// render or an instrumented client sends. Its Limits step puts it through
+// the search admission gate, so its database work runs as the tenant of the
 // realms it searches, as the route's does.
 const IN_PROCESS_FACTS: SearchRequestFacts = {
   duringPrerender: false,
@@ -462,14 +589,14 @@ const IN_PROCESS_FACTS: SearchRequestFacts = {
 // Runs a federated search for a call: the realms it names, or with none
 // named, every workspace the caller can read, each named as it is
 // registered and held to the realms this server holds, as the route holds
-// them; then, holding a slot of the search admission gate as the route's
-// search does, the procedure through the realm server's `execute`, cleared
-// by its Clear for those realms, and the search it prepares, computed as
-// the tenant of the realms it reads. Its refusal is mapped to the
-// connector's code; a search the gate sheds is `unavailable`, worded as the
-// route's 429 is; the time budget cutting it off is `unavailable`, worded as
-// the route's 408 is; and a search that fails outright is `unavailable`,
-// worded as `SEARCH_FAILURE`.
+// them; then the procedure through the realm server's `execute`, cleared
+// by its Clear for those realms and holding a slot of the search admission
+// gate from its Limits step, as the route's search does, and the search it
+// prepares, computed as the tenant of the realms it reads. Its refusal is
+// mapped to the connector's code; a search the gate sheds is `unavailable`,
+// worded as the route's 429 is; the time budget cutting it off is
+// `unavailable`, worded as the route's 408 is; and a search that fails
+// outright is `unavailable`, worded as `SEARCH_FAILURE`.
 async function runSearch<I>(
   host: InProcessRealmAccessHost,
   caller: RealmServerMcpCaller,
@@ -523,30 +650,27 @@ async function runSearch<I>(
     if (unknown.length > 0) {
       return { refused: 'not-found', message: realmsNotFound(unknown) };
     }
-    let release = await admitSearch();
-    if (!release) {
-      return {
-        refused: 'unavailable',
-        message:
-          `the realm server is already running its maximum of ` +
-          `${getSearchAdmissionLimit()} concurrent searches; retry after ` +
-          `${SEARCH_SHED_RETRY_AFTER_SECONDS}s`,
-      };
-    }
-    let searchRequest = beginSearchRequest();
+    // The search holds its slot of the admission gate, which the Limits
+    // step took, until it has been computed.
+    let limits = mcpCallLimits(caller, host.mcpLimits);
     try {
       let { procedure, input } = call(realms);
-      let executed = await execute(host, procedure, {
-        requester: caller.requester,
-        target: { kind: 'realms', realms },
-        input: async () => input,
-        transport: 'mcp',
-      });
+      let executed = await execute(
+        host,
+        procedure,
+        {
+          requester: caller.requester,
+          target: { kind: 'realms', realms },
+          input: async () => input,
+          transport: 'mcp',
+        },
+        limits.step,
+      );
       if (isRefusal(executed)) {
         return connectorRefusal(executed);
       }
       let prepared = executed.result;
-      searchRequest.attribute(prepared.working);
+      limits.attribute(prepared.working);
       try {
         return JSON.parse(
           await withRealmsConnectionTenant(prepared.working, () =>
@@ -560,8 +684,7 @@ async function runSearch<I>(
         throw e;
       }
     } finally {
-      release();
-      searchRequest.end();
+      limits.release();
     }
   } catch (e: unknown) {
     if (e instanceof ProcedureFailure) {
@@ -592,6 +715,13 @@ function reportOf(report: IndexingErrorsReport): JsonApiDocument {
   return report;
 }
 
+// A capability check's answer as the connector's: the same answers. A
+// check refused whole (`invalid-capability-check`) is named invalid input by
+// the refusal mapping, with the error's detail as its message.
+function capabilitiesOf(result: CapabilityCheckResult): Capabilities {
+  return result;
+}
+
 // A reachable realm as a workspace of the connection: its actions, already
 // held to the caller's ceiling, as the one level the connector names, where
 // `write` includes reading. A realm the connection may not read (the route
@@ -620,6 +750,18 @@ function workspaceOf({
 // keeps it only in the message, which the procedure worded with it. A refusal
 // Disclose masked is named and worded by its mask, as HTTP shows it, so the
 // connector learns no more of it than a route's caller does.
+// What the `/mcp` handler takes a tool call's token through (`takeCall`):
+// one token from the caller's connection's `call` bucket, its refusal worded
+// for the connector as a procedure's is.
+export function mcpCallTaker(
+  limits: McpLimits,
+): (caller: RealmServerMcpCaller) => Promise<RealmRefusal | undefined> {
+  return async (caller) => {
+    let refused = await takeMcpBucket(caller, limits, undefined, 'call');
+    return refused ? connectorRefusal(refused) : undefined;
+  };
+}
+
 export function connectorRefusal(refusal: Refusal): RealmRefusal {
   let { shown } = refusal;
   if (shown?.as === 'not-found') {
@@ -632,8 +774,32 @@ export function connectorRefusal(refusal: Refusal): RealmRefusal {
     };
   }
   // The discovery answer masks only a `HEAD`, which `/mcp` never sends, so
-  // such a refusal is named by its reason.
-  return { refused: codeOf(refusal), message: refusal.message };
+  // such a refusal is named by its reason. A refusal for the connection's
+  // rate or the server's load says when to call again.
+  let { reason } = refusal;
+  let answer: RealmRefusal = {
+    refused: codeOf(refusal),
+    message: refusal.message,
+  };
+  switch (reason.code) {
+    case 'rate-limited':
+      return {
+        ...answer,
+        retryAfterSeconds: reason.retryAfterSeconds,
+        next: waitThenCallAgain(reason.retryAfterSeconds),
+      };
+    case 'overloaded':
+      return { ...answer, next: waitThenCallAgain(reason.retryAfterSeconds) };
+    case 'count-unavailable':
+      return { ...answer, next: 'Try again in a few seconds.' };
+    default:
+      return answer;
+  }
+}
+
+function waitThenCallAgain(count: number): string {
+  let seconds = count === 1 ? '1 second' : `${count} seconds`;
+  return `Wait ${seconds}, then call this tool again.`;
 }
 
 function codeOf({ reason }: Refusal): RealmRefusalCode {
@@ -649,6 +815,7 @@ function codeOf({ reason }: Refusal): RealmRefusalCode {
       return 'invalid-input';
     case 'forbidden':
     case 'not-a-direct-writer':
+    case 'run-write-not-staged':
     case 'route-not-mapped':
     case 'insufficient-scope':
     case 'assume-user':
@@ -657,6 +824,8 @@ function codeOf({ reason }: Refusal): RealmRefusalCode {
       return 'archived';
     case 'ceiling-exceeded':
       return 'ceiling-exceeded';
+    case 'render-credential-unavailable':
+      return 'render-credential-unavailable';
     case 'invalid-input':
       return 'invalid-input';
     case 'not-found':
@@ -673,20 +842,28 @@ function codeOf({ reason }: Refusal): RealmRefusalCode {
       return 'invalid-input';
     case 'rate-limited':
       return 'rate-limited';
-    // The realm could not serve the call for want of its index or of a
-    // count of the caller's budget; trying again later may succeed.
-    case 'index-unavailable':
+    // The connection's rate bucket could not be read, so the call was not
+    // made: a realm counts only an anonymous caller's budget, which no
+    // `/mcp` caller is.
     case 'count-unavailable':
+      return 'rate-limit-unavailable';
+    // The realm could not serve the call for want of its index, or the
+    // server was running as many searches as it may; trying again later may
+    // succeed.
+    case 'index-unavailable':
+    case 'overloaded':
       return 'unavailable';
     case 'invalid-query':
+    case 'invalid-capability-check':
       return 'invalid-input';
     case 'operation-refused':
+    case 'card-write-refused':
       return codeOfStatus(reason.error.status);
   }
 }
 
 // A refusal the realm words by its status alone (a named query's own
-// refusal, a search past its bounds), named by that status: the statuses the
+// refusal, a card write's, a search past its bounds), named by that status: the statuses the
 // realm's routes answer a caller's request with, and `unavailable` for any
 // other, since a status this map doesn't name is one the realm didn't choose
 // for the caller.

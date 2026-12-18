@@ -9,7 +9,7 @@
  * reads from env/git/disk so tests can exercise the pure function directly.
  */
 
-import { readFileSync } from 'fs';
+import { readFileSync, writeFileSync } from 'fs';
 import { execFileSync, execSync } from 'child_process';
 import { resolve } from 'path';
 
@@ -134,10 +134,15 @@ function parse(version: string): semver.SemVer {
 
 // Apply a release bump to the stable `major.minor.patch` of `baseVersion`,
 // discarding any prerelease suffix. `none` returns that clean base unchanged.
+// A breaking change on a 0.x base bumps the minor, as semver allows for 0.x:
+// leaving 0.x is a deliberate decision, never a side effect of a PR title.
 function applyBump(baseVersion: string, bump: BumpLevel): string {
   const { major, minor, patch } = parse(baseVersion);
   const base = `${major}.${minor}.${patch}`;
-  return bump === 'none' ? base : semver.inc(base, bump)!;
+  if (bump === 'none') {
+    return base;
+  }
+  return semver.inc(base, bump === 'major' && major === 0 ? 'minor' : bump)!;
 }
 
 const BUMP_RANK: Record<BumpLevel, number> = {
@@ -321,21 +326,49 @@ export function unstableCounters(base: string, versions: unknown[]): number[] {
 }
 
 function fetchNpmVersions(): unknown[] {
-  // `npm view ... versions --json` yields an array, or a bare string when
-  // exactly one version is published; `[].concat` normalizes both. We
-  // deliberately don't swallow a non-zero exit (npm outage / registry error):
-  // treating it as "nothing published" would pick `-unstable.0` and re-create
-  // the version collision this whole change exists to prevent. The package
-  // already exists on npm, so the first-publish E404 case isn't reachable.
-  const raw = execSync('npm view @cardstack/boxel-cli versions --json', {
+  // Every version npm has ever accepted, including unpublished ones, which
+  // npm still refuses to publish over. `versions` lists only the live ones,
+  // so the keys of `time` are read instead (minus its `created` and
+  // `modified` entries, which aren't versions and `unstableCounters` drops).
+  // We deliberately don't swallow a non-zero exit (npm outage / registry
+  // error): treating it as "nothing published" would pick `-unstable.0` and
+  // re-create the version collision this whole change exists to prevent. The
+  // package already exists on npm, so the first-publish E404 case isn't
+  // reachable.
+  const raw = execSync('npm view @cardstack/boxel-cli time --json', {
     stdio: ['ignore', 'pipe', 'pipe'],
   })
     .toString()
     .trim();
-  return raw ? [].concat(JSON.parse(raw)) : [];
+  return raw ? Object.keys(JSON.parse(raw)) : [];
+}
+
+// Pure: `<base>-unstable.<n>` with the first counter npm hasn't used for `base`.
+export function nextFreeUnstable(base: string, versions: unknown[]): string {
+  const counters = unstableCounters(base, versions);
+  return `${base}-unstable.${counters.length ? Math.max(...counters) + 1 : 0}`;
+}
+
+// The manual publish path (`--manual`): publish the current base again under
+// the next free counter. It doesn't commit the bump back to main, so the repo
+// can't track the counter and npm stays the source of truth.
+function bumpManual(): void {
+  const path = resolve(repoRoot(), PACKAGE_JSON_PATH);
+  const pkg = JSON.parse(readFileSync(path, 'utf8'));
+  const { major, minor, patch } = parse(pkg.version);
+  pkg.version = nextFreeUnstable(
+    `${major}.${minor}.${patch}`,
+    fetchNpmVersions(),
+  );
+  writeFileSync(path, JSON.stringify(pkg, null, 2) + '\n');
+  process.stdout.write(`next unstable version → ${pkg.version}\n`);
 }
 
 function main(): void {
+  if (process.argv.includes('--manual')) {
+    bumpManual();
+    return;
+  }
   const prTitle = process.env.PR_TITLE ?? '';
   const prBody = process.env.PR_BODY ?? '';
   if (!prTitle) {
@@ -375,10 +408,8 @@ function main(): void {
   });
   if (result.nextNpm) {
     const base = result.nextNpm.replace(/-unstable\.\d+$/, '');
-    const counters = unstableCounters(base, fetchNpmVersions());
-    const n = counters.length ? Math.max(...counters) + 1 : 0;
-    result.nextNpm = `${base}-unstable.${n}`;
-    result.prereleaseN = n;
+    result.nextNpm = nextFreeUnstable(base, fetchNpmVersions());
+    result.prereleaseN = parse(result.nextNpm).prerelease[1] as number;
   }
 
   process.stdout.write(JSON.stringify(result) + '\n');
