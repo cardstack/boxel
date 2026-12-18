@@ -2,6 +2,7 @@
 // (`McpTool.scope`, ADR 021 §1.3), and reaches Boxel only through the
 // `RealmAccess` it is handed (ADR 057 §1.1).
 
+import { checkTool } from './tools/check.ts';
 import { listWorkspacesTool } from './tools/list-workspaces.ts';
 import { searchCardsTool } from './tools/search-cards.ts';
 import { searchTool } from './tools/search.ts';
@@ -11,4 +12,5 @@ export const MCP_TOOLS: readonly McpTool[] = [
   listWorkspacesTool,
   searchCardsTool,
   searchTool,
+  checkTool,
 ];

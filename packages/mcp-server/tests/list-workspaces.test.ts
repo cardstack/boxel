@@ -17,6 +17,7 @@ import {
   listWorkspacesTool,
 } from '../src/tools/list-workspaces.ts';
 import { MCP_TOOLS } from '../src/tools.ts';
+import { noWrites } from '../src/write-log.ts';
 
 const READER: McpCaller = { scopes: ['boxel:read'] };
 
@@ -73,6 +74,7 @@ test('answers the workspaces as structured content and as the same text', async 
   let report: McpCallReport = {};
   let result = await listWorkspacesTool.call({}, READER, report, {
     realmAccess: answering(LIST, seen),
+    writes: noWrites(),
     limits: DEFAULT_LIMITS,
   });
   assert.strictEqual(seen.caller, READER, 'the caller is passed on as it is');
@@ -92,6 +94,7 @@ test('cuts a list over the size limit short, and marks it truncated', async () =
   let resultBytes = Buffer.byteLength(JSON.stringify(first), 'utf8');
   let result = await listWorkspacesTool.call({}, READER, report, {
     realmAccess: answering(LIST),
+    writes: noWrites(),
     limits: { ...DEFAULT_LIMITS, resultBytes },
   });
   assert.equal(result.isError, undefined);
@@ -107,6 +110,7 @@ test('passes a refusal on as an error result, and reports its code', async () =>
   let report: McpCallReport = {};
   let result = await listWorkspacesTool.call({}, READER, report, {
     realmAccess: answering(refusal),
+    writes: noWrites(),
     limits: DEFAULT_LIMITS,
   });
   assert.equal(result.isError, true);

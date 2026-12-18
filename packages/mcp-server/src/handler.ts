@@ -46,6 +46,7 @@ import {
 
 import { MCP_TOOLS } from './tools.ts';
 import { resultTextBytes } from './limits.ts';
+import { noWrites } from './write-log.ts';
 import { failedResult, limitResult, refusedResult } from './tool-results.ts';
 import type {
   McpCaller,
@@ -68,7 +69,11 @@ export function createMcpHandler<C extends McpCaller = McpCaller>(
 ): McpHandler<C> {
   let tools = servedTools<C>(options.tools ?? MCP_TOOLS);
   let { telemetry, limits } = options;
-  let context: ToolContext<C> = { realmAccess: options.realmAccess, limits };
+  let context: ToolContext<C> = {
+    realmAccess: options.realmAccess,
+    writes: options.writes ?? noWrites<C>(),
+    limits,
+  };
   let holds = holdsWith<C>(options.scopeIncludes ?? {});
   return async function handleMcpRequest(
     request: Request,

@@ -30,6 +30,8 @@ import { realmAccessWith, type RealmRefusal } from '../src/realm-access.ts';
 import { LIST_WORKSPACES_TOOL_NAME } from '../src/tools/list-workspaces.ts';
 import { SEARCH_CARDS_TOOL_NAME } from '../src/tools/search-cards.ts';
 import { SEARCH_TOOL_NAME } from '../src/tools/search.ts';
+import { CHECK_TOOL_NAME } from '../src/tools/check.ts';
+import { inMemoryWriteLog, type WriteLog } from '../src/write-log.ts';
 
 const READER: McpCaller = { scopes: ['boxel:read'] };
 const WRITER: McpCaller = { scopes: ['boxel:read', 'boxel:write'] };
@@ -171,6 +173,7 @@ test("tools/list lists the server's own tools", async () => {
     LIST_WORKSPACES_TOOL_NAME,
     SEARCH_CARDS_TOOL_NAME,
     SEARCH_TOOL_NAME,
+    CHECK_TOOL_NAME,
   ]);
 });
 
@@ -198,6 +201,39 @@ test('a tool is handed the realm access the handler was built with', async () =>
   });
   assert.equal(status, 200);
   assert.strictEqual(handed, realmAccess);
+});
+
+test('a tool is handed the write log the handler was built with, or one that knows no write', async () => {
+  let handed: WriteLog[] = [];
+  let tool: McpTool = {
+    ...testTool('test_writes', 'boxel:read'),
+    async call(_args, _caller, _report, context) {
+      handed.push(context.writes);
+      return { content: [{ type: 'text', text: 'ok' }] };
+    },
+  };
+  let writes = inMemoryWriteLog({ connectionOf: () => 'connection' });
+  writes.record({ scopes: [] }, 'w1', {
+    workspace: 'https://boxel.example/u/notes/',
+  });
+  for (let given of [writes, undefined]) {
+    let handler = createMcpHandler({
+      realmAccess: realmAccessWith({}),
+      ...(given ? { writes: given } : {}),
+      outcomes: {},
+      limits: DEFAULT_LIMITS,
+      telemetry: NO_TELEMETRY,
+      docs: {},
+      tools: [tool],
+    });
+    let { status } = await rpc(handler, 'tools/call', {
+      name: 'test_writes',
+      arguments: {},
+    });
+    assert.equal(status, 200);
+  }
+  assert.strictEqual(handed[0], writes);
+  assert.equal(handed[1].find({ scopes: [] }, ['w1']).size, 0);
 });
 
 for (let method of ['GET', 'DELETE']) {

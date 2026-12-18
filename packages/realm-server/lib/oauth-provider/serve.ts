@@ -4,6 +4,7 @@ import type Koa from 'koa';
 import type Router from '@koa/router';
 import { CLIENT_IP_HEADER, DBRateLimitStore } from '@cardstack/runtime-common';
 import { DEFAULT_LIMITS } from '@cardstack/mcp-server/src/limits';
+import { inMemoryWriteLog } from '@cardstack/mcp-server/src/write-log';
 import { fullRequestURL } from '../../middleware/index.ts';
 import { checksItself } from '../route-guards.ts';
 import {
@@ -11,6 +12,7 @@ import {
   mcpHandler,
 } from '../../handlers/handle-mcp.ts';
 import { inProcessRealmAccess, mcpCallTaker } from '../mcp-realm-access.ts';
+import type { RealmServerMcpCaller } from '../mcp-telemetry.ts';
 import type { RealmServerDeps } from '../../realm-procedures/server.ts';
 import {
   OAUTH_AUTHORIZATION_PATH,
@@ -174,6 +176,11 @@ export function registerOAuthProviderRoutes(
         },
         realmFor,
         mcpLimits,
+      }),
+      // In this process, by OAuth grant, so a writeId resolves only for the
+      // connection that made the write.
+      writes: inMemoryWriteLog<RealmServerMcpCaller>({
+        connectionOf: (caller) => caller.oauthCaller.grantId,
       }),
     });
     router.post(

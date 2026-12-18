@@ -9,6 +9,7 @@
 
 import type { CallToolResult, Tool } from '@modelcontextprotocol/sdk/types.js';
 import type { RealmAccess, RealmRefusal } from './realm-access.ts';
+import type { WriteLog } from './write-log.ts';
 
 // The store of each keyed write's outcome, so that a retried write returns the
 // first attempt's result instead of writing again.
@@ -68,10 +69,12 @@ export interface McpCaller {
 }
 
 // What the handler hands each tool call besides its arguments: the
-// collaborators a tool reaches Boxel through: the realm calls, and another
-// collaborator once a tool needs it.
+// collaborators a tool reaches Boxel through: the realm calls, the writes the
+// caller's connection made, and another collaborator once a tool needs it.
 export interface ToolContext<C extends McpCaller = McpCaller> {
   realmAccess: RealmAccess<C>;
+  // The writes the caller's connection made, by writeId (`write-log.ts`).
+  writes: WriteLog<C>;
   // The limits the handler holds the call to, so a tool sizes its result
   // (`boundedResult`).
   limits: Limits;
@@ -167,6 +170,10 @@ export interface McpToolCallRecord {
 
 export interface McpHandlerOptions<C extends McpCaller = McpCaller> {
   realmAccess: RealmAccess<C>;
+  // The writes each connection made, by writeId. Whoever mounts the handler
+  // names the connection (`inMemoryWriteLog`'s `connectionOf`). None when not
+  // given: no writeId resolves.
+  writes?: WriteLog<C>;
   outcomes: RequestOutcomes;
   limits: Limits;
   telemetry: Telemetry<C>;

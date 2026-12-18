@@ -15,6 +15,7 @@ import {
 } from '../src/realm-access.ts';
 import { SEARCH_TOOL_NAME, searchTool } from '../src/tools/search.ts';
 import { MCP_TOOLS } from '../src/tools.ts';
+import { noWrites } from '../src/write-log.ts';
 
 const READER: McpCaller = { scopes: ['boxel:read'] };
 const REALM = 'https://boxel.example/u/notes/';
@@ -92,6 +93,7 @@ async function call(
 ) {
   return searchTool.call(args, READER, report, {
     realmAccess: access,
+    writes: noWrites(),
     limits,
   });
 }

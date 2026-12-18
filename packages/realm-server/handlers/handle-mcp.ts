@@ -30,6 +30,7 @@ import {
 } from '@cardstack/runtime-common/oauth-route-admission';
 import { createMcpHandler } from '@cardstack/mcp-server/src/handler';
 import type { RealmAccess } from '@cardstack/mcp-server/src/realm-access';
+import type { WriteLog } from '@cardstack/mcp-server/src/write-log';
 import type {
   Limits,
   McpHandlerOptions,
@@ -71,6 +72,7 @@ export function mcpHandler({
   limits,
   takeCall,
   realmAccess,
+  writes,
 }: {
   issuer: string;
   resource: OAuthResource;
@@ -82,9 +84,13 @@ export function mcpHandler({
   limits: Limits;
   takeCall: McpHandlerOptions<RealmServerMcpCaller>['takeCall'];
   realmAccess: RealmAccess<RealmServerMcpCaller>;
+  // The writes each connection made, by writeId, for the tools that check
+  // them (`boxel_check`).
+  writes: WriteLog<RealmServerMcpCaller>;
 }): (ctxt: Koa.Context) => Promise<void> {
   let handle = createMcpHandler<RealmServerMcpCaller>({
     realmAccess,
+    writes,
     outcomes: {},
     limits,
     takeCall,
