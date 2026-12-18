@@ -9,6 +9,7 @@ import {
   hasExecutableExtension,
   isScopedCSSRequest,
   param,
+  prerenderedJoin,
   query,
   type HostRoute,
 } from '@cardstack/runtime-common';
@@ -124,6 +125,9 @@ interface IndexRow {
   typeKey: string | undefined;
   // Every type key in its adoption chain.
   types: string[];
+  // Its deps on both index channels: what its index visit read, and what its
+  // prerendered HTML needs. A link the card's template renders is recorded
+  // only in the second.
   deps: string[];
   title: string | undefined;
 }
@@ -194,16 +198,18 @@ async function indexRows(
   dbAdapter: DBAdapter,
 ): Promise<Map<string, IndexRow>> {
   let result = (await query(dbAdapter, [
-    `SELECT url, type, types, deps, search_doc->>'cardTitle' AS title`,
-    `FROM boxel_index`,
-    `WHERE realm_url =`,
+    `SELECT i.url, i.type, i.types, i.deps, ph.deps AS render_deps,`,
+    `i.search_doc->>'cardTitle' AS title`,
+    `FROM boxel_index AS i ${prerenderedJoin()}`,
+    `WHERE i.realm_url =`,
     param(realm.url),
-    `AND type IN ('instance', 'file') AND is_deleted IS NOT TRUE`,
+    `AND i.type IN ('instance', 'file') AND i.is_deleted IS NOT TRUE`,
   ])) as {
     url: string;
     type: 'instance' | 'file';
     types: string[] | string | null;
     deps: string[] | string | null;
+    render_deps: string[] | string | null;
     title: string | null;
   }[];
   let rows = new Map<string, IndexRow>();
@@ -222,7 +228,7 @@ async function indexRows(
       kind: row.type,
       typeKey: types[0],
       types,
-      deps: jsonList(row.deps),
+      deps: [...new Set([...jsonList(row.deps), ...jsonList(row.render_deps)])],
       title: row.title ?? undefined,
     });
   }
@@ -310,8 +316,9 @@ interface Reach {
 
 // The cards, files and modules in this realm that serving the seed cards
 // needs. With `follow`, every card in this realm a seed's deps name is walked
-// in turn. A card's deps on both index channels name the cards it links to
-// and the files it shows, as well as its modules (see `cardModules`).
+// in turn. A card's deps (both index channels, see `IndexRow`) name the
+// cards it links to and the files it shows, as well as its modules (see
+// `cardModules`).
 async function reach(
   realm: Realm,
   rows: Map<string, IndexRow>,
@@ -338,11 +345,7 @@ async function reach(
     for (let module of await cardModules(realm, id)) {
       result.modules.add(module);
     }
-    let row = rows.get(id)!;
-    let renderDeps = await realm.realmIndexQueryEngine.instanceRenderDeps(
-      new URL(id),
-    );
-    for (let dep of [...row.deps, ...renderDeps]) {
+    for (let dep of rows.get(id)!.deps) {
       let url = depURL(realm, dep);
       if (!url) {
         continue;
