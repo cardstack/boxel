@@ -171,14 +171,15 @@ import {
 import type { StoredHostRoutes } from './index-structure.ts';
 import type { LocalPath } from './paths.ts';
 import {
+  AUTOMATION_RUN_CARD_PREFIX,
   CAPTURE_SERVING_PREFIX,
-  PARTIAL_WRITE_SUFFIX,
   RealmPaths,
   sameResourceIn,
   ensureTrailingSlash,
   isCaptureServingPath,
   withoutCaptureServingPrefix,
   isPartialWritePath,
+  reservedPathReason,
   join,
   partialWritePath,
 } from './paths.ts';
@@ -737,6 +738,10 @@ import {
   type IndexingErrorsReport,
   type StaleRenderingRow,
 } from './realm-procedures/procedures/indexing-errors.ts';
+import {
+  readAutomationRunCard,
+  type ReadAutomationRunCardInput,
+} from './realm-procedures/procedures/read-automation-run-card.ts';
 import {
   checkCapabilities as capabilityCheck,
   type CapabilityCheckResult,
@@ -3168,17 +3173,9 @@ function writeSizeType(
 // set. Removals stay admitted everywhere: they are the recovery path for
 // anything already stored under a reserved name.
 function reservedWriteDestination(localPath: LocalPath): string | undefined {
-  if (isCaptureServingPath(localPath)) {
-    return (
-      `'${CAPTURE_SERVING_PREFIX}' is reserved for serving captures and ` +
-      `cannot be written to`
-    );
-  }
-  if (isPartialWritePath(localPath)) {
-    return (
-      `'${PARTIAL_WRITE_SUFFIX}' names a file the realm is part-way through ` +
-      `writing, and cannot be written to`
-    );
+  let reserved = reservedPathReason(localPath);
+  if (reserved) {
+    return `${reserved}, so it cannot be written to`;
   }
   if (localPath === PERMISSIONS_PATH) {
     return (
@@ -4233,6 +4230,36 @@ const connectRenewCodec: RealmCodec<RenewConnectSessionInput, ConnectRenewal> =
       });
     },
   };
+
+// The run card route's codec around `readAutomationRunCard`: the run's id is
+// the path's last segment. A run moves and ends without the realm hearing of
+// it, so its card is never cached.
+function automationRunCardCodec(
+  paths: RealmPaths,
+): RealmCodec<ReadAutomationRunCardInput, LooseSingleCardDocument> {
+  return {
+    target: (request) => ({ url: request.url }),
+    input: async (request) => ({
+      url: request.url,
+      runId: decodeURIComponent(
+        paths
+          .local(new URL(request.url))
+          .slice(AUTOMATION_RUN_CARD_PREFIX.length),
+      ),
+    }),
+    encode: (document, { requestContext }) =>
+      createResponse({
+        body: JSON.stringify(document),
+        init: {
+          headers: {
+            'content-type': SupportedMimeType.CardJson,
+            'cache-control': 'no-store',
+          },
+        },
+        requestContext,
+      }),
+  };
+}
 
 // The indexing errors route's codec around `indexingErrors`: a request that
 // asks not to wait on indexing, or one from inside a render, answers from the
@@ -5735,6 +5762,16 @@ export class Realm {
           level: 'read',
           posture: AUTOMATION_VIEW_ROUTE,
         },
+      )
+      // One run of an automation as a read-only AutomationRun card, for
+      // the realm's direct writers; anyone else is told there is no such
+      // card (see `answerAutomationRunCard`). Registered before the card
+      // read below, which would otherwise claim the path. Every write under
+      // the path is refused (see `reservedWriteDestination`).
+      .get(
+        `/${AUTOMATION_RUN_CARD_PREFIX}[^/]+`,
+        SupportedMimeType.CardJson,
+        this.serve(readAutomationRunCard, automationRunCardCodec(this.paths)),
       )
       // The incoming webhooks an automation card's webhook trigger may name,
       // for the card's editor. A caller who isn't a direct writer, including
@@ -25512,6 +25549,22 @@ export class Realm {
         return key ? await this.#runHasStaged(key) : false;
       },
       drainForIndexReport: (wait) => this.#drainForIndexReportWait(wait),
+      automationRunCard: async (runId, viewer) => {
+        // Loaded on first use, like the run list it answers beside.
+        let { answerAutomationRunCard } =
+          await import('./automation-run-list.ts');
+        let answer = await answerAutomationRunCard({
+          dbAdapter: this.#dbAdapter,
+          realmURL: new URL(this.url),
+          matrixServerName: this.#matrixClient.serverName,
+          virtualNetwork: this.#virtualNetwork,
+          viewer,
+          runId,
+        });
+        return answer.status === 200 ? answer.document : undefined;
+      },
+      sessionRevoked: (user, issuedAt) =>
+        isSessionRevoked(this.#dbAdapter, user, issuedAt),
       indexingErrorRows: () => this.#indexingErrorRows(),
       staleRenderingRows: () => this.#staleRenderingRows(),
       stagedFile: async (run, path) => {
