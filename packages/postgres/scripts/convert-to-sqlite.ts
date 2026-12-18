@@ -69,7 +69,7 @@ for (let statement of cst.statements) {
   sql.push('\n);\n\n');
 }
 
-let result = sql.join(' ').trim();
+let result = sql.join(' ').replace(/ +$/gm, '').trim();
 let filename = getSchemaFilename();
 let schemaFile = join(sqliteSchemaDir, filename);
 writeFileSync(schemaFile, result);
@@ -286,6 +286,11 @@ function primaryKeyColumnForSQLite(
 // experimental phase for postgresql)
 function prepareDump(sql: string): string {
   let result = sql
+    // Extension declarations and extension functions have no SQLite schema.
+    .replace(/^(?:CREATE|COMMENT ON) EXTENSION .*$/gm, '')
+    .replace(/RETURNS public\.vector\b/g, 'RETURNS vector')
+    // pg_dump wraps the dump in psql commands that are not SQL statements.
+    .replace(/^\\(?:un)?restrict\s+\S+\s*$/gm, '')
     .replace(/\s*SET\s[^;].*;/gm, '')
     .replace(/\s*CREATE\sTYPE\s[^;]*;/gm, '');
   return result;

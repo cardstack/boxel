@@ -117,6 +117,9 @@ export interface CardSchema {
 export async function basicMappings(loader: Loader) {
   let mappings = new Map<typeof CardAPI.FieldDef, AttributesSchema>();
 
+  let cardApi: typeof import('@cardstack/base/card-api') = await loader.import(
+    '@cardstack/base/card-api',
+  );
   let string: typeof import('@cardstack/base/string') = await loader.import(
     '@cardstack/base/string',
   );
@@ -152,6 +155,9 @@ export async function basicMappings(loader: Loader) {
     type: 'string',
   });
   mappings.set(NumberField, {
+    type: 'number',
+  });
+  mappings.set(cardApi.NumberField, {
     type: 'number',
   });
   mappings.set(BigIntegerField, {

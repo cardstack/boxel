@@ -99,11 +99,20 @@ docker exec boxel-pg pg_dump \
   --exclude-table-and-children=realm_event_watchers \
   --exclude-table-and-children=host_shell_generation \
   --exclude-table-and-children=crash_recovery_sentinels \
+  --exclude-table-and-children=card_meta \
+  --exclude-table-and-children=card_field_types \
+  --exclude-table-and-children=card_links \
+  --exclude-table-and-children=boxel_index_value_realms \
+  --exclude-table-and-children=boxel_index_value_paths \
+  --exclude-table-and-children=boxel_index_value_cards \
+  --exclude-table-and-children=boxel_index_values \
+  --exclude-table-and-children=card_passages \
+  --exclude-table-and-children=card_embeddings \
   --no-tablespaces \
   --no-table-access-method \
   --no-owner \
   --no-acl \
-  boxel >$tmpFile
+  "${BOXEL_SCHEMA_DATABASE:-boxel}" >$tmpFile
 
 node ./scripts/convert-to-sqlite.ts $tmpFile
 rm $tmpFile

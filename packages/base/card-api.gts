@@ -375,8 +375,11 @@ interface Options {
   description?: string;
   // Names which links this field makes searchable. See `Searchable`.
   searchable?: Searchable;
+  searchIntent?: Record<string, unknown> | false;
   // Optional: per-usage configuration provider merged with FieldDef-level configuration
   configuration?: ConfigurationInput<any>;
+  // Optional: per-field search intent (facets, roles, typos, ranking)
+  search?: Record<string, unknown> | false;
 }
 
 interface RelationshipOptions extends Options {
@@ -485,6 +488,7 @@ export interface FieldConstructor<T> {
   declaredCardThunk?: () => T;
   isPolymorphic?: true;
   searchable?: Searchable;
+  searchIntent?: Record<string, unknown> | false;
   name: string;
   queryDefinition?: QueryWithInterpolations;
   eager?: boolean;
@@ -815,6 +819,7 @@ export interface Field<
   // `FieldDefinition` for the loaderless query compiler and definition-build
   // validation. See `Searchable`.
   searchable?: Searchable;
+  searchIntent?: Record<string, unknown> | false;
   serialize(
     value: any,
     doc: JSONAPISingleResourceDocument,
@@ -2700,6 +2705,10 @@ export function containsMany<FieldT extends FieldDefConstructor>(
         searchable,
       });
       (instance as any).configuration = options?.configuration;
+      let searchIntent = options?.searchIntent ?? options?.search;
+      if (searchIntent !== undefined) {
+        (instance as any).searchIntent = searchIntent;
+      }
       return makeDescriptor(instance);
     },
     description: options?.description,
@@ -2720,6 +2729,10 @@ export function contains<FieldT extends FieldDefConstructor>(
         searchable,
       });
       (instance as any).configuration = options?.configuration;
+      let searchIntent = options?.searchIntent ?? options?.search;
+      if (searchIntent !== undefined) {
+        (instance as any).searchIntent = searchIntent;
+      }
       return makeDescriptor(instance);
     },
     description: options?.description,
@@ -2750,6 +2763,10 @@ export function linksTo<CardT extends LinkableDefConstructor>(
         eager,
       });
       (instance as any).configuration = options?.configuration;
+      let searchIntent = options?.searchIntent ?? options?.search;
+      if (searchIntent !== undefined) {
+        (instance as any).searchIntent = searchIntent;
+      }
       return makeDescriptor(instance);
     },
     description: options?.description,
@@ -2780,6 +2797,10 @@ export function linksToMany<CardT extends LinkableDefConstructor>(
         eager,
       });
       (instance as any).configuration = options?.configuration;
+      let searchIntent = options?.searchIntent ?? options?.search;
+      if (searchIntent !== undefined) {
+        (instance as any).searchIntent = searchIntent;
+      }
       return makeDescriptor(instance);
     },
     description: options?.description,
@@ -4308,6 +4329,24 @@ export class ImageDef extends FileDef {
   };
 }
 
+// One passage of a longer text: a transcript segment, a chapter, a message.
+// A card holds its passages as a `containsMany` of a PassageField subclass
+// (add whatever else a passage carries, such as an embedding).
+export class PassageField extends FieldDef {
+  static displayName = 'Passage';
+  static isPassageField = true;
+  @field start = contains(NumberField);
+  @field end = contains(NumberField);
+  @field text = contains(StringField);
+}
+
+export class CardMetricsField extends FieldDef {
+  static displayName = 'Card Metrics';
+  @field score = contains(NumberField);
+  @field rank = contains(NumberField);
+  @field views = contains(NumberField);
+}
+
 export class CardInfoField extends FieldDef {
   static displayName = 'Card Info';
   @field name = contains(StringField);
@@ -4316,6 +4355,33 @@ export class CardInfoField extends FieldDef {
   @field cardThumbnailURL = contains(MaybeBase64Field);
   @field theme = linksTo(() => Theme);
   @field notes = contains(MarkdownField);
+  @field alternativeNames = containsMany(StringField);
+  @field metrics = contains(CardMetricsField);
+
+  static [serialize](
+    ...args: Parameters<(typeof FieldDef)[typeof serialize]>
+  ): any {
+    let resource = super[serialize](...args);
+    if (resource?.attributes) {
+      this.omitEmptySearchMetadata(resource.attributes);
+    }
+    return resource;
+  }
+
+  // Keep existing cards and expanded links compact when neither optional
+  // search field has data. A zero score is meaningful.
+  static omitEmptySearchMetadata(attributes: Record<string, unknown>) {
+    let { alternativeNames, metrics } = attributes;
+    if (
+      alternativeNames == null ||
+      (Array.isArray(alternativeNames) && alternativeNames.length === 0)
+    ) {
+      delete attributes.alternativeNames;
+    }
+    if (!Object.values(metrics ?? {}).some((metric) => metric != null)) {
+      delete attributes.metrics;
+    }
+  }
 }
 
 export class CardDef extends BaseDef {

@@ -301,6 +301,7 @@ export const BUNDLED_BASE_MODULES: Record<
   ooxml: () => import('@cardstack/base/ooxml'),
   operations: () => import('@cardstack/base/operations'),
   'otf-font-def': () => import('@cardstack/base/otf-font-def'),
+  passage: () => import('@cardstack/base/passage'),
   'path-specifier': () => import('@cardstack/base/path-specifier'),
   'pdf-file-def': () => import('@cardstack/base/pdf-file-def'),
   'pdf-meta-extractor': () => import('@cardstack/base/pdf-meta-extractor'),
@@ -366,6 +367,8 @@ export const BUNDLED_BASE_MODULES: Record<
   typography: () => import('@cardstack/base/typography'),
   'untitled-card-title': () => import('@cardstack/base/untitled-card-title'),
   url: () => import('@cardstack/base/url'),
+  vector: () => import('@cardstack/base/vector'),
+  vectorizer: () => import('@cardstack/base/vectorizer'),
   'video-file-def': () => import('@cardstack/base/video-file-def'),
   'video-metadata': () => import('@cardstack/base/video-metadata'),
   'vorbis-comment-parser': () =>

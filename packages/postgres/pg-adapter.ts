@@ -1802,7 +1802,7 @@ export class PgAdapter implements DBAdapter {
     await this.started;
 
     let result = await this.execute(
-      'SELECT column_name FROM information_schema.columns WHERE table_name = $1',
+      "SELECT column_name FROM information_schema.columns WHERE table_name = $1 AND is_generated = 'NEVER'",
       {
         bind: [tableName],
       },
