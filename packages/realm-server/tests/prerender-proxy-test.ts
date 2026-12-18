@@ -701,8 +701,14 @@ module(basename(import.meta.filename), function () {
     // The realm verifies a session token by comparing its permissions claim
     // against the union of the realm's `users` and `*` grants with the
     // caller's own row, and rejects any difference as a PermissionMismatch.
-    // These cover the mint side of that contract.
-    async function mintPrerenderCard(
+    // These cover the mint side of that contract, on both routes that mint:
+    // the card route reads the grants itself, and the module check mints from
+    // what Clear read.
+    const MINTING_ROUTES = ['card', 'module'] as const;
+    type MintingRoute = (typeof MINTING_ROUTES)[number];
+
+    async function mintPrerender(
+      route: MintingRoute,
       rows: any[],
       user: string,
       realm: string,
@@ -718,15 +724,17 @@ module(basename(import.meta.filename), function () {
       let app = new Koa();
       let router = new Router();
       router.post(
-        '/_prerender-card',
+        `/_prerender-${route}`,
         jwtMiddleware(realmSecretSeed, dbAdapter),
-        handlePrerenderProxy({
-          kind: 'card',
-          prerenderer,
-          dbAdapter,
-          matrixServerName: 'localhost',
-          createPrerenderAuth,
-        }),
+        route === 'card'
+          ? handlePrerenderProxy({
+              kind: 'card',
+              prerenderer,
+              dbAdapter,
+              matrixServerName: 'localhost',
+              createPrerenderAuth,
+            })
+          : moduleCheck(dbAdapter, prerenderer),
       );
       app.use(router.routes());
 
@@ -734,10 +742,11 @@ module(basename(import.meta.filename), function () {
         { user, sessionRoom: '!room:localhost' },
         realmSecretSeed,
       );
+      let url = route === 'card' ? `${realm}card` : `${realm}module.gts`;
       let response = await supertest(app.callback())
-        .post('/_prerender-card')
+        .post(`/_prerender-${route}`)
         .set('Authorization', `Bearer ${token}`)
-        .send({ data: { attributes: { realm, url: `${realm}card` } } });
+        .send({ data: { attributes: { realm, url } } });
       if (response.status !== 201) {
         return { status: response.status, accountLookups };
       }
@@ -763,81 +772,107 @@ module(basename(import.meta.filename), function () {
 
     test('mints the union of the wildcard grant and the caller row', async function (assert) {
       let realm = 'http://example.test/';
-      let { permissions, accountLookups } = await mintPrerenderCard(
-        [
-          { username: '*', read: true, write: false, realm_owner: false },
-          {
-            username: '@someone:localhost',
-            read: false,
-            write: true,
-            realm_owner: false,
-          },
-        ],
-        '@someone:localhost',
-        realm,
-      );
+      for (let route of MINTING_ROUTES) {
+        let { permissions, accountLookups } = await mintPrerender(
+          route,
+          [
+            { username: '*', read: true, write: false, realm_owner: false },
+            {
+              username: '@someone:localhost',
+              read: false,
+              write: true,
+              realm_owner: false,
+            },
+          ],
+          '@someone:localhost',
+          realm,
+        );
 
-      assert.deepEqual(
-        permissions,
-        ['read', 'write'],
-        "wildcard read is unioned with the row's write",
-      );
-      assert.deepEqual(
-        accountLookups,
-        [],
-        'a realm with no users grant costs no account lookup',
-      );
+        assert.deepEqual(
+          permissions,
+          ['read', 'write'],
+          `${route}: wildcard read is unioned with the row's write`,
+        );
+        assert.deepEqual(
+          accountLookups,
+          [],
+          `${route}: a realm with no users grant costs no account lookup`,
+        );
+      }
     });
 
     test('mints the wildcard grant for a caller with no row of their own', async function (assert) {
       let realm = 'http://example.test/';
-      let { permissions } = await mintPrerenderCard(
-        [{ username: '*', read: true, write: false, realm_owner: false }],
-        '@nobody:localhost',
-        realm,
-      );
+      for (let route of MINTING_ROUTES) {
+        let { permissions } = await mintPrerender(
+          route,
+          [{ username: '*', read: true, write: false, realm_owner: false }],
+          '@nobody:localhost',
+          realm,
+        );
 
-      assert.deepEqual(
-        permissions,
-        ['read'],
-        'a public realm is reachable without an explicit grant',
-      );
+        assert.deepEqual(
+          permissions,
+          ['read'],
+          `${route}: a public realm is reachable without an explicit grant`,
+        );
+      }
     });
 
     test('mints the union of the users grant and the caller row for a caller with a Boxel account', async function (assert) {
       let realm = 'http://example.test/';
-      let { permissions, accountLookups } = await mintPrerenderCard(
-        USERS_GRANT_ROWS,
-        '@someone:localhost',
-        realm,
-        ['@someone:localhost'],
-      );
+      for (let route of MINTING_ROUTES) {
+        let { permissions, accountLookups } = await mintPrerender(
+          route,
+          USERS_GRANT_ROWS,
+          '@someone:localhost',
+          realm,
+          ['@someone:localhost'],
+        );
 
-      assert.deepEqual(
-        permissions,
-        ['read', 'write'],
-        "the users grant is unioned with the row's write",
-      );
-      assert.deepEqual(
-        accountLookups,
-        ['@someone:localhost'],
-        'resolves the users grant against the users table once',
-      );
+        assert.deepEqual(
+          permissions,
+          ['read', 'write'],
+          `${route}: the users grant is unioned with the row's write`,
+        );
+        assert.deepEqual(
+          accountLookups,
+          ['@someone:localhost'],
+          `${route}: resolves the users grant against the users table once`,
+        );
+      }
     });
 
+    // Without the `users` grant the caller holds only `write`. The card route
+    // mints that; the module check is a read, so Clear refuses a caller
+    // without `read` before anything is minted.
     test('withholds the users grant from a caller with no Boxel account', async function (assert) {
       let realm = 'http://example.test/';
-      let { permissions } = await mintPrerenderCard(
+      let card = await mintPrerender(
+        'card',
         USERS_GRANT_ROWS,
         '@someone:localhost',
         realm,
         [],
       );
-
       assert.deepEqual(
-        permissions,
+        card.permissions,
         ['write'],
-        "only the caller's own row survives",
+        "card: only the caller's own row survives",
+      );
+
+      let module = await mintPrerender(
+        'module',
+        USERS_GRANT_ROWS,
+        '@someone:localhost',
+        realm,
+        [],
+      );
+      assert.strictEqual(module.status, 403, 'module: refused without read');
+      assert.strictEqual(
+        module.permissions,
+        undefined,
+        'module: mints nothing',
       );
     });
 
@@ -846,43 +881,52 @@ module(basename(import.meta.filename), function () {
     // for its whole lifetime, so the request fails instead.
     test('fails the request when the account lookup fails', async function (assert) {
       let realm = 'http://example.test/';
-      let result = await mintPrerenderCard(
-        USERS_GRANT_ROWS,
-        '@someone:localhost',
-        realm,
-        () => {
-          throw new Error('database unavailable');
-        },
-      );
+      for (let route of MINTING_ROUTES) {
+        let result = await mintPrerender(
+          route,
+          USERS_GRANT_ROWS,
+          '@someone:localhost',
+          realm,
+          () => {
+            throw new Error('database unavailable');
+          },
+        );
 
-      assert.strictEqual(
-        result.status,
-        500,
-        'answers with an error rather than a token missing the users grant',
-      );
-      assert.strictEqual(result.permissions, undefined, 'mints nothing');
+        assert.true(
+          result.status >= 500,
+          `${route}: answers with an error rather than a token missing the users grant (${result.status})`,
+        );
+        assert.strictEqual(
+          result.permissions,
+          undefined,
+          `${route}: mints nothing`,
+        );
+      }
     });
 
     test('mints the caller row verbatim when the realm has no shared grants', async function (assert) {
       let realm = 'http://example.test/';
-      let { permissions } = await mintPrerenderCard(
-        [
-          {
-            username: '@someone:localhost',
-            read: true,
-            write: true,
-            realm_owner: false,
-          },
-        ],
-        '@someone:localhost',
-        realm,
-      );
+      for (let route of MINTING_ROUTES) {
+        let { permissions } = await mintPrerender(
+          route,
+          [
+            {
+              username: '@someone:localhost',
+              read: true,
+              write: true,
+              realm_owner: false,
+            },
+          ],
+          '@someone:localhost',
+          realm,
+        );
 
-      assert.deepEqual(
-        permissions,
-        ['read', 'write'],
-        'the union of a lone row is the row itself',
-      );
+        assert.deepEqual(
+          permissions,
+          ['read', 'write'],
+          `${route}: the union of a lone row is the row itself`,
+        );
+      }
     });
   });
 });
