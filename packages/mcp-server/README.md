@@ -83,7 +83,9 @@ implementation to. ADR 057 has the rules a tool and an implementation follow.
   (computed ones included), its `etag` and `contentVersion` (the two versions
   a later write sends back), and `can`, what the connection may do to it
   (`update`, `delete`), from a capability check. A card that failed to index
-  is answered with its error.
+  is answered with its error. With `afterWrite` (a writeId this connection's
+  write answered), it first waits up to 5 seconds for that write to index, and
+  answers its `check` as `boxel_check` does beside the card.
 - `fetch` (`boxel:read`): any card or file, by its URL, as ChatGPT's
   search/fetch convention shapes an item: `{ id, title, text, url, metadata }`.
   A card's text is its JSON and a file's its text, cut to the size limit; a

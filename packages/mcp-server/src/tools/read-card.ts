@@ -2,7 +2,9 @@
 // and what the caller may do to it. A thin wrapper over `RealmAccess.readCard`
 // (ADR 057 §1.1), followed by one `checkCapabilities` for `can`: the realm
 // decides what the caller may read and what the card holds, and the tool
-// passes its answer, or its refusal, on (ADR 057 §1.2).
+// passes its answer, or its refusal, on (ADR 057 §1.2). With `afterWrite`,
+// the write it names is checked first (`checkWrites`), so the card is read
+// once its write has indexed and the answer says how that went.
 
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 import type {
@@ -18,13 +20,19 @@ import {
   type RealmAccess,
 } from '../realm-access.ts';
 import { cardOf } from '../card-results.ts';
+import { resultTextBytes } from '../limits.ts';
 import { refusedResult, toolResult } from '../tool-results.ts';
+import { checkWrites, type WriteCheck } from '../write-check.ts';
 
 export const READ_CARD_TOOL_NAME = 'boxel_read_card';
 
 // The operations `can` asks about: the ones the connector's write tools
 // invoke on a card that exists.
 export const CAN_OPERATIONS = ['update', 'delete'] as const;
+
+// How long a read after a write waits for the write's check: the budget for
+// reading card data back.
+export const AFTER_WRITE_BUDGET_MS = 5_000;
 
 export const readCardTool: McpTool = {
   scope: 'boxel:read',
@@ -42,8 +50,10 @@ export const readCardTool: McpTool = {
       'now (`update`, `delete`); it is advisory, since each call is judged ' +
       'again when it is made. A card that failed to index is answered with ' +
       'its `error` instead of its fields: read its stored file with `fetch` ' +
-      'to fix it. A card written moments ago may not be readable yet. Use ' +
-      '`fetch` for a file that is not a card.',
+      'to fix it. After writing the card, pass the writeId the write ' +
+      'answered as `afterWrite`: the read waits up to 5 seconds for the ' +
+      'write to index, and `check` says how it went, as `boxel_check` ' +
+      'answers it. Use `fetch` for a file that is not a card.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -52,6 +62,13 @@ export const readCardTool: McpTool = {
           description:
             "The card's URL, as a list, a search or a link gives it. A " +
             '`.json` ending names the same card.',
+        },
+        afterWrite: {
+          type: 'string',
+          minLength: 1,
+          description:
+            'The writeId of a write this connection made, to read the card ' +
+            'once that write has indexed.',
         },
       },
       required: ['url'],
@@ -66,14 +83,30 @@ export const readCardTool: McpTool = {
     },
   },
   async call(args, caller, report, context) {
-    let { url } = args;
+    let { url, afterWrite } = args;
     if (typeof url !== 'string' || url === '') {
       return refusedResult(
         { refused: 'invalid-input', message: 'url must be a card URL' },
         report,
       );
     }
-    return await readCard(url, caller, report, context);
+    if (
+      afterWrite !== undefined &&
+      (typeof afterWrite !== 'string' || afterWrite === '')
+    ) {
+      return refusedResult(
+        {
+          refused: 'invalid-input',
+          message: 'afterWrite must be the writeId a write answered with',
+        },
+        report,
+      );
+    }
+    let check =
+      afterWrite === undefined
+        ? undefined
+        : await checkOf(afterWrite, caller, context);
+    return await readCard(url, caller, report, context, check);
   },
 };
 
@@ -81,8 +114,10 @@ async function readCard<C extends McpCaller>(
   url: string,
   caller: C,
   report: McpCallReport,
-  { realmAccess }: ToolContext<C>,
+  { realmAccess, limits }: ToolContext<C>,
+  check: AfterWriteCheck | undefined,
 ): Promise<CallToolResult> {
+  let checked = check ? { check } : {};
   let read = await realmAccess.readCard({ url }, caller);
   if (isRealmRefusal(read)) {
     return refusedResult(read, report);
@@ -94,6 +129,7 @@ async function readCard<C extends McpCaller>(
       next:
         'This card failed to index. Read its stored file with `fetch`, fix ' +
         'what the error names, and read the card again.',
+      ...checked,
     });
   }
   let resource = Array.isArray(read.document.data)
@@ -114,12 +150,77 @@ async function readCard<C extends McpCaller>(
   }
   let contentVersion = resource.meta?.version;
   let can = await canOf(realmAccess, caller, resource, card.id);
-  return toolResult({
-    ...card,
-    ...(read.etag !== undefined ? { etag: read.etag } : {}),
-    ...(typeof contentVersion === 'string' ? { contentVersion } : {}),
-    ...(can ? { can } : {}),
-  });
+  return boundedCheck(
+    {
+      ...card,
+      ...(read.etag !== undefined ? { etag: read.etag } : {}),
+      ...(typeof contentVersion === 'string' ? { contentVersion } : {}),
+      ...(can ? { can } : {}),
+      ...checked,
+    },
+    limits,
+  );
+}
+
+// What a read after a write says of the write: its check as `boxel_check`
+// answers it, or, where it couldn't be checked, only what to do next.
+type AfterWriteCheck = WriteCheck | { next: string };
+
+// The check of the write `writeId` names, within the read's budget. A writeId
+// the connection's log doesn't hold, and a check the realm refuses, still
+// leave the read to answer: the check says only why it is missing.
+async function checkOf<C extends McpCaller>(
+  writeId: string,
+  caller: C,
+  { realmAccess, writes }: ToolContext<C>,
+): Promise<AfterWriteCheck> {
+  let written = writes.find(caller, [writeId]).get(writeId);
+  if (!written) {
+    return {
+      next: `${writeId} isn't a write this connection made in the last 24 hours, so it wasn't checked.`,
+    };
+  }
+  let check = await checkWrites(
+    realmAccess,
+    caller,
+    { workspace: written.workspace, writeIds: [writeId] },
+    { budgetMs: AFTER_WRITE_BUDGET_MS },
+  );
+  if (isRealmRefusal(check)) {
+    return {
+      next: `The write couldn't be checked (${check.message}). Call \`boxel_check\` with this writeId to try again.`,
+    };
+  }
+  return check;
+}
+
+// A card's answer within the size limit. A check whose findings would take it
+// over keeps its result and leaves the findings to `boxel_check`, which cuts
+// them to fit; the card itself is never cut, so one too large is left for the
+// handler to refuse.
+function boundedCheck(
+  value: Record<string, unknown> & { check?: AfterWriteCheck },
+  { resultBytes }: { resultBytes: number },
+): CallToolResult {
+  let { check } = value;
+  let result = toolResult(value);
+  if (
+    check &&
+    'errors' in check &&
+    check.errors &&
+    resultTextBytes(result) > resultBytes
+  ) {
+    let { errors: _errors, ...rest } = check;
+    return toolResult({
+      ...value,
+      check: {
+        ...rest,
+        truncated: true,
+        next: `${rest.next} The errors didn't fit beside the card: call \`boxel_check\` with this writeId to list them.`,
+      },
+    });
+  }
+  return result;
 }
 
 // What the caller may do to the card, from one capability check in its
