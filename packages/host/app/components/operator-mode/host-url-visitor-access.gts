@@ -65,7 +65,7 @@ const LISTED = 8;
 const CHOICE_LABELS: Record<Choice, string> = {
   linked: 'The home card and the cards it leads to',
   home: 'Only the home card',
-  everyone: 'Every card in this realm',
+  everyone: 'Every card in this workspace',
   custom: 'Custom rules in the policy card',
 };
 
@@ -206,7 +206,7 @@ export default class HostURLVisitorAccess extends Component<Signature> {
         value: 'linked',
         label: `${CHOICE_LABELS.linked} (recommended)`,
         description:
-          'The home card, the pages the realm’s routes serve, and the cards a visitor reaches from them by following links, with their images and code. A new card of the same type in the same folder is shown too.',
+          'The home card, the pages the workspace’s routes serve, and the cards a visitor reaches from them by following links, with their images and code. A new card of the same type in the same folder is shown too.',
         disabled: narrow,
       },
       {
@@ -220,7 +220,7 @@ export default class HostURLVisitorAccess extends Component<Signature> {
         value: 'everyone',
         label: CHOICE_LABELS.everyone,
         description:
-          'Every card, file and module in the realm, including drafts and cards that nothing links to.',
+          'Every card, file and module in the workspace, including drafts and cards that nothing links to.',
       },
       // Not a setup the dialog writes: it points to the policy card, where
       // rules can open anything the three shortcuts above don't.
@@ -228,7 +228,7 @@ export default class HostURLVisitorAccess extends Component<Signature> {
         value: 'custom',
         label: CHOICE_LABELS.custom,
         description:
-          'Write rules in the realm’s policy card for exactly what visitors can see: some folders, only some card types, signed-in users, rate limits.',
+          'Write rules in the workspace’s policy card for exactly what visitors can see: some folders, only some card types, signed-in users, rate limits.',
       },
     ];
   }
@@ -243,17 +243,17 @@ export default class HostURLVisitorAccess extends Component<Signature> {
   private get currentSummary(): string {
     switch (this.current) {
       case 'everyone':
-        return 'Visitors who are not signed in can read every card in this realm.';
+        return 'Visitors who are not signed in can read every card in this workspace.';
       case 'linked':
         return 'Visitors who are not signed in can read the home card and the cards it leads to.';
       case 'home':
         return 'Visitors who are not signed in can read only the home card.';
       case 'outdated':
-        return 'Visitors who are not signed in can read the cards this dialog opened earlier. The realm has changed since, so saving again opens what it holds now.';
+        return 'Visitors who are not signed in can read the cards this dialog opened earlier. The workspace has changed since, so saving again opens what it holds now.';
       case 'policy':
-        return 'Visitors who are not signed in can read only what the rules in this realm’s policy open to them.';
+        return 'Visitors who are not signed in can read only what the rules in this workspace’s policy open to them.';
       default:
-        return 'Visitors who are not signed in can’t read any card in this realm.';
+        return 'Visitors who are not signed in can’t read any card in this workspace.';
     }
   }
 
@@ -366,11 +366,11 @@ export default class HostURLVisitorAccess extends Component<Signature> {
         {{#if this.foreignPolicyCard}}
           <Alert
             @tone='info'
-            @title='This realm’s policy is stored in another realm'
+            @title='This workspace’s policy is stored in another workspace'
             data-test-visitor-access-foreign-policy
           >
-            Its rules may govern other realms too, so this dialog doesn’t change
-            them. To open less than the whole realm, add rules to
+            Its rules may govern other workspaces too, so this dialog doesn’t
+            change them. To open less than the whole workspace, add rules to
             <code>{{this.foreignPolicyCard}}</code>.
           </Alert>
         {{/if}}
@@ -475,7 +475,7 @@ export default class HostURLVisitorAccess extends Component<Signature> {
               </p>
             {{else}}
               <p>
-                This realm has no policy card yet. Save one of the first two
+                This workspace has no policy card yet. Save one of the first two
                 choices to create
                 <code>policy.json</code>, then change its rules. Or create a
                 <code>RealmPolicy</code>
@@ -490,12 +490,12 @@ export default class HostURLVisitorAccess extends Component<Signature> {
         {{else if (eq this.selected 'everyone')}}
           <Alert
             @tone='warning'
-            @title='Everything in this realm will be public'
+            @title='Everything in this workspace will be public'
             data-test-visitor-access-everyone-warning
           >
-            Anyone can read every card, file and module in this realm, including
-            drafts and cards no page links to. Cards added later are public as
-            soon as they are saved.
+            Anyone can read every card, file and module in this workspace,
+            including drafts and cards no page links to. Cards added later are
+            public as soon as they are saved.
           </Alert>
         {{/if}}
 

@@ -143,7 +143,7 @@ module('Acceptance | host URL manager | visitor access', function (hooks) {
     assert.dom('[data-test-visitor-access-save]').doesNotExist();
     assert
       .dom('[data-test-visitor-access-custom]')
-      .containsText('This realm has no policy card yet');
+      .containsText('This workspace has no policy card yet');
     assert.dom('[data-test-visitor-access-open-policy]').doesNotExist();
     assert.strictEqual(await readRealmJSON('policy.json'), undefined);
     assert.deepEqual(fake.calls, []);
