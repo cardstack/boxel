@@ -289,6 +289,11 @@ type Options = {
   // Fires for each linked card in another realm that realm would not give
   // `crossRealmReader`. The link is left naming it, without `data`.
   onCrossRealmLinkWithheld?: (url: string) => void;
+  // The query a query field runs in this realm for the reader this document
+  // is served to, or undefined where it admits none of their rows. Absent, the
+  // field's query runs as it is declared, as the realm's owner. A query field
+  // in another realm is that realm's to answer, as `crossRealmReader`.
+  scopeQueryField?: (query: Query) => Promise<Query | undefined>;
 } & QueryOptions;
 
 // A reader a served read fetches cross-realm cards as: a signed-in user, or a
@@ -1528,12 +1533,23 @@ export class RealmIndexQueryEngine {
       let realmResults: (CardResource<Saved> | FileMetaResource)[] = [];
       if (realm === this.realmURL.href) {
         try {
-          if (
-            await this.queryTargetsFileMeta(query.filter, opts, fileMetaTargets)
+          // Scoped before the page is filled, so the page and the count both
+          // describe the rows this reader may have rather than the realm's.
+          let localQuery = opts?.scopeQueryField
+            ? await opts.scopeQueryField(query)
+            : query;
+          if (!localQuery) {
+            addToTotal(0);
+          } else if (
+            await this.queryTargetsFileMeta(
+              localQuery.filter,
+              opts,
+              fileMetaTargets,
+            )
           ) {
             let { files, meta } = await this.#indexQueryEngine.searchFiles(
               this.realmURL,
-              query,
+              localQuery,
               opts,
             );
             realmResults = files.map((fileEntry) =>
@@ -1543,7 +1559,7 @@ export class RealmIndexQueryEngine {
           } else {
             let collection = await this.#indexQueryEngine.searchCards(
               this.realmURL,
-              query,
+              localQuery,
               opts,
             );
             realmResults = Array.isArray(collection.cards)

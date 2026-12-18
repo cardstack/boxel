@@ -159,6 +159,7 @@ async function readDocument(
     ...(opts.onCrossRealmRead
       ? { onCrossRealmRead: opts.onCrossRealmRead }
       : {}),
+    ...(opts.scopeQueryField ? { scopeQueryField: opts.scopeQueryField } : {}),
     ...(opts.onCrossRealmLinkWithheld
       ? { onCrossRealmLinkWithheld: opts.onCrossRealmLinkWithheld }
       : {}),

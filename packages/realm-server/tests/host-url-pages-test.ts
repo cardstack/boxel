@@ -128,6 +128,21 @@ const VAULT_MODULE = `
   }
 `;
 
+// A Home that finds cards with query fields: the site's Homes, which visitors
+// may search, and its Secrets, which they may not. Each holds one card of what
+// its query matches.
+const SHELF_MODULE = `
+  import { field, linksToMany } from "@cardstack/base/card-api";
+  import { Home } from "./home";
+  import { Secret } from "./secret";
+  export class Shelf extends Home {
+    @field homes = linksToMany(() => Home, { query: { page: { size: 1 } } });
+    @field secrets = linksToMany(() => Secret, {
+      query: { page: { size: 1 } },
+    });
+  }
+`;
+
 // A card whose data is read without a failure, and whose template throws
 // when it renders.
 const THROWER_MODULE = `
@@ -190,8 +205,9 @@ const TS_FILE_DEF = {
   name: 'TsFileDef',
 };
 
-// Opens the governed site's Home cards to visitors who aren't signed in, and
-// the modules their browser loads to draw them, all but the Vault's.
+// Opens the governed site's Home cards to visitors who aren't signed in, to
+// read and to search, and the modules their browser loads to draw them, all
+// but the Vault's.
 const GOVERNED_POLICY_CARD = JSON.stringify({
   data: {
     type: 'card',
@@ -199,7 +215,10 @@ const GOVERNED_POLICY_CARD = JSON.stringify({
       rules: [
         {
           targetType: { module: `${GOVERNED}home`, name: 'Home' },
-          grants: [{ operation: 'read', where: 'actor() == "anonymous"' }],
+          grants: [
+            { operation: 'read', where: 'actor() == "anonymous"' },
+            { operation: 'query', where: 'actor() == "anonymous"' },
+          ],
         },
         {
           // A card that reads the realm's type summary, which visitors may
@@ -216,7 +235,7 @@ const GOVERNED_POLICY_CARD = JSON.stringify({
             {
               operation: 'readSource',
               where: 'actor() == "anonymous"',
-              paths: ['home.gts', 'front.gts', 'secret.gts'],
+              paths: ['home.gts', 'front.gts', 'secret.gts', 'shelf.gts'],
             },
           ],
         },
@@ -338,6 +357,8 @@ module(basename(import.meta.filename), function (hooks) {
             'vault-item.json': card('./vault', 'Vault', {
               headline: 'Vault content',
             }),
+            'shelf.gts': SHELF_MODULE,
+            'shelf.json': card('./shelf', 'Shelf', { headline: 'Shelf' }),
           },
           permissions: { ...ownerOnly },
         },
@@ -611,6 +632,57 @@ module(basename(import.meta.filename), function (hooks) {
         .sort(),
       ['about', 'memo', 'secret', 'vault-item'],
       'the owner is sent each',
+    );
+  });
+
+  test("a visitor's card+json read answers its query fields with what their own search finds, count included", async function (assert) {
+    let path = `${new URL(GOVERNED).pathname}shelf`;
+    let field = (
+      body: {
+        data: {
+          relationships?: Record<
+            string,
+            { data?: unknown[]; meta?: { total?: number } }
+          >;
+        };
+      },
+      name: string,
+    ) => body.data.relationships?.[name];
+
+    let owner = await request
+      .get(path)
+      .set('Accept', SupportedMimeType.CardJson)
+      .set(
+        'Authorization',
+        `Bearer ${createJWT(governedRealm(), OWNER, ['read', 'write', 'realm-owner'])}`,
+      );
+    assert.strictEqual(owner.status, 200, owner.text);
+    assert.strictEqual(
+      field(owner.body, 'secrets')?.meta?.total,
+      2,
+      'the owner is told both Secrets match, though the page holds one',
+    );
+
+    let visitor = await request
+      .get(path)
+      .set('Accept', SupportedMimeType.CardJson);
+    assert.strictEqual(visitor.status, 200, visitor.text);
+    assert.deepEqual(
+      field(visitor.body, 'secrets')?.data,
+      [],
+      'a visitor, who may not search Secrets, is sent none',
+    );
+    assert.strictEqual(
+      field(visitor.body, 'secrets')?.meta?.total,
+      0,
+      'and is told none match, not how many the realm holds',
+    );
+    let ownerHomes = field(owner.body, 'homes')?.meta?.total;
+    assert.true((ownerHomes ?? 0) > 1, 'the owner is told several Homes match');
+    assert.strictEqual(
+      field(visitor.body, 'homes')?.meta?.total,
+      ownerHomes,
+      'a visitor, who may search Homes, is told as many',
     );
   });
 

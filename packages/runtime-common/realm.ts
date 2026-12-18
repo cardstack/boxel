@@ -129,6 +129,7 @@ import {
   type CardJsonAssembly,
 } from './card-document-cache.ts';
 import {
+  composePolicyScopedFilter,
   emptySearchEntryDocument,
   fieldsetFromParam,
   htmlQueryFromParams,
@@ -136,6 +137,8 @@ import {
   parseSearchEntryQueryFromPayload,
   policyScopedQuery,
   policyScopedRealms,
+  searchEntryWireQueryFromQuery,
+  wireFilterGrantTypes,
   type SearchEntryQuery,
 } from './search-entry.ts';
 import {
@@ -842,7 +845,7 @@ import {
   type DecisionEntry,
   type DecisionError,
 } from './realm-procedures/access-decision.ts';
-import { parseQuery } from './query.ts';
+import { parseQuery, type Query } from './query.ts';
 import type { Readable } from 'stream';
 import {
   createResponse,
@@ -24757,6 +24760,56 @@ export class Realm {
     return undefined;
   }
 
+  // The query a query field of a card served to a caller who isn't signed in,
+  // admitted by the realm's policy, runs in this realm: the field's query with
+  // the grants that let them search its types composed into its filter, as
+  // their own search of the realm is, or undefined where no grant does.
+  // Answered as the realm's owner instead, its rows and its count would
+  // describe cards the realm doesn't let them read (ADR 062 §1.5).
+  async #visitorQueryFieldScope(
+    query: Query,
+    requestContext: RequestContext,
+  ): Promise<Query | undefined> {
+    let visitor = requestContext.anonymousCaller;
+    if (!visitor) {
+      return undefined;
+    }
+    // Admitted on its own, to the grants that open `query`, where the read was
+    // admitted only to those that open the card's `read`. Nothing is counted
+    // for it: the read is.
+    let searchCaller = await this.#anonymous.callerFor(
+      {
+        authorization: false,
+        clientIP: visitor.clientIP,
+        infra: visitor.infra,
+        loggedRoute: 'GET (query field of a card)',
+        correlationId: null,
+      },
+      { operations: ['query'], counted: 'never' },
+    );
+    if (!searchCaller) {
+      return undefined;
+    }
+    let types = query.filter
+      ? wireFilterGrantTypes(searchEntryWireQueryFromQuery(query).filter)
+      : undefined;
+    let scope = await principalQueryScope(
+      this.operationCore,
+      {
+        operation: 'query',
+        types: types?.every((type) => isCodeRef(type)) ? types : [],
+      },
+      { kind: 'anonymous', request: searchCaller.request },
+    );
+    if (scope.kind === 'denied') {
+      return undefined;
+    }
+    return {
+      ...query,
+      filter: composePolicyScopedFilter(query.filter, scope.filters),
+    };
+  }
+
   // Who a capability check run for a caller who isn't signed in, admitted by
   // this request, is asked for.
   #anonymousCapabilityCaller(requestContext: RequestContext): CapabilityCaller {
@@ -24788,7 +24841,10 @@ export class Realm {
       clientRequestId: string;
       coarseDeclined?: true;
       seal?: ArchivedRealmError;
-    } & Pick<RunOperationOptions, 'anonymousRequest' | 'crossRealmReader'>,
+    } & Pick<
+      RunOperationOptions,
+      'anonymousRequest' | 'crossRealmReader' | 'scopeQueryField'
+    >,
   ): Promise<CardJsonAssembly> {
     // The document itself is the `read` operation's — link expansion, the
     // `links.self` and prefix-form ids, the freshly joined `meta.generation`
@@ -24830,6 +24886,9 @@ export class Realm {
             : {}),
           ...(caller.crossRealmReader
             ? { crossRealmReader: caller.crossRealmReader }
+            : {}),
+          ...(caller.scopeQueryField
+            ? { scopeQueryField: caller.scopeQueryField }
             : {}),
           onCrossRealmRead: () => {
             readOtherRealm = true;
@@ -25771,6 +25830,19 @@ export class Realm {
         return context
           ? await this.#crossRealmReaderOf(context)
           : { anonymous: true };
+      },
+      // A caller who isn't signed in, admitted by the realm's policy, is
+      // answered a query field with their own search's rows and count. Any
+      // other caller's runs as declared, as the field's rows do for them.
+      queryFieldScope: (clearance) => {
+        let context = this.#clearedContexts.get(clearance);
+        if (
+          !context?.anonymousCaller ||
+          this.#coarseDeclined(context) !== 'all'
+        ) {
+          return undefined;
+        }
+        return (query) => this.#visitorQueryFieldScope(query, context);
       },
       createCard: async (clearance, write) =>
         await this.#createCard(
