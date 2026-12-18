@@ -175,7 +175,9 @@ This is the closed list of ways the Loader departs from native ESM.
    - A bundled module MUST import another module of its own package by
      relative path. The host's build learns which modules of its own package,
      and so which scoped stylesheets, a module pulls in only from those
-     imports (`packages/host/lib/bundled-scoped-css.mjs`).
+     imports (`packages/host/lib/bundled-scoped-css.mjs`). Card code, and a
+     bundled module that imports another package, import by the package's
+     name.
 
    Each package the host bundles MUST have a check, run by the host's lint,
    that enforces these rules. `packages/host/scripts/check-bundled-base.mjs`
