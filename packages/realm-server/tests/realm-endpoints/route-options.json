@@ -360,6 +360,22 @@
   {
     "method": "GET",
     "mimeType": "application/vnd.card+json",
+    "path": "/_automation-runs/[^/]+",
+    "consumesCoarseOutcome": true,
+    "coarseReadOnly": false,
+    "appliesArchivedSeal": true,
+    "admitsVerifiedNonReaders": false,
+    "operationalEndpoint": false,
+    "aclOnly": false,
+    "takesRunWrites": false,
+    "anonymous": {
+      "operations": ["read", "query"],
+      "counted": "never"
+    }
+  },
+  {
+    "method": "GET",
+    "mimeType": "application/vnd.card+json",
     "path": "/_search",
     "consumesCoarseOutcome": true,
     "coarseReadOnly": false,

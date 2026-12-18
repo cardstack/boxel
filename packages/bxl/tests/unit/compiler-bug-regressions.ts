@@ -512,4 +512,104 @@ deepStrictEqual(
   '#10 a slice after [] slices each item on its own',
 );
 
+// ─────────────────────────────────────────────────────────────────────────
+// Bug #11 — a `def` parameter that matched a field label compiled as that
+// field's path, in the parameter list and in the body, so
+// `def netOf(subtotal; discount)` failed to parse on a card with a Subtotal
+// field. Inside a helper, its parameters take precedence over labels; a
+// label that isn't a parameter is still a field.
+// ─────────────────────────────────────────────────────────────────────────
+
+const invoiceSchema: ReadableSchema = {
+  fields: [
+    { key: 'subtotal', label: 'Subtotal' },
+    { key: 'discount', label: 'Discount' },
+    { key: 'discountPercent', label: 'Discount Percent' },
+    { key: 'qty', label: 'Qty' },
+  ],
+};
+// Each field differs from the arguments the formulas pass, so a parameter
+// read as a field gives a different number.
+const invoice = { subtotal: 200, discount: 99, discountPercent: 10, qty: 3 };
+
+for (const [bxl, expected, label] of [
+  [
+    'def netOf(subtotal; discount): subtotal - subtotal * discount / 100; netOf(Subtotal; "Discount Percent")',
+    180,
+    'parameters named like single-word labels',
+  ],
+  [
+    'def netOf(amount; discountPercent): amount - amount * discountPercent / 100; netOf(Subtotal; Discount)',
+    2,
+    'a parameter named like a multi-word label',
+  ],
+  ['def f(x): x * Qty; f(Subtotal)', 600, 'a label that is not a parameter'],
+  [
+    'def f(discount): discount + Discount Percent; f(1)',
+    11,
+    'a multi-word label that starts with a parameter',
+  ],
+  [
+    'def f(qty): def g(subtotal): subtotal + qty; g(10); f(Qty)',
+    13,
+    'a nested helper sees its own and the outer parameters',
+  ],
+  [
+    'def f($subtotal): $subtotal + subtotal; f(1)',
+    201,
+    'a $ parameter binds only the variable',
+  ],
+  [
+    'def abs(x): 42; abs(-1)',
+    42,
+    'a helper named like an Excel function runs the helper, not ABS',
+  ],
+  [
+    'def round(x): x * 100; round(1.234)',
+    123.4,
+    'a helper named like ROUND runs the helper',
+  ],
+  ['def qty: 5; qty + 1', 6, "a zero-arity helper's name shadows a label"],
+  [
+    '(def qty: 5; qty) + Qty',
+    8,
+    "a zero-arity helper's name goes out of scope with its expression",
+  ],
+] as const) {
+  deepStrictEqual(
+    evaluateBxl(bxl, invoice, { schema: invoiceSchema }).outputs,
+    [expected],
+    `#11 ${label}: ${bxl}`,
+  );
+}
+
+strictEqual(
+  compileReadableSyntax(
+    'def netOf(subtotal; discount): subtotal - subtotal * discount / 100; netOf(Subtotal; "Discount Percent")',
+    { schema: invoiceSchema },
+  ).source,
+  'def netOf(subtotal; discount):subtotal - subtotal * discount / 100; netOf(.subtotal; .discountPercent)',
+  '#11 the head and body keep the parameter names; the call arguments are fields',
+);
+
+for (const bxl of [
+  'def sum(a; b): a * b; sum(2; 3)',
+  'def max(a; b): 0; max(2; 3)',
+  'def concat(a; b): "z"; concat("a"; "b")',
+]) {
+  throws(
+    () => compileReadableSyntax(bxl, { schema: invoiceSchema }),
+    /shadowed by the builtin/,
+    `#11 a multi-parameter helper named like a variadic builtin is refused: ${bxl}`,
+  );
+}
+
+deepStrictEqual(
+  evaluateBxl('def f(qty): qty; [f(5), Qty]', invoice, {
+    schema: invoiceSchema,
+  }).value,
+  [5, 3],
+  '#11 a parameter goes out of scope where its definition ends',
+);
+
 console.log('BXL compiler bug regressions: all checks passed');
