@@ -31,7 +31,10 @@
 //   is a computed cycle: every field on the loop evaluates to `null` with
 //   the reason `computed-cycle`.
 
-import type { NativeRuntimeLimits } from '../../jqtools/evaluate/runtimeState.ts';
+import {
+  RuntimeLimitError,
+  type NativeRuntimeLimits,
+} from '../../jqtools/evaluate/runtimeState.ts';
 import { parseBxlAst } from '../ast/index.ts';
 import type { BuiltinLibraryName } from '../registry/index.ts';
 import { DEFAULT_BUILTIN_LIBRARIES } from '../registry/index.ts';
@@ -141,6 +144,12 @@ export interface LinkedEvaluationPass {
   /**
    * Evaluate one computed field of `card`. The card joins the pass, so a
    * later link to its id reads these stored fields instead of the reader.
+   * A pass reads one view of the realm, so a card's stored fields are fixed
+   * for the pass: once it holds a card, by an earlier call or a link read,
+   * that data is what every later call sees, whatever `card.fields` says.
+   *
+   * Rejects when the reader rejects, or when a runtime limit that says
+   * nothing about the formula (an aborted `signal`, `maxMillis`) stops a run.
    */
   evaluateField(
     card: LinkedCard,
@@ -188,7 +197,35 @@ interface Frame {
   node: RecordNode;
   field: string;
   cyclic: boolean;
+  // The stack index of the outermost frame a cycle through this frame
+  // re-entered. This frame's `computed-cycle` verdict holds only if that
+  // frame's run is kept: the outer run may have reached the cycle by
+  // branching on a placeholder `null`.
+  cycleAnchor?: number;
+  // Verdicts of nested cyclic frames anchored at this frame, kept only if
+  // this frame's run is kept.
+  deferred: { node: RecordNode; field: string; evaluated: Evaluated }[];
   cardsRead: Set<string>;
+}
+
+// A runtime limit that says nothing about the formula, such as an aborted
+// signal or the clock running out, rejects the evaluation instead of
+// becoming a `null` that the memo would keep. The evaluator wraps what it
+// catches, so the original is looked for down the `cause` chain.
+function runtimeAbort(error: unknown): RuntimeLimitError | undefined {
+  for (let current = error; current; ) {
+    if (
+      current instanceof RuntimeLimitError &&
+      (current.limit === 'signal' || current.limit === 'maxMillis')
+    ) {
+      return current;
+    }
+    current =
+      typeof current === 'object'
+        ? (current as { cause?: unknown }).cause
+        : undefined;
+  }
+  return undefined;
 }
 
 class Pass implements LinkedEvaluationPass {
@@ -243,7 +280,7 @@ class Pass implements LinkedEvaluationPass {
       if (work.length === 0) {
         let cardsRead = [...evaluated.cardsRead].filter((id) => id !== card.id);
         return {
-          value: evaluated.value,
+          value: this.#toJSON(evaluated.value),
           ...(evaluated.reason ? { reason: evaluated.reason } : {}),
           ...(evaluated.error !== undefined ? { error: evaluated.error } : {}),
           cardsRead,
@@ -281,6 +318,14 @@ class Pass implements LinkedEvaluationPass {
       return map;
     };
     Object.defineProperty(view, GET_FIELDS_BRIDGE, { value: getFields });
+    // Output accounting stringifies a formula's result. Without this, a
+    // returned card would be serialized through its getters, reading every
+    // link and computed field it can reach.
+    if (!('toJSON' in fields)) {
+      Object.defineProperty(view, 'toJSON', {
+        value: () => (id !== undefined ? { id } : stored),
+      });
+    }
     if (id !== undefined) {
       Object.defineProperty(view, 'id', { value: id, enumerable: true });
     }
@@ -411,6 +456,7 @@ class Pass implements LinkedEvaluationPass {
     if (reentered !== -1) {
       for (let frame of this.#frames.slice(reentered)) {
         frame.cyclic = true;
+        frame.cycleAnchor = Math.min(frame.cycleAnchor ?? reentered, reentered);
       }
       return { value: null, reason: 'computed-cycle', cardsRead: new Set() };
     }
@@ -424,8 +470,10 @@ class Pass implements LinkedEvaluationPass {
       node,
       field: name,
       cyclic: false,
+      deferred: [],
       cardsRead: new Set(),
     };
+    let index = this.#frames.length;
     let queuingsBefore = this.#queuings;
     let evaluated: Evaluated;
     this.#frames.push(frame);
@@ -437,7 +485,10 @@ class Pass implements LinkedEvaluationPass {
       let run = program.program.run(materializeCardInput(node.view), {
         runtimeLimits: this.#runtimeLimits,
       });
-      let outputs = run.outputs.map((output) => this.#toJSON(output));
+      // The memo keeps the values as the formula produced them, stand-ins
+      // included, so a formula reading through this field can traverse
+      // them. They become JSON when `evaluateField` returns.
+      let outputs = run.outputs;
       evaluated = {
         value:
           outputs.length === 0
@@ -448,6 +499,10 @@ class Pass implements LinkedEvaluationPass {
         cardsRead: frame.cardsRead,
       };
     } catch (error) {
+      let abort = runtimeAbort(error);
+      if (abort) {
+        throw abort;
+      }
       evaluated = {
         value: null,
         reason: 'evaluation-error',
@@ -466,9 +521,17 @@ class Pass implements LinkedEvaluationPass {
     }
     // A run that queued a read or a preparation saw a placeholder `null`,
     // so its result is not the field's value and must not be kept.
-    if (this.#queuings === queuingsBefore) {
-      node.memo.set(name, evaluated);
-      this.#stats.evaluations++;
+    if (this.#queuings !== queuingsBefore) {
+      return evaluated;
+    }
+    let verdicts = [{ node, field: name, evaluated }, ...frame.deferred];
+    if (frame.cycleAnchor !== undefined && frame.cycleAnchor < index) {
+      this.#frames[frame.cycleAnchor].deferred.push(...verdicts);
+    } else {
+      for (let verdict of verdicts) {
+        verdict.node.memo.set(verdict.field, verdict.evaluated);
+        this.#stats.evaluations++;
+      }
     }
     return evaluated;
   }

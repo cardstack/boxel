@@ -338,12 +338,17 @@ hasn't been read, or a formula not yet prepared, reads as `null` for that
 attempt and is queued. If the attempt queued anything, its result is
 discarded, the queue drains in parallel, and the formula runs again. Only an
 attempt that queued nothing is kept, so a map over many links reads all of them
-in one round. Two rules keep this correct:
+in one round. Three rules keep this correct:
 
 - **A nested computed whose run queued anything must not be memoized.** It saw
   a placeholder `null`. The pass counts every queuing (`#queuings`), not just
   new keys, because a key queued earlier in the same attempt still means this
   run saw a placeholder.
+- **A `computed-cycle` verdict is kept only if the frame it re-entered is
+  kept.** The outer run may have reached the cycle by branching on a
+  placeholder `null`, so an inner frame that queued nothing itself still can't
+  trust its cycle. Its verdict is deferred to the outermost frame the cycle
+  re-entered (`cycleAnchor`) and memoized only when that frame's run is kept.
 - **Preparation is queued work too**, because loading a lazy formula family is
   async. Formulas are checked against the `derive` profile on the parsed tree
   before preparing, as `bxl()` does.
@@ -354,17 +359,27 @@ so a bad formula on a linked card blanks that field rather than failing the
 card reading it; a formula that violates `derive` is an evaluation error too. A
 computed field whose evaluation re-enters the same card and field is a computed
 cycle: every frame on the loop is marked, and each of those fields is `null`
-with `reason: 'computed-cycle'`. Today's browser render recurses until it
-fails, so the spec lists this as an allowed difference in row parity.
+with `reason: 'computed-cycle'`. Evaluation through `bxl()` has no such guard
+in a live card graph: a cycle there recurses until the render fails, so row
+parity counts this `null` as an allowed difference.
 
 **One memo per pass.** Every kept evaluation is stored per card and field and
 shared by every card evaluated through the pass. A memo hit re-records the
 cards that value read, so each result's `cardsRead` (the card's index deps from
 links) is complete however the value was reached. A reader that rejects is a
-host failure and rejects the evaluation; it is never turned into `null`.
+host failure and rejects the evaluation; it is never turned into `null`. So
+does a runtime limit that says nothing about the formula, an aborted `signal`
+or `maxMillis`: the evaluator wraps what it catches in `NativeJqDialectError`,
+so the pass finds the `RuntimeLimitError` down the `cause` chain and rethrows
+it instead of keeping a `null` in the memo.
 
-Outputs are JSON: a linked card in a result is written `{ id }`, a compound
-value as its stored data. Browser evaluation through `bxl()` does not use this
+The memo keeps values as the formula produced them, stand-ins included, so a
+formula can read through a computed field that returns a card. Values become
+JSON only when `evaluateField` returns: a linked card as `{ id }`, a compound
+value as its stored data. Each stand-in has a non-enumerable `toJSON` with the
+same answer, because output accounting stringifies a run's result, and
+stringifying through the getters would read every card the result can
+reach. Browser evaluation through `bxl()` does not use this
 path. `tests/boxel/linked-cards.ts` pins it with an in-memory reader.
 
 ## Package conventions
