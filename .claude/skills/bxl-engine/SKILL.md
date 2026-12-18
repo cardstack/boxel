@@ -79,6 +79,16 @@ hands them one closure per argument instead of evaluated values, and they walk
 the recursion on an explicit stack. A new builtin that loops belongs there too,
 or in a jq definition built on `reduce`, `foreach` or `range`.
 
+Recursion through a `def` is bounded by `maxDepth` instead, which counts nested
+jq calls while their bodies are on the stack (`CallDepthIterator` in
+`evaluate.ts`). Its default, 80, sits below the shallowest depth measured to
+overflow a cold V8 stack (about 104 calls, for a body with arithmetic around the
+recursive call); a warm process goes deeper, so a limit set by overflow alone
+would answer differently from one run to the next. Raising the default, or
+adding stack frames per call, means measuring that depth again in a fresh
+process. Every runtime-limit error, the converted stack overflow included, is
+uncatchable by `try`, or a program could swallow the limit meant to stop it.
+
 ## The builtin registry
 
 `src/bxl/registry/index.ts` composes `BXL_REGISTRY` from the core jq library

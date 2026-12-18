@@ -22,6 +22,11 @@ export type NativeRuntimeClock = 'wall' | 'cpu' | (() => number);
 
 export interface NativeRuntimeLimits {
   maxSteps?: number;
+  // How deeply jq function calls may nest, a `def` calling itself included.
+  // The evaluator runs each call on the JavaScript stack, so this stops deep
+  // recursion with a runtime-limit error, at the same depth on every engine,
+  // before the stack overflows.
+  maxDepth?: number;
   maxOutputs?: number;
   maxOutputBytes?: number;
   maxMillis?: number;
@@ -54,6 +59,7 @@ const DEFAULT_RUNTIME_LIMITS: Required<
   Omit<NativeRuntimeLimits, 'signal' | 'clock'>
 > = {
   maxSteps: 250_000,
+  maxDepth: 80,
   maxOutputs: 10_000,
   maxOutputBytes: 5_000_000,
   maxMillis: 2_000,
@@ -67,6 +73,7 @@ interface RuntimeContext extends NativeRuntimeDiagnostics {
   clock: () => number;
   startMillis: number;
   steps: number;
+  depth: number;
   outputs: number;
   outputBytes: number;
 }
@@ -88,14 +95,18 @@ export class HaltSignal extends Error {
 }
 
 export class RuntimeLimitError extends JqEvaluateError {
+  // `stack` is the JavaScript stack itself overflowing, in recursion that
+  // `maxDepth` doesn't count, such as walking deeply nested data.
   readonly limit:
     | keyof Required<Omit<NativeRuntimeLimits, 'signal' | 'clock'>>
-    | 'signal';
+    | 'signal'
+    | 'stack';
 
   constructor(
     limit:
       | keyof Required<Omit<NativeRuntimeLimits, 'signal' | 'clock'>>
-      | 'signal',
+      | 'signal'
+      | 'stack',
     message: string,
   ) {
     super(message);
@@ -136,6 +147,7 @@ export function withRuntimeDiagnostics<T>(
     clock: resolveRuntimeClock(limits?.clock),
     startMillis: 0,
     steps: 0,
+    depth: 0,
     outputs: 0,
     outputBytes: 0,
   };
@@ -158,7 +170,12 @@ export function withRuntimeDiagnostics<T>(
         stderr: [...context.stderr],
         haltedExitCode: context.haltedExitCode,
       },
-      error,
+      error: isStackOverflow(error)
+        ? new RuntimeLimitError(
+            'stack',
+            'BXL evaluation recursed too deeply for the JavaScript stack',
+          )
+        : error,
     };
   } finally {
     runtimeStack.pop();
@@ -335,6 +352,56 @@ export function checkRuntimeBudget(units = 1) {
       'maxMillis',
       `BXL evaluation exceeded the ${context.limits.maxMillis}ms runtime limit`,
     );
+  }
+}
+
+/**
+ * Whether `error` is the JavaScript engine running out of stack: V8 and
+ * JavaScriptCore raise a RangeError, SpiderMonkey an InternalError.
+ */
+export function isStackOverflow(error: unknown): boolean {
+  return (
+    (error instanceof RangeError ||
+      (error instanceof Error && error.name === 'InternalError')) &&
+    /call stack|too much recursion/i.test(error.message)
+  );
+}
+
+/**
+ * Whether `error` ends the whole evaluation rather than being an error the
+ * program may catch: a runtime limit, or the stack overflowing. jq's `try`
+ * rethrows these, or a program could swallow the limit meant to stop it.
+ */
+export function isRuntimeAbort(error: unknown): boolean {
+  return error instanceof RuntimeLimitError || isStackOverflow(error);
+}
+
+/**
+ * Counts one more level of jq function calls nested on the JavaScript stack,
+ * enforcing `maxDepth`. Each call pairs with {@link exitCall} in a `finally`.
+ * The pair takes no callback so that counting adds no stack frames of its own.
+ */
+export function enterCall(): void {
+  const context = currentRuntimeContext();
+  if (!context) {
+    return;
+  }
+  if (
+    isFiniteLimit(context.limits.maxDepth) &&
+    context.depth >= context.limits.maxDepth
+  ) {
+    throw new RuntimeLimitError(
+      'maxDepth',
+      `BXL evaluation exceeded the ${context.limits.maxDepth} call depth runtime limit`,
+    );
+  }
+  context.depth++;
+}
+
+export function exitCall(): void {
+  const context = currentRuntimeContext();
+  if (context && context.depth > 0) {
+    context.depth--;
   }
 }
 

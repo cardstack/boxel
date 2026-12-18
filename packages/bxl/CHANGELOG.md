@@ -119,7 +119,23 @@ versions may change syntax behavior until `1.0.0`.
   so `0 | until(. >= 200; . + 1)` failed with "Maximum call stack size
   exceeded" and a loop that never ends did the same instead of stopping at
   the step limit. Each now stops with the usual step-limit error, and keeps
-  jq's output order when its condition or update emits several values.
+  jq's output order and laziness when its condition or update emits several
+  values.
+
+- A recursive `def` stops at a new `maxDepth` runtime limit, 80 nested jq
+  calls by default, instead of overflowing the JavaScript stack after one to
+  two hundred depending on the engine and how warm it is. Recursion the limit
+  doesn't count, such as `..` over deeply nested data, still overflows the
+  stack, and now surfaces as a runtime-limit error too. `try` and `?` no
+  longer catch a runtime-limit error or a stack overflow, so a program can't
+  swallow the limit meant to stop it. A host that needs deeper recursion
+  raises `maxDepth` through `runtimeLimits`.
+
+- `if` is lazy, as in jq: each output of the condition picks its branch
+  before the condition produces the next, and a branch yields each value as
+  it comes. `if . > 2 then ., break $out else . end` used to drop the `.`
+  before the break, and a condition that errored on a later output failed
+  the whole `if` even when a consumer such as `limit` had already stopped.
 
 - Inside a `def`, a parameter takes precedence over a field label of the
   same name. The readable compiler used to compile such a parameter as the

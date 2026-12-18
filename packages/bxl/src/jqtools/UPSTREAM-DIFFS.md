@@ -50,7 +50,14 @@ Changes:
    boundary inside `evaluateForeach`, around expensive builtin calls, and at
    `generateValues` entry. Allows BXL's sandbox layer to enforce step /
    output / byte / wall-clock limits without re-architecting the evaluator.
-4. **Default registry** switched to core-only (`resolveCoreRegistry()`). BXL's
+4. **Call depth.** Each jq function call's body runs inside
+   `enterCall`/`exitCall`, which enforce the `maxDepth` runtime limit while
+   the body is on the JavaScript stack. A stack overflow the limit doesn't
+   prevent is turned into a `RuntimeLimitError`, and `try` rethrows every
+   runtime-limit error instead of catching it.
+5. **Lazy `if`.** Upstream collects every output of the condition and of the
+   chosen branch before yielding; this follows jq and yields as it goes.
+6. **Default registry** switched to core-only (`resolveCoreRegistry()`). BXL's
    entry points explicitly pass the formula-enabled registry.
 
 ### `evaluate/filters/builtinJqFilters.ts` and `builtinNativeFilters.ts`
@@ -86,8 +93,8 @@ contributed upstream:
   take their arguments unevaluated (`closureNativeFilters`, which the
   evaluator calls with one closure per argument), walk the recursion on an
   explicit stack, and keep each jq definition's output order and laziness.
-  `_nwise/1` slices every chunk from one `range` instead of recursing once
-  per chunk, for the same reason.
+  `_nwise/1` visits upstream's chunk offsets from `range/2` instead of
+  recursing once per chunk, for the same reason.
 
 ## jq 1.7 and 1.8 semantics
 

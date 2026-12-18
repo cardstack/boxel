@@ -104,8 +104,19 @@ def scan($re): scan($re; null);
 #
 # If input is an array, then emit a stream of successive subarrays of length n (or less),
 # and similarly for strings.
-# Upstream recurses once per chunk; this slices every chunk from one range.
-def _nwise($n): if length <= $n then . else . as $a | range(0; length; $n) | $a[.:. + $n] end;
+# Upstream recurses once per chunk, emitting .[0:$n] and recursing on .[$n:]
+# until at most $n remain. This visits the same chunk offsets from native
+# range/2: a slice start rounds down, so each offset moves by $n rounded down.
+def _nwise($n):
+  length as $len
+  | if $len <= $n then . else
+      . as $a
+      | ($n | floor) as $step
+      | label $done
+      | range(0; if $step > 0 then $len / $step | ceil else 0 end)
+      | . * $step
+      | if $len - . <= $n then $a[.:], break $done else $a[.:. + $n] end
+    end;
 def _nwise(a; $n): a | _nwise($n);
 #
 # splits/1 produces a stream; split/1 is retained for backward compatibility.

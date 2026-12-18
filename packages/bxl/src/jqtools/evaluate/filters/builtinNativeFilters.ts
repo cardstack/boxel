@@ -61,23 +61,28 @@ function* depthFirst(
   expand: (item: Item) => Iterator<TreeStep>,
 ): ItemIterator {
   const stack = [expand(root)];
-  while (stack.length > 0) {
-    checkRuntimeBudget();
-    const step = stack[stack.length - 1].next();
-    if (step.done) {
-      stack.pop();
-    } else if ('emit' in step.value) {
-      yield step.value.emit;
-    } else {
-      stack.push(expand(step.value.visit));
+  try {
+    while (stack.length > 0) {
+      checkRuntimeBudget();
+      const step = stack[stack.length - 1].next();
+      if (step.done) {
+        stack.pop();
+      } else if ('emit' in step.value) {
+        yield step.value.emit;
+      } else {
+        stack.push(expand(step.value.visit));
+      }
     }
+  } finally {
+    // A consumer such as `limit` can stop early; close every level still open.
+    for (const level of stack) level.return?.();
   }
 }
 
-// What `if cond then … end` branches on: every output of `cond`, collected
-// first, as the evaluator's `if` does.
-function conditions(cond: FilterArgument, item: Item): boolean[] {
-  return Array.from(cond(item), (output) => isTrue(output.value));
+// What `if cond then … end` branches on, one output of `cond` at a time, so a
+// branch runs before `cond` produces its next output, as in jq.
+function* conditions(cond: FilterArgument, item: Item): Generator<boolean> {
+  for (const output of cond(item)) yield isTrue(output.value);
 }
 
 // A bad format directive is the caller's format, not their input; say so

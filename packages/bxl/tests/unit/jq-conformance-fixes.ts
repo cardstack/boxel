@@ -206,7 +206,85 @@ deepStrictEqual(outputs('[limit(4; repeat(1, 2))]'), [[1, 2, 1, 2]]);
 deepStrictEqual(outputs('[paths]', { a: [1, { b: 2 }] }), [
   [['a'], ['a', 0], ['a', 1], ['a', 1, 'b']],
 ]);
+// They're lazy too: a consumer that stops early never reaches an output, of
+// the condition or of the update, past the ones it took.
+deepStrictEqual(outputs('[limit(2; while(true; .+1, error("late")))]', 0), [
+  [0, 1],
+]);
+deepStrictEqual(outputs('[limit(2; recurse(.+1, error("late")))]', 0), [
+  [0, 1],
+]);
+deepStrictEqual(outputs('[limit(1; while(true, error("c"); .))]', 0), [[0]]);
+deepStrictEqual(outputs('[limit(2; recurse(.+1; true, error("c")))]', 0), [
+  [0, 1],
+]);
+deepStrictEqual(outputs('first(until(repeat(true); .))', 0), [0]);
+deepStrictEqual(outputs('[first(while(true; .+1))]', 0), [[0]]);
+deepStrictEqual(
+  outputs('[label $f | while(true; if . > 2 then break $f else .+1 end)]', 0),
+  [[0, 1, 2, 3]],
+);
+deepStrictEqual(outputs('[_nwise(2)]', [1, 2, 3, 4, 5]), [
+  [[1, 2], [3, 4], [5]],
+]);
+deepStrictEqual(outputs('[_nwise(1.5)]', [1, 2, 3, 4]), [
+  [[1, 2], [2, 3], [3, 4], [4]],
+]);
+
+// 9. `if` is lazy: a branch emits each value before the next is computed, and
+//    each output of the condition picks its branch before the next one.
+deepStrictEqual(
+  outputs(
+    '[label $out | (0,1,2,3,4) | if . > 2 then ., break $out else . end]',
+  ),
+  [[0, 1, 2, 3]],
+);
+deepStrictEqual(
+  outputs('[limit(1; if (true, error("c")) then 1 else 2 end)]'),
+  [[1]],
+);
+deepStrictEqual(
+  outputs('[if (false,true) then 1 elif (true,false) then 2 else 3 end]'),
+  [[2, 3, 1]],
+);
+
+// 10. A `def` that recurses stops at the call-depth limit, at the same depth on
+//     every engine, before the JavaScript stack overflows, and `try` can't
+//     swallow it. Deep recursion the limit doesn't count, such as through
+//     deeply nested data, overflows into a runtime-limit error too.
+for (const recursive of [
+  'def f: if . >= 5000 then . else (. + 1 | f) end; f',
+  'def f: f; f',
+  'try (def f: f; f) catch "caught"',
+  '(def f: f; f)?',
+  'def f(x): if x >= 5000 then x else f(x + 1) end; f(0)',
+]) {
+  const { error } = attempt(recursive, 0);
+  ok(
+    /exceeded the 80 call depth runtime limit/.test(message(error)),
+    `${recursive} stops at the call-depth limit, not ${message(error)}`,
+  );
+}
+deepStrictEqual(
+  outputs('def f: if . <= 0 then 0 else (. - 1 | f) + 1 end; f', 60),
+  [60],
+);
+deepStrictEqual(
+  attempt('def f: if . <= 0 then 0 else (. - 1 | f) + 1 end; f', 90, {
+    maxDepth: 100,
+  }).outputs,
+  [90],
+  'a host can raise maxDepth',
+);
+let nested: unknown = 1;
+for (let i = 0; i < 20_000; i++) nested = [nested];
+ok(
+  /recursed too deeply for the JavaScript stack/.test(
+    message(attempt('[..] | length', nested).error),
+  ),
+  'deeply nested data stops with a runtime-limit error',
+);
 
 console.log(
-  'jq conformance: prototype, keywords, escapes, clock, gsub, strftime flag, iterative loops',
+  'jq conformance: prototype, keywords, escapes, clock, gsub, strftime flag, iterative loops, lazy if, call depth',
 );
