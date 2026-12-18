@@ -301,6 +301,17 @@ already on the current traversal path, yields a bounded `{ id }` reference
 instead of recursing — the same clip the platform's `queryableValue` applies.
 Card graphs are legitimately cyclic; jq's data model is not.
 
+`bxl` takes three entry forms: a plain string, an `fx`/`jq` tagged source
+(`BxlTaggedSource`, branded with its mode) plus optional `BxlOptions`, and the
+tag itself, `` bxl`…` ``. The tag is detected by its `TemplateStringsArray`
+(an array with `raw`), rebuilt from `strings.raw` as an `fx` source, and run
+through the call form with no options, so it compiles exactly as
+``bxl(fx`…`)``. Its interpolations are typed `never[]`, and a value that
+reaches it at runtime throws rather than being stringified into the formula,
+so the literal text alone determines the tag's formula. `expression` and `expr`
+are the same function but are typed as the call form only. Anything that
+inspects a `computeVia` sees the same `.bxl` metadata whichever form built it.
+
 Two rules at that boundary:
 
 - **Outputs shed the view before anything measures or stores them.**
