@@ -17,10 +17,10 @@ scope:
 
 # 066. Write card definitions in a lint-enforced subset of TypeScript, and never refuse a write for its syntax
 
-Card and field definitions keep today's decorator syntax, and the browser runs
-the same source with no new build step. The Node definition builder can't run
-that source (ADR 064 §1.2), so it reads it with a parser, and the parser
-understands only the subset this ADR lists. Every form is read, ignored or
+Card and field definitions are TypeScript modules that use the card API's
+decorators, and the browser runs them as written. The Node definition builder
+can't run that source (ADR 064 §1.2), so it reads it with a parser, and the
+parser understands only the subset this ADR lists. Every form is read, ignored or
 rejecting, and each rejecting form has one stable reason code that the parser,
 the resolver, lint, the authoring reference and the codemod all use. Lint
 tells authors when they leave the subset. The realm server never refuses a
@@ -37,8 +37,8 @@ of three kinds:
 - **Read:** the parser records it in the module IR.
 - **Ignored:** any JavaScript is allowed, because no index row depends on it.
 - **Rejecting:** a definition that reaches it can't be built in Node. Its
-  cards route to the browser, or, once the browser index visit is gone, they
-  index as `definition-unsupported` error rows.
+  cards route to the browser while a browser index visit exists, and
+  otherwise index as `definition-unsupported` error rows.
 
 The parser MUST read exactly the read forms, and MUST record each rejecting
 form it meets as an `unread` marker with its code (§1.9). The parser MUST stay
@@ -177,8 +177,8 @@ of `@cardstack/bxl`: the tag, `` bxl`…` ``, or the call, ``bxl(fx`…`)`` or
 
 BXL MUST support these forms before the parser reads them as allowed: the
 `bxl` tag, `bxl.with`, and a `derive` profile that admits a `def` which is not
-recursive and whose body passes `derive`. Until then, a formula that uses a
-form BXL lacks fails in the browser as it does today.
+recursive and whose body passes `derive`. A formula that uses a form BXL lacks
+fails in the browser like any other formula BXL rejects.
 
 ### 1.9. Each rejecting form has one stable reason code
 
@@ -238,12 +238,11 @@ forms, and SHOULD link to the reference.
 
 ## 2. Rationale
 
-The index pass is moving into the worker, where it computes each card's row
-from the card's parsed definition and its BXL, without loading the card's
-module [1]. ADR 064 forbids running that module in Node [4], so whatever the
-builder needs from a definition has to be readable by a parser. A spike built
-75.8% of 1,759 production definitions this way, from today's decorator syntax
-[1]. Keeping that syntax means authors, their agents, Glint, ESLint and code
+The worker's index pass computes each card's row from the card's parsed
+definition and its BXL, without loading the card's module [1]. ADR 064 forbids running that module in Node [4], so whatever the
+builder needs from a definition has to be readable by a parser. A December 2026
+spike built 75.8% of 1,759 production definitions this way from decorated
+definitions [1]. Keeping the decorator syntax means authors, their agents, Glint, ESLint and code
 mode's schema editor, which edits decorated fields through
 `module-syntax.ts`, keep working unchanged [2], and the browser keeps running
 the same source.
@@ -258,14 +257,14 @@ modules no such import was used as a card's parent or a field type [1].
 Primitives follow ADR 065: naming a registered serializer is data, while a
 hook is code [3].
 
-Enforcement is lint, not write refusal, for three reasons. Production realms
-already hold definitions outside the subset, many of them copied from the
+Enforcement is lint, not write refusal, for three reasons. Realms hold
+definitions outside the subset, many of them copied from the
 catalog, and a refusal would block every edit to those modules, including the
 partial edits that move them toward the subset [1]. The rollout needs a stage
 where rejecting forms still work and authors only get warnings [1]. And a
-module outside the subset already has somewhere to go: its definitions route
-to the browser, or index as error rows with their last good values, as a
-broken module's cards do today [1].
+module outside the subset has somewhere to go: its definitions route to the
+browser, or index as error rows with their last good values, as a broken
+module's cards do [1].
 
 Stable reason codes tie the pieces together. The parser or resolver writes a
 code, lint shows it, the reference explains it and the codemod cites it [1].
@@ -275,13 +274,12 @@ change together.
 
 ## 3. Considered options
 
-- **Today's decorators, restricted to a subset that lint enforces (chosen).**
-  Authors write what they write today, and the browser needs no new build
-  step.
+- **The card API's decorators, restricted to a subset that lint enforces
+  (chosen).** One source serves authors, their tools and the browser.
 - **A `<schema>` tag inside the module.** A proof of concept needed a
   compiler that lowers the tag before `content-tag`, new Glint support and a
   new code mode editor [5]. That tooling costs more than the subset, which
-  reuses the tools authors already have [1].
+  reuses the tools authors use for any module [1].
 - **Definitions in separate BXL files.** Each definition would be split
   between a BXL file and the module holding its templates, and editors,
   Glint and go-to-definition would lose the link between them.
