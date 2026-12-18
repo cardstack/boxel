@@ -30,7 +30,7 @@ const RESTRICTED = [
   // module imports through the prefix, a card's prerendered HTML can arrive
   // without the imported module's styles. Strings and comments that show the
   // prefix to card authors are not module references, and none of these rules
-  // reads them.
+  // treats them as imports.
   {
     group: ['@cardstack/pretui', '@cardstack/pretui/*'],
     message:

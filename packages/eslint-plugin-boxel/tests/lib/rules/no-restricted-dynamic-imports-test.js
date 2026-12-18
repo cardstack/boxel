@@ -235,4 +235,20 @@ describe('no-restricted-dynamic-imports options', () => {
       ).toThrow(/Key "rules"/);
     });
   }
+  // Core reads these as gitignore patterns, and this rule can't, so it
+  // refuses them rather than read them differently.
+  for (let pattern of [
+    '@example/**/internal',
+    '!@example/allowed',
+    '@ex?mple/ui',
+  ]) {
+    it(`boxel/no-restricted-dynamic-imports refuses ${pattern}`, () => {
+      expect(() =>
+        verify('boxel/no-restricted-dynamic-imports', [pattern]),
+      ).toThrow(/Key "rules"/);
+      expect(() =>
+        verify('boxel/no-restricted-dynamic-imports', [{ group: [pattern] }]),
+      ).toThrow(/Key "rules"/);
+    });
+  }
 });
