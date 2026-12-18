@@ -21,12 +21,16 @@ export interface ToolCard {
 
 // An item to open, as ChatGPT's `search`/`fetch` convention names it: its
 // URL, its title, and the link that opens it in the Boxel app. A card's or
-// file's own URL opens it in the app, so the two are one URL.
+// file's own URL opens it in the app, so the two are one URL. `kind` says
+// whether it is a card or a file, as the AI assistant's entry search says it.
 export interface ToolEntry {
   id: string;
   title: string;
   url: string;
+  kind?: EntryKind;
 }
+
+export type EntryKind = 'card' | 'file';
 
 export function cardOf(resource: JsonApiResource): ToolCard | undefined {
   let { id } = resource;
@@ -44,8 +48,12 @@ export function cardOf(resource: JsonApiResource): ToolCard | undefined {
   };
 }
 
-export function entryOf(id: string, title: string): ToolEntry {
-  return { id, title, url: id };
+export function entryOf(
+  id: string,
+  title: string,
+  kind?: EntryKind,
+): ToolEntry {
+  return { id, title, url: id, ...(kind ? { kind } : {}) };
 }
 
 // A card's or a file's title: the card's own (`cardTitle`), a file's name,
@@ -64,11 +72,15 @@ export function titleOf(resource: JsonApiResource | undefined, id: string) {
 // The item each entry of an entry search names, in the order of the entries,
 // with the entry's id where the item isn't included: an entry search answers
 // each result as an `entry` whose `item` relationship names the card or file
-// it found, carried in `included`. A relevance-sorted search gives each entry
-// its score (`meta._matchRelevance`), carried as `relevance`.
-export function itemsOf(
-  document: JsonApiDocument,
-): { id: string; item?: JsonApiResource; relevance?: number }[] {
+// it found, carried in `included`: a card (`card`) or a file (`file-meta`),
+// carried as `kind`. A relevance-sorted search gives each entry its score
+// (`meta._matchRelevance`), carried as `relevance`.
+export function itemsOf(document: JsonApiDocument): {
+  id: string;
+  item?: JsonApiResource;
+  kind?: EntryKind;
+  relevance?: number;
+}[] {
   let entries = Array.isArray(document.data) ? document.data : [];
   let included = new Map<string, JsonApiResource>();
   for (let resource of document.included ?? []) {
@@ -93,10 +105,17 @@ export function itemsOf(
         ? included.get(`${linkage.type} ${id}`)
         : undefined;
     let relevance = entry.meta?._matchRelevance;
+    let kind: EntryKind | undefined =
+      linkage?.type === 'file-meta'
+        ? 'file'
+        : linkage?.type === 'card'
+          ? 'card'
+          : undefined;
     return [
       {
         id,
         ...(item ? { item } : {}),
+        ...(kind ? { kind } : {}),
         ...(typeof relevance === 'number' ? { relevance } : {}),
       },
     ];

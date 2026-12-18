@@ -55,16 +55,19 @@ const RESULTS = [
     id: `${REALM}Person/1`,
     title: 'Mango the dog',
     url: `${REALM}Person/1`,
+    kind: 'card',
   },
   {
     id: `${REALM}notes/mango.md`,
     title: 'mango.md',
     url: `${REALM}notes/mango.md`,
+    kind: 'file',
   },
   {
     id: `${REALM}Person/Untitled%20one`,
     title: 'Untitled one',
     url: `${REALM}Person/Untitled%20one`,
+    kind: 'card',
   },
 ];
 
@@ -108,10 +111,14 @@ test('is served as `search`, needing boxel:read, read-only and honestly annotate
     openWorldHint: false,
   });
   assert.deepEqual(definition.inputSchema.required, ['query']);
+  let description = definition.description ?? '';
+  assert.match(description, /written moments ago may be missing/);
   assert.match(
-    definition.description ?? '',
-    /written moments ago may be missing/,
+    description,
+    /cards, specs, and files such as Markdown documents/,
+    'it says that it finds files, not only cards',
   );
+  assert.match(description, /whether it is a `card` or a `file` \(`kind`\)/);
 });
 
 test("searches the user's workspaces as the app's search box does, best match first", async () => {
@@ -136,7 +143,7 @@ test("searches the user's workspaces as the app's search box does, best match fi
   assert.deepEqual(query.page, { number: 0, size: 50 });
 });
 
-test('answers each result with its URL, its title and the link that opens it, as structured content and the same text', async () => {
+test('answers each result with its URL, its title, whether it is a card or a file, and the link that opens it, as structured content and the same text', async () => {
   let report: McpCallReport = {};
   let result = await call({ query: 'mango' }, answering(FOUND), report);
   assert.equal(result.isError, undefined);

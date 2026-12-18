@@ -27,7 +27,7 @@ export const searchCardsTool: McpTool = {
     name: SEARCH_CARDS_TOOL_NAME,
     title: TITLE,
     description: [
-      'Find cards with a card query, when you know the card type or fields you want. For free text, use `search`.',
+      'Find cards with a card query, when you know the card type or fields you want. It finds cards only: for free text, or to find a file, use `search`.',
       'Rules:',
       '- `query.filter` takes `type` (a card type as `{ module, name }`), `on` with `eq`, `contains` or `range` on fields, and `any`, `every` and `not` to combine filters.',
       '- `query.sort` is a list of `{ by, on?, direction? }`, where `by` is a field name and `direction` is `asc` or `desc`.',

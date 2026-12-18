@@ -6,8 +6,9 @@
 // matched as the app's search box matches it: full text (`matches`), or a
 // card's or file's title containing it, ranked by how well it matches
 // (`_matchRelevance`). Cards, files and specs are all found. Each result is
-// the item's URL, its title, and the link that opens it in the Boxel app,
-// both as `structuredContent` and as the same JSON in a text item.
+// the item's URL, its title, whether it is a card or a file, and the link
+// that opens it in the Boxel app, both as `structuredContent` and as the
+// same JSON in a text item.
 
 import type { McpTool } from '../types.ts';
 import { isRealmRefusal } from '../realm-access.ts';
@@ -27,9 +28,9 @@ export const searchTool: McpTool = {
     name: SEARCH_TOOL_NAME,
     title: TITLE,
     description: [
-      "Search the user's Boxel workspaces for cards, files and specs that match some text.",
+      "Search the user's Boxel workspaces for anything that matches some text: cards, specs, and files such as Markdown documents. Search here to find a file.",
       'Rules:',
-      `- Answers at most ${MAX_SEARCH_RESULTS} results, best match first, each with its URL (\`id\`), its title, and a \`url\` that opens it in the Boxel app.`,
+      `- Answers at most ${MAX_SEARCH_RESULTS} results, best match first, each with its URL (\`id\`), its title, whether it is a \`card\` or a \`file\` (\`kind\`), and a \`url\` that opens it in the Boxel app.`,
       '- `incomplete` is true when a workspace could not be searched. The results of the others still come.',
       '- To find cards by their type or fields, or in a realm that is not a workspace of the user (such as the catalog), use `boxel_search_cards`.',
       '- A card written moments ago may be missing until its workspace has indexed it.',
@@ -80,7 +81,7 @@ export const searchTool: McpTool = {
         (a, b) => (b.relevance ?? -Infinity) - (a.relevance ?? -Infinity) || 0,
       )
       .slice(0, MAX_SEARCH_RESULTS)
-      .map(({ id, item }) => entryOf(id, titleOf(item, id)));
+      .map(({ id, item, kind }) => entryOf(id, titleOf(item, id), kind));
     return boundedResult(
       {
         results,

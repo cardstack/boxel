@@ -136,7 +136,7 @@ interface CardsAnswer {
 }
 
 interface SearchAnswer {
-  results: { id: string; title: string; url: string }[];
+  results: { id: string; title: string; url: string; kind?: string }[];
   truncated: boolean;
 }
 
@@ -321,6 +321,7 @@ module(basename(import.meta.filename), function (hooks) {
       id: `${REALM}Person/mango`,
       title: 'Mango',
       url: `${REALM}Person/mango`,
+      kind: 'card',
     });
   });
 
@@ -338,6 +339,7 @@ module(basename(import.meta.filename), function (hooks) {
       ({ id }) => id === `${REALM}notes/walks.md`,
     );
     assert.strictEqual(file?.title, 'walks.md');
+    assert.strictEqual(file?.kind, 'file', 'a file is told from a card');
   });
 
   test('search: covers only the caller’s workspaces, so a public realm outside them is not searched', async function (assert) {

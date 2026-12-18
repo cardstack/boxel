@@ -48,10 +48,11 @@ implementation to. ADR 057 has the rules a tool and an implementation follow.
   applies within each realm, so a page holds up to `size` cards from each, and
   `realmTotals` gives each realm's match count. A page cut to fit the result's
   size limit names the cards it left out in `cut`.
-- `search` (`boxel:read`): up to 50 cards, files and specs in the user's
-  workspaces that match some text, best match first, each with its URL, its
-  title and a link that opens it in the Boxel app, as ChatGPT's
-  `search`/`fetch` convention names them.
+- `search` (`boxel:read`): up to 50 cards, specs and files (such as Markdown
+  documents) in the user's workspaces that match some text, best match first,
+  each with its URL, its title, whether it is a card or a file (`kind`), and a
+  link that opens it in the Boxel app, as ChatGPT's `search`/`fetch`
+  convention names them.
 
 ## Connect locally
 
