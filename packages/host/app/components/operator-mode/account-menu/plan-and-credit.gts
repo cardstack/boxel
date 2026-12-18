@@ -162,17 +162,15 @@ const PlanAndCredit: TemplateOnlyComponent<Signature> = <template>
       gap: var(--boxel-sp-5xs);
     }
     .monthly {
-      /* The track has to show against the account box, which --inset, the
-         bar's default track, matches: at 40% the foreground reaches 3:1
-         against the box, and the full-foreground fill 3:1 against it. */
-      --pretui-progress-track: color-mix(
-        in oklch,
-        var(--foreground) 40%,
-        transparent
-      );
       display: flex;
       flex-direction: column;
       gap: var(--boxel-sp-5xs);
+    }
+    /* The bar paints its track with --inset, which matches the account box
+       behind it. At 40% the foreground reaches 3:1 against the box, and the
+       full-foreground fill 3:1 against the track. */
+    .meter {
+      --inset: color-mix(in oklch, var(--foreground) 40%, transparent);
     }
     .grant {
       --pretui-popover-width: 15rem;
