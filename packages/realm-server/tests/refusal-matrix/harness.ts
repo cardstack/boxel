@@ -1247,7 +1247,11 @@ export async function sendCell(
       )
       .map((line) =>
         normalize(`${line.level} ${line.channel}: ${line.message}`).replace(
-          /dur=\S+/,
+          // The client can have every declared byte of a file before the
+          // server ends the response, and hang up first. Which side gets there
+          // first is timing, not the request's outcome, so the closing line's
+          // `aborted` mark isn't recorded.
+          /dur=\S+( aborted)?/,
           'dur=<n>',
         ),
       ),
