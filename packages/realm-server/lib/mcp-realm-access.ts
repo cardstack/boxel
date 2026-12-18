@@ -37,6 +37,7 @@ import {
 import {
   isRealmRefusal,
   realmAccessWith,
+  type CardRead,
   type Capabilities,
   type CaptureResult,
   type JsonApiDocument,
