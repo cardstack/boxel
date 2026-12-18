@@ -248,8 +248,8 @@ a chunk, but the shims leave out, is also served by the realm, so two copies
 of its classes and state exist and disagree only where something compares
 them. A bundled module's bare `fetch` skips the virtual network, so a file in
 a private realm can go out without the realm's credentials. A card's
-prerendered HTML can lose a stylesheet with no error. Each rule therefore has
-a check that fails lint.
+prerendered HTML can lose a stylesheet with no error. Each rule therefore
+needs a check that fails lint.
 
 We expect to replace §1.4.4 with cooperative hot module replacement in the
 style of Vite, or by running the volatile parts of the application in an
