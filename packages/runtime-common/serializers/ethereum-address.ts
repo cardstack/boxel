@@ -2,7 +2,7 @@ import type {
   BaseDefConstructor,
   BaseInstanceType,
 } from '@cardstack/base/card-api';
-import { isAddress, getAddress } from 'ethers';
+import { isAddress, getAddress } from 'ethers/address';
 
 function isChecksumAddress(address: string): boolean {
   return getAddress(address) === address;
