@@ -23,7 +23,10 @@ import type {
   SpentConnectCode,
 } from '../db-queries/connect-session-queries.ts';
 import type { RunOverlayEntry } from '../run-overlay.ts';
-import type { LooseSingleCardDocument, ModuleDefinitionResult } from '../index.ts';
+import type {
+  LooseSingleCardDocument,
+  ModuleDefinitionResult,
+} from '../index.ts';
 import type { Clearance } from './clearance.ts';
 import type { Procedure, ProcedureCall } from './contract.ts';
 import type {

@@ -9,7 +9,6 @@ import {
   getOrCreateUser,
   param,
   query,
-  rri,
   VirtualNetwork,
   type RateLimitStore,
 } from '@cardstack/runtime-common';
