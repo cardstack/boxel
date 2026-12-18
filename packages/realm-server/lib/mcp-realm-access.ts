@@ -617,7 +617,7 @@ async function runModuleCheck(
     host,
     prerenderModule,
     caller,
-    { target, input: { url } },
+    { target, input: async () => ({ url }) },
     { notFound: notHere, failure: PRERENDER_MODULE_FAILURE },
   );
   if (isRealmRefusal(checked)) {
