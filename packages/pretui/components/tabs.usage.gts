@@ -93,6 +93,11 @@ export class TabsUsage extends GlimmerComponent {
           @options={{OVERFLOW_OPTIONS}}
           @onInput={{this.setOverflow}}
         />
+        <Args.String
+          @name='panelId'
+          @description='Id of a tab panel you render elsewhere on the page; every tab points aria-controls at it. Label that panel from the active tab with the exported tabIdFor(panelId, value). With a block, it names the panel Tabs renders.'
+          @hideControls={{true}}
+        />
         <Args.Action
           @name='onValueChange'
           @description='Action to be called when a tab is clicked; receives the picked value.'
