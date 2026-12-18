@@ -114,7 +114,8 @@ The rule costs realms little. A scan of the compiled modules of four
 production realms, the catalog among them, found one class that declares
 `[primitive]`, `PolicyPredicateField`, which names a registered serializer.
 No class in them overrides any of the four hooks, on a primitive or a
-composite [11].
+composite [11]. We take that sample as enough, and don't wait on a scan of
+every realm [12].
 
 ## 3. Considered options
 
@@ -139,15 +140,7 @@ composite [11].
   pass-through field, and definition parity compares `serializerName` [6].
   An unnamed serializer that passes values through is enough [10].
 
-## 4. Open questions
-
-- Does any realm outside the four scanned declare a primitive that overrides
-  a hook, or names a serializer the registry lacks? The spec's first task for
-  shadow module definitions, counting definitions that rely on JavaScript
-  outside computed fields, scans every realm [6]. Each one it finds is a
-  backlog entry the codemod can't translate.
-
-## 5. Sources
+## 4. Sources
 
 1. `packages/base/card-api.gts`: `deserialize` in `Contains` and
    `ContainsMany`, `BaseDef`'s `[serialize]`, `[formatQuery]` and
@@ -157,8 +150,7 @@ composite [11].
 4. `packages/runtime-common/index-query-engine.ts`, its reads of
    `serializerName` and its `formatQuery` calls.
 5. ADR 064 §1.1, §1.2 and §1.6, proposed in #8278.
-6. Indexing Speed Up spec: §2.2 and §8 (the count of definitions that rely on
-   JavaScript), §3.1 (the invariant), §3.2.2 (class members), §3.6
+6. Indexing Speed Up spec: §3.1 (the invariant), §3.2.2 (class members), §3.6
    (`pristine_doc` through the named serializers, base realm hooks
    reimplemented natively), §5.1 and §5.2 (parity) and decision 6. The
    Resolved definition format, §1. The Module IR format, §2 and §3.
@@ -174,7 +166,8 @@ composite [11].
     2026-12-18: the modules with a body in four production realms (1,458 in
     all), read with a syntax tree for computed class keys. It doesn't cover
     modules the export holds no body for.
+12. Luke Melia, 2026-12-18: the sample is sufficient.
 
-## 6. Remediation
+## 5. Remediation
 
 Known gaps are listed in [remediation/065.md](remediation/065.md).
