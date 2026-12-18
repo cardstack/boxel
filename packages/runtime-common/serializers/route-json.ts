@@ -8,11 +8,12 @@ import type {
 // realm server reads a realm's routing rules from the search doc of its
 // indexed `realm.json` (`readRawHostRoutingRules`), so the search value has to
 // be the value itself.
-//
-// It serves routing rules only. Its search value is an object, which only the
-// search-doc builder (`searchable.ts`) accepts: `getQueryableValue` and the
-// other card-api readers require a primitive's search value to be a scalar,
-// so a filter that ends at one of these fields throws instead of matching.
+// `wholeJsonQueryableValue` tells card-api's scalar check that the search
+// value is JSON on purpose, so a filter that reaches one of these fields reads
+// the object instead of throwing. No filter value is an object, so such a
+// filter matches nothing, as it does against the index.
+
+export const wholeJsonQueryableValue = true;
 
 export function queryableValue(value: unknown): unknown {
   return value;

@@ -67,6 +67,9 @@ interface Serializer {
   ): Promise<BaseInstanceType<T>>;
   queryableValue(value: any, stack?: BaseDef[]): any;
   formatQuery?(value: any): any;
+  // Set when `queryableValue` returns a JSON value kept whole rather than a
+  // scalar. card-api's scalar check lets such a value through.
+  wholeJsonQueryableValue?: true;
 }
 
 const serializerMapping: { [name: string]: Serializer } = {

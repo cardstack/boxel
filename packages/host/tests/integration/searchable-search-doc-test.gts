@@ -1151,6 +1151,18 @@ module('Integration | searchable search doc', function (hooks) {
       ['json', 'route-json'],
       'the definition records the serializer each field names',
     );
+
+    // The path a client-side filter takes, which checks that a primitive's
+    // search value is a scalar.
+    let { blob, where } = api.getFields(jsonBlobs);
+    assert.deepEqual(
+      [
+        api.getQueryableValue(blob!, { a: 1 }),
+        api.getQueryableValue(where!, { eq: { slug: 'x' } }),
+      ],
+      [null, { eq: { slug: 'x' } }],
+      'a filter reads the route JSON field as its whole value',
+    );
   });
 
   test('contained scalar fields are always present regardless of searchable', async function (assert) {
