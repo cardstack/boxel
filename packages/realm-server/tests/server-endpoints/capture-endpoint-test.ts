@@ -2,6 +2,7 @@ import QUnit from 'qunit';
 const { module, test } = QUnit;
 import { basename } from 'path';
 import { rri } from '@cardstack/runtime-common';
+import type { Job, QueuePublisher } from '@cardstack/runtime-common';
 import {
   isRealmRefusal,
   type CaptureResult,
@@ -9,6 +10,7 @@ import {
 import { createJWT as createRealmServerJWT } from '../../utils/jwt.ts';
 import { realmSecretSeed, insertUser } from '../helpers/index.ts';
 import { colorCoverage } from '../helpers/png.ts';
+import { FakeMediaCacheAdapter } from '../helpers/fake-media-cache-adapter.ts';
 import { mintOAuthToken } from '../helpers/oauth-provider-flow.ts';
 import { registerServedRealm } from '../helpers/capture-route.ts';
 import { inProcessHostFor } from '../helpers/workspace-list.ts';
@@ -339,7 +341,11 @@ module(`server-endpoints/${basename(import.meta.filename)}`, function () {
       };
     }
 
-    function mcpAccess() {
+    function mcpAccess(
+      capture: Parameters<typeof inProcessHostFor>[5] = {
+        queue: context.publisher,
+      },
+    ) {
       return inProcessRealmAccess(
         inProcessHostFor(
           context.dbAdapter,
@@ -347,9 +353,23 @@ module(`server-endpoints/${basename(import.meta.filename)}`, function () {
           async () => undefined,
           undefined,
           undefined,
-          { queue: context.publisher },
+          capture,
         ),
       );
+    }
+
+    // A queue whose capture never finishes, so every call outruns its wait
+    // and nothing renders.
+    function neverFinishingQueue(): QueuePublisher {
+      return {
+        async publish<T>() {
+          return {
+            id: 0,
+            done: new Promise<T>(() => {}),
+          } as unknown as Job<T>;
+        },
+        async destroy() {},
+      };
     }
 
     async function lastCaptureJob() {
@@ -450,6 +470,40 @@ module(`server-endpoints/${basename(import.meta.filename)}`, function () {
         response.body?.data?.attributes?.status,
         'ready',
         response.text,
+      );
+    });
+
+    test('a capture still running when the wait runs out is unavailable for /mcp, and a retry is said to start over only where the capture is not kept', async function (assert) {
+      let caller = await mcpCaller();
+      let input = {
+        realm: testRealmURL.href,
+        cardId: `${testRealmURL.href}Framed/red`,
+        format: 'isolated',
+      };
+
+      let kept = await mcpAccess({
+        queue: neverFinishingQueue(),
+        mediaCacheAdapter: new FakeMediaCacheAdapter(),
+        captureSyncWaitMs: 50,
+      }).capture(input, caller);
+      assert.ok(isRealmRefusal(kept), JSON.stringify(kept));
+      let keptRefusal = kept as { refused: string; message: string };
+      assert.strictEqual(keptRefusal.refused, 'unavailable');
+      assert.true(
+        /Try again in \d+ seconds?\./.test(keptRefusal.message),
+        `an isolated capture of an indexed card on a server with a store is kept, so the model is told when to retry: ${keptRefusal.message}`,
+      );
+
+      let notKept = await mcpAccess({
+        queue: neverFinishingQueue(),
+        captureSyncWaitMs: 50,
+      }).capture(input, caller);
+      assert.ok(isRealmRefusal(notKept), JSON.stringify(notKept));
+      let notKeptRefusal = notKept as { refused: string; message: string };
+      assert.strictEqual(notKeptRefusal.refused, 'unavailable');
+      assert.true(
+        notKeptRefusal.message.includes('draws it again from the start'),
+        `a server with no store keeps no capture, so the model is told a retry starts over: ${notKeptRefusal.message}`,
       );
     });
   });

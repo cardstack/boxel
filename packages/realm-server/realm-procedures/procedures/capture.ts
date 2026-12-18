@@ -163,11 +163,14 @@ export type CaptureAttributes = Omit<
 
 // What a capture answers: the capture, drawn or served from the store, or
 // a render still running when the call stopped waiting for it. The job goes
-// on and stores its capture, so a retry after `retryAfterSeconds` answers
-// from the store. A render that failed is a capture whose `status` says so.
+// on, and where it is `kept` it stores its capture, so a retry after
+// `retryAfterSeconds` answers from the store. A capture that isn't kept (a
+// batch, a crop to one element, a `fitted` one, a source the index doesn't
+// hold yet, or a server with no store) is drawn again by a retry. A render
+// that failed is a capture whose `status` says so.
 export type CaptureOutcome =
   | { kind: 'captured'; attributes: CaptureAttributes }
-  | { kind: 'pending'; retryAfterSeconds: number };
+  | { kind: 'pending'; retryAfterSeconds: number; kept: boolean };
 
 // One realm, at `read`, for a user: a session's or an OAuth caller's. A
 // capture renders in the prerender pool, so through `/mcp` it takes the
@@ -446,7 +449,8 @@ async function captureRun(
       });
       // The job keeps running and (when persisting) lands its capture in the
       // MediaCache, so the retry answers from the store with no second
-      // render. The retry hint is one average capture.
+      // render; a capture that doesn't persist is drawn again by the retry.
+      // The retry hint is one average capture.
       let estimate = await estimateCaptureQueueWait(
         dbAdapter,
         `capture:${realmURL}`,
@@ -457,6 +461,7 @@ async function captureRun(
           1,
           Math.ceil(Math.max(estimate.avgCaptureMs, 1000) / 1000),
         ),
+        kept: entryKey !== undefined,
       };
     }
 

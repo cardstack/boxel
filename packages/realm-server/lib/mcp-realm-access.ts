@@ -309,8 +309,11 @@ export function inProcessRealmAccess(
     // `isolated` where the call names none. The capture's bytes are the
     // answer. A render that failed is `not-found` where the index holds no
     // card or file by the name the call gave, and `render-failed` otherwise,
-    // in the words the route gives that caller; one still running when the
-    // wait ran out is `unavailable`, since a retry answers from the store.
+    // in the words the route gives that caller. One still running when the
+    // wait ran out is `unavailable`: where the job keeps its capture, a retry
+    // answers from the store, and the model is told when to try again; where
+    // it doesn't (a batch, a crop, a `fitted` capture, a source not yet
+    // indexed), the model is told a retry draws it again from the start.
     async capture(input, caller) {
       try {
         let target = await registeredRealm(host.dbAdapter, input.realm);
@@ -839,12 +842,19 @@ async function sourceIsIndexed(
   return rows.length > 0;
 }
 
+// What the model is told of a capture that outran the wait and that the
+// server won't keep once drawn, so a retry starts it over.
+const CAPTURE_NOT_KEPT =
+  "The capture is still rendering. A capture of this kind isn't kept, so trying again draws it again from the start.";
+
 // A capture's answer as the connector's: its bytes, or why there are none.
 function capturedBytes(outcome: CaptureOutcome): CaptureResult | RealmRefusal {
   if (outcome.kind === 'pending') {
     return {
       refused: 'unavailable',
-      message: `The capture is still rendering. Try again in ${outcome.retryAfterSeconds} seconds.`,
+      message: outcome.kept
+        ? `The capture is still rendering. Try again in ${outcome.retryAfterSeconds} seconds.`
+        : CAPTURE_NOT_KEPT,
     };
   }
   let { status, base64, contentType, error } = outcome.attributes;
