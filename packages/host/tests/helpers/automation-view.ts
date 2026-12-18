@@ -31,6 +31,42 @@ export const AUTOMATION_MODULE = rri(
   '@cardstack/catalog/automation/automation',
 );
 
+// Where the realm serves a run as an AutomationRun card.
+export function runCardURL(runId: string) {
+  return `${testRealmURL}_automation-runs/${runId}`;
+}
+
+// The realm's answer for a run's card, as the realm server gives it, which an
+// in-browser test realm can't, having no runs: the card names the run and
+// links to its automation, and its view reads the rest from the run list.
+// Answers null for any other request.
+export function runCardResponse(request: Request): Response | null {
+  let url = new URL(request.url);
+  let match = /\/_automation-runs\/([^/]+)$/.exec(url.pathname);
+  if (!match || !url.href.startsWith(testRealmURL)) {
+    return null;
+  }
+  let runId = decodeURIComponent(match[1]);
+  return new Response(
+    JSON.stringify({
+      data: {
+        type: 'card',
+        id: runCardURL(runId),
+        attributes: { runId, cardInfo: { name: 'nightly run' } },
+        relationships: { automation: { links: { self: AUTOMATION } } },
+        meta: {
+          adoptsFrom: { module: AUTOMATION_MODULE, name: 'AutomationRun' },
+          realmURL: testRealmURL,
+        },
+      },
+    }),
+    {
+      status: 200,
+      headers: { 'content-type': 'application/vnd.card+json' },
+    },
+  );
+}
+
 export function trigger(kind: string, extra: Record<string, unknown> = {}) {
   return {
     kind,
