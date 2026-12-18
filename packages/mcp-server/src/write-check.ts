@@ -1,6 +1,5 @@
-// Whether writes to one workspace indexed cleanly: what `boxel_check` answers,
-// and what a read after a write (`boxel_read_card`'s `afterWrite`) answers with
-// its card.
+// Whether writes to one workspace indexed cleanly, and what the model does
+// next.
 //
 // Each write is asked about on its own, through `RealmAccess.indexingErrors`
 // with the write's id as `touchedBy`: the realm finds the write's index jobs,
@@ -18,8 +17,7 @@ import {
 import type { McpCaller } from './types.ts';
 
 // What a check found, worst first: a workspace whose indexing failed, errors
-// to fix, indexing not finished, a check the caller's access can't make, and
-// clean.
+// to fix, indexing not finished, a check that can't be made, and clean.
 export const CHECK_RESULTS = [
   'index-failed',
   'errors',
@@ -30,10 +28,18 @@ export const CHECK_RESULTS = [
 
 export type CheckResult = (typeof CHECK_RESULTS)[number];
 
+// Why a write is `pending` or `unavailable`, where it isn't the usual reason:
+// - `not-started`: no indexing carries its id yet. A write that saved what
+//   was already there starts none, so asking again would never end.
+// - `not-reported`: the workspace answered without a report on the write, so
+//   its findings can't be told apart from the rest of the workspace's.
+export type CheckCause = 'not-started' | 'not-reported';
+
 // One write's check.
 export interface CheckedWrite {
   writeId: string;
   checks: CheckResult;
+  cause?: CheckCause;
   // Why the workspace's indexing failed, without a stack (`index-failed`).
   failure?: string;
 }
@@ -52,16 +58,17 @@ export interface WriteCheck {
   writes: CheckedWrite[];
 }
 
-// What the model is told to do next, by check. A write that is `pending`
-// because its indexing hasn't started has its own: a write that saved what was
-// already there starts no indexing, so asking again would never end.
-export const CHECK_NEXT = {
+type NextKey = CheckResult | CheckCause;
+
+// What the model is told to do next, for one write, by check or cause.
+export const CHECK_NEXT: Record<NextKey, string> = {
   ok: 'Saved and checked.',
   errors:
-    'Saved, but indexing found the errors listed. Read each failing file ' +
-    'again, then fix all of them in as few writes as you can, and call ' +
-    '`boxel_check` with the new writeIds. After three rounds that still fail, ' +
-    'stop and show the user the errors.',
+    'Saved, but indexing found the errors listed. Re-read each failing file, ' +
+    'then fix all of them in as few writes as you can, using its exact ' +
+    "current text; don't repeat a failed match without re-reading. Then " +
+    'call `boxel_check` with the new writeIds. After three rounds that ' +
+    'still fail, stop and show the user the errors.',
   pending: "Saved. Call `boxel_check` with this writeId; don't write again.",
   'not-started':
     "Saved, but indexing hasn't started for this write. Call `boxel_check` " +
@@ -71,7 +78,27 @@ export const CHECK_NEXT = {
     "Saved, but this workspace's indexing has failed; tell the user.",
   unavailable:
     "Saved; it can't be checked with your access. Read it back to confirm.",
-} as const;
+  'not-reported':
+    "Saved, but this workspace can't report on one write. Read it back to " +
+    'confirm.',
+};
+
+// The same, for several writes.
+export const CHECK_NEXT_MANY: Record<NextKey, string> = {
+  ...CHECK_NEXT,
+  pending: "Saved. Call `boxel_check` with these writeIds; don't write again.",
+  'not-started':
+    "Saved, but indexing hasn't started for these writes. Call " +
+    '`boxel_check` once more with these writeIds; if they are still pending, ' +
+    "their content may be unchanged: read them back to confirm. Don't write " +
+    'again.',
+  unavailable:
+    "Saved; they can't be checked with your access. Read them back to " +
+    'confirm.',
+  'not-reported':
+    "Saved, but this workspace can't report on one write. Read them back to " +
+    'confirm.',
+};
 
 // The longest wait the realm takes for one write (its `waitMs` cap), and the
 // time kept back from the budget for the realm's own queries and the answer.
@@ -111,7 +138,7 @@ export async function checkWrites<C extends McpCaller>(
     if (refusal) {
       return refusal;
     }
-    return summed(checked as Checked[]);
+    return combinedChecks(checked as WriteCheck[]);
   } finally {
     clearTimeout(timer);
     if (onAbort) {
@@ -120,12 +147,46 @@ export async function checkWrites<C extends McpCaller>(
   }
 }
 
-const STOPPED = Symbol('stopped');
-
-interface Checked extends CheckedWrite {
-  findings: JsonApiResource[];
-  notStarted?: true;
+// Several checks as one: every write, in `order` when given, the worst check
+// with its `next`, and each finding once (a dependent two writes both broke is
+// one finding).
+export function combinedChecks(
+  checks: readonly WriteCheck[],
+  order?: readonly string[],
+): WriteCheck {
+  let writes = checks.flatMap((check) => check.writes);
+  if (order) {
+    let byId = new Map(writes.map((write) => [write.writeId, write]));
+    writes = order.flatMap((writeId) => byId.get(writeId) ?? []);
+  }
+  let worst =
+    CHECK_RESULTS.find((result) =>
+      writes.some((write) => write.checks === result),
+    ) ?? 'ok';
+  let worstWrites = writes.filter((write) => write.checks === worst);
+  let cause = worstWrites[0]?.cause;
+  let key: NextKey =
+    cause && worstWrites.every((write) => write.cause === cause)
+      ? cause
+      : worst;
+  let errors = new Map<string, JsonApiResource>();
+  for (let check of checks) {
+    for (let finding of check.errors ?? []) {
+      errors.set(JSON.stringify([finding.type, finding.id]), finding);
+    }
+  }
+  return {
+    indexed: writes.every(
+      (write) => write.checks === 'ok' || write.checks === 'errors',
+    ),
+    checks: worst,
+    ...(errors.size > 0 ? { errors: [...errors.values()] } : {}),
+    next: (writes.length > 1 ? CHECK_NEXT_MANY : CHECK_NEXT)[key],
+    writes,
+  };
 }
+
+const STOPPED = Symbol('stopped');
 
 // The realm's report on one write (`meta.write`). The connector can't import
 // the realm's types (ADR 057 §1.1), so it reads the report as data.
@@ -141,7 +202,7 @@ async function checkOne<C extends McpCaller>(
   writeId: string,
   deadline: number,
   stopped: Promise<typeof STOPPED>,
-): Promise<Checked | RealmRefusal> {
+): Promise<WriteCheck | RealmRefusal> {
   let waitMs = Math.max(
     0,
     Math.min(
@@ -149,6 +210,19 @@ async function checkOne<C extends McpCaller>(
       Math.floor(deadline - Date.now() - WAIT_MARGIN_MS),
     ),
   );
+  let one = (
+    write: Omit<CheckedWrite, 'writeId'>,
+    findings: JsonApiResource[] = [],
+  ) =>
+    combinedChecks([
+      {
+        indexed: false,
+        checks: write.checks,
+        ...(findings.length > 0 ? { errors: findings } : {}),
+        next: '',
+        writes: [{ writeId, ...write }],
+      },
+    ]);
   // The in-process call can't be stopped, so the check stops waiting for it.
   let answer = await Promise.race([
     access.indexingErrors(
@@ -158,71 +232,34 @@ async function checkOne<C extends McpCaller>(
     stopped,
   ]);
   if (answer === STOPPED) {
-    return { writeId, checks: 'pending', findings: [] };
+    return one({ checks: 'pending' });
   }
   if (isRealmRefusal(answer)) {
     return answer.refused === 'forbidden'
-      ? { writeId, checks: 'unavailable', findings: [] }
+      ? one({ checks: 'unavailable' })
       : answer;
   }
   let report = answer.meta?.write as WriteReport | undefined;
   switch (report?.outcome) {
     case 'clean':
-      return { writeId, checks: 'ok', findings: [] };
+      return one({ checks: 'ok' });
     case 'errors':
-      return {
-        writeId,
-        checks: 'errors',
-        findings: Array.isArray(answer.data) ? answer.data : [],
-      };
+      return one(
+        { checks: 'errors' },
+        Array.isArray(answer.data) ? answer.data : [],
+      );
     case 'pending':
-      return { writeId, checks: 'pending', findings: [] };
+      return one({ checks: 'pending' });
     case 'no-index-pass':
-      return { writeId, checks: 'pending', findings: [], notStarted: true };
+      return one({ checks: 'pending', cause: 'not-started' });
     case 'index-failed':
-      return {
-        writeId,
+      return one({
         checks: 'index-failed',
-        findings: [],
         ...(typeof report.failure === 'string'
           ? { failure: report.failure }
           : {}),
-      };
+      });
     default:
-      // A realm that doesn't report on one write: the write can't be told
-      // apart from the rest of the workspace, so it isn't checked.
-      return { writeId, checks: 'unavailable', findings: [] };
+      return one({ checks: 'unavailable', cause: 'not-reported' });
   }
-}
-
-function summed(checked: Checked[]): WriteCheck {
-  let checks =
-    CHECK_RESULTS.find((result) =>
-      checked.some((write) => write.checks === result),
-    ) ?? 'ok';
-  let next: string =
-    checks === 'pending' &&
-    checked.every((write) => write.checks !== 'pending' || write.notStarted)
-      ? CHECK_NEXT['not-started']
-      : CHECK_NEXT[checks];
-  // A dependent two writes both broke is one finding.
-  let errors = new Map<string, JsonApiResource>();
-  for (let { findings } of checked) {
-    for (let finding of findings) {
-      errors.set(JSON.stringify([finding.type, finding.id]), finding);
-    }
-  }
-  return {
-    indexed: checked.every(
-      (write) => write.checks === 'ok' || write.checks === 'errors',
-    ),
-    checks,
-    ...(errors.size > 0 ? { errors: [...errors.values()] } : {}),
-    next,
-    writes: checked.map(({ writeId, checks, failure }) => ({
-      writeId,
-      checks,
-      ...(failure !== undefined ? { failure } : {}),
-    })),
-  };
 }

@@ -11,20 +11,22 @@ import { isRealmRefusal } from '../realm-access.ts';
 import { boundedResult } from '../limits.ts';
 import { refusedResult, toolResult } from '../tool-results.ts';
 import {
-  CHECK_NEXT,
-  CHECK_RESULTS,
   checkWrites,
-  type CheckedWrite,
+  combinedChecks,
   type WriteCheck,
 } from '../write-check.ts';
+import { WRITE_LOG_TTL_MS } from '../write-log.ts';
 
 export const CHECK_TOOL_NAME = 'boxel_check';
 
-// The time a call checks within, for all its writes together (spec W2).
+// The time a call checks within, for all its writes together.
 export const CHECK_BUDGET_MS = 30_000;
 
 // The most writes one call checks.
 export const MAX_CHECKED_WRITES = 20;
+
+const BUDGET_SECONDS = CHECK_BUDGET_MS / 1000;
+const KEPT_HOURS = WRITE_LOG_TTL_MS / (60 * 60 * 1000);
 
 export const checkTool: McpTool = {
   scope: 'boxel:read',
@@ -34,15 +36,16 @@ export const checkTool: McpTool = {
     description:
       'Whether writes this connection made indexed cleanly, by their ' +
       'writeIds. Call it after a write answered `pending`, or to check ' +
-      'writes again. It waits up to 30 seconds for indexing, then answers ' +
+      `writes again. It waits up to ${BUDGET_SECONDS} seconds for indexing, then answers ` +
       '`checks`: `ok`, `errors` (listed in `errors`, including cards that ' +
       'use what was written), `pending` (not indexed yet), `index-failed` ' +
       "(the workspace's indexing failed) or `unavailable` (your access " +
       "can't check it), with the same for each write in `writes`, and what " +
       'to do in `next`. Rules: never write again while a write is ' +
       '`pending`; fix `errors` at most three rounds, then show the user. ' +
-      'Read-only, so it is safe to call again. A writeId is known for 24 ' +
-      'hours to the connection that made the write. `deep` is not ' +
+      'Read-only, so it is safe to call again. A writeId is known only to ' +
+      `the connection that made the write, for ${KEPT_HOURS} hours, on the ` +
+      'server that took the write until it restarts. `deep` is not ' +
       'available yet.',
     inputSchema: {
       type: 'object',
@@ -82,7 +85,7 @@ export const checkTool: McpTool = {
       return refusedResult(
         {
           refused: 'not-found',
-          message: `${unknown.join(', ')} ${unknown.length === 1 ? "isn't a write" : "aren't writes"} this connection made in the last 24 hours.`,
+          message: `${unknown.join(', ')} ${unknown.length === 1 ? "isn't a write" : "aren't writes"} this connection made in the last ${KEPT_HOURS} hours.`,
           next: 'Check only writeIds your own writes answered with.',
         },
         report,
@@ -112,11 +115,14 @@ export const checkTool: McpTool = {
     if (refusal) {
       return refusedResult(refusal, report);
     }
-    let answer = combined(
-      checked as WriteCheck[],
-      writeIds,
-      deep === true ? { deep: 'unavailable' } : {},
-    );
+    // The findings go last, so a list cut to the size limit is cut at the
+    // end of the answer.
+    let { errors, ...rest } = combinedChecks(checked as WriteCheck[], writeIds);
+    let answer = {
+      ...rest,
+      ...(deep === true ? { deep: 'unavailable' } : {}),
+      ...(errors ? { errors } : {}),
+    };
     return answer.errors
       ? boundedResult(
           answer as typeof answer & { errors: JsonApiResource[] },
@@ -126,12 +132,13 @@ export const checkTool: McpTool = {
         )
       : toolResult(answer);
   },
-  // The writes were saved; only their check didn't finish.
+  // The writes were saved; only their check didn't finish. The writeIds
+  // aren't on the report, so the answer names none.
   timedOut(): CallToolResult {
     return toolResult({
       indexed: false,
       checks: 'pending',
-      next: CHECK_NEXT.pending,
+      next: "Saved. Call `boxel_check` again with the same writeIds; don't write again.",
     });
   },
 };
@@ -163,50 +170,5 @@ function inputOf(
   return {
     writeIds: [...new Set(writeIds as string[])],
     ...(deep !== undefined ? { deep } : {}),
-  };
-}
-
-// The workspaces' checks as one answer: the worst check, each write in the
-// order it was asked about, and the findings once each.
-function combined(
-  checks: WriteCheck[],
-  writeIds: string[],
-  extra: Record<string, unknown>,
-): Record<string, unknown> & { errors?: JsonApiResource[] } {
-  let worst =
-    CHECK_RESULTS.find((result) =>
-      checks.some((check) => check.checks === result),
-    ) ?? 'ok';
-  // A workspace with writes whose indexing hasn't started words `pending`
-  // its own way; any other pending write words it as plain `pending`.
-  let worstNexts = checks
-    .filter((check) => check.checks === worst)
-    .map((check) => check.next);
-  let next =
-    worstNexts.find((text) => text !== CHECK_NEXT['not-started']) ??
-    worstNexts[0] ??
-    CHECK_NEXT.ok;
-  if (writeIds.length > 1) {
-    next = next.replace('this writeId', 'these writeIds');
-  }
-  let byId = new Map<string, CheckedWrite>();
-  for (let check of checks) {
-    for (let write of check.writes) {
-      byId.set(write.writeId, write);
-    }
-  }
-  let errors = new Map<string, JsonApiResource>();
-  for (let check of checks) {
-    for (let finding of check.errors ?? []) {
-      errors.set(JSON.stringify([finding.type, finding.id]), finding);
-    }
-  }
-  return {
-    indexed: checks.every((check) => check.indexed),
-    checks: worst,
-    next,
-    writes: writeIds.map((writeId) => byId.get(writeId)!),
-    ...extra,
-    ...(errors.size > 0 ? { errors: [...errors.values()] } : {}),
   };
 }

@@ -58,11 +58,11 @@ implementation to. ADR 057 has the rules a tool and an implementation follow.
   cards that use what was written included), `pending`, `index-failed` or
   `unavailable`, overall and for each write, with what to do `next`. Each
   write is asked about through `indexingErrors` with its writeId as
-  `touchedBy` (`src/write-check.ts`, `checkWrites`, which a read after a write
-  calls too). A writeId resolves to its workspace through the write log
-  (`src/write-log.ts`): the realm server keeps one in its process, by OAuth
-  grant, for 24 hours, so a writeId is known only to the connection that made
-  the write, and is forgotten on restart.
+  `touchedBy` (`checkWrites`, `src/write-check.ts`). A writeId resolves to its
+  workspace through the write log (`src/write-log.ts`): the realm server keeps
+  one in each process, by OAuth grant, for 24 hours, so a writeId is known only
+  to the connection that made the write, on the server that took it, and is
+  forgotten on restart.
 
 ## Connect locally
 

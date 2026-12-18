@@ -17,6 +17,7 @@ import {
 } from '../src/realm-access.ts';
 import {
   CHECK_NEXT,
+  CHECK_NEXT_MANY,
   MAX_WRITE_WAIT_MS,
   WAIT_MARGIN_MS,
   checkWrites,
@@ -174,9 +175,21 @@ test('a write whose indexing has not started is pending, and says the content ma
   );
   assert.equal(
     mixed.next,
-    CHECK_NEXT.pending,
+    CHECK_NEXT_MANY.pending,
     'a write still indexing is waited for as any other',
   );
+  let both = await check(
+    {
+      w1: reportOn('w1', 'no-index-pass'),
+      w2: reportOn('w2', 'no-index-pass'),
+    },
+    ['w1', 'w2'],
+  );
+  assert.equal(both.next, CHECK_NEXT_MANY['not-started']);
+  assert.deepEqual(both.writes, [
+    { writeId: 'w1', checks: 'pending', cause: 'not-started' },
+    { writeId: 'w2', checks: 'pending', cause: 'not-started' },
+  ]);
 });
 
 test('a workspace whose indexing failed says why, and outranks every other check', async () => {
@@ -209,6 +222,7 @@ test("a realm that doesn't report on one write can't check it", async () => {
     'w1',
   ]);
   assert.equal(result.checks, 'unavailable');
+  assert.equal(result.next, CHECK_NEXT['not-reported']);
   assert.equal(
     result.errors,
     undefined,
@@ -239,7 +253,7 @@ test('stops waiting for a realm that answers after the budget, and says pending'
   );
   assert.ok(Date.now() - started < 1000);
   assert.equal(result.checks, 'pending');
-  assert.equal(result.next, CHECK_NEXT.pending);
+  assert.equal(result.next, CHECK_NEXT_MANY.pending);
   assert.deepEqual(result.writes, [
     { writeId: 'w1', checks: 'ok' },
     { writeId: 'w2', checks: 'pending' },
@@ -448,6 +462,6 @@ test('a call past the time limit is answered pending, not as a failure', () => {
   assert.deepEqual(result.structuredContent, {
     indexed: false,
     checks: 'pending',
-    next: CHECK_NEXT.pending,
+    next: "Saved. Call `boxel_check` again with the same writeIds; don't write again.",
   });
 });
