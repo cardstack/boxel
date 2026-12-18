@@ -5,11 +5,11 @@ import {
   CardContainer,
   Header,
   IconButton,
-  Modal,
   Tooltip,
 } from '@cardstack/boxel-ui/components';
-
 import { IconX } from '@cardstack/boxel-ui/icons';
+
+import Modal from '@cardstack/host/components/modal';
 
 interface Signature {
   Element: HTMLElement;

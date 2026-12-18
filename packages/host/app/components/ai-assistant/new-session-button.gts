@@ -5,7 +5,9 @@ import { tracked } from '@glimmer/tracking';
 
 import onClickOutside from 'ember-click-outside/modifiers/on-click-outside';
 
-import { ContextButton, Tooltip } from '@cardstack/boxel-ui/components';
+import { Tooltip } from '@cardstack/boxel-ui/components';
+
+import ContextButton from '@cardstack/host/components/context-button';
 
 import NewSessionSettings from './new-session-settings';
 

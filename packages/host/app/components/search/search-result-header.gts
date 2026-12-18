@@ -4,12 +4,13 @@ import DeselectIcon from '@cardstack/boxel-icons/deselect';
 import SelectAllIcon from '@cardstack/boxel-icons/select-all';
 
 import {
-  SelectionCheckmark,
   SelectionMenu,
   SortDropdown,
   ViewSelector,
 } from '@cardstack/boxel-ui/components';
 import { MenuItem } from '@cardstack/boxel-ui/helpers';
+
+import SelectionCheckmark from '@cardstack/host/components/selection-checkmark';
 
 import type { NewCardArgs } from '@cardstack/host/utils/search/types';
 

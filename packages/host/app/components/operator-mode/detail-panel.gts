@@ -13,10 +13,7 @@ import { startCase } from 'lodash-es';
 
 import { TrackedObject } from 'tracked-built-ins';
 
-import {
-  LoadingIndicator,
-  ContextButton,
-} from '@cardstack/boxel-ui/components';
+import { LoadingIndicator } from '@cardstack/boxel-ui/components';
 import {
   IconInherit,
   IconTrash,
@@ -41,6 +38,8 @@ import {
   type ResolvedCodeRef,
   type CardErrorJSONAPI,
 } from '@cardstack/runtime-common';
+
+import ContextButton from '@cardstack/host/components/context-button';
 
 import { getCardType } from '@cardstack/host/resources/card-type';
 import type { Ready } from '@cardstack/host/resources/file';
