@@ -1,6 +1,7 @@
 // Pretui — NodeCanvas: a node-and-edge canvas over the vendored surfaces engine.
 import Component from '@glimmer/component';
 import { tracked } from '@glimmer/tracking';
+import { guidFor } from '@ember/object/internals';
 import { cssStyle } from '../pretui-css';
 import { Background, Canvas, Controls, Handle, MiniMap, Panel, addEdge, applyEdgeChanges, applyNodeChanges, getCanvas } from '../surfaces/canvas/index.js';
 import { GraphOutline } from './graph-outline';
@@ -249,8 +250,6 @@ function snapGridFor(gap: number): [number, number] {
   return hit;
 }
 
-let summarySeq = 0;
-
 export interface NodeCanvasSignature {
   Args: {
     /**
@@ -392,8 +391,8 @@ export interface NodeCanvasSignature {
 }
 
 export class NodeCanvas extends Component<NodeCanvasSignature> {
-  private summaryId = `pretui-canvas-summary-${(summarySeq += 1)}`;
-  private rootId = `pretui-canvas-root-${summarySeq}`;
+  private summaryId = `pretui-canvas-summary-${guidFor(this)}`;
+  private rootId = `pretui-canvas-root-${guidFor(this)}`;
 
   // Uncontrolled mode holds its own copy so a bare <NodeCanvas @nodes>
   // drags out of the box; controlled mode never reads these.
