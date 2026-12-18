@@ -7,23 +7,8 @@ scope:
   - packages/runtime-common/definition-builder.ts
   - packages/runtime-common/definition-lookup.ts
   - packages/runtime-common/index-runner/**
-  - packages/base/card-api.gts
+  - packages/base/**/*.gts
   - packages/base/card-serialization.ts
-  - packages/base/base64-image.gts
-  - packages/base/big-integer.gts
-  - packages/base/boolean.gts
-  - packages/base/code-ref.gts
-  - packages/base/commands/search-card-result.gts
-  - packages/base/date.gts
-  - packages/base/datetime.gts
-  - packages/base/email.gts
-  - packages/base/ethereum-address.gts
-  - packages/base/json-field.gts
-  - packages/base/path-specifier.gts
-  - packages/base/phone-number.gts
-  - packages/base/realm-config.gts
-  - packages/base/response-field.gts
-  - packages/base/rich-markdown.gts
 ---
 
 # 065. Serialize and search a primitive field only through the platform's named serializers
@@ -44,7 +29,8 @@ The registry in `packages/runtime-common/serializers/index.ts` MUST be the
 only code that decides how a primitive's value is serialized, deserialized,
 turned into a queryable value or formatted for a query. Each serializer in it
 MUST be platform code (ADR 064 §1.1) that behaves the same in Node and in the
-browser. A new behavior MUST be added as a new named serializer in that
+browser. A serializer MUST NOT depend on the process's time zone or locale. A
+new behavior MUST be added as a new named serializer in that
 registry.
 
 ### 1.2. A primitive names one serializer or none
@@ -53,8 +39,7 @@ A field type is a primitive when it or an ancestor declares `[primitive]`. It
 MAY choose a serializer with `static [fieldSerializer] = '<name>'`, where the
 name is a string literal, or inherit its ancestor's choice. A primitive that
 chooses none MUST pass its value through: the serialized, deserialized,
-queryable and query values are the stored JSON value, as `BaseDef`'s defaults
-make them today. A realm module MAY declare a primitive under these rules. A
+queryable and query values are the stored JSON value, unchanged. A realm module MAY declare a primitive under these rules. A
 composite field that names a serializer chooses it the same way.
 
 ### 1.3. Base realm primitives don't override the hooks
@@ -68,17 +53,18 @@ needs other behavior MUST register a serializer for it.
 A field definition MUST record its field type's serializer name as
 `serializerName`, and MUST leave it out for a pass-through primitive. The Node
 definition builder MUST read the name from the string literal in the field
-type's source or an ancestor's. A `[fieldSerializer]` that isn't a string
-literal, or a name the registry doesn't have, MUST reject the definition.
+type's source or an ancestor's, with or without `as const`. A
+`[fieldSerializer]` that isn't a string literal, or a name the registry doesn't have, MUST reject the definition.
 
 ### 1.5. The Node indexer uses the registry alone
 
 The Node indexer MUST build a primitive's stored value, search value and query
 value by calling the serializer that the field's `serializerName` names, or by
 passing the value through when it has none. It MUST NOT load the field type's
-module to do this (ADR 064 §1.2), and MUST NOT reimplement a serializer. A
-realm primitive that overrides one of the hooks §1.3 lists MUST reject every
-definition that reaches it. Its cards then route to the browser, or index as
+module to do this (ADR 064 §1.2), and MUST NOT reimplement a serializer. The
+Node definition builder MUST reject a definition that declares a field of, or
+extends, a realm primitive that overrides one of the hooks §1.3 lists. Its
+cards then route to the browser, or index as
 `definition-unsupported` once the browser index visit is gone.
 
 ## 2. Rationale
