@@ -13,6 +13,7 @@ import {
   awaitWriteIndexed,
   indexingConcurrencyGroup,
   makeIncrementalArgsWithCallerMetadata,
+  WRITE_ENQUEUE_GRACE_MS,
   writeIndexCarriersQuery,
 } from '@cardstack/runtime-common/jobs/indexing';
 import { setupDB } from './helpers/index.ts';
@@ -123,6 +124,39 @@ module(basename(import.meta.filename), function (hooks) {
       timeoutMs: 0,
     });
     assert.deepEqual(outcome, { kind: 'no-index-pass' });
+  });
+
+  test('a job queued shortly after the check starts is found, not taken for no index pass', async function (assert) {
+    let waiting = awaitWriteIndexed(dbAdapter, realmURL, 'this-write', {
+      timeoutMs: 10_000,
+    });
+    let jobId: number | undefined;
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    jobId = await seedJob(dbAdapter, {
+      callers: [
+        { clientRequestId: 'this-write', initiatedBy: '@writer:localhost' },
+      ],
+    });
+    await finish(dbAdapter, jobId, 'resolved', indexed([`${realmURL}a.json`]));
+    let outcome = await waiting;
+    assert.strictEqual(outcome.kind, 'indexed');
+    assert.deepEqual(outcome.kind === 'indexed' ? outcome.jobIds : undefined, [
+      jobId,
+    ]);
+  });
+
+  test('with no job for the write, the check answers no index pass once it has looked for a while, without using up its wait', async function (assert) {
+    let started = Date.now();
+    let outcome = await awaitWriteIndexed(dbAdapter, realmURL, 'this-write', {
+      timeoutMs: 20_000,
+    });
+    let elapsed = Date.now() - started;
+    assert.deepEqual(outcome, { kind: 'no-index-pass' });
+    assert.ok(
+      elapsed >= WRITE_ENQUEUE_GRACE_MS - 50,
+      `it looked again before answering (${elapsed} ms)`,
+    );
+    assert.ok(elapsed < 10_000, `it did not wait out its wait (${elapsed} ms)`);
   });
 
   test('a job that has not finished is pending, and its finish ends the wait', async function (assert) {

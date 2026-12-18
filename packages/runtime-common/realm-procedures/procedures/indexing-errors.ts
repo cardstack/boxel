@@ -57,9 +57,10 @@ export interface IndexingErrorsInput {
   waitMs?: number;
 }
 
-// The longest wait a report on one write takes: the connector's limit on one
-// tool call.
-export const MAX_WRITE_WAIT_MS = 60_000;
+// The longest wait a report on one write takes: inside the connector's limit
+// on one tool call (55 s, ADR 057 §1.5), with room left for the report's own
+// queries, so a tool that passes it through still answers within that limit.
+export const MAX_WRITE_WAIT_MS = 50_000;
 
 // The wait a report on one write takes when the caller names none: the read
 // budget a report on the whole realm waits within.

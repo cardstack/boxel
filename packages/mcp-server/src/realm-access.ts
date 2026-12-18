@@ -317,7 +317,7 @@ export interface GrantedPathsAnswer {
 // `_indexing-errors`: what is wrong in the workspace's index. `touchedBy`
 // (a write's client request id) narrows it to what that write's indexing
 // rewrote, its dependents included, waiting on it for at most `waitMs` (0 to
-// 60 000; 10 000 when absent). The answer then carries `meta.write`:
+// 50 000; 10 000 when absent). The answer then carries `meta.write`:
 // `{ touchedBy, outcome, indexedURLs?, failure? }`, where `outcome` is
 // `clean`, `errors` (the findings are in `data`), `pending` (not indexed
 // within the wait), `index-failed` (`failure` says why) or `no-index-pass`

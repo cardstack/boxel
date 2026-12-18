@@ -611,6 +611,11 @@ export type WriteIndexOutcome =
   | { kind: 'index-failed'; jobId: number; message: string }
   | { kind: 'indexed'; jobIds: number[]; urls: string[]; writers: string[] };
 
+// How long a report on one write keeps looking for the write's index job
+// before it answers that there is none, and how often it looks meanwhile.
+export const WRITE_ENQUEUE_GRACE_MS = 2_000;
+const WRITE_ENQUEUE_POLL_MS = 200;
+
 // How many jobs one write's indexing is followed across before the rest is
 // left out. A write takes one job, two with a hand-off, and one more for each
 // dependents or follow-up job; the bound only stops a malformed chain of
@@ -652,19 +657,38 @@ export async function awaitWriteIndexed(
   if (dbAdapter.kind !== 'pg') {
     return { kind: 'no-index-pass' };
   }
+  let timeoutMs = Math.max(0, opts.timeoutMs);
+  let deadline = Date.now() + timeoutMs;
+  let read = () => readWriteIndexOutcome(dbAdapter, realmURL, clientRequestId);
+
+  // A write whose wait for its indexing ran out may have answered before its
+  // job was queued, so finding no job is taken as an answer only once it
+  // holds for `WRITE_ENQUEUE_GRACE_MS` (or the whole wait, when that is
+  // shorter). Polled, since nothing signals a job being queued.
+  let first = await read();
+  let graceEnd = Date.now() + Math.min(WRITE_ENQUEUE_GRACE_MS, timeoutMs);
+  while (first.kind === 'no-index-pass' && Date.now() < graceEnd) {
+    await new Promise((resolve) =>
+      setTimeout(
+        resolve,
+        Math.min(WRITE_ENQUEUE_POLL_MS, Math.max(0, graceEnd - Date.now())),
+      ),
+    );
+    first = await read();
+  }
+  if (first.kind !== 'pending') {
+    return first;
+  }
+
   // The answer of the check that settled the wait, or, when the wait ran out,
   // the latest check's. Kept apart so a check that read the jobs before the
   // settling one can never replace its answer.
   let settledOutcome: WriteIndexOutcome | undefined;
-  let latestOutcome: WriteIndexOutcome = { kind: 'no-index-pass' };
+  let latestOutcome: WriteIndexOutcome = first;
   await waitForJobsFinished(
     dbAdapter,
     async () => {
-      let outcome = await readWriteIndexOutcome(
-        dbAdapter,
-        realmURL,
-        clientRequestId,
-      );
+      let outcome = await read();
       latestOutcome = outcome;
       if (outcome.kind === 'pending') {
         return false;
@@ -673,7 +697,7 @@ export async function awaitWriteIndexed(
       return true;
     },
     {
-      timeoutMs: Math.max(0, opts.timeoutMs),
+      timeoutMs: Math.max(0, deadline - Date.now()),
       pollIntervalMs: opts.pollIntervalMs ?? 1000,
     },
   );

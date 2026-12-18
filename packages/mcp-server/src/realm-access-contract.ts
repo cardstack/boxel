@@ -267,7 +267,7 @@ export function realmAccessContract<C extends McpCaller>(
       for (let filter of [
         { waitMs: 1 },
         { touchedBy: 'client-request-1', waitMs: -1 },
-        { touchedBy: 'client-request-1', waitMs: 60_001 },
+        { touchedBy: 'client-request-1', waitMs: 50_001 },
         { touchedBy: '' },
       ]) {
         let outcome = await harness
