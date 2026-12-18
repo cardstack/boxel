@@ -33,7 +33,12 @@ import type { ResolvedCodeRef } from '../../code-ref.ts';
 import { DEFINITION_NOT_READY_CODE } from '../../definition-not-ready.ts';
 import { isFilterRefersToNonexistentTypeError } from '../../definition-lookup.ts';
 import type { DefinitionKind, FieldDefinition } from '../../definitions.ts';
-import type { RealmResourceIdentifier } from '../../realm-identifiers.ts';
+import {
+  isAbsoluteIdentifier,
+  isPrefixForm,
+  rri,
+  type RealmResourceIdentifier,
+} from '../../realm-identifiers.ts';
 import type { ModuleDefinitionResult } from '../../index.ts';
 import {
   isOperationFailure,
@@ -119,18 +124,31 @@ export const readDefinition: RealmProcedure<
 > = defineProcedure(READ_DEFINITION, read);
 
 async function read(
-  { codeRef }: ReadDefinitionInput,
+  { codeRef: named }: ReadDefinitionInput,
   clearance: Clearance,
   host: Reads,
   limits: WorkLimits,
 ): Promise<DefinitionRead | Refusal> {
-  if (!codeRef.module || !codeRef.name) {
+  if (!named.module || !named.name) {
     return refusal(
       clearance,
       { code: 'invalid-input' },
       'a definition read names a module and the name it exports the type under',
     );
   }
+  // The membership check below compares spellings, and the lookup reads the
+  // module it normalizes to, so the module is normalized first: a module
+  // spelled inside the realm that resolves outside it would otherwise be
+  // looked up as its own realm's owner, past this realm's Clear.
+  let module = normalizedModule(named.module);
+  if (!module) {
+    return refusal(
+      clearance,
+      { code: 'invalid-input' },
+      `${named.module} is not a module URL or a prefix-form name without dot segments`,
+    );
+  }
+  let codeRef: ResolvedCodeRef = { module, name: named.name };
   if (!host.paths.inRealm(codeRef.module)) {
     return refusal(
       clearance,
@@ -231,6 +249,36 @@ function summaryOf(
       ),
     },
   };
+}
+
+// A module as the lookup will read it: a URL with its dot segments resolved,
+// or a name in prefix form as given. Undefined for a module that isn't a URL,
+// or that still names a dot segment once its escapes are decoded, which the
+// lookup could resolve differently from the spelling the realm checked.
+function normalizedModule(
+  module: RealmResourceIdentifier,
+): RealmResourceIdentifier | undefined {
+  let normalized: string = module;
+  if (!isPrefixForm(module)) {
+    if (!isAbsoluteIdentifier(module)) {
+      return undefined;
+    }
+    try {
+      // eslint-disable-next-line @cardstack/boxel/no-url-from-realm-identifier -- the isPrefixForm and isAbsoluteIdentifier guards above admit only an http(s) URL here
+      normalized = new URL(module).href;
+    } catch {
+      return undefined;
+    }
+  }
+  let decoded: string;
+  try {
+    decoded = decodeURIComponent(normalized);
+  } catch {
+    return undefined;
+  }
+  return decoded.split(/[/\\]/).some((part) => part === '.' || part === '..')
+    ? undefined
+    : rri(normalized);
 }
 
 // The JSON:API document both the route and `/mcp` answer a definition with.

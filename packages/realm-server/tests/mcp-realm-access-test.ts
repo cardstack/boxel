@@ -1061,30 +1061,33 @@ module(basename(import.meta.filename), function (hooks) {
         limitsWith({ 'definition-miss': { burst: 0, refillPerMinute: 0 } }),
       );
       let elsewhere = `${SERVER}elsewhere/pet`;
-      let executed;
       try {
-        executed = await readRealm.execute(
-          readDefinition,
-          {
-            requester: caller.requester,
-            target: { url: `${READ_REALM}pet` },
-            input: async () => ({
-              codeRef: { module: rri(elsewhere), name: 'Pet' },
-            }),
-            transport: 'mcp',
-          },
-          limits.step,
-        );
+        // Elsewhere as it is spelled, and spelled inside the realm.
+        for (let module of [elsewhere, `${READ_REALM}../elsewhere/pet`]) {
+          let executed = await readRealm.execute(
+            readDefinition,
+            {
+              requester: caller.requester,
+              target: { url: `${READ_REALM}pet` },
+              input: async () => ({
+                codeRef: { module: rri(module), name: 'Pet' },
+              }),
+              transport: 'mcp',
+            },
+            limits.step,
+          );
+          assert.true(isRefusal(executed), JSON.stringify(executed));
+          let refused = executed as Refusal;
+          assert.strictEqual(refused.reason.code, 'invalid-input', module);
+          assert.strictEqual(
+            refused.message,
+            `${elsewhere} is not in the realm ${READ_REALM}`,
+            module,
+          );
+        }
       } finally {
         limits.release();
       }
-      assert.true(isRefusal(executed), JSON.stringify(executed));
-      let refused = executed as Refusal;
-      assert.strictEqual(refused.reason.code, 'invalid-input');
-      assert.strictEqual(
-        refused.message,
-        `${elsewhere} is not in the realm ${READ_REALM}`,
-      );
     });
 
     test('a definition not built in time is unavailable, saying when to call again', async function (assert) {
