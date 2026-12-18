@@ -2437,9 +2437,11 @@ module(basename(import.meta.filename), function (hooks) {
           'nothing may be written where the realm serves runs, by a card write, a file write or a batch',
         );
 
-        // Sessions of a direct writer that may not read a run. The realm
-        // refuses each before the run card's procedure runs, which would
-        // otherwise find no viewer in them.
+        // Sessions of a direct writer that may not read a run. The run card's
+        // procedure finds no viewer in a delegated or render session, and the
+        // realm refuses a revoked session before the procedure runs. The
+        // delegated and render sessions are sent before the revocation,
+        // which counts only sessions minted in an earlier second.
         let asSession = (token: string) =>
           request
             .get(`/_automation-runs/${run.id}`)
@@ -2478,20 +2480,20 @@ module(basename(import.meta.filename), function (hooks) {
             ),
           ) as Record<string, string>
         )[testRealm.url];
-        assert.strictEqual(
-          (await asSession(backdated)).status,
-          200,
-          'the session reads the run before it is revoked',
-        );
-        await revokeUserSessions(dbAdapter, ADMIN);
         assert.deepEqual(
           [
             (await asSession(backdated)).status,
             (await asSession(delegated)).status,
             (await asSession(render)).status,
           ],
-          [401, 401, 401],
-          "a direct writer's revoked session, delegated session and render session are each refused, and read no run",
+          [200, 404, 404],
+          "a direct writer's own session reads the run, and its delegated session and render session read no run",
+        );
+        await revokeUserSessions(dbAdapter, ADMIN);
+        assert.strictEqual(
+          (await asSession(backdated)).status,
+          401,
+          "a direct writer's revoked session is refused",
         );
       });
     });
