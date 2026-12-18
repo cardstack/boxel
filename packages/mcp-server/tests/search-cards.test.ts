@@ -6,6 +6,7 @@ import { test } from 'node:test';
 
 import type { McpCallReport, McpCaller } from '../src/types.ts';
 import { DEFAULT_LIMITS } from '../src/limits.ts';
+import { NO_DOCS } from '../src/docs.ts';
 import {
   realmAccessWith,
   type JsonApiDocument,
@@ -91,6 +92,7 @@ async function call(
   return searchCardsTool.call(args, READER, report, {
     realmAccess: access,
     limits,
+    docs: NO_DOCS,
   });
 }
 

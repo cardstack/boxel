@@ -26,10 +26,12 @@ import type {
   ToolContext,
 } from '../src/types.ts';
 import { DEFAULT_LIMITS } from '../src/limits.ts';
+import { NO_DOCS } from '../src/docs.ts';
 import { realmAccessWith, type RealmRefusal } from '../src/realm-access.ts';
 import { LIST_WORKSPACES_TOOL_NAME } from '../src/tools/list-workspaces.ts';
 import { SEARCH_CARDS_TOOL_NAME } from '../src/tools/search-cards.ts';
 import { SEARCH_TOOL_NAME } from '../src/tools/search.ts';
+import { DOCS_TOOL_NAME } from '../src/tools/docs.ts';
 
 const READER: McpCaller = { scopes: ['boxel:read'] };
 const WRITER: McpCaller = { scopes: ['boxel:read', 'boxel:write'] };
@@ -69,7 +71,7 @@ function buildHandler(
     outcomes: {},
     limits,
     telemetry,
-    docs: {},
+    docs: NO_DOCS,
     ...(tools ? { tools } : {}),
     ...(scopeIncludes ? { scopeIncludes } : {}),
   });
@@ -171,6 +173,7 @@ test("tools/list lists the server's own tools", async () => {
     LIST_WORKSPACES_TOOL_NAME,
     SEARCH_CARDS_TOOL_NAME,
     SEARCH_TOOL_NAME,
+    DOCS_TOOL_NAME,
   ]);
 });
 
@@ -189,7 +192,7 @@ test('a tool is handed the realm access the handler was built with', async () =>
     outcomes: {},
     limits: DEFAULT_LIMITS,
     telemetry: NO_TELEMETRY,
-    docs: {},
+    docs: NO_DOCS,
     tools: [tool],
   });
   let { status } = await rpc(handler, 'tools/call', {
@@ -1056,7 +1059,7 @@ function rateLimited(
     outcomes: {},
     limits: DEFAULT_LIMITS,
     telemetry,
-    docs: {},
+    docs: NO_DOCS,
     tools: [
       {
         ...testTool('test_read', 'boxel:read'),

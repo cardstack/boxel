@@ -11,6 +11,7 @@ scope:
   - packages/mcp-server/src/handler.ts
   - packages/mcp-server/src/realm-access.ts
   - packages/mcp-server/src/realm-access-contract.ts
+  - packages/mcp-server/src/docs.ts
   - packages/realm-server/lib/mcp-realm-access.ts
 ---
 
@@ -32,7 +33,10 @@ connector's time and size limits.
 
 A tool MUST reach Boxel only through the `RealmAccess` it is handed in its
 `ToolContext`, and MUST NOT import from `realm-server`, `runtime-common`,
-`host` or `base`, build an HTTP request, or call a `Realm` directly. Every
+`host` or `base`, build an HTTP request, or call a `Realm` directly. A tool
+that serves documentation MUST read it only from the `docs` in its
+`ToolContext`, which whoever mounts the handler loads (`src/docs.ts`), never
+from disk or a realm itself. Every
 `RealmAccess` call MUST take the verified caller and never a token. The realm
 server's implementation (`packages/realm-server/lib/mcp-realm-access.ts`) MUST
 run each call through `executeProcedure` (ADR 055 §1.5), by the `execute` of

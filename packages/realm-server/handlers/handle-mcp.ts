@@ -31,6 +31,7 @@ import {
 import { createMcpHandler } from '@cardstack/mcp-server/src/handler';
 import type { RealmAccess } from '@cardstack/mcp-server/src/realm-access';
 import type {
+  Docs,
   Limits,
   McpHandlerOptions,
   McpTool,
@@ -71,6 +72,7 @@ export function mcpHandler({
   limits,
   takeCall,
   realmAccess,
+  docs,
 }: {
   issuer: string;
   resource: OAuthResource;
@@ -82,6 +84,8 @@ export function mcpHandler({
   limits: Limits;
   takeCall: McpHandlerOptions<RealmServerMcpCaller>['takeCall'];
   realmAccess: RealmAccess<RealmServerMcpCaller>;
+  // What `boxel_docs` serves (`lib/mcp-docs.ts`).
+  docs: Docs;
 }): (ctxt: Koa.Context) => Promise<void> {
   let handle = createMcpHandler<RealmServerMcpCaller>({
     realmAccess,
@@ -89,7 +93,7 @@ export function mcpHandler({
     limits,
     takeCall,
     telemetry: mcpTelemetry,
-    docs: {},
+    docs,
     tools,
     // A `boxel:write` connection reads too, as its ceiling does.
     scopeIncludes: includedScopes(resource.scopes),
