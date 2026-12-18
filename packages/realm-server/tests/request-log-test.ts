@@ -20,10 +20,13 @@ const BODY = 'some text';
 module(basename(import.meta.filename), function (hooks) {
   let server: Server | undefined;
   let ended: PassThrough | undefined;
+  let release: (() => void) | undefined;
 
   hooks.afterEach(async function () {
     ended?.end();
     ended = undefined;
+    release?.();
+    release = undefined;
     if (server) {
       let closing = server;
       server = undefined;
@@ -122,6 +125,40 @@ module(basename(import.meta.filename), function (hooks) {
     );
     assert.ok(
       /^--> GET .*\/file\.txt: 200 dur=\d+ms aborted$/.test(message),
+      `closing line: ${message}`,
+    );
+  });
+
+  test('a connection that closes before the handler responds gets a closing line with no status', async function (assert) {
+    let app = new Koa();
+    app.use(httpLogging);
+    let holding!: () => void;
+    let held = new Promise<void>((resolve) => (holding = resolve));
+    app.use(async (ctxt) => {
+      await new Promise<void>((resolve) => {
+        release = resolve;
+        holding();
+      });
+      ctxt.status = 200;
+      ctxt.body = BODY;
+    });
+    server = createServer(app.callback());
+    await new Promise<void>((resolve) => server!.listen(0, resolve));
+    let { port } = server.address() as AddressInfo;
+
+    let message = '';
+    await withLogDefinition('realm:requests', 'info', () =>
+      logLinesDuring(['realm:requests'], async (lines) => {
+        let client = httpRequest({ port, path: '/slow' });
+        client.on('error', () => {});
+        client.end();
+        await held;
+        client.destroy();
+        message = await closingLine(lines);
+      }),
+    );
+    assert.ok(
+      /^--> GET .*\/slow: 000 dur=\d+ms aborted$/.test(message),
       `closing line: ${message}`,
     );
   });

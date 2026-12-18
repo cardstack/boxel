@@ -5,18 +5,17 @@ import LogLevel from 'loglevel';
 import type { CapturedLogLine } from '../helpers/log-capture.ts';
 
 // The request log writes its closing `-->` line when the server's response
-// emits `finish`. That can happen after the client already has the whole
-// body: a streamed file body that declares its Content-Length satisfies the
-// client before the source stream has ended, and the stream's end can wait on
-// the libuv threadpool (closing the file handle). So a cell waits for the line
-// after the response.
+// emits `finish`, or `close` if that comes first. Either can come after the
+// client already has the whole body: a streamed file body that declares its
+// Content-Length satisfies the client before the source stream has ended, and
+// the stream's end can wait on the libuv threadpool (closing the file handle).
+// So a cell waits for the line after the response.
 //
 // A wait that runs out says which of these held, because each one calls for a
 // different fix:
-// - the server's response never emitted `finish`, or emitted only `close`
-//   (destroyed before it ended);
-// - it emitted `finish`, but the request logger was below `info` by then, so
-//   the line went nowhere;
+// - the server's response emitted neither `finish` nor `close`;
+// - it emitted one, but the request logger was below `info` by then, so the
+//   line went nowhere;
 // - it emitted `finish` late, and how late;
 // - the event loop or the threadpool was stalled while the cell waited.
 
@@ -101,17 +100,12 @@ export function watchClosingLine(server: {
           )}`,
         );
       while (!ended()) {
-        // A response that closed before it finished can't emit `finish`
-        // anymore, so there's nothing left to wait for.
-        let closedUnfinished = seen.find(
-          (entry) =>
-            entry.closedAt != null &&
-            entry.finishedAt == null &&
-            !entry.res.writableFinished,
-        );
-        if (closedUnfinished) {
+        // `close` is a response's last event, and the request log writes the
+        // line by then, so once it has come there's nothing left to wait for.
+        let closed = seen.find((entry) => entry.closedAt != null);
+        if (closed) {
           throw await fail(
-            `the server's response to ${closedUnfinished.method} ${closedUnfinished.url} closed before it finished`,
+            `the server's response to ${closed.method} ${closed.url} closed without one`,
           );
         }
         if (Date.now() - respondedAt > WAIT_MS) {
