@@ -1,0 +1,320 @@
+import QUnit from 'qunit';
+const { module, test } = QUnit;
+import { basename } from 'path';
+import type { PgAdapter } from '@cardstack/postgres';
+import type { Expression } from '@cardstack/runtime-common';
+import {
+  awaitWriteIndexed,
+  indexingConcurrencyGroup,
+  writeIndexCarriersQuery,
+} from '@cardstack/runtime-common/jobs/indexing';
+import { setupDB } from './helpers/index.ts';
+
+const realmURL = 'http://localhost:4201/test/';
+const otherRealmURL = 'http://localhost:4201/other/';
+const INDEX = 'jobs_incremental_index_client_request_id_idx';
+
+interface SeededJob {
+  status?: 'unfulfilled' | 'resolved' | 'rejected';
+  // The writes the job indexes, as `coalescedCallers` records them. Empty for
+  // a dependents or follow-up job, which a commit enqueues with no callers.
+  callers?: { clientRequestId: string | null; initiatedBy?: string }[];
+  result?: unknown;
+  realm?: string;
+}
+
+// An `incremental-index` job in a writer lane of a realm's index family, as
+// a realm server publishes one.
+async function seedJob(
+  dbAdapter: PgAdapter,
+  {
+    status = 'unfulfilled',
+    callers = [],
+    result = null,
+    realm = realmURL,
+  }: SeededJob,
+): Promise<number> {
+  let family = indexingConcurrencyGroup(realm);
+  let [{ id }] = (await dbAdapter.execute(
+    `INSERT INTO jobs (job_type, concurrency_group, lane_family, timeout, priority, args, status, result)
+       VALUES ('incremental-index', $1, $2, 600, 10, $3::jsonb, $4, $5::jsonb)
+       RETURNING id`,
+    {
+      bind: [
+        `${family}#user:@writer:localhost`,
+        family,
+        JSON.stringify({
+          realmURL: realm,
+          changes: [],
+          coalescedCallers: callers.map((caller, index) => ({
+            waiterId: `waiter-${index}`,
+            clientRequestId: caller.clientRequestId,
+            urls: [],
+            clientAuthored: null,
+            initiatedBy: caller.initiatedBy ?? null,
+            announcesPass: false,
+          })),
+        }),
+        status,
+        result === null ? null : JSON.stringify(result),
+      ],
+    },
+  )) as { id: number }[];
+  return Number(id);
+}
+
+async function finish(
+  dbAdapter: PgAdapter,
+  jobId: number,
+  status: 'resolved' | 'rejected',
+  result: unknown,
+) {
+  await dbAdapter.execute(
+    `UPDATE jobs SET status = $2, result = $3::jsonb, finished_at = NOW() WHERE id = $1`,
+    { bind: [jobId, status, JSON.stringify(result)] },
+  );
+  await dbAdapter.execute(`NOTIFY jobs_finished`);
+}
+
+function indexed(invalidations: string[], phaseTimings: object = {}) {
+  return {
+    invalidations,
+    ignoreData: {},
+    stats: {},
+    phaseTimings,
+  };
+}
+
+module(basename(import.meta.filename), function (hooks) {
+  let dbAdapter: PgAdapter;
+  setupDB(hooks, {
+    beforeEach: async (adapter) => {
+      dbAdapter = adapter;
+    },
+  });
+
+  test('a write no index job carries has no index pass', async function (assert) {
+    await seedJob(dbAdapter, {
+      status: 'resolved',
+      callers: [{ clientRequestId: 'another-write' }],
+      result: indexed([`${realmURL}a.json`]),
+    });
+    let outcome = await awaitWriteIndexed(dbAdapter, realmURL, 'this-write', {
+      timeoutMs: 0,
+    });
+    assert.deepEqual(outcome, { kind: 'no-index-pass' });
+  });
+
+  test("another realm's job is never found", async function (assert) {
+    await seedJob(dbAdapter, {
+      status: 'resolved',
+      callers: [{ clientRequestId: 'this-write' }],
+      result: indexed([`${otherRealmURL}a.json`]),
+      realm: otherRealmURL,
+    });
+    let outcome = await awaitWriteIndexed(dbAdapter, realmURL, 'this-write', {
+      timeoutMs: 0,
+    });
+    assert.deepEqual(outcome, { kind: 'no-index-pass' });
+  });
+
+  test('a job that has not finished is pending, and its finish ends the wait', async function (assert) {
+    let jobId = await seedJob(dbAdapter, {
+      callers: [
+        { clientRequestId: 'this-write', initiatedBy: '@writer:localhost' },
+      ],
+    });
+    let pending = await awaitWriteIndexed(dbAdapter, realmURL, 'this-write', {
+      timeoutMs: 50,
+    });
+    assert.deepEqual(pending, { kind: 'pending', jobIds: [jobId] });
+
+    let started = Date.now();
+    let waiting = awaitWriteIndexed(dbAdapter, realmURL, 'this-write', {
+      timeoutMs: 20_000,
+    });
+    setTimeout(() => {
+      void finish(
+        dbAdapter,
+        jobId,
+        'resolved',
+        indexed([`${realmURL}b.json`, `${realmURL}a.json`]),
+      );
+    }, 200);
+    let outcome = await waiting;
+    assert.deepEqual(outcome, {
+      kind: 'indexed',
+      jobIds: [jobId],
+      urls: [`${realmURL}a.json`, `${realmURL}b.json`],
+      writers: ['@writer:localhost'],
+    });
+    assert.ok(
+      Date.now() - started < 10_000,
+      'the wait ended when the job finished, well before its limit',
+    );
+  });
+
+  test("a merged job is found by each write it carries, and names only that write's writer", async function (assert) {
+    let jobId = await seedJob(dbAdapter, {
+      status: 'resolved',
+      callers: [
+        { clientRequestId: 'first-write', initiatedBy: '@first:localhost' },
+        { clientRequestId: 'second-write', initiatedBy: '@second:localhost' },
+      ],
+      result: indexed([`${realmURL}a.json`]),
+    });
+    for (let [id, writer] of [
+      ['first-write', '@first:localhost'],
+      ['second-write', '@second:localhost'],
+    ]) {
+      let outcome = await awaitWriteIndexed(dbAdapter, realmURL, id, {
+        timeoutMs: 0,
+      });
+      assert.deepEqual(
+        outcome,
+        {
+          kind: 'indexed',
+          jobIds: [jobId],
+          urls: [`${realmURL}a.json`],
+          writers: [writer],
+        },
+        `${id} is found`,
+      );
+    }
+  });
+
+  test('a job that handed its work off counts as the job it handed it to', async function (assert) {
+    let to = await seedJob(dbAdapter, {
+      callers: [{ clientRequestId: 'this-write' }],
+    });
+    // The job the write was first published to, which handed off before
+    // committing: it resolves with no invalidations of its own.
+    await seedJob(dbAdapter, {
+      status: 'resolved',
+      callers: [{ clientRequestId: 'this-write' }],
+      result: { handedOffTo: to },
+    });
+    let pending = await awaitWriteIndexed(dbAdapter, realmURL, 'this-write', {
+      timeoutMs: 0,
+    });
+    assert.deepEqual(pending, { kind: 'pending', jobIds: [to] });
+
+    await finish(dbAdapter, to, 'resolved', indexed([`${realmURL}a.json`]));
+    let outcome = await awaitWriteIndexed(dbAdapter, realmURL, 'this-write', {
+      timeoutMs: 0,
+    });
+    assert.deepEqual(outcome, {
+      kind: 'indexed',
+      jobIds: [to],
+      urls: [`${realmURL}a.json`],
+      writers: [],
+    });
+  });
+
+  test("a job's dependents job and follow-up job are part of the write", async function (assert) {
+    let dependents = await seedJob(dbAdapter, {});
+    let followUp = await seedJob(dbAdapter, {});
+    let jobId = await seedJob(dbAdapter, {
+      status: 'resolved',
+      callers: [{ clientRequestId: 'this-write' }],
+      result: indexed([`${realmURL}a.json`], {
+        dependentsJobId: dependents,
+        leftDependents: 30,
+        followUpJobId: followUp,
+      }),
+    });
+    let pending = await awaitWriteIndexed(dbAdapter, realmURL, 'this-write', {
+      timeoutMs: 0,
+    });
+    assert.deepEqual(
+      pending,
+      { kind: 'pending', jobIds: [dependents, followUp] },
+      'the write is pending while the jobs it left work to are',
+    );
+
+    await finish(
+      dbAdapter,
+      dependents,
+      'resolved',
+      indexed([`${realmURL}d.json`]),
+    );
+    await finish(
+      dbAdapter,
+      followUp,
+      'resolved',
+      indexed([`${realmURL}f.json`]),
+    );
+    let outcome = await awaitWriteIndexed(dbAdapter, realmURL, 'this-write', {
+      timeoutMs: 0,
+    });
+    assert.deepEqual(outcome, {
+      kind: 'indexed',
+      jobIds: [jobId, dependents, followUp],
+      urls: [`${realmURL}a.json`, `${realmURL}d.json`, `${realmURL}f.json`],
+      writers: [],
+    });
+  });
+
+  test('a rejected job, or a rejected job it left work to, fails the write with its message', async function (assert) {
+    await seedJob(dbAdapter, {
+      status: 'rejected',
+      callers: [{ clientRequestId: 'rejected-write' }],
+      result: {
+        message: 'injected failure',
+        stack: 'Error: injected failure\n    at somewhere',
+      },
+    });
+    let rejected = await awaitWriteIndexed(
+      dbAdapter,
+      realmURL,
+      'rejected-write',
+      {
+        timeoutMs: 0,
+      },
+    );
+    assert.strictEqual(rejected.kind, 'index-failed');
+    assert.strictEqual(
+      (rejected as { message: string }).message,
+      'injected failure',
+      'the message, not the stack',
+    );
+
+    let dependents = await seedJob(dbAdapter, {
+      status: 'rejected',
+      result: { status: 500, message: 'Job abandoned after 2 attempts' },
+    });
+    await seedJob(dbAdapter, {
+      status: 'resolved',
+      callers: [{ clientRequestId: 'this-write' }],
+      result: indexed([`${realmURL}a.json`], { dependentsJobId: dependents }),
+    });
+    let outcome = await awaitWriteIndexed(dbAdapter, realmURL, 'this-write', {
+      timeoutMs: 0,
+    });
+    assert.deepEqual(outcome, {
+      kind: 'index-failed',
+      jobId: dependents,
+      message: 'Job abandoned after 2 attempts',
+    });
+  });
+
+  // Asserted with sequential scans disabled, because on a small table the
+  // planner would choose one whatever indexes exist. `SET LOCAL` reverts with
+  // the transaction.
+  test('the lookup by client request id comes from its index', async function (assert) {
+    let plan = await dbAdapter.withConnection(async (query) => {
+      await query(['BEGIN']);
+      await query(['SET LOCAL enable_seqscan = off']);
+      let rows = await query([
+        'EXPLAIN (FORMAT JSON)',
+        ...(writeIndexCarriersQuery(realmURL, 'this-write') as Expression),
+      ]);
+      await query(['COMMIT']);
+      return JSON.stringify(rows);
+    });
+    assert.ok(
+      plan.includes(INDEX),
+      `the lookup should use ${INDEX}; got: ${plan}`,
+    );
+  });
+});
