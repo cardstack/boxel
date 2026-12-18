@@ -41,11 +41,12 @@ const HAND_WRITTEN_RULE = {
 };
 
 module('Acceptance | host URL manager | visitor access', function (hooks) {
-  setupCatalogTestSubset(hooks);
   let state = setupHostURLManager(
     hooks,
     realmConfigCardJSON({ name: 'Test Workspace B' }),
   );
+  // After the helper, which sets up the app this hook reads services from.
+  setupCatalogTestSubset(hooks);
   let fake: FakeHostURLs;
   hooks.beforeEach(function () {
     fake = state.fake;
@@ -168,7 +169,6 @@ module('Acceptance | host URL manager | visitor access', function (hooks) {
 module(
   'Acceptance | host URL manager | visitor access with a policy',
   function (hooks) {
-    setupCatalogTestSubset(hooks);
     // A policy card in the realm that holds a rule written by hand and the
     // rules the dialog wrote for "the home card and the cards it leads to".
     let state = setupHostURLManager(
@@ -187,6 +187,7 @@ module(
         },
       },
     );
+    setupCatalogTestSubset(hooks);
     let fake: FakeHostURLs;
     hooks.beforeEach(function () {
       fake = state.fake;
