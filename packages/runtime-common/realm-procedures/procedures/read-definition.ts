@@ -19,7 +19,8 @@
 //
 // Most reads are a cache hit, one database read. A miss renders the module in
 // the prerender pool, so the work takes one token from the `definition-miss`
-// bucket before it reads through the cache, and only then (`WorkLimits`). The
+// bucket before it reads through the cache, and only then (`WorkLimits`). A
+// module cached as an error takes none (see `read`). The
 // read-through is bounded by the realm's request deadline: a definition that
 // isn't built in time, or whose lookup failed in a way that says nothing about
 // whether the type exists, is answered as not ready, with when to retry.
@@ -153,11 +154,17 @@ async function read(
   if (cached.status === 'missing-export') {
     return undefined;
   }
-  // Not cached, or cached as an error, which expires and renders again: either
-  // may render the module, so either takes from the bucket first.
-  let limited = await limits.take('definition-miss');
-  if (limited) {
-    return limited;
+  // Only a module the cache holds nothing for is rendered for this caller,
+  // so only that takes from the bucket. A module cached as an error is read
+  // through without a token: the lookup answers it from the cache until the
+  // error expires, then renders it again at most once per expiry, whoever
+  // asks, so a caller retrying a broken type is told why each time rather
+  // than running out of tokens.
+  if (cached.status === 'not-cached') {
+    let limited = await limits.take('definition-miss');
+    if (limited) {
+      return limited;
+    }
   }
   try {
     return summaryOf(codeRef, await host.definitionEntry(codeRef));

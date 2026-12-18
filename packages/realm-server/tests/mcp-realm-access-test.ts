@@ -1134,24 +1134,30 @@ module(basename(import.meta.filename), function (hooks) {
       }
     });
 
-    test('a type whose module fails to load is invalid input, with why', async function (assert) {
+    // The first read renders the module and takes the one token; the cached
+    // error answers the reads after it without one.
+    test('a type whose module fails to load is invalid input, with why, every time it is asked for', async function (assert) {
       await registerReadRealm(db);
       writeFileSync(join(readRealmPath, 'broken.gts'), BROKEN_MODULE);
-      let access = inProcessRealmAccess(mcpHost(db, readRealm));
+      let access = inProcessRealmAccess(
+        mcpHost(db, readRealm, limitsWith({ 'definition-miss': ONE_CALL })),
+      );
       let reader = callerOf(READ_REALM_READER, ['boxel:read']);
-      let refused = refusalIn(
-        await access.readDefinition(
-          { module: `${READ_REALM}broken`, name: 'Broken' },
-          reader,
-        ),
-      );
-      assert.strictEqual(refused.refused, 'invalid-input');
-      assert.true(
-        refused.message.startsWith(
-          `the module ${READ_REALM}broken did not load, so Broken has no definition: `,
-        ),
-        refused.message,
-      );
+      for (let attempt of ['first', 'second', 'third']) {
+        let refused = refusalIn(
+          await access.readDefinition(
+            { module: `${READ_REALM}broken`, name: 'Broken' },
+            reader,
+          ),
+        );
+        assert.strictEqual(refused.refused, 'invalid-input', `${attempt} read`);
+        assert.true(
+          refused.message.startsWith(
+            `the module ${READ_REALM}broken did not load, so Broken has no definition: `,
+          ),
+          `${attempt} read: ${refused.message}`,
+        );
+      }
     });
 
     // The handler takes each tool call's token through `mcpCallTaker`
