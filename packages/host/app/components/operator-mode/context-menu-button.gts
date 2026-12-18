@@ -60,7 +60,15 @@ const ContextMenuButton: TemplateOnlyComponent<Signature> = <template>
     }
 
     .context-menu-trigger {
+      /* the row hides overflow and has no right padding, so an outer focus
+         ring would be cut off */
+      --host-outline-offset: -2px;
       margin-left: 2px;
+    }
+
+    /* the inset ring and the hover fill are the same color */
+    .context-menu-trigger:focus-visible:hover {
+      outline-color: var(--primary-foreground);
     }
 
     .context-menu-list {
