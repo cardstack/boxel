@@ -13,9 +13,24 @@ const ruleTester = new RuleTester({
 
 const options = [{ patterns: ['@example/ui', '@example/ui/*'] }];
 const stale = (line) => ({ messageId: 'stale', line });
+const groupOptions = [
+  {
+    patterns: [
+      { group: ['@example/ui', '@example/ui/*'], message: 'Use the kit.' },
+      { group: ['@example/kit/*'], message: 'Import by relative path.' },
+    ],
+  },
+];
 
 ruleTester.run('no-stale-import-exemptions', rule, {
   valid: [
+    {
+      code: [
+        '// eslint-disable-next-line no-restricted-imports',
+        `import { Select } from '@example/kit/select';`,
+      ].join('\n'),
+      options: groupOptions,
+    },
     {
       code: [
         '// eslint-disable-next-line no-restricted-imports',
@@ -165,6 +180,11 @@ ruleTester.run('no-stale-import-exemptions', rule, {
     {
       code: `import { cn } from '@example/kit/helpers'; // eslint-disable-line no-restricted-imports`,
       options,
+      errors: [stale(1)],
+    },
+    {
+      code: `import { cn } from '@example/kits/helpers'; // eslint-disable-line no-restricted-imports`,
+      options: groupOptions,
       errors: [stale(1)],
     },
   ],
