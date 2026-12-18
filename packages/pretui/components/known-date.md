@@ -41,7 +41,7 @@ Where it is thinner: no calendar fallback for a reader who would rather browse, 
 ## Accessibility
 
 - **The three boxes are a `fieldset` with a legend from `@label`**, so they are announced as one field with three parts rather than as three unrelated inputs.
-- **`@hint` is associated with all three boxes** through `aria-describedby`, not just the first. While the verdict line reports an issue, and the control is enabled and not `@quiet`, the verdict line joins it. A `@quiet` control with no `@hint` has nothing describing an issue, so each box shows the alert icon.
+- **`@hint` is associated with all three boxes** through `aria-describedby`, not just the first. While the verdict line reports an issue and the control isn't `@quiet`, the verdict line joins it. A `@quiet` control with no `@hint` has nothing describing an issue, so each box shows the alert icon. A disabled control shows no issue: the verdict line drops its error and the boxes aren't marked invalid.
 - **The verdict line is a polite `role='status'` live region.** It echoes what was understood — "3 March 1990" — which is the affordance that makes permissive parsing safe: the reader can see that `mar` and `90` became what they meant.
 - **`@quiet` suppresses that echo**, and should be used only when the surrounding form shows the same confirmation.
 - **Relative phrasing depends on `@reference`.** Without it there is no "34 years ago", which is a loss for comprehension but never a loss of the value itself.
