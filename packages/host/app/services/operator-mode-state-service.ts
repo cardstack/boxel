@@ -68,6 +68,7 @@ import type MonacoService from '@cardstack/host/services/monaco-service';
 import type PlaygroundPanelService from '@cardstack/host/services/playground-panel-service';
 import type { PlaygroundSelection } from '@cardstack/host/services/playground-panel-service';
 import type Realm from '@cardstack/host/services/realm';
+import type RealmHistoryService from '@cardstack/host/services/realm-history';
 import type RealmServer from '@cardstack/host/services/realm-server';
 import type RecentCardsService from '@cardstack/host/services/recent-cards-service';
 import type RecentFilesService from '@cardstack/host/services/recent-files-service';
@@ -179,6 +180,11 @@ export interface CreateListingModalPayload {
   openCardIds?: RealmResourceIdentifier[];
   supportingCardIds?: RealmResourceIdentifier[];
   declarationKind: 'card' | 'field';
+}
+
+// The card whose version history panel is open.
+export interface CardHistoryPayload {
+  cardId: RealmResourceIdentifier;
 }
 
 // Below types form a raw POJO representation of operator mode state.
@@ -294,6 +300,7 @@ export default class OperatorModeStateService extends Service {
   @tracked profileSettingsOpen = false;
   @tracked profileSettingsSection: ProfileSettingsSection | undefined;
   @tracked createListingModalPayload?: CreateListingModalPayload;
+  @tracked cardHistoryPayload?: CardHistoryPayload;
 
   // Per-card expanded-mode intent. Keyed by stack-item instance id so the
   // user's expand intent survives bury/pop cycles within a stack:
@@ -365,6 +372,7 @@ export default class OperatorModeStateService extends Service {
   @service declare private monacoService: MonacoService;
   @service declare private realm: Realm;
   @service declare private realmServer: RealmServer;
+  @service declare private realmHistory: RealmHistoryService;
   @service declare private recentCardsService: RecentCardsService;
   @service declare private recentFilesService: RecentFilesService;
   @service declare private router: RouterService;
@@ -464,6 +472,22 @@ export default class OperatorModeStateService extends Service {
     this.createListingModalPayload = undefined;
   };
 
+  // Neither switches nor closes the history while a restore runs: that would
+  // tear down the dialog waiting to report it.
+  showCardHistory = (payload: CardHistoryPayload): boolean => {
+    if (this.realmHistory.isReverting) {
+      return false;
+    }
+    this.cardHistoryPayload = payload;
+    return true;
+  };
+
+  dismissCardHistory = () => {
+    if (!this.realmHistory.isReverting) {
+      this.cardHistoryPayload = undefined;
+    }
+  };
+
   setNewFileDropdownOpen = () => {
     this._state.newFileDropdownOpen = true;
     this.schedulePersist();
@@ -496,6 +520,7 @@ export default class OperatorModeStateService extends Service {
     this.profileSettingsOpen = false;
     this.profileSettingsSection = undefined;
     this.createListingModalPayload = undefined;
+    this.cardHistoryPayload = undefined;
     this.expandedStackItems.clear();
     this.recordedStackItems = new WeakSet();
     this.topCardIds = new Set();
@@ -649,6 +674,33 @@ export default class OperatorModeStateService extends Service {
     return (
       this.capabilities.canInvoke('delete', cardId.replace(/\.json$/, '')) ===
       true
+    );
+  }
+
+  // Whether to offer the user this card's version history.
+  canReadCardHistory(cardId: RealmResourceIdentifier): boolean {
+    return this.canInvokeHistory(cardId, ['readHistory']);
+  }
+
+  // Whether the user may invoke every one of these history operations on the
+  // card: viewing a version takes `readAtRevision`, and restoring it takes
+  // `dryRunRevert` and `revertHistory`. The realm's write permission covers
+  // them all. A policy grants each by name, which only the realm can tell, so
+  // for a card the user can't write the realm is asked, and this reads
+  // `false` until it answers. Advisory: the realm decides again on every call.
+  canInvokeHistory(
+    cardId: RealmResourceIdentifier,
+    operations: string[],
+  ): boolean {
+    if (this.realm.canWrite(cardId)) {
+      return true;
+    }
+    if (!this.realm.namesPolicy(cardId)) {
+      return false;
+    }
+    let target = cardId.replace(/\.json$/, '');
+    return operations.every(
+      (operation) => this.capabilities.canInvoke(operation, target) === true,
     );
   }
 

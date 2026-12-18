@@ -189,3 +189,20 @@ export function handOffURL(target, loginToken, deviceId) {
   }).toString();
   return url.href;
 }
+
+// `target` with a hand-off token in its fragment, for a switch of accounts
+// (ADR 061 §1.1): the token, the account and device it signs in as, and
+// `keepWindows`, which tells the app to keep this origin's sessions when it
+// signs the outgoing account out, since the window has set that account
+// aside rather than ended it.
+export function handOffSwitchURL(target, { handoffToken, userId, deviceId }) {
+  let url = new URL(target);
+  url.searchParams.delete('loginToken');
+  url.hash = new URLSearchParams({
+    handoffToken,
+    userId,
+    deviceId,
+    keepWindows: '1',
+  }).toString();
+  return url.href;
+}

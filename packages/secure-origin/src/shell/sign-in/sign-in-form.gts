@@ -51,6 +51,10 @@ interface Signature {
     // Whether the heading takes focus in place of the first field: for a
     // page that falls back to a sign-in from something the user was in.
     focusTitle?: boolean;
+    // Whether Google shows its account chooser even when the browser is
+    // signed in to one Google account: for adding another Boxel account, or
+    // signing in again as a kept one.
+    chooseGoogleAccount?: boolean;
   };
   // What signing in grants, under the heading, in place of the line
   // inviting a new user to start with Google.
@@ -77,7 +81,7 @@ const Fields: TemplateOnlyComponent<{
       @controlId={{controlId}}
       @type='text'
       autocomplete='username'
-      @placeholder='Your email address'
+      placeholder='Your email address'
       @value={{@username}}
       @onInput={{@onUsername}}
       name='username'
@@ -94,7 +98,7 @@ const Fields: TemplateOnlyComponent<{
       @controlId={{controlId}}
       @type='password'
       autocomplete='current-password'
-      @placeholder='Your password'
+      placeholder='Your password'
       @value={{@password}}
       @onInput={{@onPassword}}
       name='password'
@@ -234,7 +238,6 @@ export default class SignInForm extends Component<Signature> {
         username: this.state.username,
         password: this.state.password,
         client: this.args.client,
-        registrationToken: undefined,
       });
     } catch (e) {
       this.state.error = signInFailed(e);
@@ -254,13 +257,17 @@ export default class SignInForm extends Component<Signature> {
     this.state.error = undefined;
     try {
       navigation.assign(
-        await beginGoogleSignIn(this.state.google, {
-          client: this.args.client,
-          cli: this.args.cli,
-          username: this.args.username,
-          interaction: this.args.interaction,
-          page: this.args.oauthPage,
-        }),
+        await beginGoogleSignIn(
+          this.state.google,
+          {
+            client: this.args.client,
+            cli: this.args.cli,
+            username: this.args.username,
+            interaction: this.args.interaction,
+            page: this.args.oauthPage,
+          },
+          { chooseAccount: this.args.chooseGoogleAccount },
+        ),
       );
     } catch (e: any) {
       this.state.error = asSentence(e.message);

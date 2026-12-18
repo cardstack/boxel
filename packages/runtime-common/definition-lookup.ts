@@ -16,7 +16,11 @@ import {
   type SerializedError,
 } from './error.ts';
 import { DEFINITION_RETRY_AFTER_SECONDS } from './definition-not-ready.ts';
-import { readRealmLoaderEpoch } from './loader-epoch.ts';
+import {
+  TabDefinitionBuilder,
+  type DefinitionBuilder,
+  type DefinitionBuildResult,
+} from './definition-builder.ts';
 import { logger } from './log.ts';
 
 // Debug instrumentation for diagnosing pre-warm vs visit-phase cache-key
@@ -34,13 +38,11 @@ function fmtKey(
   return `module=${moduleUrl} scope=${cacheScope} user=${authUserId || '(empty)'} realm=${resolvedRealmURL}`;
 }
 import {
-  fetchUserPermissions,
   flattenPrerenderMeta,
   internalKeyFor,
   type Definition,
   type ErrorEntry,
   type ModuleDefinitionResult,
-  type ModuleRenderResponse,
   type Prerenderer,
   type CreatePrerenderAuth,
   type Realm,
@@ -54,6 +56,10 @@ import { rri, type RealmResourceIdentifier } from './realm-identifiers.ts';
 import type { VirtualNetwork } from './virtual-network.ts';
 
 const MODULES_TABLE = 'modules';
+// Lookups read only the entries the tab builder wrote. Writes take the
+// column defaults (`builder = 'tab'`, no `indexer_version`), and
+// invalidation removes every builder's entries for a module.
+const TAB_BUILDER = 'tab';
 const PREFERRED_EXECUTABLE_EXTENSIONS = ['.gts', '.ts', '.gjs', '.js'];
 // Postgres NOTIFY channel for cross-instance module-cache invalidation
 // (CS-10952). Each invalidation path emits one or more notifications so
@@ -648,11 +654,10 @@ function probeAuthKey(headers?: HeadersInit): string {
 
 export class CachingDefinitionLookup implements DefinitionLookup {
   #dbAdapter: DBAdapter;
-  #prerenderer: Prerenderer;
+  #builder: DefinitionBuilder;
   #fetch: typeof fetch;
   #virtualNetwork: VirtualNetwork;
   #realms: LocalRealm[] = [];
-  #createPrerenderAuth: CreatePrerenderAuth;
   // Dedupes concurrent loadDefinitionCacheEntry calls that would hit the same
   // cache row so a single prerenderer round-trip is shared by all waiters
   // instead of each caller racing to the prerenderer independently.
@@ -701,10 +706,13 @@ export class CachingDefinitionLookup implements DefinitionLookup {
     populateCoordinator?: PopulateCoordinator,
   ) {
     this.#dbAdapter = dbAdapter;
-    this.#prerenderer = prerenderer;
+    this.#builder = new TabDefinitionBuilder(
+      dbAdapter,
+      prerenderer,
+      createPrerenderAuth,
+    );
     this.#fetch = virtualNetwork.fetch;
     this.#virtualNetwork = virtualNetwork;
-    this.#createPrerenderAuth = createPrerenderAuth;
     this.#populateCoordinator = populateCoordinator;
   }
 
@@ -1048,12 +1056,12 @@ export class CachingDefinitionLookup implements DefinitionLookup {
         );
         prerenderMissLogged = true;
       }
-      let response = await this.getModuleDefinitionsViaPrerenderer(
-        candidateURL,
+      let response = await this.#builder.build({
+        moduleURL: candidateURL,
         realmURL,
-        prerenderUserId,
+        userId: prerenderUserId,
         priority,
-      );
+      });
       if (
         response.status === 'error' &&
         this.isMissingModuleError(response, candidateURL)
@@ -1217,7 +1225,7 @@ export class CachingDefinitionLookup implements DefinitionLookup {
   }
 
   private isMissingModuleError(
-    response: ModuleRenderResponse,
+    response: DefinitionBuildResult,
     moduleURL: string,
   ): boolean {
     if (
@@ -1922,52 +1930,6 @@ export class CachingDefinitionLookup implements DefinitionLookup {
     }
   }
 
-  private async getModuleDefinitionsViaPrerenderer(
-    moduleUrl: string,
-    realmURL: string,
-    userId: string,
-    priority?: number,
-  ): Promise<ModuleRenderResponse> {
-    let permissions = await fetchUserPermissions(this.#dbAdapter, {
-      userId,
-      includePublicRealms: true,
-    });
-    // A definition is cached and read by every realm that uses the module, so
-    // the render that produces one runs under realm authority.
-    let auth = this.#createPrerenderAuth(userId, permissions, {
-      realmAuthority: true,
-    });
-    // A populate exists because no usable row was found, which on the write
-    // path is precisely because the module's bytes just changed — so the tab
-    // this render lands on is the one most likely to be holding the module it
-    // superseded. Threading the realm's loader epoch lets the module route
-    // decide: it resets the tab's loader when the epoch differs from the one
-    // that tab last cleared for, so a rewritten module costs one reset per
-    // tab and a realm whose modules have not changed costs none. Without it
-    // the render imports out of whatever the tab already evaluated and the
-    // definition we cache under the new bytes' URL describes the old ones.
-    //
-    // A read per populate, not per lookup: cache hits never reach here.
-    let loaderEpoch = await readRealmLoaderEpoch(this.#dbAdapter, realmURL);
-    // One line per candidate, not per lookup: `populationCandidates` probes
-    // each executable extension in turn, so one miss on an extensionless URL
-    // reaches here several times and names modules that need not exist. The
-    // once-per-lookup cache-effectiveness signal is the MISS line in
-    // `loadDefinitionCacheEntryUncached`, which deliberately excludes these
-    // probes; this says only which candidate was sent, on the key channel that
-    // is off unless `LOG_LEVELS` asks for it.
-    keyLog.debug(`PRERENDER candidate=${moduleUrl} realm=${realmURL}`);
-    return await this.#prerenderer.prerenderModule({
-      affinityType: 'realm',
-      affinityValue: realmURL,
-      realm: realmURL,
-      url: moduleUrl,
-      auth,
-      priority,
-      renderOptions: { loaderEpoch },
-    });
-  }
-
   private async readFromDatabaseCache(
     moduleUrl: string,
     cacheScope: CacheScope,
@@ -1985,6 +1947,7 @@ export class CachingDefinitionLookup implements DefinitionLookup {
           ['resolved_realm_url =', param(resolvedRealmURL)],
           ['cache_scope =', param(cacheScope)],
           ['auth_user_id =', param(authUserId)],
+          ['builder =', param(TAB_BUILDER)],
           any([
             ['url =', param(moduleUrl)],
             ['file_alias =', param(moduleAlias)],
@@ -2064,6 +2027,7 @@ export class CachingDefinitionLookup implements DefinitionLookup {
           ['resolved_realm_url =', param(query.resolvedRealmURL)],
           ['cache_scope =', param(query.cacheScope)],
           ['auth_user_id =', param(query.authUserId)],
+          ['builder =', param(TAB_BUILDER)],
           any([
             ['url IN', ...moduleList],
             ['file_alias IN', ...moduleList],
@@ -2186,7 +2150,7 @@ export class CachingDefinitionLookup implements DefinitionLookup {
   // count (`consecutiveTransientFailures`); any other outcome starts afresh.
   private async persistDefinitionCacheEntry(
     moduleUrl: string,
-    response: ModuleRenderResponse,
+    response: DefinitionBuildResult,
     resolvedRealmURL: string,
     cacheScope: CacheScope,
     userId: string,
@@ -2317,6 +2281,7 @@ export class CachingDefinitionLookup implements DefinitionLookup {
           ['resolved_realm_url =', param(resolvedRealmURL)],
           ['cache_scope =', param(cacheScope)],
           ['auth_user_id =', param(authUserId)],
+          ['builder =', param(TAB_BUILDER)],
           any([
             ['url IN', ...depList],
             ['file_alias IN', ...depList],

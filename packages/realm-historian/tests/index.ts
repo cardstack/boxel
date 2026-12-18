@@ -20,5 +20,6 @@ import './scan-test.ts';
 import './enable-test.ts';
 import './deletion-test.ts';
 import './reconciler-test.ts';
+import './liveness-test.ts';
 
 QUnit.start();

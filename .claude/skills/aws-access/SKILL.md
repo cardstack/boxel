@@ -398,6 +398,8 @@ The behavioral rule is the third layer — defense-in-depth for the operations t
 
 When constructing a query, the cheapest sanity check is: does the SQL begin with `SELECT`, `EXPLAIN`, `SHOW`, `WITH ... SELECT`, or another read-only form? If not, do not run it.
 
+`COPY ... TO STDOUT`, of a table or a `(SELECT ...)`, is one such read-only form: it needs only SELECT, and it streams rows that contain tabs or newlines in a form a script can parse safely (`scripts/measure-boxel-ui-usage/run.sh` uses it). The query in the parentheses must itself be a read-only form: `COPY (INSERT|UPDATE|DELETE|MERGE ... RETURNING ...) TO STDOUT` writes. No other `COPY` is read-only: `COPY ... FROM`, `COPY ... TO '<file>'` and `COPY ... TO PROGRAM` are not.
+
 ### What's actually in the database
 
 The `indexing-diagnostics` skill is the right entry point for `boxel_index` / `boxel_index_pending` / `error_doc` exploration — it documents the schema, the `diagnostics` JSONB shape, and the canonical query patterns. This skill only covers _getting connected_; the queries themselves live there.

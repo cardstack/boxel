@@ -43,6 +43,7 @@ import {
   sendResponseForNotFound,
   sendResponseForUnauthorizedRequest,
   sendResponseForUnprocessableEntity,
+  searchShedResponse,
   setContextResponse,
 } from '../middleware/index.ts';
 import { pseudonym } from '../lib/oauth-provider/events.ts';
@@ -50,6 +51,7 @@ import { tagGuard } from '../lib/route-guards.ts';
 import { normalizeRealmURL } from '../utils/realm-url.ts';
 import type { ClearHost } from './clear.ts';
 import type { ServerClearance, Target } from './clearance.ts';
+import { searchShedding } from './limits.ts';
 import type {
   AdmittedRequester,
   ServerCallers,
@@ -147,6 +149,11 @@ export async function answerRefusal(
     case 'invalid-query':
       await setContextResponse(ctxt, buildSearchErrorResponse(message));
       return;
+    // A search the admission gate shed (`searchShedding`), answered as the
+    // search middleware answers one.
+    case 'overloaded':
+      await setContextResponse(ctxt, searchShedResponse(message));
+      return;
     case 'run-staged':
     case 'index-unavailable':
     case 'rate-limited':
@@ -201,14 +208,15 @@ function requireChallenge(
 // What a route reads of its request and writes as its answer, around the
 // procedure `serve` runs: the codec that is the whole of a route's own code
 // (ADR 055 §1.1).
-export interface ServeCodec<I, O, R extends Requester> {
+export interface ServeCodec<I, O, R extends Requester, D = ClearHost> {
   // What the call is about, read before Clear (`callerTarget`,
-  // `realmTarget`). A target that is malformed or that this server doesn't
-  // hold is a refusal (`invalid-input`, `not-found`), answered as the
-  // route's own 400 or 404.
+  // `realmTarget`), from the request and the deps `serve` was given (`D`,
+  // what Clear reads unless the codec asks for more). A target that is
+  // malformed or that this server doesn't hold is a refusal
+  // (`invalid-input`, `not-found`), answered as the route's own 400 or 404.
   target(
     ctxt: Koa.Context,
-    deps: ClearHost,
+    deps: D,
   ): Target | Refusal | Promise<Target | Refusal>;
   // The rest of the input, decoded only once Clear admits the call.
   input(ctxt: Koa.Context): Promise<I | Refusal>;
@@ -283,7 +291,8 @@ export function realmTarget(
   };
 }
 
-function targetRefusal(
+// A target's refusal, naming the caller the request identified.
+export function targetRefusal(
   ctxt: Koa.Context,
   reason: RefusalReason,
   message: string,
@@ -302,7 +311,8 @@ function targetRefusal(
 // The realm server's HTTP adapter over a procedure (ADR 055 §1.1, §1.5):
 // Identify has run (`jwtMiddleware` put the requester on the request), so
 // this reads the target, runs the procedure through `execute`,
-// which clears the call and decodes the input after, and answers the result
+// which clears the call, sheds a search under load (`searchShedding`) and
+// decodes the input after, and answers the result
 // or the refusal through the one mapper. A throw from Clear is answered as
 // a check that didn't run; a `ProcedureFailure` the work throws with its own
 // status and words; any other throw from the work as the route's own
@@ -317,10 +327,14 @@ export function serve<
   O,
   C extends ServerCallers = 'user',
   H extends Partial<RealmServerDeps> = RealmServerDeps,
+  D = ClearHost,
 >(
   procedure: ServerProcedure<I, O, C, H>,
-  server: ClearHost & Pick<RealmServerDeps, 'oauthResource'> & NoInfer<H>,
-  codec: ServeCodec<I, O, AdmittedRequester<C>>,
+  server: ClearHost &
+    Pick<RealmServerDeps, 'oauthResource'> &
+    NoInfer<H> &
+    NoInfer<D>,
+  codec: ServeCodec<I, O, AdmittedRequester<C>, D>,
 ): (ctxt: Koa.Context, next: Koa.Next) => Promise<void> {
   let challenge = server.oauthResource?.challenge;
   let handler = async function (ctxt: Koa.Context, _next: Koa.Next) {
@@ -364,12 +378,17 @@ export function serve<
     }
     let executed: Executed<O, ServerClearance<AdmittedRequester<C>>>;
     try {
-      executed = await execute(server, procedure, {
-        requester,
-        target,
-        input: () => codec.input(ctxt),
-        transport: 'http',
-      });
+      executed = await execute(
+        server,
+        procedure,
+        {
+          requester,
+          target,
+          input: () => codec.input(ctxt),
+          transport: 'http',
+        },
+        searchShedding(ctxt),
+      );
     } catch (e: unknown) {
       if (e instanceof ClearFailed) {
         await couldNotClear(codec.failure ? e : e.cause);

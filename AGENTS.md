@@ -250,7 +250,7 @@ Five packages publish to npm — `packages/boxel-cli`, `packages/bxl`, `packages
 | `fix:` / `perf:` / `refactor:`                             | patch                            |
 | `chore:` / `docs:` / `test:` / `build:` / `ci:` / `style:` | none                             |
 
-Scopes are allowed: `feat(profile): …`. One title covers every published package a PR touches; each flow decides its own bump from it. Every other package in the monorepo is unaffected — a PR whose diff touches no published package takes a plain descriptive title with no prefix.
+Scopes are allowed: `feat(profile): …`. One title covers every published package a PR touches; each flow decides its own bump from it. While boxel-cli's npm version is on 0.x, a breaking change bumps its minor instead of its major, so a `!` title never moves it to 1.0.0; its plugin manifests, past 0.x, still take the major. Every other package in the monorepo is unaffected — a PR whose diff touches no published package takes a plain descriptive title with no prefix.
 
 A bumpable prefix is necessary but not sufficient: each flow also asks whether the merge changed anything its tarball ships, so a `fix:` touching only tests or CI config publishes nothing.
 

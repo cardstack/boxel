@@ -430,7 +430,7 @@ export function initialUse(
     needed.every(
       (s) => s.approved !== undefined && s.approved.interactive === interactive,
     );
-  if (batch.automation) {
+  if (batch.automation || batch.automations?.length) {
     return needed.some((s) => s.approved?.interactive)
       ? 'interactive'
       : 'automations';

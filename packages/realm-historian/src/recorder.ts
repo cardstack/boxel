@@ -182,6 +182,7 @@ import { checkLease, LeaseLostError } from './lease.ts';
 import { Semaphore } from './semaphore.ts';
 import type { RecordedRealm } from './realms.ts';
 import { reconcileRealm } from './reconciler.ts';
+import { emitRealmHistory, msSince } from './telemetry.ts';
 import {
   readRealmFile,
   walkRealm,
@@ -831,6 +832,7 @@ export class Recorder implements ManagedRecorder {
     }
     let reason = error instanceof Error ? error.message : String(error);
     log.error(`recording ${realm.url} stalled: ${reason}`, error);
+    emitRealmHistory({ kind: 'stalled', realm: realm.url, reason });
     this.#state = 'stalled';
     this.#discard();
     try {
@@ -1269,6 +1271,7 @@ export class Recorder implements ManagedRecorder {
         deletes.push(path);
       }
     }
+    let started = performance.now();
     let tree = await this.#tree.apply(this.#store, changes);
     let net = netChanges(this.#tree, tree, changes.keys());
 
@@ -1307,13 +1310,14 @@ export class Recorder implements ManagedRecorder {
               })),
             ].sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0)),
           };
+    let trailers = revisionTrailers(group, supersededPaths, includes);
     let message = buildMessage(
       revisionMessage({
         subject,
         writeCount: events.length,
         contentNotKept: net.length === 0,
       }),
-      revisionTrailers(group, supersededPaths, includes),
+      trailers,
     );
     let commit = await this.#writeRevision(
       tree,
@@ -1338,6 +1342,15 @@ export class Recorder implements ManagedRecorder {
       this.#tree = tree;
       this.#options.onCommits?.(1);
     }
+    this.#reportRevision(
+      commit,
+      subject.kind,
+      trailers,
+      tree,
+      net,
+      started,
+      group,
+    );
     this.#settleSuperseded(
       [...finals.keys()].filter((path) => !superseded.has(path)),
     );
@@ -1495,6 +1508,14 @@ export class Recorder implements ManagedRecorder {
       for (let path of await this.#pathsChangedSince(since)) {
         result.changes.delete(path);
       }
+      emitRealmHistory({
+        kind: 'sweep',
+        realm: realm.url,
+        durationMs: msSince(started),
+        files: result.files,
+        bytesRead: result.bytesRead,
+        differ,
+      });
       log.info(
         `walked ${realm.url} in ${Math.round(performance.now() - started)}ms: ${result.files} file(s), ${result.bytesRead} byte(s) read, ${differ} path(s) differ from the path state, ${differ - result.changes.size} of them changed by later events`,
       );
@@ -1714,6 +1735,7 @@ export class Recorder implements ManagedRecorder {
         deletes.push(swept.path);
       }
     }
+    let started = performance.now();
     let tree = await this.#tree.apply(this.#store, changes);
     let net = netChanges(this.#tree, tree, changes.keys()).sort((a, b) =>
       a.path < b.path ? -1 : a.path > b.path ? 1 : 0,
@@ -1786,6 +1808,15 @@ export class Recorder implements ManagedRecorder {
       this.#tree = tree;
       this.#options.onCommits?.(1);
     }
+    this.#reportRevision(
+      commit,
+      subject.kind,
+      trailers,
+      tree,
+      net,
+      started,
+      scan,
+    );
     if (scan) {
       this.#sweepEpoch++;
     }
@@ -1909,6 +1940,7 @@ export class Recorder implements ManagedRecorder {
         deletes.push(change.path);
       }
     }
+    let started = performance.now();
     let tree = await this.#tree.apply(this.#store, changes);
     let net = netChanges(this.#tree, tree, changes.keys());
     if (net.length === 0) {
@@ -1917,17 +1949,18 @@ export class Recorder implements ManagedRecorder {
       );
       return;
     }
+    let trailers: Trailers = {
+      channel: ['system'],
+      writeCount: ['0'],
+      includesSuperseded: net.flatMap(({ path }) =>
+        (named.get(path) ?? []).map((revision) =>
+          formatIncludesSuperseded({ revision, path }),
+        ),
+      ),
+    };
     let message = buildMessage(
       revisionMessage({ subject: { kind: 'unattributed' }, writeCount: 0 }),
-      {
-        channel: ['system'],
-        writeCount: ['0'],
-        includesSuperseded: net.flatMap(({ path }) =>
-          (named.get(path) ?? []).map((revision) =>
-            formatIncludesSuperseded({ revision, path }),
-          ),
-        ),
-      },
+      trailers,
     );
     let at = Math.max(...finals.map(({ change }) => change.capturedAt));
     let commit = await this.#writeRevision(
@@ -1955,6 +1988,7 @@ export class Recorder implements ManagedRecorder {
       this.#tree = tree;
       this.#options.onCommits?.(1);
     }
+    this.#reportRevision(commit, 'unattributed', trailers, tree, net, started);
     this.#settleSuperseded(net.map(({ path }) => path));
     log.info(
       `recorded ${commit} for ${realm.url}: unattributed changes to ${net.length} path(s), superseding writes in ${[...new Set([...named.values()].flat())].join(', ')}`,
@@ -2043,6 +2077,7 @@ export class Recorder implements ManagedRecorder {
         deletes.push(change.path);
       }
     }
+    let started = performance.now();
     let tree = await this.#tree.apply(this.#store, changes);
     let net = netChanges(this.#tree, tree, changes.keys()).sort((a, b) =>
       a.path < b.path ? -1 : a.path > b.path ? 1 : 0,
@@ -2061,14 +2096,15 @@ export class Recorder implements ManagedRecorder {
       return { outcome: 'unchanged' };
     }
     let includes = this.#includesSuperseded(net.map(({ path }) => path));
+    let trailers: Trailers = {
+      channel: ['system'],
+      writeCount: ['0'],
+      ...(includes.length > 0 ? { includesSuperseded: includes } : {}),
+      ...(gap ? { gap: ['true'] } : {}),
+    };
     let message = buildMessage(
       revisionMessage({ subject: { kind: 'unattributed' }, writeCount: 0 }),
-      {
-        channel: ['system'],
-        writeCount: ['0'],
-        ...(includes.length > 0 ? { includesSuperseded: includes } : {}),
-        ...(gap ? { gap: ['true'] } : {}),
-      },
+      trailers,
     );
     let commit = await this.#writeRevision(
       tree,
@@ -2092,6 +2128,7 @@ export class Recorder implements ManagedRecorder {
       this.#tree = tree;
       this.#options.onCommits?.(1);
     }
+    this.#reportRevision(commit, 'unattributed', trailers, tree, net, started);
     this.#settleSuperseded(net.map(({ path }) => path));
     let summary = `recorded ${commit} for ${realm.url}: unattributed changes to ${net.length} path(s)`;
     if (gap) {
@@ -2103,6 +2140,52 @@ export class Recorder implements ManagedRecorder {
       );
     }
     return { outcome: 'recorded', revision: commit };
+  }
+
+  // The revision's `revision` record (`telemetry.ts`).
+  #reportRevision(
+    revision: string,
+    subject: string,
+    trailers: Trailers,
+    tree: HeadTree,
+    net: { path: string }[],
+    started: number,
+    group?: Group,
+  ): void {
+    let range = parseJournalSeq(trailers.journalSeq?.[0] ?? '');
+    // A loop, not `Math.max(...)`, which throws past ~100k arguments, and
+    // HEAD has already moved.
+    let captureMsMax: number | undefined;
+    for (let { event, changes } of group?.events ?? []) {
+      for (let { capturedAt } of changes.values()) {
+        let ms = capturedAt - timeOf(event);
+        captureMsMax =
+          captureMsMax === undefined ? ms : Math.max(captureMsMax, ms);
+      }
+    }
+    emitRealmHistory({
+      kind: 'revision',
+      realm: this.#options.realm.url,
+      revision,
+      subject: trailers.gap ? 'gap' : subject,
+      ...(range ? { seqFirst: range.first, seqLast: range.last } : {}),
+      operationIds: trailers.operationIds ?? [],
+      events: Number(trailers.writeCount?.[0] ?? 0),
+      paths: net.length,
+      sizeOnly: net.filter(({ path }) => tree.entry(path)?.mode === TREE_MODE)
+        .length,
+      superseded: trailers.superseded?.length ?? 0,
+      includesSuperseded: trailers.includesSuperseded?.length ?? 0,
+      partial: trailers.partial?.[0] === 'true',
+      commitMs: msSince(started),
+      ...(group
+        ? {
+            lagMs: Date.now() - group.state.earliestAt,
+            closedBy: group.closedBy,
+          }
+        : {}),
+      ...(captureMsMax !== undefined ? { captureMsMax } : {}),
+    });
   }
 
   async #writeRevision(

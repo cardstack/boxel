@@ -20,6 +20,7 @@ import {
   buildRegistry,
 } from '../../lib/oauth-provider/registry.ts';
 import { ensureMatrixAdminUser, setupDB } from '../helpers/index.ts';
+import { noLimits } from '@cardstack/runtime-common/realm-procedures/contract';
 import { execute } from '../../realm-procedures/server.ts';
 import {
   clearedDepsFor,
@@ -79,6 +80,7 @@ module(`realm-procedures/${basename(import.meta.filename)}`, function (hooks) {
         input: async () => ({}),
         transport: 'http',
       },
+      noLimits,
     );
     return isRefusal(executed) ? executed : executed.result;
   }

@@ -125,6 +125,9 @@ export interface AutomationSummaryAttributes {
   // The automation's run in progress, leaving out a Preview, or null: the
   // run running, or else the run waiting for batched AI.
   currentRun: AutomationSummaryCurrentRun | null;
+  // ISO time: when the automation's card last changed, as the index last
+  // read the card, or null when the index holds no readable card.
+  lastChangedAt: string | null;
   // The automation's open batches of AI requests (`readOpenAIBatches`): how
   // many there are and the earliest deadline among them, or null when there
   // are none.
@@ -294,6 +297,7 @@ export async function answerAutomationList({
         lastResult: lastRun?.result ?? null,
         lastFinishedAt: lastRun?.finishedAt ?? null,
         currentRun: currentRuns.get(automationId) ?? null,
+        lastChangedAt: lastChangedAt(instance),
         openBatches: openBatches.get(automationId) ?? null,
         notice: notices.get(automationId) ?? null,
       },
@@ -306,6 +310,15 @@ export async function answerAutomationList({
       }) || a.id.localeCompare(b.id),
   );
   return { status: 200, document: { data, meta: { directWriter: true } } };
+}
+
+function lastChangedAt(
+  instance: IndexedInstanceSource['instance'] | undefined,
+): string | null {
+  let seconds = instance?.meta?.lastModified;
+  return typeof seconds === 'number' && Number.isFinite(seconds)
+    ? new Date(seconds * 1000).toISOString()
+    : null;
 }
 
 function cardTitle(attributes: Record<string, unknown>): string | null {

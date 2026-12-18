@@ -6,11 +6,9 @@ import {
   emitSearchTiming,
   ifNoneMatchMatches,
   requestedLinkShape,
-  sanitizeConsumingRealmHeader,
   sanitizeLoggingCorrelationId,
   SearchBoundError,
   SupportedMimeType,
-  X_BOXEL_CONSUMING_REALM_HEADER,
   X_BOXEL_LINK_SHAPE_HEADER,
   X_BOXEL_LOGGING_CORRELATION_ID_HEADER,
   type CodeRef,
@@ -31,9 +29,11 @@ import {
   withSearchConnectionTenant,
 } from '../middleware/index.ts';
 import {
-  federatedRealmsOf,
-  getSearchRequestPayload,
-} from '../middleware/multi-realm-authorization.ts';
+  federatedPayloadOf,
+  federatedReadInput,
+  federatedRealmsTarget,
+  type FederatedTargetDeps,
+} from './federated-read-codec.ts';
 import type { RealmRegistryReconciler } from '../lib/realm-registry-reconciler.ts';
 import type { JobScopedSearchCache } from '../job-scoped-search-cache.ts';
 import { LiveSearchCache } from '../live-search-cache.ts';
@@ -86,23 +86,24 @@ export default function searchCodec(opts: {
   // defaults. A test supplies a `ttlMs: 0` cache (coalescing on, retention
   // off) to make two sequential callers each compute.
   liveSearchCache?: LiveSearchCache;
-}): ServeCodec<SearchEntriesInput, PreparedSearch, Requester> {
+}): ServeCodec<
+  SearchEntriesInput,
+  PreparedSearch,
+  Requester,
+  FederatedTargetDeps
+> {
   let { reconciler, searchCache, dbAdapter, virtualNetwork } = opts;
   let liveSearchCache = opts.liveSearchCache ?? new LiveSearchCache();
   return {
-    // The realms the request names, each registered, which
-    // `identifyFederatedCaller` read before it verified the credential.
-    target: (ctxt) => ({ kind: 'realms', realms: federatedRealmsOf(ctxt) }),
+    target: federatedRealmsTarget,
     input: async (ctxt) => ({
-      payload: getSearchRequestPayload(ctxt),
+      ...federatedReadInput(ctxt),
+      payload: federatedPayloadOf(ctxt),
       duringPrerender: ctxt.get(DURING_PRERENDER_HEADER).length > 0,
       jobPriority: sanitizeJobPriorityHeader(
         ctxt.get(PRERENDER_JOB_PRIORITY_HEADER),
       ),
       prerenderJobId: sanitizePrerenderJobId(ctxt.get(PRERENDER_JOB_ID_HEADER)),
-      consumingRealm: sanitizeConsumingRealmHeader(
-        ctxt.get(X_BOXEL_CONSUMING_REALM_HEADER),
-      ),
       requestedLinkShape: requestedLinkShape(
         ctxt.get(X_BOXEL_LINK_SHAPE_HEADER),
       ),

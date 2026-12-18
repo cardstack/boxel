@@ -1,3 +1,4 @@
+import type { CallerLimit } from './lib/oauth-provider/caller-limit.ts';
 import { bearerChallenge } from './lib/oauth-provider/resource.ts';
 import { findOrMountRealm } from './lib/realm-routing.ts';
 import type {
@@ -106,6 +107,7 @@ import {
   submitAIBatch,
 } from './realm-procedures/procedures/ai-batches.ts';
 import { handleAIBatchCallback } from './handlers/handle-ai-batch-callback.ts';
+import { waitingAutomationApprovals } from './realm-procedures/procedures/waiting-automation-approvals.ts';
 import {
   AI_BATCHES_PATH,
   AI_BATCH_CALLBACK_PATH,
@@ -139,14 +141,17 @@ import handlePrerenderProxy from './handlers/handle-prerender-proxy.ts';
 import searchCodec from './handlers/handle-search.ts';
 import type { JobScopedSearchCache } from './job-scoped-search-cache.ts';
 import type { LiveSearchCache } from './live-search-cache.ts';
-import handleRealmIndexCounts from './handlers/handle-realm-index-counts.ts';
-import handleRealmInfo from './handlers/handle-realm-info.ts';
-import handleFederatedTypes from './handlers/handle-federated-types.ts';
-import {
-  identifyFederatedCaller,
-  multiRealmAuthorization,
-} from './middleware/multi-realm-authorization.ts';
+import { realmIndexCountsCodec } from './handlers/handle-realm-index-counts.ts';
+import { realmInfoCodec } from './handlers/handle-realm-info.ts';
+import { cardTypeSummariesCodec } from './handlers/handle-federated-types.ts';
+import { identifyFederatedCaller } from './middleware/identify-federated-caller.ts';
+import { federatedRealms } from './lib/federated-realms.ts';
 import { searchEntries } from './realm-procedures/procedures/search-entries.ts';
+import {
+  readCardTypeSummaries,
+  readRealmIndexCounts,
+  readRealmInfo,
+} from './realm-procedures/procedures/federated-reads.ts';
 import handleDownloadRealm from './handlers/handle-download-realm.ts';
 import {
   handleBotRegistrationRequest,
@@ -239,6 +244,7 @@ import {
   handleListKeyBindings,
   handlePreviewKeyBindings,
   handleKeyBindingBatch,
+  waitingAutomationApprovalsCodec,
   handleRevokeKeyBinding,
 } from './handlers/handle-key-bindings.ts';
 import {
@@ -406,6 +412,8 @@ export type CreateRoutesArgs = {
   // the secure origin is answered only for requests from its origin, and key
   // write tickets are minted for requests from its origin and for the CLI.
   secureOriginURL?: URL;
+  // The caller limit on first-time account setups. Unset, `ACCOUNT_SETUP_LIMIT`.
+  accountSetupCallerLimit?: CallerLimit;
   // The Google client the secure window signs in with. Unset, the secure
   // window offers only a password.
   googleSignIn?: GoogleSignInConfig;
@@ -458,7 +466,7 @@ export function createRoutes(args: CreateRoutesArgs) {
       admitsCommandTabTokens?: boolean;
     } = {},
   ) => userTokenMiddleware(secretSeed, dbAdapter, { ...opts, boxelApi });
-  let multiRealmDeps = { ...args, boxelApi };
+  let federatedDeps = { ...args, boxelApi };
   // The realm server as its procedures and its Clear read it, for the
   // routes served from a procedure (`serve`), with the Boxel API's scopes and
   // challenge for an OAuth caller Clear refuses. A run's change is reported
@@ -466,6 +474,7 @@ export function createRoutes(args: CreateRoutesArgs) {
   let server: RealmServerDeps = {
     ...args,
     matrixServerName: args.matrixClient.serverName,
+    federatedRealms: federatedRealms(args),
     reportRunChange: realmServerRunChangeReporter({
       ...args,
       background: true,
@@ -750,6 +759,15 @@ export function createRoutes(args: CreateRoutesArgs) {
     jwtMiddleware(args.realmSecretSeed, args.dbAdapter),
     handleApproveKeyBindings(args),
   );
+  router.get(
+    `${KEY_BINDINGS_PATH}/waiting`,
+    jwtMiddleware(args.realmSecretSeed, args.dbAdapter),
+    serve(
+      waitingAutomationApprovals,
+      server,
+      waitingAutomationApprovalsCodec(args),
+    ),
+  );
   router.post(
     `${KEY_BINDINGS_PATH}/batch`,
     jwtMiddleware(args.realmSecretSeed, args.dbAdapter),
@@ -963,12 +981,12 @@ export function createRoutes(args: CreateRoutesArgs) {
   );
   // The federated search, served from its procedure: the realms it names,
   // each host URL among them translated to its realm's URL first, are
-  // Clear's `realms` target, read by `identifyFederatedCaller` before it
-  // verifies the credential.
+  // Clear's `realms` target, read by the codec (`federatedRealmsTarget`)
+  // once `identifyFederatedCaller` has verified the credential.
   router.all(
     '/_federated-search',
     translateFederatedSearchAtHostURLs(args.hostURLResolver),
-    identifyFederatedCaller(multiRealmDeps),
+    identifyFederatedCaller(federatedDeps),
     serve(
       searchEntries,
       server,
@@ -981,30 +999,23 @@ export function createRoutes(args: CreateRoutesArgs) {
       }),
     ),
   );
+  // The other federated reads, each served from its procedure the same way:
+  // the realms they name are Clear's `realms` target, which refuses a realm
+  // the caller can't read.
   router.all(
     '/_federated-info',
-    multiRealmAuthorization(multiRealmDeps),
-    handleRealmInfo({
-      dbAdapter: args.dbAdapter,
-      reconciler: args.reconciler,
-      serverURL: args.serverURL,
-    }),
+    identifyFederatedCaller(federatedDeps),
+    serve(readRealmInfo, server, realmInfoCodec),
   );
   router.all(
     '/_federated-index-counts',
-    multiRealmAuthorization(multiRealmDeps),
-    handleRealmIndexCounts({
-      dbAdapter: args.dbAdapter,
-      reconciler: args.reconciler,
-    }),
+    identifyFederatedCaller(federatedDeps),
+    serve(readRealmIndexCounts, server, realmIndexCountsCodec),
   );
   router.all(
     '/_federated-types',
-    multiRealmAuthorization(multiRealmDeps),
-    handleFederatedTypes({
-      dbAdapter: args.dbAdapter,
-      reconciler: args.reconciler,
-    }),
+    identifyFederatedCaller(federatedDeps),
+    serve(readCardTypeSummaries, server, cardTypeSummariesCodec),
   );
   router.post(
     '/_prerender-card',

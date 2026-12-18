@@ -346,13 +346,53 @@ module('Acceptance | open the secure window', function (hooks) {
     );
     await assert.rejects(
       tool.execute({ mode: 'review-changes', automation }),
-      /automation is for the approve mode only/,
+      /automation and automations are for the approve mode only/,
       'another mode takes no automation',
     );
     await assert.rejects(
       tool.execute({ mode: 'approve', automation: 'javascript:alert(1)' }),
       /automation must be a URL or a prefix-form id/,
       'an automation that is not a URL',
+    );
+  });
+
+  test('approving several automations opens the window once, for their automation cards alone', async function (assert) {
+    let { calls } = stubWindowOpen(window);
+    await visitWeatherStation();
+    let { toolContext } = getService('tool-service');
+    let tool = new OpenSecureWindowTool(toolContext);
+    let automations = [1, 2, 3, 4, 5].map(
+      (n) => `${testRealmURL}Automation/bot-${n}`,
+    );
+    await tool.execute({ mode: 'approve', automations });
+    assert.strictEqual(calls.length, 1, 'one popup for all of them');
+    let opened = new URL(calls[0].url);
+    assert.strictEqual(opened.pathname.split('/').pop(), 'approve');
+    assert.strictEqual(opened.search, '');
+    assert.deepEqual(
+      Object.fromEntries(new URLSearchParams(opened.hash.slice(1))),
+      { automations: automations.map(encodeURIComponent).join(',') },
+      'the automation cards, never their operations',
+    );
+    await assert.rejects(
+      tool.execute({
+        mode: 'approve',
+        automations,
+        automation: automations[0],
+      }),
+      /names their automation cards \(automations\) alone/,
+      'an approval of several automations names nothing else',
+    );
+    await assert.rejects(
+      tool.execute({ mode: 'review-changes', automations }),
+      /automation and automations are for the approve mode only/,
+    );
+    await assert.rejects(
+      tool.execute({
+        mode: 'approve',
+        automations: [automations[0], 'javascript:alert(1)'],
+      }),
+      /automations must be a URL or a prefix-form id/,
     );
   });
 

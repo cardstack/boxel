@@ -769,6 +769,7 @@ export class RealmServer {
   private searchCache: JobScopedSearchCache;
   private liveSearchCache: LiveSearchCache | undefined;
   private linkShapePolicy: LinkShapePolicy | undefined;
+  private accountSetupCallerLimit: CallerLimit | undefined;
   private clientAddress: ReturnType<typeof clientAddressSettingsFromEnv>;
   private secureOrigin: SecureOrigin | undefined;
   private accountSwitcherEnabled: boolean;
@@ -812,6 +813,7 @@ export class RealmServer {
     liveSearchCache,
     linkShapePolicy,
     clientAddress: clientAddressSettings,
+    accountSetupCallerLimit,
     secureOriginURL,
     secureOriginAppOrigins = [],
     accountSwitcherEnabled = false,
@@ -891,6 +893,8 @@ export class RealmServer {
     // How the caller's address is worked out from each request. Unset, read
     // from the environment (see `clientAddressSettingsFromEnv`).
     clientAddress?: ReturnType<typeof clientAddressSettingsFromEnv>;
+    // The caller limit on first-time account setups. Unset, `ACCOUNT_SETUP_LIMIT`.
+    accountSetupCallerLimit?: CallerLimit;
     // Where the secure origin's page shell is served (see
     // `lib/secure-origin.ts`). Requests to its host are answered by the
     // secure origin alone. Unset, this server has no secure origin.
@@ -1016,6 +1020,7 @@ export class RealmServer {
     this.searchCache = searchCache ?? new JobScopedSearchCache(dbAdapter);
     this.liveSearchCache = liveSearchCache;
     this.linkShapePolicy = linkShapePolicy;
+    this.accountSetupCallerLimit = accountSetupCallerLimit;
     this.clientAddress =
       clientAddressSettings ?? clientAddressSettingsFromEnv(process.env);
     this.googleSignIn = googleSignIn;
@@ -1263,6 +1268,7 @@ export class RealmServer {
           searchCache: this.searchCache,
           liveSearchCache: this.liveSearchCache,
           linkShapePolicy: this.linkShapePolicy,
+          accountSetupCallerLimit: this.accountSetupCallerLimit,
           secureOriginURL: this.secureOrigin?.url,
           googleSignIn: this.googleSignIn,
           connectEnabled: this.connectEnabled,

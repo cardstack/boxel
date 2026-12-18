@@ -10,16 +10,19 @@ import type { OAuthScope } from '@cardstack/runtime-common/oauth-route-admission
 import {
   executeProcedure,
   type Executed,
+  type LimitsStep,
 } from '@cardstack/runtime-common/realm-procedures/contract';
 import type { ChallengeWording } from '@cardstack/runtime-common/realm-procedures/http';
 import type { ReportRunChange } from '@cardstack/runtime-common';
 import type { CreateRoutesArgs } from '../routes.ts';
 import { clear, type ClearHost } from './clear.ts';
+import type { FederatedRealms } from './federated-realms.ts';
 import type { ServerClearance } from './clearance.ts';
 import type {
   AdmittedRequester,
   ServerCall,
   ServerCallers,
+  ServerDescriptor,
   ServerProcedure,
 } from './procedure.ts';
 
@@ -40,10 +43,15 @@ export type RealmServerDeps = CreateRoutesArgs & {
   // Told when a call changes an automation run: Clear stopping a run whose
   // person is no longer a direct writer, or a run's call ending it at a cap.
   reportRunChange?: ReportRunChange;
+  // The realms the federated reads read, mounted on demand.
+  federatedRealms: FederatedRealms;
 };
 
 // Runs a realm-server procedure for a call: cleared by the realm server's
-// Clear over `server`, run over `server` as the procedure's host. `server`
+// Clear over `server`, held to `limits` (ADR 055 §1.5), run over `server` as
+// the procedure's host. Each transport builds its own `limits`: the route's
+// adapter sheds a search under load, and `/mcp` also takes the prerender
+// pool's bucket a procedure names. `server`
 // holds at least what Clear reads and what the procedure declares; the
 // routes and `/mcp` hand the whole `RealmServerDeps`. `C` is who the
 // procedure's posture admits, so the clearance names the requester Clear
@@ -57,12 +65,17 @@ export async function execute<
   server: ClearHost & NoInfer<H>,
   procedure: ServerProcedure<I, O, C, H>,
   call: ServerCall<I>,
+  limits: LimitsStep<
+    ServerClearance<AdmittedRequester<C>>,
+    ServerDescriptor<C>
+  >,
 ): Promise<Executed<O, ServerClearance<AdmittedRequester<C>>>> {
   return await executeProcedure(
     procedure,
     call,
     (requester, descriptor, target, transport) =>
       clear(requester, descriptor, target, transport, server),
+    limits,
     server,
   );
 }

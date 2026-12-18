@@ -269,13 +269,16 @@ export interface RealmOAuthResource {
     resource: string;
   }): Promise<OAuthLookupResult>;
   // Records a verified caller the realm refused, for the provider's
-  // telemetry, with the resource whose route map or ceiling refused it. The
-  // realm logs its own line with the route as well. A hook that throws
-  // doesn't change the refusal: the realm logs the error and answers as it
-  // would without the hook.
+  // telemetry, with the resource whose route map or ceiling refused it and
+  // the route the realm's router selected: its method, and the path pattern
+  // it registered, which is undefined for a dispatch on the request's path
+  // alone (it has no route). The realm logs its own line with the URL as
+  // well. A hook that throws doesn't change the refusal: the realm logs the
+  // error and answers as it would without the hook.
   refused?(
     caller: OAuthCaller,
     reason: OAuthCallerRefusal,
     resource: string,
+    route: { method: string; path: string | undefined },
   ): void;
 }
