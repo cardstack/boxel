@@ -233,23 +233,18 @@ export class ClearFailed extends Error {
   }
 }
 
-// The statuses a procedure's work may fail with: an error of the server's
-// own (500), a behavior the server doesn't implement (501), an upstream that
-// refused or answered badly (502), a service the work needs that can't be
-// reached or isn't configured (503), and an upstream that didn't answer in
-// time (504).
-export type ProcedureFailureStatus = 500 | 501 | 502 | 503 | 504;
+// The statuses a procedure's work may fail with: any 5xx. Among them an
+// error of the server's own (500), a behavior the server doesn't implement
+// (501), an upstream that refused or answered badly (502), a service the
+// work needs that can't be reached or isn't configured (503), an upstream
+// that didn't answer in time (504), and any other 5xx a failure the work
+// passes on was recorded with, such as an index row's error.
+export type ProcedureFailureStatus = number;
 
 export function isProcedureFailureStatus(
   status: number,
 ): status is ProcedureFailureStatus {
-  return (
-    status === 500 ||
-    status === 501 ||
-    status === 502 ||
-    status === 503 ||
-    status === 504
-  );
+  return Number.isInteger(status) && status >= 500 && status <= 599;
 }
 
 // What a failure says beyond its message, for a transport that words it with
@@ -280,6 +275,11 @@ export class ProcedureFailure extends Error {
     detail: ProcedureFailureDetail = {},
   ) {
     super(message);
+    if (!isProcedureFailureStatus(status)) {
+      throw new Error(
+        `a procedure fails only with a 5xx status, not ${status}: ${message}`,
+      );
+    }
     this.name = 'ProcedureFailure';
     this.status = status;
     this.detail = detail;

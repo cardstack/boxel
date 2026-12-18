@@ -12,6 +12,7 @@
 // refusal, a malformed query) are answered with the search's error bodies.
 // Nothing here logs: a refusal is logged where it is decided.
 
+import { STATUS_CODES } from 'http';
 import type Koa from 'koa';
 import * as Sentry from '@sentry/node';
 import {
@@ -172,14 +173,22 @@ export async function answerRefusal(
   }
 }
 
-// The reason phrase each status a procedure fails with is answered with.
-const FAILURE_STATUS_TEXT: Record<ProcedureFailureStatus, string> = {
+// The reason phrase a status a procedure fails with is answered with: the
+// server's own for the statuses its procedures word failures with, and
+// otherwise the standard one, or a generic one for a status that has none.
+const FAILURE_STATUS_TEXT: Partial<Record<ProcedureFailureStatus, string>> = {
   500: 'System Error',
   501: 'Not Implemented',
   502: 'Bad Gateway',
   503: 'Service Unavailable',
   504: 'Gateway Timeout',
 };
+
+function failureStatusText(status: ProcedureFailureStatus): string {
+  return (
+    FAILURE_STATUS_TEXT[status] ?? STATUS_CODES[status] ?? `HTTP ${status}`
+  );
+}
 
 // The answer for a failure the work threw (ADR 055 §1.3): its status, and
 // its message as the server's usual error body. The work reported it where
@@ -191,7 +200,7 @@ export async function answerFailure(
   await sendResponseForError(
     ctxt,
     failure.status,
-    FAILURE_STATUS_TEXT[failure.status],
+    failureStatusText(failure.status),
     failure.message,
   );
 }
