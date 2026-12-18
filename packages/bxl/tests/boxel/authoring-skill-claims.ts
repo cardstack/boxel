@@ -260,7 +260,14 @@ check('every call the skill lists as refused is refused', () => {
     ['@Env', () => expression(fx`@Env.region`), 'derive-context-banned'],
     ['$new', () => expression(fx`$new.total`), 'derive-context-banned'],
     ['$old', () => expression(fx`$old.total`), 'derive-context-banned'],
-    ['def', () => expression(jq`def f: . + 1; f`), 'derive-def-banned'],
+    [
+      'def',
+      () =>
+        expression(
+          jq`def countdown: if . > 0 then . - 1 | countdown else . end; countdown`,
+        ),
+      'derive-def-recursive',
+    ],
     [
       ['try', 'catch'],
       () => expression(jq`try .a catch "x"`),
