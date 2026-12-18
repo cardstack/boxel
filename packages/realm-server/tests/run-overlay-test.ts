@@ -1142,6 +1142,7 @@ export class Pal extends CardDef {
         SupportedMimeType.CardDependencies,
       ],
       ['_types', SupportedMimeType.CardTypeSummary],
+      ['_definition?module=pal&name=Pal', SupportedMimeType.JSONAPI],
       ['_indexing-errors', SupportedMimeType.JSONAPI],
       ['_publishability', SupportedMimeType.JSONAPI],
       ['_host-routes', SupportedMimeType.JSON],
