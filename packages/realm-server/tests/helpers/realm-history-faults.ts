@@ -37,6 +37,7 @@ import {
 } from '@cardstack/realm-historian/src/repo-format';
 import { isSweptPath } from '@cardstack/realm-historian/src/sweeper';
 import {
+  __testOnlyAdvanceClock,
   __testOnlyBefore,
   type StepHook,
 } from '@cardstack/realm-historian/src/testing';
@@ -70,6 +71,19 @@ export function aiAssistant({
     'X-Boxel-Write-Agent': agent,
     'X-Boxel-Write-Room': room,
     'X-Boxel-Write-Tool-Call': toolCall,
+  };
+}
+
+// The write context of one request of a `boxel realm push`. `final` marks the
+// push's last request.
+export function push(
+  id: string,
+  { final = false } = {},
+): Record<string, string> {
+  return {
+    'X-Boxel-Write-Channel': 'boxel-cli',
+    'X-Boxel-Push-Id': id,
+    ...(final ? { 'X-Boxel-Push-Final': 'true' } : {}),
   };
 }
 
@@ -230,6 +244,42 @@ export class RecordingRealm {
         `writing ${path} answered ${response.status}: ${response.text}`,
       );
     }
+  }
+
+  // Writes `files` in one `/_atomic` request, which records one event.
+  async batch(
+    files: Record<string, string>,
+    {
+      author = WRITER,
+      headers = {},
+    }: { author?: string; headers?: Record<string, string> } = {},
+  ): Promise<void> {
+    let req = this.request
+      .post('/_atomic')
+      .set('Accept', SupportedMimeType.JSONAPI)
+      .set('Authorization', this.auth(author));
+    for (let [name, value] of Object.entries(headers)) {
+      req = req.set(name, value);
+    }
+    let response = await req.send(
+      JSON.stringify({
+        'atomic:operations': Object.entries(files).map(([href, content]) => ({
+          op: 'add',
+          href,
+          data: { type: 'source', attributes: { content }, meta: {} },
+        })),
+      }),
+    );
+    if (response.status !== 201) {
+      throw new Error(
+        `writing a batch answered ${response.status}: ${response.text}`,
+      );
+    }
+  }
+
+  // Moves the running historian's clock `ms` further ahead of the database's.
+  advanceClock(ms: number): void {
+    __testOnlyAdvanceClock(this.historian!, ms);
   }
 
   // The realm's events, in the order the journal is read.
