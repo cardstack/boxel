@@ -150,7 +150,7 @@ export class ProgressBar extends Component<ProgressBarSignature> {
         .pretui-progress {
           height: 0.25rem;
           border-radius: var(--boxel-border-radius-2xs);
-          background-color: var(--pretui-progress-track, var(--inset));
+          background-color: var(--inset);
           overflow: hidden;
         }
         .pretui-progress-fill {
@@ -167,7 +167,7 @@ export class ProgressBar extends Component<ProgressBarSignature> {
           flex: 1;
           height: 0.25rem;
           border-radius: var(--boxel-border-radius-2xs);
-          background-color: var(--pretui-progress-track, var(--inset));
+          background-color: var(--inset);
           transition: background-color var(--pretui-dur-morph, 300ms) var(--pretui-ease-morph, ease-out);
         }
         .pretui-progress-step[data-on] {
