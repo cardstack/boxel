@@ -66,8 +66,8 @@ const Value: TemplateOnlyComponent<ValueSignature> = <template>
       --boxel-loading-indicator-size: var(--boxel-icon-xs);
     }
     .value.out-of-credit {
-      --icon-color: var(--destructive-ink, #ff0000);
-      color: var(--destructive-ink, #ff0000);
+      --icon-color: var(--destructive-ink);
+      color: var(--destructive-ink);
     }
   </style>
 </template>;
@@ -87,9 +87,10 @@ interface WithSubscriptionDataSignature {
         monthlyCredit: SubscriptionValue;
         additionalCredit: SubscriptionValue;
         dailyGrantNote: string[] | null;
-        // The note on the daily free credit, only on the day it topped the
-        // balance up.
-        dailyGrantToday: string[] | null;
+        // The note on the daily free credit for the account menu: when the
+        // next grant tops up a low balance, or, on the day a grant topped it
+        // up, that it did.
+        dailyGrantMenuNote: string[] | null;
         // The plan's monthly credit, as numbers, for a meter of what is left.
         monthlyCreditLeft: number | null;
         monthlyCreditIncluded: number | null;
@@ -247,9 +248,11 @@ export default class WithSubscriptionData extends Component<WithSubscriptionData
       : (this.creditsIncludedInPlanAllowance ?? null);
   }
 
-  private get dailyGrantToday() {
+  private get dailyGrantMenuNote() {
+    if (awaitsDailyGrant(this.billingService.subscriptionData)) {
+      return this.dailyGrantNote;
+    }
     if (
-      awaitsDailyGrant(this.billingService.subscriptionData) ||
       !this.lastDailyCreditGrantAt ||
       !isSameDay(new Date(this.lastDailyCreditGrantAt * 1000), nowDate())
     ) {
@@ -290,7 +293,7 @@ export default class WithSubscriptionData extends Component<WithSubscriptionData
           displayCreditIcon=true
         )
         dailyGrantNote=this.dailyGrantNote
-        dailyGrantToday=this.dailyGrantToday
+        dailyGrantMenuNote=this.dailyGrantMenuNote
         monthlyCreditLeft=this.monthlyCreditLeft
         monthlyCreditIncluded=this.monthlyCreditIncluded
         isOutOfPlanCreditAllowance=this.isOutOfPlanCreditAllowance

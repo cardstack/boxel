@@ -11,9 +11,11 @@ import LogOut from '@cardstack/boxel-icons/log-out';
 import Settings from '@cardstack/boxel-icons/settings';
 import { Badge } from '@cardstack/pretui/components/badge';
 import { Button } from '@cardstack/pretui/components/button';
+import { modifier } from 'ember-modifier';
 
 import { secureWindowURL } from '@cardstack/host/lib/secure-window';
 
+import type AccountMenuService from '@cardstack/host/services/account-menu';
 import type KeyNoticesService from '@cardstack/host/services/key-notices';
 import type MatrixService from '@cardstack/host/services/matrix-service';
 import type OAuthProviderService from '@cardstack/host/services/oauth-provider';
@@ -95,9 +97,12 @@ export default class AccountMenu extends Component<Signature> {
 
     <div
       class='profile-popover'
+      role='dialog'
+      aria-label='Account'
       data-theme='dark'
       data-test-profile-popover
       data-test-account-menu
+      {{this.manageFocus}}
       ...attributes
     >
       <AccountBox>
@@ -115,7 +120,7 @@ export default class AccountMenu extends Component<Signature> {
           {{on 'click' @toggleProfileSettings}}
           data-test-settings-button
         >
-          <Settings class='icon' aria-hidden='true' />
+          <Settings class='icon' width='18' height='18' aria-hidden='true' />
           Settings
         </Button>
         <Badge
@@ -134,7 +139,7 @@ export default class AccountMenu extends Component<Signature> {
             {{on 'click' this.keyNotices.openKeys}}
             data-test-profile-api-keys-button
           >
-            <KeyRound class='icon' aria-hidden='true' />
+            <KeyRound class='icon' width='18' height='18' aria-hidden='true' />
             API keys
           </Button>
         </Badge>
@@ -146,18 +151,18 @@ export default class AccountMenu extends Component<Signature> {
             {{on 'click' this.openConnectedApps}}
             data-test-profile-connected-apps-button
           >
-            <AppWindow class='icon' aria-hidden='true' />
+            <AppWindow class='icon' width='18' height='18' aria-hidden='true' />
             Connected apps
           </Button>
         {{/if}}
         <Button
           class='row'
-          @tone='danger'
+          @tone='neutral'
           @appearance='plain'
           {{on 'click' this.logout}}
           data-test-signout-button
         >
-          <LogOut class='icon' aria-hidden='true' />
+          <LogOut class='icon' width='18' height='18' aria-hidden='true' />
           Sign out
         </Button>
       </div>
@@ -165,6 +170,7 @@ export default class AccountMenu extends Component<Signature> {
   </template>
 
   @service declare matrixService: MatrixService;
+  @service declare private accountMenu: AccountMenuService;
   @service declare private keyNotices: KeyNoticesService;
   @service declare private oauthProvider: OAuthProviderService;
   @service declare private secureWindow: SecureWindowService;
@@ -177,6 +183,29 @@ export default class AccountMenu extends Component<Signature> {
     // the realm server couldn't answer then.
     void this.oauthProvider.check();
   }
+
+  // The menu renders after the page, so Tab from the control that opened it
+  // would cross the whole open card to reach it: opening moves focus to its
+  // first control. Escape closes it and returns focus to that control, or to
+  // the profile button when the click that opened it left nothing focused.
+  private manageFocus = modifier((element: HTMLElement) => {
+    let active = document.activeElement;
+    let opener =
+      active instanceof HTMLElement && active !== document.body
+        ? active
+        : document.querySelector<HTMLElement>('[data-account-menu-button]');
+    element.querySelector<HTMLElement>('button:not([disabled])')?.focus();
+    let onKeydown = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape' || event.defaultPrevented) {
+        return;
+      }
+      event.preventDefault();
+      this.accountMenu.close();
+      opener?.focus();
+    };
+    element.addEventListener('keydown', onKeydown);
+    return () => element.removeEventListener('keydown', onKeydown);
+  });
 
   // The secure origin's page listing the apps connected to the user's Boxel
   // account, where they disconnect one.

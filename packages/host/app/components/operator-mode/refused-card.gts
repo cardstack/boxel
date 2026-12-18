@@ -5,6 +5,7 @@ import Component from '@glimmer/component';
 import { Button } from '@cardstack/pretui/components/button';
 import { EmptyState } from '@cardstack/pretui/components/empty-state';
 
+import { isRealmInfoRefusal } from '@cardstack/host/services/realm';
 import type { CardErrorJSONAPI } from '@cardstack/host/services/store';
 
 import type AccountMenuService from '../../services/account-menu';
@@ -13,7 +14,7 @@ import type OperatorModeStateService from '../../services/operator-mode-state-se
 
 // Whether a card's error is the realm refusing this account: a 401 or 403 on
 // the card itself, or on the realm info the card needs, which the realm
-// service reports as "Failed to fetch realm info for <realm>: 403". A realm
+// service reports in a message `isRealmInfoRefusal` reads. A realm
 // whose policy hides a card from an account answers it 404, as it does a card
 // that isn't there, so a 404 is taken as a refusal only when the realm admits
 // the account through its policy alone (`judgedByPolicy`, the realm service's
@@ -31,9 +32,7 @@ export function isRefusal(
     return true;
   }
   return [error.message, error.title].some(
-    (text) =>
-      typeof text === 'string' &&
-      /Failed to fetch realm info for \S+: (401|403)\b/.test(text),
+    (text) => typeof text === 'string' && isRealmInfoRefusal(text),
   );
 }
 
@@ -42,6 +41,9 @@ export function isRefusal(
 // and the two ways on, to another account or to the dashboard.
 export default class RefusedCard extends Component {
   <template>
+    {{! Pret UI's EmptyState draws its title as text, not a heading, so a
+        screen reader moving by headings finds the card by this one. }}
+    <h2 class='boxel-sr-only'>Can’t open card</h2>
     <EmptyState
       class='refused-card'
       @title='{{this.name}} can’t open this card'
@@ -50,10 +52,14 @@ export default class RefusedCard extends Component {
     >
       <:action>
         <div class='actions'>
+          {{! The account menu closes on a click outside it, and this button
+              is outside it; the attribute exempts the click that opens it. }}
           <Button
-            @variant='primary'
+            @tone='primary'
+            @appearance='accent'
             @shape='pill'
             {{on 'click' this.accountMenu.openToSwitch}}
+            data-account-menu-opener
             data-test-refused-card-switch-account
           >Switch account</Button>
           <Button
