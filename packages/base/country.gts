@@ -3,6 +3,7 @@ import StringField from './string';
 import World from '@cardstack/boxel-icons/world';
 import MapPinned from '@cardstack/boxel-icons/map-pinned';
 import { Select } from '@cardstack/pretui/components/select';
+import { not } from '@cardstack/pretui/helpers';
 import type { SelectOption } from '@cardstack/pretui/components/select';
 import { markdownEscape } from '@cardstack/boxel-ui/helpers';
 import { tracked } from '@glimmer/tracking';
@@ -99,6 +100,7 @@ class CountryFieldEdit extends Component<typeof CountryField> {
         @value={{@model.code}}
         @onValueChange={{this.onSelectCountry}}
         @searchEnabled={{true}}
+        @disabled={{not @canEdit}}
         class='country-field-edit'
       />
     {{/if}}

@@ -1,5 +1,6 @@
 import { fn, get } from '@ember/helper';
 import { action } from '@ember/object';
+import { getField } from '@cardstack/runtime-common';
 import { contains, field, Component, FieldDef } from './card-api';
 import StringField from './string';
 import CountryField from './country';
@@ -51,23 +52,25 @@ class Atom extends Component<typeof AddressField> {
   </template>
 }
 
-type TextPart =
+type Part =
   | 'addressLine1'
   | 'addressLine2'
   | 'city'
   | 'state'
   | 'postalCode'
+  | 'country'
   | 'poBoxNumber';
 
 // The parts in the order the fields are declared, as the default edit template
-// would show them, with the country picker between the postal code and the PO
-// box.
-const PARTS_BEFORE_COUNTRY: { key: TextPart; label: string }[] = [
+// would show them.
+const PARTS: { key: Part; label: string }[] = [
   { key: 'addressLine1', label: 'Address Line 1' },
   { key: 'addressLine2', label: 'Address Line 2' },
   { key: 'city', label: 'City' },
   { key: 'state', label: 'State' },
   { key: 'postalCode', label: 'Postal Code' },
+  { key: 'country', label: 'Country' },
+  { key: 'poBoxNumber', label: 'PO Box Number' },
 ];
 
 // The fields this template lays out itself. Any other field, such as one a
@@ -86,9 +89,16 @@ const OWN_FIELDS = new Set([
 ]);
 
 class Edit extends Component<typeof AddressField> {
-  @action setPart(key: TextPart, value: string) {
-    this.args.model[key] = value;
+  @action setPart(key: Part, value: string) {
+    this.args.model[key as Exclude<Part, 'country'>] = value;
   }
+
+  // A part that is still a string gets a text input. The country, and a part
+  // a subclass redeclares as another field type, use their own edit component.
+  isText = (key: Part) => {
+    let model = this.args.model;
+    return !model || getField(model, key)?.card === StringField;
+  };
 
   // The group takes the field's own name, as the card's label shows it.
   get legend() {
@@ -105,50 +115,40 @@ class Edit extends Component<typeof AddressField> {
       @disabled={{not @canEdit}}
       class='address-edit'
     >
-      {{#each PARTS_BEFORE_COUNTRY as |part|}}
-        <Field
-          @label={{part.label}}
-          @reserveMessage={{false}}
-          data-test-field={{part.key}}
-        >
-          <:default as |controlId|>
-            <Input
-              @controlId={{controlId}}
-              @value={{get @model part.key}}
-              @onInput={{fn this.setPart part.key}}
-              @disabled={{not @canEdit}}
-              {{ignoredByPasswordManagers}}
-            />
-          </:default>
-        </Field>
+      {{#each PARTS as |part|}}
+        {{#if (this.isText part.key)}}
+          <Field
+            @label={{part.label}}
+            @reserveMessage={{false}}
+            data-test-field={{part.key}}
+          >
+            <:default as |controlId|>
+              <Input
+                @controlId={{controlId}}
+                @value={{get @model part.key}}
+                @onInput={{fn this.setPart part.key}}
+                @disabled={{not @canEdit}}
+                {{ignoredByPasswordManagers}}
+              />
+            </:default>
+          </Field>
+        {{else}}
+          <Field
+            @label={{part.label}}
+            @labelTag='span'
+            @reserveMessage={{false}}
+            data-test-field={{part.key}}
+          >
+            {{! the editor renders inside the field's own wrapper, which would
+                otherwise shrink to the editor's width }}
+            <div class='part'>
+              {{#let (get @fields part.key) as |PartField|}}
+                <PartField />
+              {{/let}}
+            </div>
+          </Field>
+        {{/if}}
       {{/each}}
-      <Field
-        @label='Country'
-        @labelTag='span'
-        @reserveMessage={{false}}
-        data-test-field='country'
-      >
-        {{! the picker renders inside the field's own wrapper, which would
-            otherwise shrink to the picker's width }}
-        <div class='country'>
-          <@fields.country />
-        </div>
-      </Field>
-      <Field
-        @label='PO Box Number'
-        @reserveMessage={{false}}
-        data-test-field='poBoxNumber'
-      >
-        <:default as |controlId|>
-          <Input
-            @controlId={{controlId}}
-            @value={{@model.poBoxNumber}}
-            @onInput={{fn this.setPart 'poBoxNumber'}}
-            @disabled={{not @canEdit}}
-            {{ignoredByPasswordManagers}}
-          />
-        </:default>
-      </Field>
       <Field
         @label='Full Address'
         @labelTag='span'
@@ -178,7 +178,6 @@ class Edit extends Component<typeof AddressField> {
         --pretui-field-h: var(--boxel-form-control-height);
         --pretui-field-font-size: var(--boxel-font-size-sm);
       }
-      .country,
       .part {
         justify-self: stretch;
       }

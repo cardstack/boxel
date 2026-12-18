@@ -2,6 +2,7 @@ import { contains, field, Component, CardDef, FieldDef } from './card-api';
 import StringField from './string';
 import CurrencyDollarIcon from '@cardstack/boxel-icons/currency-dollar';
 import { Select } from '@cardstack/pretui/components/select';
+import { not } from '@cardstack/pretui/helpers';
 import type { SelectOption } from '@cardstack/pretui/components/select';
 import { tracked } from '@glimmer/tracking';
 import { action } from '@ember/object';
@@ -61,6 +62,7 @@ class CurrencyFieldEdit extends Component<typeof CurrencyField> {
         @value={{this.code}}
         @onValueChange={{this.onSelectCurrency}}
         @searchEnabled={{true}}
+        @disabled={{not @canEdit}}
         class='currency-field-edit'
       />
     {{/if}}
