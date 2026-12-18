@@ -3,7 +3,9 @@
 // `RealmAccess` it is handed (ADR 057 §1.1).
 
 import { checkTool } from './tools/check.ts';
+import { fetchTool } from './tools/fetch.ts';
 import { listWorkspacesTool } from './tools/list-workspaces.ts';
+import { readCardTool } from './tools/read-card.ts';
 import { searchCardsTool } from './tools/search-cards.ts';
 import { searchTool } from './tools/search.ts';
 import type { McpTool } from './types.ts';
@@ -12,5 +14,7 @@ export const MCP_TOOLS: readonly McpTool[] = [
   listWorkspacesTool,
   searchCardsTool,
   searchTool,
+  readCardTool,
+  fetchTool,
   checkTool,
 ];

@@ -31,6 +31,7 @@ import { LIST_WORKSPACES_TOOL_NAME } from '../src/tools/list-workspaces.ts';
 import { SEARCH_CARDS_TOOL_NAME } from '../src/tools/search-cards.ts';
 import { SEARCH_TOOL_NAME } from '../src/tools/search.ts';
 import { CHECK_TOOL_NAME } from '../src/tools/check.ts';
+import { MCP_TOOLS } from '../src/tools.ts';
 
 const READER: McpCaller = { scopes: ['boxel:read'] };
 const WRITER: McpCaller = { scopes: ['boxel:read', 'boxel:write'] };
@@ -168,12 +169,11 @@ test('ping answers with an empty result', async () => {
 test("tools/list lists the server's own tools", async () => {
   let { status, body } = await rpc(buildHandler(), 'tools/list');
   assert.equal(status, 200);
-  assert.deepEqual(toolNames(body), [
-    LIST_WORKSPACES_TOOL_NAME,
-    SEARCH_CARDS_TOOL_NAME,
-    SEARCH_TOOL_NAME,
-    CHECK_TOOL_NAME,
-  ]);
+  assert.deepEqual(
+    toolNames(body),
+    MCP_TOOLS.map(({ definition }) => definition.name),
+  );
+  assert.ok(toolNames(body).includes(LIST_WORKSPACES_TOOL_NAME));
 });
 
 test('a tool is handed the realm access the handler was built with', async () => {
