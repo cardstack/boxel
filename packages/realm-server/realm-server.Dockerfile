@@ -54,6 +54,11 @@ COPY . ./
 RUN CI=1 pnpm install -r --offline
 COPY --from=boxel-icons /realm-server/packages/boxel-icons/dist ./packages/boxel-icons/dist
 
+# The Boxel skills `/mcp`'s `boxel_docs` serves: the boxel-skills release the
+# marketplace pins, cloned here so each image serves the release its commit
+# pins (`lib/mcp-docs.ts`).
+RUN node packages/boxel-cli/scripts/boxel-skills.mts
+
 # The Choreo gallery realm's films run from a built app that isn't committed.
 # Building it into the realm here means setup:choreo-gallery-in-deployment
 # copies the films along with the rest of the realm.
