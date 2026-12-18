@@ -666,6 +666,16 @@ module(basename(import.meta.filename), function () {
         200,
         'a realm at its registry URL',
       );
+      assert.strictEqual(
+        (
+          await request
+            .head('/')
+            .set('Host', 'private.localhost')
+            .set('Accept', '*/*')
+        ).status,
+        200,
+        'a HEAD request to a realm at its registry URL',
+      );
 
       assert.strictEqual(
         (await request.get('/').set('Accept', 'text/html')).status,
