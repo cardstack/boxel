@@ -17,7 +17,8 @@ versions may change syntax behavior until `1.0.0`.
   (the type's display name), `cardMeta(key)` / `cardMeta()` (the card's
   metadata, such as `lastModified`), `resolveURL(ref)` /
   `resolveURL(ref, base)` (a URL resolved against the card's id or a field
-  value's location), `formatNumber(n)` / `formatNumber(n, decimals)`
+  value's location, keeping a prefix-form id inside its realm),
+  `formatNumber(n)` / `formatNumber(n, decimals)`
   (`toLocaleString('en-US')`, whatever the host's locale) and
   `markdownText(s)` (the plain text of a Markdown body). They read the card
   the formula runs on, or whatever card or field value a path reached, and

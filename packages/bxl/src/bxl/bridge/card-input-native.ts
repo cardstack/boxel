@@ -86,13 +86,18 @@ const PLACEHOLDER_ORIGIN = 'https://bxl-relative.invalid/';
 
 /**
  * `reference` resolved against `base`, by the WHATWG URL rules. An absolute
- * reference comes back as the URL parser writes it. A base that is itself a
- * reference rather than a URL, such as a prefix-form card id, resolves the
- * way its path would, and stays in that form.
+ * reference comes back as the URL parser writes it, and a prefix-form one
+ * (`@scope/name/…`) comes back unchanged. Against a prefix-form base the
+ * reference resolves inside the base's realm, the `@scope/name` namespace of
+ * its first two segments, as `resolveRRIReference` in runtime-common does: a
+ * root-relative path starts at the realm's root, and `..` stops there.
  */
 function resolveReference(reference: unknown, base: unknown): string | null {
   if (typeof reference !== 'string') {
     return null;
+  }
+  if (reference.startsWith('@')) {
+    return reference;
   }
   if (SCHEME.test(reference)) {
     try {
@@ -108,14 +113,22 @@ function resolveReference(reference: unknown, base: unknown): string | null {
     if (SCHEME.test(base)) {
       return new URL(reference, base).href;
     }
-    const resolved = new URL(
-      reference,
-      new URL(base.replace(/^\/+/, ''), PLACEHOLDER_ORIGIN),
-    );
+    let namespace = '';
+    let path = base.replace(/^\/+/, '');
+    if (base.startsWith('@')) {
+      const [scope, name] = base.split('/');
+      if (name === undefined) {
+        return null;
+      }
+      namespace = `${scope}/${name}`;
+      path = base.slice(namespace.length + 1);
+    }
+    const resolved = new URL(reference, new URL(path, PLACEHOLDER_ORIGIN));
     if (resolved.origin !== new URL(PLACEHOLDER_ORIGIN).origin) {
       return resolved.href;
     }
-    return `${resolved.pathname.slice(1)}${resolved.search}${resolved.hash}`;
+    const resolvedPath = `${resolved.pathname}${resolved.search}${resolved.hash}`;
+    return namespace ? `${namespace}${resolvedPath}` : resolvedPath.slice(1);
   } catch {
     return null;
   }
@@ -130,7 +143,6 @@ function formatNumber(value: unknown, decimals?: unknown): string | null {
   if (typeof value !== 'number' || !Number.isFinite(value)) {
     return null;
   }
-  let options: Intl.NumberFormatOptions = {};
   if (decimals !== undefined) {
     if (
       typeof decimals !== 'number' ||
@@ -143,12 +155,27 @@ function formatNumber(value: unknown, decimals?: unknown): string | null {
           `from 0 to 20, not ${JSON.stringify(decimals)}.`,
       );
     }
-    options = {
-      minimumFractionDigits: decimals,
-      maximumFractionDigits: decimals,
-    };
   }
-  return new Intl.NumberFormat('en-US', options).format(value);
+  return numberFormat(decimals as number | undefined).format(value);
+}
+
+// Building an `Intl.NumberFormat` costs far more than formatting with one,
+// and a computed field runs once per card, so each `decimals` gets one
+// formatter for the life of the module.
+const NUMBER_FORMATS = new Map<number | undefined, Intl.NumberFormat>();
+
+function numberFormat(decimals: number | undefined): Intl.NumberFormat {
+  let format = NUMBER_FORMATS.get(decimals);
+  if (!format) {
+    format = new Intl.NumberFormat(
+      'en-US',
+      decimals === undefined
+        ? {}
+        : { minimumFractionDigits: decimals, maximumFractionDigits: decimals },
+    );
+    NUMBER_FORMATS.set(decimals, format);
+  }
+  return format;
 }
 
 const FENCED_CODE = /```[\s\S]*?```|~~~[\s\S]*?~~~/g;

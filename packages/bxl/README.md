@@ -401,16 +401,19 @@ value the path reached. Each one is deterministic and allowed in `derive`:
 | `markdownText(s)`                              | The text a reader sees in a Markdown body, on one line                                                           | Stripping Markdown with regular expressions |
 
 ```bxl
-IF(ISBLANK(Title), "Untitled " & cardDisplayName(), Title)
+IF(LEN(TRIM(Title)) > 0, Title, "Untitled " & cardDisplayName())
 resolveURL(LogoURL)
 words(markdownText(Body))
 Customer | cardDisplayName()
 ```
 
-Write them with parentheses: a bare `cardDisplayName` in readable syntax is
-a field label. A value that isn't a card or field value has no type,
-metadata or location, so these read as `null` there, as does a relative
-reference with nothing to resolve against.
+Write them with parentheses: with them, any casing calls the builtin, but a
+bare PascalCase `CardDisplayName` in readable syntax is a field label and
+reads as `null`. A prefix-form `ref` (`@scope/name/…`) is already absolute,
+and against a prefix-form base a reference resolves inside that realm. A
+value that isn't a card or field value has no type, metadata or location,
+so these read as `null` there, as does a relative reference with nothing to
+resolve against.
 
 ### Linked cards, cycles, and bounded references
 

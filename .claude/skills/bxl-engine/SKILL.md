@@ -452,7 +452,7 @@ JavaScript `computeVia` reached for outside the card's fields:
 `cardDisplayName/0`, `cardMeta/0` and `/1`, `resolveURL/1` and `/2`,
 `formatNumber/1` and `/2`, `markdownText/1`. They live in the eager
 `card-input` library, which `DEFAULT_BUILTIN_LIBRARIES` includes, so every
-computed field resolves them. Four rules hold them together:
+computed field resolves them. Five rules hold them together:
 
 - **They read the raw card, not the lazy view.** A card reaches a builtin as
   the facade `materializeCardInput` built, which has no class and no
@@ -480,6 +480,13 @@ computed field resolves them. Four rules hold them together:
   separate arguments with commas. A name the registry gains but the map
   lacks still resolves when spelled exactly, but `formatNumber(n, 2)` then
   compiles to the jq comma operator and returns two values.
+- **`resolveURL` resolves ids the way the realm does.** bxl can't import
+  runtime-common, so `resolveReference` carries its own copy of
+  `resolveRRIReference` (`packages/runtime-common/realm-identifiers.ts`): a
+  prefix-form reference comes back unchanged, and against a prefix-form base
+  the `@scope/name` namespace is split off before the path resolves, so `/`
+  and `..` stop at the realm's root. A change to either resolver needs the
+  other, and the prefix-form coverage cases, changed with it.
 
 ## Key files
 

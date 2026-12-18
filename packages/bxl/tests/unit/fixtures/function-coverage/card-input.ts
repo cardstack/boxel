@@ -138,6 +138,30 @@ export const cardInputCases: CoverageCase[] = [
     source: 'resolveURL(null, "https://realm.example/")',
     expected: null,
   },
+  {
+    // A prefix-form reference is already absolute.
+    covers: 'resolveURL/2',
+    source:
+      'resolveURL("@cardstack/catalog/images/logo.png", "@cardstack/catalog/Listing/l-1")',
+    expected: '@cardstack/catalog/images/logo.png',
+  },
+  {
+    // A root-relative path starts at the realm's root, not above it.
+    covers: 'resolveURL/2',
+    source: 'resolveURL("/images/logo.png", "@cardstack/catalog/Listing/l-1")',
+    expected: '@cardstack/catalog/images/logo.png',
+  },
+  {
+    // `..` stops at the realm's root.
+    covers: 'resolveURL/2',
+    source: 'resolveURL("../../../x.png", "@cardstack/catalog/Listing/l-1")',
+    expected: '@cardstack/catalog/x.png',
+  },
+  {
+    covers: 'resolveURL/2',
+    source: 'resolveURL("../a?q=1#h", "@cardstack/catalog/Listing/l-1")',
+    expected: '@cardstack/catalog/a?q=1#h',
+  },
   ...formatValues.map(
     (value): CoverageCase => ({
       covers: 'formatNumber/1',
