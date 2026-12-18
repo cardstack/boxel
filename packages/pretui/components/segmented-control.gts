@@ -14,9 +14,8 @@ export interface SegmentOption {
   label: string;
   /** shown before the label; @display 'selected-text' and 'icon' need it */
   icon?: ComponentLike<{ Element: SVGSVGElement }>;
-  /** dimmed and never selected by the reader, but still reached by the
-   * arrow keys and announced as unavailable, so the group keeps one shape
-   * between visits */
+  /** dimmed, skipped by the arrow keys unless the owner selects it, and
+   * never selected by the reader */
   disabled?: boolean;
 }
 
@@ -55,9 +54,12 @@ export interface SegmentedControlSignature {
 // stop, arrows move and select, checked state, form participation) with no
 // keyboard code here; each radio is visually hidden and its label is the face.
 //
-// A disabled option is aria-disabled rather than natively disabled: browsers
-// skip a disabled radio, so the arrows would jump it and the group would
-// change shape. Reaching it still checks its radio, so pick undoes that.
+// A disabled option's radio is natively disabled, so the browser skips it
+// with the arrows and ignores a click on it. The one exception is a disabled
+// option that is the selection, which only the owner can make: its radio is
+// checked and aria-disabled instead, so a screen reader hears what is
+// selected and Tab still lands on it. Safari keeps Tab out of a group whose
+// checked radio is natively disabled.
 export class SegmentedControl extends Component<SegmentedControlSignature> {
   name = `${guidFor(this)}-seg`;
   get options(): SegmentOption[] {
@@ -71,10 +73,6 @@ export class SegmentedControl extends Component<SegmentedControlSignature> {
     return this.args.value ?? this.internal;
   }
   pick = (option: SegmentOption, event: Event) => {
-    if (option.disabled) {
-      this.restore(event);
-      return;
-    }
     if (this.args.value === undefined) {
       this.internal = option.value;
     }
@@ -98,9 +96,13 @@ export class SegmentedControl extends Component<SegmentedControlSignature> {
       });
   }
   isActive = (option: SegmentOption) => this.value === option.value;
+  isDisabled = (option: SegmentOption) =>
+    Boolean(
+      this.args.disabled || (option.disabled && !this.isActive(option)),
+    );
   // @disabled already disables every radio natively
   isUnavailable = (option: SegmentOption) =>
-    Boolean(option.disabled) && !this.args.disabled;
+    Boolean(option.disabled) && this.isActive(option) && !this.args.disabled;
   // an option without an icon always shows its label
   hidesText = (option: SegmentOption) => {
     let display = this.args.display;
@@ -133,7 +135,7 @@ export class SegmentedControl extends Component<SegmentedControlSignature> {
             name={{this.name}}
             value={{option.value}}
             checked={{this.isActive option}}
-            disabled={{@disabled}}
+            disabled={{this.isDisabled option}}
             aria-disabled={{if (this.isUnavailable option) 'true'}}
             data-pretui-seg-radio
             {{on 'change' (fn this.pick option)}}
@@ -179,7 +181,9 @@ export class SegmentedControl extends Component<SegmentedControlSignature> {
           );
           box-shadow: 0 0 0 1px var(--border);
         }
-        .pretui-seg:has(.pretui-seg-input:disabled) {
+        /* only when no radio can take focus; a focused aria-disabled
+           selection keeps its ring undimmed */
+        .pretui-seg:not(:has(.pretui-seg-input:enabled)) {
           opacity: var(--boxel-disabled-opacity);
         }
         .pretui-seg-item {
@@ -216,9 +220,13 @@ export class SegmentedControl extends Component<SegmentedControlSignature> {
           ) {
           cursor: default;
         }
-        /* a disabled option is still focused, so its icon and text dim, not
-           the label, which would dim the focus ring with them */
-        .pretui-seg-item:has(.pretui-seg-input[aria-disabled='true'])
+        /* only while the rail itself isn't dimmed, so nothing dims twice.
+           The icon and text dim rather than the label, so the focus ring of
+           an aria-disabled selection stays undimmed. */
+        .pretui-seg:has(.pretui-seg-input:enabled)
+          .pretui-seg-item:has(
+            .pretui-seg-input:is(:disabled, [aria-disabled='true'])
+          )
           > :is(.pretui-seg-icon, .pretui-seg-text) {
           opacity: var(--boxel-disabled-opacity);
         }

@@ -74,7 +74,7 @@ export const EXAMPLES_SEGMENTED_CONTROL: Record<string, ExampleSpec[]> = {
     },
     {
       title: 'With an unavailable option',
-      note: 'Year is disabled: dimmed and never selected, but the arrow keys still stop on it and a screen reader announces it as unavailable.',
+      note: 'Year is disabled: dimmed, skipped by the arrow keys, and announced as unavailable.',
       component: SegmentedControlUnavailable,
     },
   ],
