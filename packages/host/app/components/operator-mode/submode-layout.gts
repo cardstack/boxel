@@ -58,6 +58,7 @@ import SectionRail from './dashboard/section-rail';
 import DashboardSections from './dashboard/sections';
 
 import NewFileButton, { type NewFileOptions } from './new-file-button';
+import OtherTabSwitched from './other-tab-switched';
 import { focusTopCardIfFocusLost } from './stack-focus';
 
 import type AccountMenuService from '../../services/account-menu';
@@ -798,6 +799,7 @@ export default class SubmodeLayout extends Component<Signature> {
       />
     {{/if}}
 
+    <OtherTabSwitched />
     <ChooseSubscriptionPlanModal
       @isModalOpen={{this.isChooseSubscriptionPlanModalOpen}}
       @onClose={{this.toggleSubscriptionPlans}}

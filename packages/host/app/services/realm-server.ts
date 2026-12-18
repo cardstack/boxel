@@ -46,6 +46,7 @@ import { resolvedRealmURLHref } from '@cardstack/host/lib/realm-utils';
 import { TokenRefreshSchedule } from '@cardstack/host/lib/token-refresh-schedule';
 import { RealmServerSessionLocalStorageKey } from '@cardstack/host/utils/local-storage-keys';
 import {
+  areSharedSessionsHeld,
   heldOAuthTabTokens,
   readRealmSessions,
 } from '@cardstack/host/utils/realm-sessions';
@@ -1453,7 +1454,9 @@ export default class RealmServerService
     } else {
       this.auth = { type: 'anonymous' };
     }
-    window.localStorage.setItem(sessionLocalStorageKey, value ?? '');
+    if (!areSharedSessionsHeld()) {
+      window.localStorage.setItem(sessionLocalStorageKey, value ?? '');
+    }
     this.tokenRefresher.perform();
   }
 
