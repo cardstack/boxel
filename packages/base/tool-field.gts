@@ -5,7 +5,7 @@ import { AbsoluteCodeRefField } from './code-ref';
 import { JsonField } from './json-field';
 import StringField from './string';
 import CommandIcon from '@cardstack/boxel-icons/square-chevron-right';
-import { Pill } from '@cardstack/boxel-ui/components';
+import { Chip } from '@cardstack/pretui/components/chip';
 import { buildCommandFunctionName } from '@cardstack/runtime-common';
 
 // A single tool attached to a skill: an absolute code reference plus the
@@ -74,7 +74,7 @@ export class ToolField extends FieldDef {
           </div>
           {{#if @model.requiresApproval}}
             <div>
-              <Pill class='tool-label'>Requires Approval</Pill>
+              <Chip @label='Requires Approval' />
             </div>
           {{/if}}
         </div>
@@ -114,10 +114,6 @@ export class ToolField extends FieldDef {
         }
         .tool-path {
           word-break: break-all;
-        }
-        .tool-label {
-          font-size: var(--boxel-font-size-2xs);
-          letter-spacing: var(--boxel-lsp-lg);
         }
       </style>
     </template>

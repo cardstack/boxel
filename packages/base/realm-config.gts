@@ -49,11 +49,10 @@ import {
 } from '@cardstack/runtime-common';
 import { getCardDirectoryName } from '@cardstack/runtime-common/helpers/card-directory-name';
 import {
-  BoxelInput,
-  Button,
+  BoxelButton,
   FieldContainer,
   Header,
-  IconButton,
+  IconButton as BoxelIconButton,
   LoadingIndicator,
   Pill,
 } from '@cardstack/boxel-ui/components';
@@ -63,6 +62,9 @@ import {
   IconPlus,
   IconTrash,
 } from '@cardstack/boxel-ui/icons';
+import { Button } from '@cardstack/pretui/components/button';
+import { IconButton } from '@cardstack/pretui/components/icon-button';
+import { Input } from '@cardstack/pretui/components/input';
 import { ignoredByPasswordManagers } from './components/password-managers';
 import AlertTriangleIcon from '@cardstack/boxel-icons/alert-triangle';
 import CircleCheckIcon from '@cardstack/boxel-icons/circle-check';
@@ -494,25 +496,29 @@ class RealmSettingsEdit extends Component<typeof RealmSettingsField> {
             {{#each this.displayRows key='id' as |row|}}
               <tr data-test-realm-setting-row={{row.index}}>
                 <td class='key-cell'>
-                  <BoxelInput
+                  <Input
                     @value={{row.key}}
                     @onInput={{fn this.setKey row.index}}
-                    @onChange={{this.commitKeys}}
                     @disabled={{not @canEdit}}
                     @placeholder='approver'
+                    aria-label='Setting name'
+                    {{on 'change' this.commitKeys}}
                     {{ignoredByPasswordManagers}}
                     data-test-setting-key={{row.index}}
                   />
                 </td>
                 <td class='value-cell'>
-                  <BoxelInput
-                    @value={{row.text}}
-                    @onInput={{fn this.setText row.index}}
-                    @disabled={{not @canEdit}}
-                    @placeholder={{this.valuePlaceholder}}
-                    {{ignoredByPasswordManagers}}
-                    data-test-setting-value={{row.index}}
-                  />
+                  <div class='value-input'>
+                    <Input
+                      @value={{row.text}}
+                      @onInput={{fn this.setText row.index}}
+                      @disabled={{not @canEdit}}
+                      @placeholder={{this.valuePlaceholder}}
+                      aria-label='Setting value'
+                      {{ignoredByPasswordManagers}}
+                      data-test-setting-value={{row.index}}
+                    />
+                  </div>
                   {{#if row.typeNote}}
                     <span
                       class='type-note'
@@ -526,11 +532,11 @@ class RealmSettingsEdit extends Component<typeof RealmSettingsField> {
                 {{#if @canEdit}}
                   <td class='remove-cell'>
                     <IconButton
+                      @label='Remove setting'
                       @icon={{IconTrash}}
-                      @width='18px'
-                      @height='18px'
+                      @appearance='plain'
+                      class='remove-setting'
                       {{on 'click' (fn this.remove row.index)}}
-                      aria-label='Remove setting'
                       data-test-remove-setting={{row.index}}
                     />
                   </td>
@@ -566,12 +572,14 @@ class RealmSettingsEdit extends Component<typeof RealmSettingsField> {
       {{/if}}
       {{#if @canEdit}}
         <Button
-          @kind='secondary'
-          @size='small'
+          @tone='neutral'
+          @appearance='outlined'
+          @size='s'
+          @icon={{IconPlus}}
+          class='add-setting'
           {{on 'click' this.add}}
           data-test-add-setting
         >
-          <IconPlus width='12px' height='12px' role='presentation' />
           Add setting
         </Button>
       {{/if}}
@@ -581,6 +589,13 @@ class RealmSettingsEdit extends Component<typeof RealmSettingsField> {
         display: grid;
         justify-items: start;
         gap: var(--boxel-sp-xs);
+        /* the app's full control size, as the rest of the edit form has */
+        --pretui-field-h: var(--boxel-form-control-height);
+        --pretui-field-font-size: var(--boxel-font-size-sm);
+      }
+      /* IconPlus draws in --icon-color, not in currentColor */
+      .add-setting {
+        --icon-color: currentColor;
       }
       .settings {
         width: 100%;
@@ -605,12 +620,17 @@ class RealmSettingsEdit extends Component<typeof RealmSettingsField> {
         width: 34%;
       }
       .remove-cell {
-        width: var(--boxel-icon-med);
+        width: var(--boxel-form-control-height);
         padding-right: 0;
       }
-      .settings :deep(input) {
+      /* as tall as the inputs in its row */
+      .remove-setting {
+        --pretui-button-h: var(--boxel-form-control-height);
+      }
+      /* Input sets its font to inherit, so the cell carries the mono face */
+      .key-cell,
+      .value-input {
         font-family: var(--boxel-font-family-mono, monospace);
-        min-width: 0;
       }
       .type-note {
         display: block;
@@ -1464,7 +1484,7 @@ class PolicyPointerEditor extends GlimmerComponent<PolicyPointerEditorSignature>
             />
           </div>
           {{#if this.canWrite}}
-            <IconButton
+            <BoxelIconButton
               @icon={{IconMinusCircle}}
               @width='20px'
               @height='20px'
@@ -1476,7 +1496,7 @@ class PolicyPointerEditor extends GlimmerComponent<PolicyPointerEditorSignature>
           {{/if}}
         </div>
       {{else if this.canWrite}}
-        <Button
+        <BoxelButton
           class='choose'
           @kind='secondary'
           @size='tall'
@@ -1485,7 +1505,7 @@ class PolicyPointerEditor extends GlimmerComponent<PolicyPointerEditorSignature>
           data-test-realm-config-policy-choose
         >
           Link Realm Policy
-        </Button>
+        </BoxelButton>
       {{else}}
         <p class='empty'>No policy.</p>
       {{/if}}

@@ -2,8 +2,9 @@ import { on } from '@ember/modifier';
 
 import ExternalLink from '@cardstack/boxel-icons/external-link';
 
-import { Button, Pill } from '@cardstack/boxel-ui/components';
 import { eq } from '@cardstack/boxel-ui/helpers';
+import { Button } from '@cardstack/pretui/components/button';
+import { Chip } from '@cardstack/pretui/components/chip';
 
 import { FieldDef, field, contains, linksTo, Component } from './card-api';
 import enumField from './enum';
@@ -84,12 +85,12 @@ export class SkillReference extends FieldDef {
             <h4 class='skill-ref-topic'>
               <@fields.topicName />
             </h4>
-            <Pill
-              class='skill-ref-mode boxel-ellipsize'
-              @variant={{if
+            <Chip
+              class='skill-ref-mode'
+              @tone={{if
                 (eq @model.inclusionMode 'full')
                 'primary'
-                (if (eq @model.inclusionMode 'essential') 'accent' 'muted')
+                (if (eq @model.inclusionMode 'essential') 'info' 'neutral')
               }}
             >
               {{if
@@ -97,17 +98,18 @@ export class SkillReference extends FieldDef {
                 'Link Only'
                 @model.inclusionMode
               }}
-            </Pill>
+            </Chip>
           </div>
 
           {{#if @model.skill}}
             <div>
               <Button
-                @size='extra-small'
-                class='skill-view-button'
+                @tone='neutral'
+                @appearance='outlined'
+                @size='xs'
+                @icon={{ExternalLink}}
                 {{on 'click' this.openSkill}}
               >
-                <ExternalLink class='button-icon' width='14' height='14' />
                 Open Skill
               </Button>
             </div>
@@ -158,21 +160,9 @@ export class SkillReference extends FieldDef {
           min-width: 0;
         }
         .skill-ref-mode {
-          font-weight: 700;
           text-transform: uppercase;
           letter-spacing: var(--boxel-lsp-xl);
-          padding: var(--boxel-sp-6xs) var(--boxel-sp-sm);
           flex-shrink: 0;
-        }
-        :deep(.skill-ref-mode.variant-muted) {
-          --pill-border-color: var(--skillref-border);
-        }
-        .skill-view-button {
-          gap: var(--boxel-sp-2xs);
-        }
-        .button-icon {
-          width: 0.875rem;
-          height: 0.875rem;
         }
         .content-summary {
           margin-top: var(--boxel-sp-sm);
