@@ -28,6 +28,7 @@ import {
   parseRealmsFromPayload,
   query,
   registeredRealmURL,
+  rri,
   SearchBoundError,
   SearchRequestError,
   type DBAdapter,
@@ -75,6 +76,10 @@ import {
   checkCapabilities,
   type CapabilityCheckResult,
 } from '@cardstack/runtime-common/realm-procedures/procedures/check-capabilities';
+import {
+  readDefinition,
+  type DefinitionRead,
+} from '@cardstack/runtime-common/realm-procedures/procedures/read-definition';
 import {
   connectorReadFor,
   type FileRead,
@@ -270,6 +275,20 @@ export function inProcessRealmAccess(
         failure: {
           answer: 'The indexing errors could not be read. Try again.',
           log: 'read indexing errors',
+        },
+      }),
+    // Through the realm's own `execute`, in the realm that holds the module,
+    // so that realm's Clear judges whether the caller may read the type. No
+    // route serves the procedure yet; one that does shares it (ADR 057 §1.1).
+    readDefinition: (input, caller) =>
+      runInRealm(host, input.module, readDefinition, caller, {
+        input: ({ url }) => ({
+          codeRef: { module: rri(url), name: input.name },
+        }),
+        answer: (read, url) => definitionDocumentOf(read, url, input.name),
+        failure: {
+          answer: 'The definition could not be read. Try again.',
+          log: 'read a definition',
         },
       }),
     // Through the realm's own `execute`, as the capability check route is
@@ -999,6 +1018,40 @@ function failureRefusal(failure: ProcedureFailure): RealmRefusal {
 // never meets that case; no test compares the two on a published realm.
 function reportOf(report: IndexingErrorsReport): JsonApiDocument {
   return report;
+}
+
+// A type's definition as the connector's answer: a JSON:API document whose
+// one resource is the definition, as a route serving the procedure would send
+// it. A definition not built in time is `unavailable`, as the card read
+// answers its type's, and says when to call again.
+function definitionDocumentOf(
+  read: DefinitionRead,
+  module: string,
+  name: string,
+): JsonApiDocument | RealmRefusal {
+  if (!read) {
+    return {
+      refused: 'not-found',
+      message: `${module} exports no card, field or file type named ${name}`,
+    };
+  }
+  if (read.kind === 'not-ready') {
+    return {
+      refused: 'unavailable',
+      message: `${read.title}: ${read.detail}`,
+      ...(read.retryAfterSeconds !== undefined
+        ? { next: `Call again in ${read.retryAfterSeconds} seconds.` }
+        : {}),
+    };
+  }
+  let { definition } = read;
+  return {
+    data: {
+      type: 'definition',
+      id: `${definition.module}/${definition.name}`,
+      attributes: { ...definition },
+    },
+  };
 }
 
 // A capability check's answer as the connector's: the same answers. A

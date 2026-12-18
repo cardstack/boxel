@@ -173,8 +173,9 @@ export interface ListDirectoryInput {
   url: string;
 }
 
-// The definition route: a card or field definition by its module URL
-// and exported name.
+// A card, field or file type's definition, by its module's absolute URL and
+// the name the module exports it under: the `readDefinition` realm procedure,
+// which no route serves yet.
 export interface ReadDefinitionInput {
   module: string;
   name: string;
