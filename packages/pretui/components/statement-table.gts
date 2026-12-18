@@ -214,6 +214,7 @@ const Disclosure: TemplateOnlyComponent<{
     aria-controls={{@controls}}
     aria-label={{@label}}
     {{on 'click' @onToggle}}
+    data-test-pretui-statement-toggle
   >
     <span aria-hidden='true'>{{if @expanded '▾' '▸'}}</span>
   </Button>

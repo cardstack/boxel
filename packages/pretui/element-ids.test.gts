@@ -22,7 +22,7 @@ import type { DashboardPlacement } from './internal/structure-dashboard';
 /** Load `path` twice as separate modules: the loader keys a module by its
  * URL, so each query string gets its own copy with its own module state. */
 async function twoCopies<T>(path: string): Promise<[T, T]> {
-  // @ts-ignore tsc checks realm modules as CommonJS and rejects import.meta
+  // @ts-expect-error TS1470: tsc checks realm modules as CommonJS, which has no import.meta
   let here: string = import.meta.url;
   let load = (copy: string) =>
     import(new URL(`${path}?copy=${copy}`, here).href) as Promise<T>;
@@ -32,29 +32,35 @@ async function twoCopies<T>(path: string): Promise<[T, T]> {
 const all = (sel: string) =>
   [...document.querySelectorAll(sel)] as HTMLElement[];
 
-/** Each instance's id is its own: all three differ, each names one element in
- * the document, and that element sits inside the instance that named it. */
+/** Each instance's ids are its own. `refs` holds one id reference per
+ * instance, read the way ARIA reads `aria-controls`: a space-separated list.
+ * No id appears twice, each names one element in the document, and that
+ * element sits inside the instance that named it. */
 function assertOwnIds(
   assert: Assert,
-  ids: (string | null | undefined)[],
+  refs: (string | null | undefined)[],
   instances: HTMLElement[],
 ) {
   assert.strictEqual(instances.length, 3, 'three instances rendered');
+  let ids = refs.map((ref) => (ref ?? '').split(/\s+/).filter(Boolean));
   assert.ok(
-    ids.length === 3 && ids.every(Boolean),
+    ids.length === 3 && ids.every((list) => list.length > 0),
     'every instance names an id',
   );
-  assert.strictEqual(new Set(ids).size, 3, 'the instances name different ids');
-  ids.forEach((id, i) => {
-    assert.strictEqual(
-      document.querySelectorAll(`[id="${id}"]`).length,
-      1,
-      `${id} names one element`,
-    );
-    assert.ok(
-      instances[i]!.contains(document.getElementById(id!)),
-      `${id} is inside its own instance`,
-    );
+  let flat = ids.flat();
+  assert.strictEqual(new Set(flat).size, flat.length, 'no id is named twice');
+  ids.forEach((list, i) => {
+    for (let id of list) {
+      assert.strictEqual(
+        document.querySelectorAll(`[id="${id}"]`).length,
+        1,
+        `${id} names one element`,
+      );
+      assert.ok(
+        instances[i]!.contains(document.getElementById(id)),
+        `${id} is inside its own instance`,
+      );
+    }
   });
 }
 
@@ -67,7 +73,10 @@ const ROWS: StatementRow[] = [
   {
     key: '4000',
     cells: { name: 'Sales', amount: 900 },
-    children: [{ key: 'jan', cells: { name: 'January', amount: 900 } }],
+    children: [
+      { key: 'jan', cells: { name: 'January', amount: 400 } },
+      { key: 'feb', cells: { name: 'February', amount: 500 } },
+    ],
   },
 ];
 const EXPANDED = ['4000'];
@@ -138,13 +147,14 @@ module('Pretui | element ids across module copies', function (hooks) {
         />
       </template>,
     );
-    assertOwnIds(
-      assert,
-      all('[aria-label="Show Sales by month"]').map((t) =>
-        t.getAttribute('aria-controls'),
-      ),
-      all('[data-test-pretui-statement-table]'),
+    let refs = all('[data-test-pretui-statement-toggle]').map((t) =>
+      t.getAttribute('aria-controls'),
     );
+    assert.ok(
+      refs.every((ref) => ref?.split(/\s+/).length === 2),
+      'each disclosure controls both child rows',
+    );
+    assertOwnIds(assert, refs, all('[data-test-pretui-statement-table]'));
   });
 
   test('GraphOutline: each region has its own id', async function (assert) {
