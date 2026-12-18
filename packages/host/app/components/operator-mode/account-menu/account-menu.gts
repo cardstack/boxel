@@ -199,7 +199,10 @@ export default class AccountMenu extends Component<Signature> {
       if (event.key !== 'Escape' || event.defaultPrevented) {
         return;
       }
+      // The interact submode around the menu closes the top card on
+      // Escape; this one is the menu's.
       event.preventDefault();
+      event.stopPropagation();
       this.accountMenu.close();
       opener?.focus();
     };
