@@ -85,6 +85,7 @@ export async function answerRefusal(
     case 'forbidden':
     case 'not-a-direct-writer':
     case 'archived':
+    case 'render-credential-unavailable':
       await sendResponseForForbiddenRequest(ctxt, message);
       return;
     case 'token-not-in-header':
@@ -273,22 +274,35 @@ export function realmTarget(
       );
     }
     let realm = realmURL.href;
-    let [row] = (await query(dbAdapter, [
-      `SELECT id, disk_id, kind FROM realm_registry WHERE url =`,
-      param(realm),
-    ])) as { id: string; disk_id: string; kind: string }[];
-    if (!row) {
+    let target = await registeredRealmTarget(dbAdapter, realm);
+    if (!target) {
       return targetRefusal(
         ctxt,
         { code: 'not-found', id: realm },
         `Realm not found: ${realm}`,
       );
     }
-    return {
-      kind: 'realm',
-      realm,
-      registry: { id: row.id, diskId: row.disk_id, kind: row.kind },
-    };
+    return target;
+  };
+}
+
+// The target of a call about `realm`, a realm URL in its registered form, as
+// `realm_registry` records it; undefined where it records no such realm.
+export async function registeredRealmTarget(
+  dbAdapter: ClearHost['dbAdapter'],
+  realm: string,
+): Promise<Extract<Target, { kind: 'realm' }> | undefined> {
+  let [row] = (await query(dbAdapter, [
+    `SELECT id, disk_id, kind FROM realm_registry WHERE url =`,
+    param(realm),
+  ])) as { id: string; disk_id: string; kind: string }[];
+  if (!row) {
+    return undefined;
+  }
+  return {
+    kind: 'realm',
+    realm,
+    registry: { id: row.id, diskId: row.disk_id, kind: row.kind },
   };
 }
 

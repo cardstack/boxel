@@ -124,6 +124,7 @@ const SAMPLES: { [code in RefusalReasonCode]: RefusalReason } = {
     code: 'connect-session-dead',
     connectStatus: 'sign-in-again',
   },
+  'render-credential-unavailable': { code: 'render-credential-unavailable' },
 };
 
 // No refusal carries a response: no reason, mask or field of a refusal holds
@@ -169,6 +170,7 @@ const CARRIES_MESSAGE = new Set<RefusalReasonCode>([
   'forbidden',
   'archived',
   'not-a-direct-writer',
+  'render-credential-unavailable',
 ]);
 
 // The reasons the HTTP wording does not tell apart, and which one the
@@ -341,6 +343,7 @@ const tests = Object.freeze({
         | 'invalid-query'
         | 'invalid-capability-check'
         | 'connect-session-dead'
+        | 'render-credential-unavailable'
       >]: { status: number; error: string; challenge: string | null };
     } = {
       'token-not-in-header': {

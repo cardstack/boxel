@@ -40,8 +40,9 @@ export interface HttpMapping {
 // where it masks it, and otherwise its reason. A refusal of authentication is
 // its message as text with the realm's identity headers; a refusal of
 // authorization is its message as text and nothing else, not even the
-// realm's headers; the archived seal and a run's direct-writer refusal are
-// JSON:API errors with a stable `code`; an OAuth refusal is a JSON `{error}`
+// realm's headers; the archived seal, a run's direct-writer refusal and a
+// render no credential of the caller's can hold to its ceiling are JSON:API
+// errors with a stable `code`; an OAuth refusal is a JSON `{error}`
 // with its challenge, as RFC 6750 §3 has it; the anonymous budget's refusals
 // are JSON:API errors that say when to try again.
 export function httpResponseFor(
@@ -95,12 +96,13 @@ export function httpResponseFor(
         requestContext,
       });
     case 'not-a-direct-writer':
+    case 'render-credential-unavailable':
       return createResponse({
         body: JSON.stringify({
           errors: [
             {
               status: '403',
-              code: 'not-a-direct-writer',
+              code: reason.code,
               title: 'Forbidden',
               detail: message,
             },
@@ -417,8 +419,11 @@ export async function refusalFromHttpResponse(
     ) {
       return { reason: { code: 'archived' }, message };
     }
-    if (error.code === 'not-a-direct-writer') {
-      return { reason: { code: 'not-a-direct-writer' }, message };
+    if (
+      error.code === 'not-a-direct-writer' ||
+      error.code === 'render-credential-unavailable'
+    ) {
+      return { reason: { code: error.code }, message };
     }
     return undefined;
   }

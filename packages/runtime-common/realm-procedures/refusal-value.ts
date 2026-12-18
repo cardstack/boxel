@@ -125,7 +125,13 @@ export type RefusalReason =
   | {
       code: 'connect-session-dead';
       connectStatus: 'sign-in-again' | 'signed-out';
-    };
+    }
+  // The call would run code the caller chose in a render, under a session
+  // holding the user's permissions, and the caller's credential has a
+  // ceiling (an OAuth grant, a connect session) that nothing on this path
+  // could hold that code to: only a tab token bounds such code (ADR 021
+  // §1.5), and the path has none. Final. Answered 403.
+  | { code: 'render-credential-unavailable' };
 
 export type RefusalReasonCode = RefusalReason['code'];
 
@@ -155,6 +161,7 @@ export const REFUSAL_REASON_CODES = [
   'invalid-query',
   'invalid-capability-check',
   'connect-session-dead',
+  'render-credential-unavailable',
 ] as const satisfies readonly RefusalReasonCode[];
 
 // Every code of the union is listed above: a code added to `RefusalReason`
