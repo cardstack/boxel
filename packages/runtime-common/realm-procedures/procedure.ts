@@ -1,3 +1,9 @@
+import type {
+  AnonymousCaller,
+  AnonymousCount,
+  AnonymousSource,
+} from '../anonymous-admission.ts';
+import type { OperationCore } from '../card-operations/dispatch.ts';
 import type { LocalPath, RealmPaths } from '../paths.ts';
 import type { CrossRealmReader } from '../realm-index-query-engine.ts';
 import type { RouteDescriptor } from '../router.ts';
@@ -193,6 +199,16 @@ export interface RealmProcedureHost {
   ): Promise<OperationSourceResult | undefined>;
   // The stylesheet with a content hash among this realm's own, or undefined.
   scopedCSS(hash: string): Promise<string | undefined>;
+  // The operation core a capability check's pairs are decided on: a run's
+  // sees what it staged, as its batch does.
+  capabilityCore(run: AutomationRunCall | undefined): OperationCore;
+  // Counts `cost` invocations by a caller admitted without a session against
+  // its address's budget, and records what came of it.
+  chargeAnonymous(
+    source: AnonymousSource,
+    caller: AnonymousCaller,
+    cost: number,
+  ): Promise<AnonymousCount>;
 }
 
 // What the wait before a report on the realm's index is scoped by: `user` is

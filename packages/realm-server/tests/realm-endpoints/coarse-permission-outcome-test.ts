@@ -14,6 +14,7 @@ import {
 import { MatrixClient } from '@cardstack/runtime-common/matrix-client';
 import { routeFlagsOf } from '@cardstack/runtime-common/router';
 import { INDEXING_ERRORS } from '@cardstack/runtime-common/realm-procedures/procedures/indexing-errors';
+import { CHECK_CAPABILITIES } from '@cardstack/runtime-common/realm-procedures/procedures/check-capabilities';
 import {
   setupPermissionedRealmCached,
   createJWT,
@@ -562,6 +563,7 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function () {
             takesRunWrites,
             anonymous,
             headAsksRead,
+            settlesWriteLane,
           }) => ({
             method,
             mimeType,
@@ -575,6 +577,7 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function () {
             takesRunWrites,
             ...(anonymous ? { anonymous } : {}),
             ...(headAsksRead ? { headAsksRead } : {}),
+            ...(settlesWriteLane ? { settlesWriteLane } : {}),
           }),
         )
         .sort((a, b) =>
@@ -661,6 +664,35 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function () {
       assert.deepEqual(
         { name: chosen.name, level: chosen.level },
         { name: INDEXING_ERRORS.name, level: INDEXING_ERRORS.level },
+        "the pipeline asks for the procedure's level",
+      );
+    });
+
+    test("the capability check route takes its options and level from the procedure's descriptor", async function (assert) {
+      let [route, ...others] = testRealm
+        .routeDescriptions()
+        .filter(
+          (route) => route.method === 'POST' && route.path === '/_capabilities',
+        );
+      assert.strictEqual(others.length, 0, 'one route');
+      let { method: _m, mimeType, path: _p, name, level, ...options } = route;
+      assert.strictEqual(mimeType, SupportedMimeType.JSON);
+      assert.strictEqual(name, CHECK_CAPABILITIES.name, 'name');
+      assert.strictEqual(level, CHECK_CAPABILITIES.level, 'level');
+      assert.deepEqual(
+        options,
+        routeFlagsOf(CHECK_CAPABILITIES.posture),
+        "the options are the procedure's posture",
+      );
+      let chosen = testRealm.descriptorFor(
+        new Request(`${testRealm.url}_capabilities`, {
+          method: 'POST',
+          headers: { Accept: SupportedMimeType.JSON },
+        }),
+      );
+      assert.deepEqual(
+        { name: chosen.name, level: chosen.level },
+        { name: CHECK_CAPABILITIES.name, level: CHECK_CAPABILITIES.level },
         "the pipeline asks for the procedure's level",
       );
     });

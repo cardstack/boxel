@@ -833,7 +833,8 @@
     "anonymous": {
       "operations": "any",
       "counted": "by-handler"
-    }
+    },
+    "settlesWriteLane": true
   },
   {
     "method": "POST",

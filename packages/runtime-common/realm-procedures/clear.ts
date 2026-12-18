@@ -11,7 +11,8 @@
 // ACL, whose decision is recorded; the archived seal; policy and anonymous
 // admission for a caller the ACL declined; a non-reader's `HEAD`; the index
 // being available; the read question of a `HEAD` answered with a read's
-// headers; and the anonymous budget. It answers with the clearance
+// headers; the anonymous budget; and the write lane of a route that asks
+// about writes under a read. It answers with the clearance
 // the call runs under, or with a refusal as a value, never a response (ADR
 // 056 §1.2).
 //
@@ -31,6 +32,7 @@ import {
   runRequester,
   type Clearance,
   type ClearanceDraft,
+  type WriteLane,
 } from './clearance.ts';
 import type { Level, Transport } from './contract.ts';
 import type { RealmDescriptor, RealmTarget } from './procedure.ts';
@@ -111,13 +113,16 @@ export interface RealmClearHost {
     context: RequestContext,
     anonymous: AnonymousRouteOptions,
   ): Promise<Refusal | undefined>;
+  // The call's write lane (`RouteOptions.settlesWriteLane`): the ACL asked
+  // again at write, the realm's policy and anonymous admission judging what
+  // it declines. Asking records whom it judged, which a call Clear admitted
+  // as a public read may not have judged yet.
+  settleWriteLane(context: RequestContext): Promise<WriteLane>;
   // The refusal when the realm's index is not available.
   indexUnavailable(context: RequestContext): Refusal | undefined;
   // The refusal of a caller admitted without a session whose address has no
   // budget left (see `AnonymousAdmission.callerFor`).
   turnedAway(context: RequestContext): Refusal | undefined;
-  // A re-ask under the clearance (`Clearance.ask`).
-  ask: (context: RequestContext, level: Level) => ReturnType<Clearance['ask']>;
   // Holds the clearance granted for the call's context.
   grant(context: RequestContext, clearance: Clearance): void;
   warn(message: string): void;
@@ -345,13 +350,19 @@ export async function clearRealmCall(
     if (turnedAway) {
       return turnedAway;
     }
+    // A route that answers about writes under a call judged as a read has
+    // the write lane settled last, for a caller every step has admitted. It
+    // refuses nothing: what it declines is the answer.
+    let writeLane = dispatch.settlesWriteLane
+      ? await host.settleWriteLane(context)
+      : undefined;
     let clearance = clearanceFrom(host.draft(context), {
       requester,
       level,
       transport,
       rows: context.permissions,
-      ask: (asked) => host.ask(context, asked),
       ...(capturedAs !== undefined ? { capturedAs } : {}),
+      ...(writeLane ? { writeLane } : {}),
     });
     host.grant(context, clearance);
     return clearance;

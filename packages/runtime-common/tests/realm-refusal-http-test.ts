@@ -111,6 +111,15 @@ const SAMPLES: { [code in RefusalReasonCode]: RefusalReason } = {
     },
   },
   'invalid-query': { code: 'invalid-query' },
+  'invalid-capability-check': {
+    code: 'invalid-capability-check',
+    error: {
+      status: 400,
+      code: 'invalid-params',
+      title: 'Invalid capability check',
+      detail: 'the request body is not valid JSON',
+    },
+  },
   'connect-session-dead': {
     code: 'connect-session-dead',
     connectStatus: 'sign-in-again',
@@ -149,6 +158,7 @@ const NOT_READ_BACK = new Set<RefusalReasonCode>([
   'overloaded',
   'operation-refused',
   'invalid-query',
+  'invalid-capability-check',
 ]);
 
 // The reasons whose response carries the refusal's message: as its text
@@ -329,6 +339,7 @@ const tests = Object.freeze({
         | 'overloaded'
         | 'operation-refused'
         | 'invalid-query'
+        | 'invalid-capability-check'
         | 'connect-session-dead'
       >]: { status: number; error: string; challenge: string | null };
     } = {
@@ -572,6 +583,34 @@ const tests = Object.freeze({
         },
       ],
     });
+
+    let check = httpResponseFor(refusal(SAMPLES['invalid-capability-check']), {
+      requestContext: context(),
+    });
+    assert.strictEqual(check.status, 400);
+    assert.strictEqual(
+      check.headers.get('content-type'),
+      SupportedMimeType.JSON,
+    );
+    assert.strictEqual(check.headers.get('cache-control'), 'no-store');
+    assert.strictEqual(
+      await check.text(),
+      JSON.stringify(
+        {
+          errors: [
+            {
+              status: 400,
+              code: 'invalid-params',
+              title: 'Invalid capability check',
+              detail: 'the request body is not valid JSON',
+            },
+          ],
+        },
+        null,
+        2,
+      ),
+      'the error, whole, as the capability check route words its answers',
+    );
   },
 
   'a refusal Disclose masks is worded by its mask, whatever its reason': async (
