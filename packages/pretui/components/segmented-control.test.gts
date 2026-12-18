@@ -18,6 +18,7 @@ const VIEWS: SegmentOption[] = [
   { value: 'list', label: 'List' },
   { value: 'board', label: 'Board' },
 ];
+const SOME_OFF: SegmentOption[] = [VIEWS[0]!, { ...VIEWS[1]!, disabled: true }, VIEWS[2]!];
 
 function root(): HTMLElement {
   return document.querySelector('[data-test-pretui-segmented]') as HTMLElement;
@@ -156,6 +157,124 @@ module('Pretui | components/segmented-control', function (hooks) {
     );
     await click(inputs()[2] as HTMLElement);
     assert.deepEqual(hidden(), ['Grid', 'List'], 'the label follows the selection');
+  });
+
+  test("a disabled option's radio is natively disabled, and @disabled disables them all", async function (assert) {
+    await render(
+      <template>
+        <SegmentedControl @options={{SOME_OFF}} />
+        <SegmentedControl @options={{VIEWS}} @disabled={{true}} />
+        <SegmentedControl @options={{SOME_OFF}} @value='list' @disabled={{true}} />
+      </template>,
+    );
+    let groups = Array.from(document.querySelectorAll('[data-test-pretui-segmented]')).map(
+      (group) => Array.from(group.querySelectorAll('input')),
+    );
+    assert.deepEqual(
+      groups.map((radios) => radios.map((i) => i.disabled)),
+      [
+        [false, true, false],
+        [true, true, true],
+        [true, true, true],
+      ],
+      'the browser skips a disabled radio with the arrows and announces it as unavailable',
+    );
+    assert.strictEqual(
+      document.querySelectorAll('[aria-disabled]').length,
+      0,
+      'no radio says it is disabled a second way',
+    );
+  });
+
+  test('a click on a disabled option changes nothing and reports nothing', async function (assert) {
+    let seen: string[] = [];
+    const record = (v: string) => seen.push(v);
+    await render(
+      <template>
+        <SegmentedControl @options={{SOME_OFF}} @onValueChange={{record}} @onChange={{record}} />
+        <SegmentedControl @options={{SOME_OFF}} @value='board' @onValueChange={{record}} />
+      </template>,
+    );
+    let [own, controlled] = Array.from(
+      document.querySelectorAll('[data-test-pretui-segmented]'),
+    ).map((group) => Array.from(group.querySelectorAll('input')));
+
+    // the label is what a pointer hits; click() refuses a disabled element
+    await click(own![1]!.closest('label') as HTMLElement);
+    assert.deepEqual(own!.map((i) => i.checked), [true, false, false]);
+    assert.deepEqual(activeLabels(), ['Grid'], 'the pill stays where it was');
+
+    await click(controlled![1]!.closest('label') as HTMLElement);
+    assert.deepEqual(controlled!.map((i) => i.checked), [false, false, true], 'controlled too');
+
+    assert.deepEqual(seen, [], 'neither listener hears about it');
+  });
+
+  test('selects the first enabled option when nothing says otherwise', async function (assert) {
+    const FIRST_OFF: SegmentOption[] = [{ ...VIEWS[0]!, disabled: true }, VIEWS[1]!, VIEWS[2]!];
+    await render(<template><SegmentedControl @options={{FIRST_OFF}} /></template>);
+    assert.deepEqual(activeLabels(), ['List'], 'a disabled option is never chosen for the reader');
+    assert.true(inputs()[1]?.checked);
+  });
+
+  test('a disabled option the owner selects is checked and aria-disabled until the selection moves', async function (assert) {
+    let seen: string[] = [];
+    const record = (v: string) => seen.push(v);
+    await render(
+      <template>
+        <SegmentedControl @options={{SOME_OFF}} @defaultValue='list' />
+        <SegmentedControl @options={{SOME_OFF}} @value='list' @onValueChange={{record}} />
+      </template>,
+    );
+    let groups = Array.from(document.querySelectorAll('[data-test-pretui-segmented]'));
+    let [own, controlled] = groups.map((group) => Array.from(group.querySelectorAll('input')));
+    const state = (radios: HTMLInputElement[]) =>
+      radios.map((i) => [i.checked, i.disabled, i.getAttribute('aria-disabled')]);
+    assert.deepEqual(
+      groups.map((group) => group.querySelector('[data-state="active"]')?.textContent?.trim()),
+      ['List', 'List'],
+      'the owner chose it, so the pill shows it',
+    );
+    const listSelected = [
+      [false, false, null],
+      [true, false, 'true'],
+      [false, false, null],
+    ];
+    assert.deepEqual(
+      state(own!),
+      listSelected,
+      'checked and still focusable, so a screen reader hears the selection and Tab reaches the group',
+    );
+    assert.deepEqual(state(controlled!), listSelected);
+
+    await click(controlled![0]!);
+    assert.deepEqual(seen, ['grid'], 'the reader can still pick an enabled option');
+    assert.deepEqual(state(controlled!), listSelected, 'an owner that keeps its value keeps it checked');
+
+    await click(own![0]!);
+    assert.deepEqual(
+      state(own!),
+      [
+        [true, false, null],
+        [false, true, null],
+        [false, false, null],
+      ],
+      'once the selection moves on, it is natively disabled like any other',
+    );
+  });
+
+  test('shows the first option when every option is disabled', async function (assert) {
+    const ALL_OFF: SegmentOption[] = VIEWS.map((v) => ({ ...v, disabled: true }));
+    await render(<template><SegmentedControl @options={{ALL_OFF}} /></template>);
+    assert.deepEqual(activeLabels(), ['Grid'], 'a view switcher is never in no view');
+    assert.deepEqual(
+      inputs().map((i) => [i.checked, i.disabled, i.getAttribute('aria-disabled')]),
+      [
+        [true, false, 'true'],
+        [false, true, null],
+        [false, true, null],
+      ],
+    );
   });
 
   test("@display 'icon' shows no label, and a label without an icon stays", async function (assert) {

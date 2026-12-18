@@ -43,12 +43,39 @@ class SegmentedControlToolbar extends Component {
   </template>
 }
 
+// ── With an unavailable option ───────────────────────────────────────────
+const RANGE_OPTIONS = [
+  { value: 'day', label: 'Day' },
+  { value: 'week', label: 'Week' },
+  { value: 'month', label: 'Month' },
+  { value: 'year', label: 'Year', disabled: true },
+];
+
+class SegmentedControlUnavailable extends Component {
+  rangeOptions = RANGE_OPTIONS;
+  @tracked value = 'week';
+  setValue = (v: string) => (this.value = v);
+  <template>
+    <SegmentedControl
+      @options={{this.rangeOptions}}
+      @value={{this.value}}
+      @onValueChange={{this.setValue}}
+      @label='Range'
+    />
+  </template>
+}
+
 export const EXAMPLES_SEGMENTED_CONTROL: Record<string, ExampleSpec[]> = {
   SegmentedControl: [
     {
       title: 'In a toolbar',
       note: 'Beside an Input and a Button: all three share the field height and corner.',
       component: SegmentedControlToolbar,
+    },
+    {
+      title: 'With an unavailable option',
+      note: 'Year is disabled: dimmed, skipped by the arrow keys, and announced as unavailable.',
+      component: SegmentedControlUnavailable,
     },
   ],
 };
