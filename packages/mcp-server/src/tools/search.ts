@@ -71,7 +71,13 @@ export const searchTool: McpTool = {
     if (isRealmRefusal(outcome)) {
       return refusedResult(outcome, report);
     }
+    // Each workspace answers its own best matches, and the realm server
+    // joins them workspace by workspace, so the results are ranked here:
+    // best first across all of them, a tie keeping that order.
     let results = itemsOf(outcome)
+      .sort(
+        (a, b) => (b.relevance ?? -Infinity) - (a.relevance ?? -Infinity) || 0,
+      )
       .slice(0, MAX_SEARCH_RESULTS)
       .map(({ id, item }) => entryOf(id, titleOf(item, id)));
     return boundedResult({ results }, 'results', report, limits);

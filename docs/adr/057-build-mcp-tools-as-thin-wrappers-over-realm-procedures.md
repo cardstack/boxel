@@ -5,6 +5,7 @@ scope:
   - packages/mcp-server/src/tools.ts
   - packages/mcp-server/src/tools/**
   - packages/mcp-server/src/tool-results.ts
+  - packages/mcp-server/src/card-results.ts
   - packages/mcp-server/src/limits.ts
   - packages/mcp-server/src/types.ts
   - packages/mcp-server/src/handler.ts

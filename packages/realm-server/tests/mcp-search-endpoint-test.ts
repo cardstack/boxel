@@ -133,7 +133,7 @@ module(basename(import.meta.filename), function (hooks) {
     }
   });
 
-  test('boxel_search_cards answers as the search answers the caller: a workspace they can’t read gives no rows, and a realm this server doesn’t hold is refused not-found', async function (assert) {
+  test('boxel_search_cards leaves a realm the caller can’t read to the search, which doesn’t refuse it, and refuses a realm this server doesn’t hold not-found', async function (assert) {
     let user = await registerListUser('mcp-search');
     let { realm, grant } = realmsOf(dbAdapter, `${SERVER}search-${uuidv4()}`);
     await grant('closed', {});
@@ -154,7 +154,7 @@ module(basename(import.meta.filename), function (hooks) {
     assert.deepEqual(
       closed.structuredContent,
       { cards: [], total: 0, truncated: false },
-      'a realm the caller can’t read is left to its policy, which admits nothing here',
+      'not refused: the search leaves a realm the caller can’t read to its policy (the contract suite holds that it gives no rows)',
     );
 
     let nowhere = await call(client, SEARCH_CARDS_TOOL_NAME, {

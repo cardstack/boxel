@@ -34,7 +34,7 @@ export const searchCardsTool: McpTool = {
       `- \`query.page\` is \`{ number, size }\`: pages start at 0 and hold ${DEFAULT_CARDS_PAGE_SIZE} cards unless \`size\` says otherwise, up to ${MAX_CARDS_PAGE_SIZE}. \`total\` is how many cards match in all.`,
       "- `realms` lists the realm URLs to search, any the user can read, a public one such as the catalog included. Left out, the user's workspaces are searched.",
       '- Each card has its URL (`id`), its path in its realm, its card type, and its `attributes` and `relationships`.',
-      "- `truncated` is true when the page was cut short to fit the result's size limit: ask for a smaller page.",
+      "- `truncated` is true when the page was cut short to fit the result's size limit: ask for a smaller page. A page of one card that is still cut short means that card is too large to answer here.",
       '- A card written moments ago may be missing until its workspace has indexed it.',
     ].join('\n'),
     inputSchema: {

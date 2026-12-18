@@ -1,10 +1,9 @@
 // How the tools answer with a card or a search result, from the JSON:API
-// resources `RealmAccess` carries. The tools that answer with a card (its
-// data, as a search finds it or a read gets it) answer it as `cardOf` shapes
-// it, and the ones that answer with an item to open (ChatGPT's `search` and
-// `fetch`) name it as `entryOf` does, so one card reads the same from every
-// tool. They read the resource's JSON alone and import nothing from the
-// realm's code (ADR 057 §1.1).
+// resources `RealmAccess` carries. `boxel_search_cards` answers each card as
+// `cardOf` shapes it, and `search` names each result as `entryOf` does, as
+// ChatGPT's `search`/`fetch` convention names an item. They read the
+// resource's JSON alone and import nothing from the realm's code
+// (ADR 057 §1.1).
 
 import type { JsonApiDocument, JsonApiResource } from './realm-access.ts';
 
@@ -65,10 +64,11 @@ export function titleOf(resource: JsonApiResource | undefined, id: string) {
 // The item each entry of an entry search names, in the order of the entries,
 // with the entry's id where the item isn't included: an entry search answers
 // each result as an `entry` whose `item` relationship names the card or file
-// it found, carried in `included`.
+// it found, carried in `included`. A relevance-sorted search gives each entry
+// its score (`meta._matchRelevance`), carried as `relevance`.
 export function itemsOf(
   document: JsonApiDocument,
-): { id: string; item?: JsonApiResource }[] {
+): { id: string; item?: JsonApiResource; relevance?: number }[] {
   let entries = Array.isArray(document.data) ? document.data : [];
   let included = new Map<string, JsonApiResource>();
   for (let resource of document.included ?? []) {
@@ -92,7 +92,14 @@ export function itemsOf(
       typeof linkage?.type === 'string'
         ? included.get(`${linkage.type} ${id}`)
         : undefined;
-    return [{ id, ...(item ? { item } : {}) }];
+    let relevance = entry.meta?._matchRelevance;
+    return [
+      {
+        id,
+        ...(item ? { item } : {}),
+        ...(typeof relevance === 'number' ? { relevance } : {}),
+      },
+    ];
   });
 }
 

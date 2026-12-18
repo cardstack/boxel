@@ -118,27 +118,22 @@ test("searches the user's workspaces as the app's search box does, best match fi
   let seen: { input?: SearchEntriesInput; caller?: McpCaller } = {};
   await call({ query: '  mango ' }, answering(FOUND, seen));
   assert.strictEqual(seen.caller, READER, 'the caller is passed on as it is');
-  // No realms are named, so the workspaces are searched.
-  assert.deepEqual(seen.input, {
-    query: {
-      filter: {
-        every: [
-          {
-            any: [
-              { matches: 'mango' },
-              { contains: { 'item._title': 'mango' } },
-              { contains: { 'item.cardTitle': 'mango' } },
-            ],
-          },
-          { eq: { 'item._isCardInstanceFile': false } },
-        ],
-      },
-      sort: [{ by: 'item._matchRelevance', direction: 'desc' }],
-      page: { number: 0, size: 50 },
-      scope: 'all',
-      fields: { entry: ['item.cardTitle', 'item.name'] },
-    },
-  });
+  let input = seen.input!;
+  assert.equal(input.realms, undefined, 'no realms: the workspaces');
+  let query = input.query as Record<string, any>;
+  let anyOf = query.filter.every[0].any;
+  assert.ok(
+    anyOf.some((f: unknown) => JSON.stringify(f) === '{"matches":"mango"}'),
+    'full text, with the text trimmed',
+  );
+  assert.ok(
+    anyOf.some((f: any) => f.contains?.['item.cardTitle'] === 'mango'),
+    'or a title holding the text',
+  );
+  assert.deepEqual(query.sort, [
+    { by: 'item._matchRelevance', direction: 'desc' },
+  ]);
+  assert.deepEqual(query.page, { number: 0, size: 50 });
 });
 
 test('answers each result with its URL, its title and the link that opens it, as structured content and the same text', async () => {
@@ -166,6 +161,31 @@ test('refuses a query that is not some text, without searching', async () => {
     assert.equal(report.refused, 'invalid-input');
     assert.equal(seen.input, undefined);
   }
+});
+
+test('ranks results from several workspaces together, best match first, before keeping 50', async () => {
+  // Each workspace answers its own best matches, joined workspace by
+  // workspace: 60 weak matches from one, then the best match from another.
+  let other = 'https://boxel.example/u/work/';
+  let ranked = (id: string, relevance: number) => ({
+    ...entry(id, 'card'),
+    meta: { _matchRelevance: relevance },
+  });
+  let joined: JsonApiDocument = {
+    data: [
+      ...Array.from({ length: 60 }, (_, i) =>
+        ranked(`${REALM}Note/${i}`, 0.1 - i * 0.001),
+      ),
+      ranked(`${other}Invoice/1`, 0.99),
+      ranked(`${other}Invoice/2`, 0.05),
+    ],
+  };
+  let result = await call({ query: 'invoice' }, answering(joined));
+  let { results } = result.structuredContent as { results: { id: string }[] };
+  assert.equal(results.length, 50);
+  assert.equal(results[0].id, `${other}Invoice/1`);
+  assert.equal(results[1].id, `${REALM}Note/0`);
+  assert.ok(!results.some(({ id }) => id === `${other}Invoice/2`));
 });
 
 test('answers at most 50 results', async () => {

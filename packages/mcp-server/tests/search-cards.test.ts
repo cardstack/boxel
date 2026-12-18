@@ -28,7 +28,7 @@ function cardResource(path: string, firstName: string) {
     id: `${REALM}${path}`,
     attributes: { firstName, cardTitle: firstName },
     relationships: {
-      friend: { links: { self: './Person/2' } },
+      friend: { links: { self: './2' } },
     },
     meta: {
       adoptsFrom: { module: '../person', name: 'Person' },
@@ -57,14 +57,14 @@ const CARDS = [
     path: 'Person/1',
     type: { module: `${REALM}person`, name: 'Person' },
     attributes: { firstName: 'Ann', cardTitle: 'Ann' },
-    relationships: { friend: { links: { self: './Person/2' } } },
+    relationships: { friend: { links: { self: './2' } } },
   },
   {
     id: `${REALM}Person/2`,
     path: 'Person/2',
     type: { module: `${REALM}person`, name: 'Person' },
     attributes: { firstName: 'Bo', cardTitle: 'Bo' },
-    relationships: { friend: { links: { self: './Person/2' } } },
+    relationships: { friend: { links: { self: './2' } } },
   },
 ];
 
