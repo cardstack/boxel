@@ -119,12 +119,12 @@ because it runs no code. `StringField` and the realm primitives in
   user JavaScript, which no Node process runs (ADR 064 §1.2). Running it in a
   QuickJS sandbox would need its own ADR (ADR 064 §1.6) and a sandbox call
   for every value of that field in every row.
-- **Declare primitives only in the base realm.** The spec's §3.2.2 lists
-  `[primitive]` outside the base realm as rejecting [6]. That would take the
-  catalog's policy cards off the Node indexer and break them once the browser
-  index visit is gone, and `PolicyPredicateField` can't move to the base
-  realm [8]. A realm primitive that only names a serializer runs no realm
-  code, so nothing is gained by rejecting it.
+- **Declare primitives only in the base realm, and reject `[primitive]`
+  elsewhere.** That would take the catalog's policy cards off the Node
+  indexer and break them once the browser index visit is gone, and
+  `PolicyPredicateField` can't move to the base realm [8]. A realm primitive
+  that only names a serializer runs no realm code, so nothing is gained by
+  rejecting it [9].
 - **Reimplement the base primitives' hooks natively in the Node indexer.**
   That makes two implementations of one behavior that parity must keep equal,
   where a registered serializer gives one.
@@ -161,6 +161,8 @@ because it runs no code. `StringField` and the realm primitives in
    at the revision `packages/catalog/test-subset.json` pins, and
    `packages/runtime-common/serializers/policy-predicate.ts`.
 8. `AGENTS.md`, "Catalog-owned definitions".
+9. Luke Melia, 2026-12-18: primitives may be declared outside the base realm,
+   but serializers may not; `PolicyPredicateField` is a good example.
 
 ## 6. Remediation
 
