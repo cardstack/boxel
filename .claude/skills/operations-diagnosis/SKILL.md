@@ -60,15 +60,15 @@ Two places, and they are read differently.
 
 **`boxel:operations`** — one flat JSON object per line, `channel: "boxel:operations"`, the same `| json` convention as `boxel:client-perf` and `boxel:search-shape`. Every shape is defined in `card-operations/telemetry.ts`; its comments are the authority on what a field means. Seven shapes share the channel, told apart by `kind`:
 
-| `kind`                 | one line per                                                                               | emitted from                             |
-| ---------------------- | ------------------------------------------------------------------------------------------ | ---------------------------------------- |
-| _(absent)_             | execution of an operation built on `transform`: committed, or refused while staging        | `executors.ts`, `coordinator.ts`         |
-| `policy-decision`      | gate decision for a caller the ACL declined; for a write left to the lock, also the lock's | `gate.ts`                                |
-| `policy-search-scope`  | realm a search consulted only through its policy                                           | `policy-query.ts`                        |
-| `policy-compile`       | read of a realm's policy card by its cache — a compile or a revalidation                   | `policy.ts`                              |
-| `policy-snapshot-read` | evaluation of a predicate annotated `snapshot: true` (judged against the index row)        | `gate.ts`                                |
-| `capability-check`     | successful `POST <realm>/_capabilities` request                                            | `Realm#handleCapabilities` in `realm.ts` |
-| `anonymous-request`    | request from a caller who isn't signed in that reached a realm's anonymous admission       | `anonymous-admission.ts`                 |
+| `kind`                 | one line per                                                                               | emitted from                                                 |
+| ---------------------- | ------------------------------------------------------------------------------------------ | ------------------------------------------------------------ |
+| _(absent)_             | execution of an operation built on `transform`: committed, or refused while staging        | `executors.ts`, `coordinator.ts`                             |
+| `policy-decision`      | gate decision for a caller the ACL declined; for a write left to the lock, also the lock's | `gate.ts`                                                    |
+| `policy-search-scope`  | realm a search consulted only through its policy                                           | `policy-query.ts`                                            |
+| `policy-compile`       | read of a realm's policy card by its cache — a compile or a revalidation                   | `policy.ts`                                                  |
+| `policy-snapshot-read` | evaluation of a predicate annotated `snapshot: true` (judged against the index row)        | `gate.ts`                                                    |
+| `capability-check`     | successful capability check, by `POST <realm>/_capabilities` or over `/mcp`                | the `checkCapabilities` procedure in `check-capabilities.ts` |
+| `anonymous-request`    | request from a caller who isn't signed in that reached a realm's anonymous admission       | `anonymous-admission.ts`                                     |
 
 **`realm:policy`** — plain-text warnings from the policy compiler and the gate, plus one from the search handler on `realm-server:search`. The logger name is **not printed on the line**: the realm server writes the bare message, so `|= "realm:policy"` matches nothing. Filter on the message text instead:
 
@@ -303,7 +303,7 @@ sum by (realmURL, coarseDeclined) (count_over_time(<ops> | kind="policy-decision
 
 A realm whose callers are all realm-authorized should sit at zero; lines from one mean the ACL-before-policy ordering broke, which is a correctness problem before it is a cost. A write left to the lock counts once here, as its `pending` record. `policy-performance` reads the same number as the multiplier on every per-decision cost.
 
-**Capability checks** — one `capability-check` line per successful `_capabilities` request, with counts only; the pairs a view asked about are deliberately not recorded. Fields: `realmURL`, `actor`, `coarseDeclined` (`none`, `writes` or `all` — a check from a realm-authorized caller reads `none` and reaches no policy), `pairs`, `allowed`, `conditional` (a create against a type, whose predicate can only run on the card it would mint), `denied`, `totalMs`. A malformed body, an over-cap list, or an archived realm's seal answers with no line.
+**Capability checks** — one `capability-check` line per successful capability check, whether `POST <realm>/_capabilities` or the `/mcp` `checkCapabilities` tool asked it, with counts only; the pairs a view asked about are deliberately not recorded. Fields: `realmURL`, `actor`, `coarseDeclined` (`none`, `writes` or `all` — a check from a realm-authorized caller reads `none` and reaches no policy), `pairs`, `allowed`, `conditional` (a create against a type, whose predicate can only run on the card it would mint), `denied`, `totalMs`. A malformed body, an over-cap list, or an archived realm's seal answers with no line.
 
 ```logql
 sum by (realmURL, coarseDeclined) (sum_over_time(<ops> | kind="capability-check" | unwrap pairs [5m]))

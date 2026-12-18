@@ -43,7 +43,7 @@ docker exec "$TEST_PG_SEED_CONTAINER" psql -U postgres -d postgres -v ON_ERROR_S
       --migrations-dir "$dir" \
       --migrations-table "$table" \
       --check-order false \
-      --ignore-pattern '.*\.eslintrc\.js|package\.json' \
+      --ignore-pattern '\..*|package\.json' \
       --no-verbose \
       up
   done

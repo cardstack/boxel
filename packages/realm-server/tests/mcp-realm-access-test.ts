@@ -109,8 +109,6 @@ const MCP = buildRegistry(SERVER).find(
 const READ_REALM = `${SERVER}read/`;
 const READ_REALM_READER = '@mcp-read-reader:localhost';
 const READ_REALM_STRANGER = '@mcp-read-stranger:localhost';
-// A direct writer of the read workspace, the only caller an automation run's
-// card answers.
 const READ_REALM_WRITER = '@mcp-read-writer:localhost';
 
 const READ_REALM_FILES = {
@@ -233,12 +231,14 @@ module(basename(import.meta.filename), function (hooks) {
       'readCard',
       'indexingErrors',
       'readFile',
+      'checkCapabilities',
     ],
     async readWorkspace() {
       return {
         url: READ_REALM,
         reader: callerOf(READ_REALM_READER, ['boxel:read']),
         stranger: callerOf(READ_REALM_STRANGER, ['boxel:read']),
+        readOnlyWriter: callerOf(READ_REALM_WRITER, ['boxel:read']),
       };
     },
     async userWith(seeds: readonly WorkspaceSeed[], { readOnly = false } = {}) {
@@ -622,6 +622,7 @@ module(basename(import.meta.filename), function (hooks) {
       overloaded: 'unavailable',
       'operation-refused': 'not-found',
       'invalid-query': 'invalid-input',
+      'invalid-capability-check': 'invalid-input',
       'connect-session-dead': 'authentication-required',
     };
     for (let code of REFUSAL_REASON_CODES) {
@@ -630,7 +631,8 @@ module(basename(import.meta.filename), function (hooks) {
           ? { code, scope: ['boxel:write'] }
           : code === 'rate-limited' || code === 'overloaded'
             ? { code, retryAfterSeconds: 5 }
-            : code === 'operation-refused'
+            : code === 'operation-refused' ||
+                code === 'invalid-capability-check'
               ? { code, error: operationError(404, 'unknown-operation') }
               : code === 'run-staged'
                 ? { code, id: 'http://127.0.0.1:4444/realm/_indexing-errors' }

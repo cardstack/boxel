@@ -33,6 +33,7 @@ import {
 import {
   isRealmRefusal,
   realmAccessWith,
+  type Capabilities,
   type JsonApiDocument,
   type RealmAccess,
   type RealmRefusal,
@@ -64,6 +65,10 @@ import {
   indexingErrors,
   type IndexingErrorsReport,
 } from '@cardstack/runtime-common/realm-procedures/procedures/indexing-errors';
+import {
+  checkCapabilities,
+  type CapabilityCheckResult,
+} from '@cardstack/runtime-common/realm-procedures/procedures/check-capabilities';
 import {
   connectorReadFor,
   type FileRead,
@@ -231,6 +236,29 @@ export function inProcessRealmAccess(
         },
       });
     },
+    // Through the realm's own `execute`, as the capability check route is
+    // served, under the clearance Clear grants the call for the workspace
+    // the call names (ADR 057 §1.1). The questions reach the check as the
+    // route's body carries them, so a body the route would reject is
+    // rejected here, and a call that asks neither kind of question is
+    // answered with no answers, as the route answers `{}`. An `/mcp` caller is
+    // always a signed-in user, so no anonymous source goes with them.
+    checkCapabilities: ({ realm, checks, grantedPaths }, caller) =>
+      runInRealm(host, realm, checkCapabilities, caller, {
+        input: () => ({
+          body: {
+            json: {
+              ...(checks !== undefined ? { checks } : {}),
+              ...(grantedPaths !== undefined ? { grantedPaths } : {}),
+            },
+          },
+        }),
+        answer: capabilitiesOf,
+        failure: {
+          answer: 'The capabilities could not be checked. Try again.',
+          log: 'check capabilities',
+        },
+      }),
     // Through the realm's own `execute`, as the card+source route is served,
     // under the procedure that serves the path (`connectorReadFor`), so a
     // path's posture and level are the route's, but at the permissions path,
@@ -648,6 +676,13 @@ function reportOf(report: IndexingErrorsReport): JsonApiDocument {
   return report;
 }
 
+// A capability check's answer as the connector's: the same answers. A
+// check refused whole (`invalid-capability-check`) is named invalid input by
+// the refusal mapping, with the error's detail as its message.
+function capabilitiesOf(result: CapabilityCheckResult): Capabilities {
+  return result;
+}
+
 // A reachable realm as a workspace of the connection: its actions, already
 // held to the caller's ceiling, as the one level the connector names, where
 // `write` includes reading. A realm the connection may not read (the route
@@ -777,6 +812,7 @@ function codeOf({ reason }: Refusal): RealmRefusalCode {
     case 'overloaded':
       return 'unavailable';
     case 'invalid-query':
+    case 'invalid-capability-check':
       return 'invalid-input';
     case 'operation-refused':
       return codeOfStatus(reason.error.status);

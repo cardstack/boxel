@@ -158,6 +158,7 @@ export async function answerRefusal(
     case 'index-unavailable':
     case 'rate-limited':
     case 'count-unavailable':
+    case 'invalid-capability-check':
       throw new Error(
         `the realm server has no answer for a refusal of reason ${reason.code}`,
       );

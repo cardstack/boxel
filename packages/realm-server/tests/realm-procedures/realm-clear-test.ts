@@ -217,6 +217,10 @@ function fakeRealm(
       steps.push('headAsksRead');
       return answers.headReadRefusal;
     },
+    settleWriteLane: async () => {
+      steps.push('settleWriteLane');
+      return { coarseDeclined: 'writes', writesRefused: 'actor-required' };
+    },
     indexUnavailable: () =>
       answers.indexUnavailable
         ? refusal('index-unavailable', 'final')
@@ -225,7 +229,6 @@ function fakeRealm(
       answers.turnedAway
         ? refusal('count-unavailable', 'unauthenticated')
         : undefined,
-    ask: async () => 'allowed',
     grant: () => {
       steps.push('grant');
     },
@@ -623,6 +626,57 @@ module(`realm-procedures/${basename(import.meta.filename)}`, function () {
       assert.false(
         get.steps.includes('headAsksRead'),
         'a GET of the same route is not asked again',
+      );
+    });
+
+    test('a route that asks about writes has its write lane settled last, and the clearance carries it', async function (assert) {
+      let checks = route({
+        consumesCoarseOutcome: true,
+        settlesWriteLane: true,
+      });
+      let admitted = fakeRealm({ route: checks });
+      let order: string[] = [];
+      let { host } = admitted;
+      let outcome = await clearRealmCall(READER, READ, target(), 'http', {
+        ...host,
+        turnedAway: (ctx) => {
+          order.push('turnedAway');
+          return host.turnedAway(ctx);
+        },
+        settleWriteLane: async (ctx) => {
+          order.push('settleWriteLane');
+          return await host.settleWriteLane(ctx);
+        },
+      });
+      if (isRefusal(outcome)) {
+        throw new Error(`expected a clearance, got ${outcome.reason.code}`);
+      }
+      assert.deepEqual(order, ['turnedAway', 'settleWriteLane']);
+      assert.deepEqual(outcome.writeLane, {
+        coarseDeclined: 'writes',
+        writesRefused: 'actor-required',
+      });
+
+      let turnedAway = fakeRealm({ route: checks, turnedAway: true });
+      await clearRealmCall(READER, READ, target(), 'http', turnedAway.host);
+      assert.false(
+        turnedAway.steps.includes('settleWriteLane'),
+        'a caller turned away has no lane settled',
+      );
+
+      let plain = fakeRealm({ route: route({ consumesCoarseOutcome: true }) });
+      let read = await clearRealmCall(
+        READER,
+        READ,
+        target(),
+        'http',
+        plain.host,
+      );
+      assert.false(plain.steps.includes('settleWriteLane'), 'another route');
+      assert.strictEqual(
+        isRefusal(read) ? 'refused' : read.writeLane,
+        undefined,
+        'its clearance carries no lane',
       );
     });
 

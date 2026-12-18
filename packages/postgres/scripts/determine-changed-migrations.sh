@@ -61,7 +61,7 @@ printf '%s\n' "$SORTED"
 # few extra seconds per CI run but exercises every DOWN/UP cycle on
 # every migration-touching PR.
 # Match node-pg-migrate's own discovery: only timestamp-prefixed files
-# count as migrations (excludes .eslintrc.js, README, etc.). Count BOTH phases
+# count as migrations (excludes package.json, README, etc.). Count BOTH phases
 # (migrations/ + migrations-removal/) so the count reverts the entire combined
 # chain — `pnpm migrate down` reverts that many across both phases.
 TOTAL="$(find packages/postgres/migrations packages/postgres/migrations-removal -maxdepth 1 -type f \( -name '[0-9]*.js' -o -name '[0-9]*.ts' \) | wc -l | tr -d ' ')"
