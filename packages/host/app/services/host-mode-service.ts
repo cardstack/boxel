@@ -853,8 +853,12 @@ export default class HostModeService extends Service {
       // TODO remove this assertion after multi-realm server/federated identity is supported
       this.realmServer.assertOwnRealmServer(realmServerURLs);
       let [realmServerURL] = realmServerURLs;
+      // A page simulating host mode searches the origin it simulates. A real
+      // host URL is not always the realm server: a realm mounted at `/` owns
+      // `/_federated-search` there.
       let hostModeOrigin = this.hostModeOrigin;
       if (
+        this.simulatingHostMode &&
         hostModeOrigin &&
         new URL(realmServerURL).origin !== new URL(hostModeOrigin).origin
       ) {
@@ -873,7 +877,6 @@ export default class HostModeService extends Service {
         Accept: 'application/vnd.card+json',
         'Content-Type': 'application/json',
       },
-      credentials: 'include',
       body: JSON.stringify({
         ...(ownRealm ? {} : { realms: [realmRoot] }),
         cardUrls: [cardJsonURL],
