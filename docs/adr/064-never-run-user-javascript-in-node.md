@@ -138,7 +138,10 @@ its own evaluation [3], and the `derive` profile bans clock and random reads
 doesn't bound a single regular expression match, because BXL's `test`, `match`
 and `LIKE` compile authored patterns for JavaScript's `RegExp` [3]. So the
 budget is enforced from outside the evaluating thread, and the pool keeps a
-runaway formula from stalling the pass [4]. In the browser `bxl.with` receives
+runaway formula from stalling the pass [4]. `Worker.terminate()` stops a
+worker thread in the middle of a regular expression match: on Node 24.22.1,
+the version `.mise.toml` pins, it ended a worker stuck backtracking on
+`/^(a+)+$/` in about 2 ms [11]. In the browser `bxl.with` receives
 helpers as values, but in Node the parser reads only each helper's import
 address, and the resolver reads the helper's `def` from its module's parsed
 form [4].
@@ -173,14 +176,7 @@ form [4].
   Metering doesn't bound a single regular expression match [3], so one
   formula could stall the pass.
 
-## 4. Open questions
-
-- Does `Worker.terminate()` stop a regular expression match in progress on
-  the Node version the worker runs? If it doesn't, §1.4's time budget needs a
-  separate process, or BXL's pattern functions need to leave the `derive`
-  profile. Ask whoever owns BXL's `derive` profile.
-
-## 5. Sources
+## 4. Sources
 
 1. ADR 051, its summary and §2.
 2. ADR 025 §2 and §3.
@@ -201,7 +197,10 @@ form [4].
 9. ADR 022 §1.2 and §1.3.
 10. Luke Melia, 2026-12-17: leave room for QuickJS sandboxes in Node in
     certain circumstances, though none is planned.
+11. A test run on 2026-12-18: a worker thread started on
+    `/^(a+)+$/.test('a'.repeat(40) + 'b')`, terminated from the main thread
+    after 500 ms.
 
-## 6. Remediation
+## 5. Remediation
 
 Known gaps are listed in [remediation/064.md](remediation/064.md).
