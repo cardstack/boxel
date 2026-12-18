@@ -161,29 +161,26 @@ This is the closed list of ways the Loader departs from native ESM.
    MUST meet these rules, so that each module has one instance and a bundled
    module behaves as the copy a Loader would evaluate:
    - Every module the package's realm serves MUST be bundled, or listed as
-     realm-only with the reason it stays out.
-   - The bundled set MUST be closed under imports. A module of the package
-     that anything in the host's bundle imports MUST be bundled: another
-     bundled module, a module of another bundled package, or the host's own
-     code. A type-only import, which the build erases, does not count.
-   - A bundled module MUST NOT rely on what only a Loader gives the modules
-     it evaluates: the rewrite of bare `fetch()` and dynamic `import()`
-     (§1.4.1), and a realm URL as `import.meta.url`. It reaches the Loader
-     through `import.meta.loader`. A bare `fetch()` MAY stay when the host's
-     build rewrites it to go through the Loader
-     (`packages/host/lib/engine-fetch-plugin.cjs`). A dynamic `import()` MAY
-     stay when it imports a module the bundle holds, or a URL that no realm
-     serves. The package's check MUST list each use that stays, with its
-     reason.
+     realm-only, with its reason, in the package's check.
+   - A module of the package that anything in the host's bundle imports (a
+     bundled module of any package, or the host's own code) MUST be bundled.
+     A type-only import, which the build erases, does not count.
+   - A bundled module MUST NOT call a bare `fetch()` or a dynamic `import()`,
+     or read `import.meta.url`, because no Loader rewrites them (§1.4.1). A
+     bare `fetch()` MAY stay when the host's build rewrites it to go through
+     the Loader (`packages/host/lib/engine-fetch-plugin.cjs`). A dynamic
+     `import()` MAY stay when it imports a module the bundle holds, or a URL
+     that no realm serves. The package's check MUST list each use that stays,
+     with its reason.
    - A bundled module MUST import another module of its own package by
-     relative path. The host's build learns which bundled modules, and so
-     which scoped stylesheets, a module pulls in only from those imports
-     (`packages/host/lib/bundled-scoped-css.mjs`).
+     relative path. The host's build learns which modules of its own package,
+     and so which scoped stylesheets, a module pulls in only from those
+     imports (`packages/host/lib/bundled-scoped-css.mjs`).
 
-   `packages/host/scripts/check-bundled-base.mjs` and
-   `packages/host/scripts/check-bundled-pretui.mjs` check these rules for base
-   and Pret UI. Each package the host bundles MUST have such a check, run by
-   host's lint.
+   Each package the host bundles MUST have a check, run by the host's lint,
+   that enforces these rules. `packages/host/scripts/check-bundled-base.mjs`
+   and `packages/host/scripts/check-bundled-pretui.mjs` are the checks for
+   base and Pret UI.
 
 3. **Observation APIs.** The module-map queries
    (`isModuleLoaded`, `moduleKey`, `loadedModuleKeys`, `canonicalURLFor`),
@@ -249,13 +246,9 @@ and none of their failures is loud. A module left out of the bundle is
 fetched from the realm, which still works. A module the bundler compiles into
 a chunk, but the shims leave out, is also served by the realm, so two copies
 of its classes and state exist and disagree only where something compares
-them. The platform evaluates a bundled module, so no Loader rewrites it: its
-`fetch` skips the virtual network, its `import()` belongs to the bundler, and
-its `import.meta.url` is the chunk's URL. A shimmed module reports no
-consumed modules, so the host's build registers each bundled module's scoped
-stylesheets and imports as it is evaluated. A module that imports its own
-package by prefix leaves the imported module's stylesheets out of a card's
-prerendered HTML. Each rule therefore has a check that fails lint.
+them. A bundled module's bare `fetch` of a file in a private realm goes out
+without the realm's credentials. A card's prerendered HTML can lose a
+stylesheet with no error. Each rule therefore has a check that fails lint.
 
 We expect to replace §1.4.4 with cooperative hot module replacement in the
 style of Vite, or by running the volatile parts of the application in an
@@ -289,13 +282,6 @@ iframe with its own loader.
 - **Serve a library to card code only from its realm.** The host bundles the
   same source for its own use, so host and card code get two instances of
   each module, and prerendered and live markup can differ.
-- **Let the realm serve whatever the bundle leaves out, unchecked.** Each
-  module still loads, so a gap stays silent, and a module the bundler also
-  compiles into a chunk has two instances (§1.4.2).
-- **Record a module's own-package imports by prefix too.** A module's own
-  prefix also appears in the code refs it builds, which name modules it does
-  not import, so a card's prerendered HTML would carry stylesheets it never
-  renders.
 
 ## 4. Remediation
 

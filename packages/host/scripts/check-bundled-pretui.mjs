@@ -217,8 +217,8 @@ const LOADER_ONLY = {
 };
 
 // Uses of a loader-only construct a bundled module keeps, each with its
-// reason: one ADR 010 §1.4.2 allows, or a gap its remediation file lists.
-// Keyed by module, then construct.
+// reason: one ADR 010 §1.4.2 allows, a gap its remediation file lists, or a
+// match that isn't a runtime use. Keyed by module, then construct.
 const LOADER_ONLY_ALLOWED = {
   'components/password-strength': {
     'dynamic import':
@@ -238,7 +238,8 @@ const LOADER_ONLY_ALLOWED = {
       "the vendored engine's own loading, which host's build points at " +
       'internal/engine-fetch (lib/engine-fetch-plugin.cjs)',
     'dynamic import':
-      'imports a Lottie loader from the URL a caller sets; Pret UI sets none',
+      'imports a Lottie loader from the URL a caller sets; Pret UI sets ' +
+      "none, a gap ADR 010's remediation file lists",
   },
   'wavesurfer/index': {
     'bare fetch':
