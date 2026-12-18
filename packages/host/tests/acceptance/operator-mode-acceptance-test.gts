@@ -2,6 +2,7 @@ import {
   visit,
   currentURL,
   click,
+  triggerKeyEvent,
   waitFor,
   fillIn,
   waitUntil,
@@ -1924,6 +1925,49 @@ module('Acceptance | operator mode tests', function (hooks) {
         );
         // The module's teardown makes requests of its own.
         releaseSharedSessions();
+      });
+
+      test('a refused card opens the account menu from its Switch account', async function (assert) {
+        let realm = getService('realm');
+        let original = realm.admitsOnlyThroughPolicy;
+        // The realm judges the account by its policy, so its 404 for a card
+        // is a refusal.
+        realm.admitsOnlyThroughPolicy = (url) => url === testRealmURL;
+        try {
+          await visitOperatorMode({
+            stacks: [
+              [{ id: `${testRealmURL}Person/not-there`, format: 'isolated' }],
+            ],
+          });
+          await waitFor('[data-test-refused-card-switch-account]');
+          assert
+            .dom('[data-test-profile-icon-button]')
+            .hasAttribute('aria-expanded', 'false');
+
+          await click('[data-test-refused-card-switch-account]');
+          assert.dom('[data-test-account-menu]').exists();
+          assert
+            .dom('[data-test-account-menu] button:focus')
+            .exists('focus moves into the menu');
+          assert
+            .dom('[data-test-profile-icon-button]')
+            .hasAttribute('aria-expanded', 'true');
+
+          await click('[data-test-refused-card-switch-account]');
+          assert
+            .dom('[data-test-account-menu]')
+            .exists('clicking Switch account again leaves the menu open');
+
+          await triggerKeyEvent(
+            '[data-test-settings-button]',
+            'keydown',
+            'Escape',
+          );
+          assert.dom('[data-test-account-menu]').doesNotExist();
+          assert.dom('[data-test-refused-card-switch-account]').isFocused();
+        } finally {
+          realm.admitsOnlyThroughPolicy = original;
+        }
       });
     });
   });

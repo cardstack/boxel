@@ -10,7 +10,9 @@ import type { CardErrorJSONAPI } from '@cardstack/host/services/store';
 import {
   setupIntegrationTestRealm,
   setupLocalIndexing,
+  setupRealmCacheTeardown,
   testRealmURL,
+  withCachedRealmSetup,
 } from '../../helpers';
 import { setupFeatureFlag } from '../../helpers/feature-flags';
 import { setupMockMatrix } from '../../helpers/mock-matrix';
@@ -38,6 +40,7 @@ function notFound(): CardErrorJSONAPI {
 module('Integration | Component | card-error refused', function (hooks) {
   setupRenderingTest(hooks);
   setupLocalIndexing(hooks);
+  setupRealmCacheTeardown(hooks);
   setupFeatureFlag(hooks, 'ACCOUNT_SWITCHER');
   let mockMatrixUtils = setupMockMatrix(hooks, {
     loggedInAs: '@testuser:localhost',
@@ -46,7 +49,9 @@ module('Integration | Component | card-error refused', function (hooks) {
   });
 
   hooks.beforeEach(async function () {
-    await setupIntegrationTestRealm({ mockMatrixUtils, contents: {} });
+    await withCachedRealmSetup(async () =>
+      setupIntegrationTestRealm({ mockMatrixUtils, contents: {} }),
+    );
   });
 
   test('a 404 from a realm the host does not know is a missing card', async function (this: RenderingTestContext, assert) {

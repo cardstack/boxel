@@ -16,6 +16,7 @@ import {
 } from '@cardstack/runtime-common';
 
 import ENV from '@cardstack/host/config/environment';
+import type HostModeService from '@cardstack/host/services/host-mode-service';
 import type LoaderService from '@cardstack/host/services/loader-service';
 import type RealmService from '@cardstack/host/services/realm';
 import type { CardErrorJSONAPI } from '@cardstack/host/services/store';
@@ -214,6 +215,7 @@ export default class CardErrorComponent extends Component<Signature> {
   </template>
 
   @service declare private loaderService: LoaderService;
+  @service declare private hostModeService: HostModeService;
   @service declare private realm: RealmService;
 
   private get id() {
@@ -233,9 +235,12 @@ export default class CardErrorComponent extends Component<Signature> {
   // The realm refuses this account the card, as after switching to an account
   // without access to it: the card says who can't open it, and offers a
   // switch, in place of the error.
+  // Only in operator mode: a published site's page (host mode) shows no
+  // account menu to switch from.
   private get isRefused() {
     return (
       Boolean(ENV.featureFlags?.ACCOUNT_SWITCHER) &&
+      !this.hostModeService.isActive &&
       !this.isAwaitingIndex &&
       isRefusal(this.args.error, this.judgedByPolicy)
     );
@@ -244,8 +249,9 @@ export default class CardErrorComponent extends Component<Signature> {
   // Whether the card's realm admits this account only through its policy,
   // the one case where the realm answers 404 to hide a card.
   private get judgedByPolicy() {
-    let realm = this.args.error.realm ?? this.args.error.id;
-    return realm ? this.realm.admitsOnlyThroughPolicy(ri(realm)) : false;
+    let { realm, id } = this.args.error;
+    let realmURL = realm ?? (id ? this.realm.url(id) : undefined);
+    return realmURL ? this.realm.admitsOnlyThroughPolicy(ri(realmURL)) : false;
   }
 
   private get headerIcon() {

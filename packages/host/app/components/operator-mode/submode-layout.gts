@@ -657,7 +657,12 @@ export default class SubmodeLayout extends Component<Signature> {
           >
             <button
               class='profile-icon-button'
+              aria-expanded={{if
+                this.accountSwitcherOn
+                (if this.accountMenu.isOpen 'true' 'false')
+              }}
               {{on 'click' this.toggleProfileSummary}}
+              data-account-menu-button
               data-test-profile-icon-button
             >
               <Avatar
@@ -732,7 +737,7 @@ export default class SubmodeLayout extends Component<Signature> {
             <AccountMenu
               {{onClickOutside
                 this.toggleProfileSummary
-                exceptSelector='.profile-icon-button'
+                exceptSelector='.profile-icon-button, [data-account-menu-opener]'
               }}
               @toggleProfileSettings={{this.toggleProfileSettings}}
               @toggleSubscriptionPlans={{this.toggleSubscriptionPlans}}

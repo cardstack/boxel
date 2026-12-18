@@ -2,6 +2,7 @@ import { module, test } from 'qunit';
 
 import { isRefusal } from '@cardstack/host/components/operator-mode/refused-card';
 
+import { realmInfoFetchFailure } from '@cardstack/host/services/realm';
 import type { CardErrorJSONAPI } from '@cardstack/host/services/store';
 
 // A card shows that the signed-in account can't open it only when the realm
@@ -23,8 +24,10 @@ module('Unit | refused-card', function () {
     assert.true(
       isRefusal(
         error({
-          message:
-            'Failed to fetch realm info for https://realm.example.test/tp.admin/classroom/: 403',
+          message: realmInfoFetchFailure(
+            'https://realm.example.test/example-user/example-realm/',
+            403,
+          ),
         }),
         false,
       ),
@@ -47,8 +50,10 @@ module('Unit | refused-card', function () {
     assert.false(
       isRefusal(
         error({
-          message:
-            'Failed to fetch realm info for https://realm.example.test/x/: 500',
+          message: realmInfoFetchFailure(
+            'https://realm.example.test/example-user/example-realm/',
+            500,
+          ),
         }),
         true,
       ),

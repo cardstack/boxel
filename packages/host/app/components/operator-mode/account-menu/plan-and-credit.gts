@@ -15,8 +15,9 @@ import WithSubscriptionData from '@cardstack/host/components/with-subscription-d
 // a quiet "Upgrade plan", the monthly credit left with a meter of it, and the
 // extra credit with "Buy more credits". Out of credit, the meter and the
 // values turn the destructive color and "Buy more credits" becomes the
-// menu's main action. On the day the daily free credit topped the balance
-// up, an "i" beside the monthly credit says so.
+// menu's main action. An "i" beside the monthly credit says when the next
+// daily free credit tops up a low balance, or, on the day one did, that it
+// did.
 
 interface Signature {
   Args: {
@@ -48,7 +49,7 @@ const PlanAndCredit: TemplateOnlyComponent<Signature> = <template>
           <span class='label'>Monthly credit</span>
           <span class='amount'>
             <data.monthlyCredit @displayCreditIcon={{false}} />
-            {{#if data.dailyGrantToday}}
+            {{#if data.dailyGrantMenuNote}}
               <Popover
                 class='grant'
                 @placement='bottom-end'
@@ -70,7 +71,7 @@ const PlanAndCredit: TemplateOnlyComponent<Signature> = <template>
                 </:trigger>
                 <:default>
                   <div class='grant-note' data-test-daily-grant-note>
-                    {{#each data.dailyGrantToday as |line|}}
+                    {{#each data.dailyGrantMenuNote as |line|}}
                       <p>{{line}}</p>
                     {{/each}}
                   </div>
@@ -86,7 +87,7 @@ const PlanAndCredit: TemplateOnlyComponent<Signature> = <template>
             @max={{data.monthlyCreditIncluded}}
             @hue={{if
               data.isOutOfPlanCreditAllowance
-              'var(--destructive-ink, var(--destructive))'
+              'var(--destructive-ink)'
               'var(--foreground)'
             }}
             aria-label='Monthly credit left'
@@ -113,7 +114,8 @@ const PlanAndCredit: TemplateOnlyComponent<Signature> = <template>
         <div class='buy-more out-of-credit' data-test-buy-more-credits>
           <Button
             class='buy-more-main'
-            @variant='primary'
+            @tone='primary'
+            @appearance='accent'
             @shape='pill'
             {{on 'click' @onBuyCredits}}
           >Buy more credits</Button>
@@ -151,7 +153,7 @@ const PlanAndCredit: TemplateOnlyComponent<Signature> = <template>
     .label {
       display: flex;
       align-items: center;
-      gap: var(--boxel-sp-xxs);
+      gap: var(--boxel-sp-2xs);
       color: var(--muted-foreground);
     }
     .amount {
@@ -160,6 +162,14 @@ const PlanAndCredit: TemplateOnlyComponent<Signature> = <template>
       gap: var(--boxel-sp-5xs);
     }
     .monthly {
+      /* The track has to show against the account box, which --inset, the
+         bar's default track, matches: at 40% the foreground reaches 3:1
+         against the box, and the full-foreground fill 3:1 against it. */
+      --pretui-progress-track: color-mix(
+        in oklch,
+        var(--foreground) 40%,
+        transparent
+      );
       display: flex;
       flex-direction: column;
       gap: var(--boxel-sp-5xs);

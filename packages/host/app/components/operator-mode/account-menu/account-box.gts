@@ -69,9 +69,7 @@ export default class AccountBox extends Component<Signature> {
       .name {
         font-size: var(--boxel-font-size);
         font-weight: 700;
-        overflow: hidden;
-        text-overflow: ellipsis;
-        white-space: nowrap;
+        overflow-wrap: break-word;
       }
       .id-line {
         display: flex;
@@ -88,7 +86,8 @@ export default class AccountBox extends Component<Signature> {
         white-space: nowrap;
       }
       /* Shown while the id is hovered or focused, and while it says the id
-         was copied. */
+         was copied. Any focus shows it, since opening the menu with a click
+         focuses it first. */
       .copy {
         flex: none;
         margin-block: -0.25rem;
@@ -96,7 +95,7 @@ export default class AccountBox extends Component<Signature> {
         opacity: 0;
       }
       .id-line:hover .copy,
-      .copy:focus-visible,
+      .copy:focus,
       .copy[data-state] {
         opacity: 1;
       }
