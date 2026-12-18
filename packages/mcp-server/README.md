@@ -53,6 +53,16 @@ implementation to. ADR 057 has the rules a tool and an implementation follow.
   each with its URL, its title, whether it is a card or a file (`kind`), and a
   link that opens it in the Boxel app, as ChatGPT's `search`/`fetch`
   convention names them.
+- `boxel_check` (`boxel:read`): whether writes the connection made indexed
+  cleanly, by their writeIds, within 30 seconds: `ok`, `errors` (listed, the
+  cards that use what was written included), `pending`, `index-failed` or
+  `unavailable`, overall and for each write, with what to do `next`. Each
+  write is asked about through `indexingErrors` with its writeId as
+  `touchedBy` (`src/write-check.ts`, `checkWrites`, which a read after a write
+  calls too). A writeId resolves to its workspace through the write log
+  (`src/write-log.ts`): the realm server keeps one in its process, by OAuth
+  grant, for 24 hours, so a writeId is known only to the connection that made
+  the write, and is forgotten on restart.
 
 ## Connect locally
 
