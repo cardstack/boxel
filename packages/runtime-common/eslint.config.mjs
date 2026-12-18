@@ -3,6 +3,7 @@ import { defineConfig, globalIgnores } from 'eslint/config';
 import {
   boxel,
   NO_COMPILATION_REQUIRED_TS_SELECTORS,
+  NO_USER_JS_IN_NODE_RULES,
   rootConfig,
 } from '../../eslint/shared.mjs';
 
@@ -87,6 +88,12 @@ export default defineConfig([
     rules: {
       '@cardstack/boxel/no-literal-realm-urls': 'off',
     },
+  },
+  {
+    // Much of this package runs in Node, where no user JavaScript runs (ADR
+    // 064 §1.2). The loader evaluates modules, and runs only in a browser.
+    ignores: ['loader.ts', 'tests/**'],
+    rules: NO_USER_JS_IN_NODE_RULES,
   },
   {
     // Only Clear makes a clearance (ADR 055 §1.3): `mint`, and

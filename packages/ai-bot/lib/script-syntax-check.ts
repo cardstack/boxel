@@ -1,3 +1,5 @@
+// A known gap of ADR 064 §1.2, listed in docs/adr/remediation/064.md.
+// eslint-disable-next-line @typescript-eslint/no-restricted-imports
 import vm from 'node:vm';
 import type { ChatCompletionMessageToolCall } from 'openai/resources';
 import type {
