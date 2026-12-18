@@ -5,7 +5,7 @@
 // No assertion touches a computed style: `boxel test` stamps the scoped-css
 // attribute and delivers no stylesheet.
 import { module, test } from 'qunit';
-import { render, click, settled } from '@ember/test-helpers';
+import { render, click, settled, fillIn, blur } from '@ember/test-helpers';
 import { tracked } from '@glimmer/tracking';
 import { setupCardTest } from '@cardstack/host/tests/helpers';
 // Named PretInput so template-lint's rules for Ember's built-in <Input>,
@@ -19,6 +19,7 @@ import { NumberInput } from './number-input';
 
 class InputState {
   @tracked invalid = true;
+  @tracked disabled = true;
 }
 
 function q(sel: string): HTMLElement {
@@ -113,6 +114,110 @@ module('Pretui | components/input', function (hooks) {
     );
   });
 
+  test('native disabled follows the field through validation, clear and reveal', async function (assert) {
+    let state = new InputState();
+    await render(<template>
+      <PretInput
+        disabled={{state.disabled}}
+        @invalid={{true}}
+        @errorMessage='Enter a name.'
+        @helperText='Public name'
+        data-test-name
+      />
+      <SearchInput disabled={{state.disabled}} @value='tea' />
+      <PasswordInput disabled={{state.disabled}} />
+    </template>);
+    let input = q('[data-test-name]');
+    let helper = q('[data-test-pretui-text-control-helper]');
+    let checkDisabled = () => {
+      assert.notOk(q('[data-test-pretui-search-clear]'));
+      assert.true(q('[data-test-pretui-password-reveal]').hasAttribute('disabled'));
+      assert.notOk(q('[data-test-pretui-text-control-error]'));
+      assert.false(input.hasAttribute('aria-invalid'));
+      assert.false(input.hasAttribute('aria-errormessage'));
+      assert.deepEqual(ids(input, 'aria-describedby'), [helper.id]);
+    };
+    checkDisabled();
+    state.disabled = false;
+    await settled();
+    assert.ok(q('[data-test-pretui-search-clear]'));
+    assert.false(q('[data-test-pretui-password-reveal]').hasAttribute('disabled'));
+    assert.strictEqual(input.getAttribute('aria-invalid'), 'true');
+    assert.deepEqual(ids(input, 'aria-describedby'), [
+      q('[data-test-pretui-text-control-error]').id,
+      helper.id,
+    ]);
+    state.disabled = true;
+    await settled();
+    checkDisabled();
+  });
+
+  test('only an invalid field that nothing describes shows the alert icon', async function (assert) {
+    let state = new InputState();
+    await render(<template>
+      <PretInput @invalid={{state.invalid}} data-test-bare />
+      <Textarea @invalid={{state.invalid}} />
+      <PretInput @invalid={{true}} @errorMessage='Enter a name.' />
+      <p id='name-note'>Start with a letter.</p>
+      <PretInput @invalid={{true}} @describedBy='name-note' />
+    </template>);
+    let marker = '[data-test-pretui-text-control-invalid]';
+    assert.strictEqual(
+      document.querySelectorAll(marker).length,
+      2,
+      'an error row or a @describedBy note replaces the icon',
+    );
+    assert.strictEqual(q(marker).getAttribute('aria-hidden'), 'true');
+    assert.strictEqual(q('[data-test-bare]').dataset['hasEnd'], 'true', 'the text keeps clear of it');
+    state.invalid = false;
+    await settled();
+    assert.notOk(q(marker), 'a valid field shows no icon');
+  });
+
+  test('a disabled fieldset suppresses errors until it is enabled again', async function (assert) {
+    let state = new InputState();
+    await render(<template>
+      <fieldset disabled={{state.disabled}}>
+        <Textarea @invalid={{true}} data-test-summary />
+      </fieldset>
+    </template>);
+    let summary = q('[data-test-summary]');
+    assert.false(summary.hasAttribute('aria-invalid'));
+    state.disabled = false;
+    await settled();
+    assert.strictEqual(summary.getAttribute('aria-invalid'), 'true');
+  });
+
+  test('NumberInput and UrlInput read @describedBy before their own error', async function (assert) {
+    let state = new InputState();
+    await render(<template>
+      <p id='seats-note'>Seats per table.</p>
+      <p id='site-note'>Public website.</p>
+      <NumberInput
+        @value={{if state.invalid 15 5}}
+        @max={{10}}
+        @describedBy='seats-note'
+        data-test-seats
+      />
+      <UrlInput @describedBy='site-note' data-test-site />
+    </template>);
+    let seats = q('[data-test-seats]');
+    let site = q('[data-test-site]');
+    let errorOf = (el: Element) =>
+      el.closest('[data-test-pretui-number-input], [data-test-pretui-url-input]')!
+        .querySelector('[data-test-pretui-text-control-error]')!.id;
+    assert.deepEqual(ids(seats, 'aria-describedby'), ['seats-note', errorOf(seats)]);
+    state.invalid = false;
+    await settled();
+    assert.deepEqual(ids(seats, 'aria-describedby'), ['seats-note']);
+
+    await fillIn(site, 'invalid');
+    await blur(site);
+    assert.deepEqual(ids(site, 'aria-describedby'), ['site-note', errorOf(site)]);
+    await fillIn(site, 'https://example.com');
+    assert.deepEqual(ids(site, 'aria-describedby'), ['site-note']);
+  });
+
   test('a search Input stays a search input', async function (assert) {
     await render(<template><PretInput @type='search' data-test-find /></template>);
     assert.strictEqual(q('[data-test-find]').getAttribute('type'), 'search');
@@ -155,7 +260,11 @@ module('Pretui | components/input', function (hooks) {
   });
 
   test("PasswordInput's reveal keeps its label and carries its state in aria-pressed", async function (assert) {
-    await render(<template><PasswordInput @value='hunter2' data-test-password /></template>);
+    await render(<template>
+      <PasswordInput type='text' @revealable={{false}} data-test-masked />
+      <PasswordInput type='password' data-test-password />
+    </template>);
+    assert.strictEqual(q('[data-test-masked]').getAttribute('type'), 'password');
     let reveal = q('[data-test-pretui-password-reveal]');
     assert.strictEqual(reveal.getAttribute('aria-label'), 'Show password');
     assert.strictEqual(reveal.getAttribute('aria-pressed'), 'false');

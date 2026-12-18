@@ -81,7 +81,7 @@ export class Input extends Component<InputSignature> {
       @errorMessage={{@errorMessage}}
       @helperText={{this.helperText}}
       data-test-pretui-input
-      as |messages|
+      as |field|
     >
       <TextControl
         @id={{@controlId}}
@@ -91,16 +91,14 @@ export class Input extends Component<InputSignature> {
         @disabled={{this.disabled}}
         @readonly={{this.readonly}}
         @required={{this.required}}
-        @invalid={{this.invalid}}
+        @field={{field}}
         @describedBy={{@describedBy}}
-        @errorId={{messages.errorId}}
-        @helperId={{messages.helperId}}
         @hasStart={{this.isSearch}}
         @onInput={{this.handleInput}}
         ...attributes
       />
       {{#if this.isSearch}}
-        <SearchGlyph @dimmed={{this.disabled}} />
+        <SearchGlyph @dimmed={{field.disabled}} />
       {{/if}}
     </FieldDress>
   </template>

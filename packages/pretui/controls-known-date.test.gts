@@ -314,6 +314,46 @@ module('Pretui | known date | render', function (hooks) {
     );
   });
 
+  test('an out-of-range date points every box at the hint and the verdict line, with no icon', async function (assert) {
+    await render(
+      <template><KnownDate @hint='As on the label' @value='2030-01-15' @max='2026-12-31' /></template>,
+    );
+    assert.ok(verdict(), 'the verdict line names the problem');
+    for (let box of boxes()) {
+      assert.strictEqual(box.getAttribute('aria-invalid'), 'true');
+      let described = (box.getAttribute('aria-describedby') ?? '')
+        .split(' ')
+        .map((id) => document.getElementById(id)?.textContent?.trim());
+      assert.deepEqual(described, ['As on the label', verdict()]);
+    }
+    assert.notOk(
+      root().querySelector('[data-test-pretui-text-control-invalid]'),
+      'the verdict line describes the error, so the boxes need no icon',
+    );
+  });
+
+  test('a valid, quiet or disabled date points the boxes at the hint alone', async function (assert) {
+    await render(
+      <template>
+        <KnownDate @hint='As on the label' @value='2020-01-15' @max='2026-12-31' data-test-valid />
+        <KnownDate @hint='As on the label' @value='2030-01-15' @max='2026-12-31' @quiet={{true}} data-test-quiet />
+        <KnownDate @hint='As on the label' @value='2030-01-15' @max='2026-12-31' @disabled={{true}} data-test-disabled />
+      </template>,
+    );
+    for (let which of ['valid', 'quiet', 'disabled']) {
+      let inputs = [...document.querySelectorAll(`[data-test-${which}] [data-test-pretui-known-date-part]`)];
+      assert.strictEqual(inputs.length, 3);
+      for (let box of inputs) {
+        let ids = (box.getAttribute('aria-describedby') ?? '').split(' ');
+        assert.deepEqual(
+          ids.map((id) => document.getElementById(id)?.textContent?.trim()),
+          ['As on the label'],
+          `a ${which} date`,
+        );
+      }
+    }
+  });
+
   test('the field order follows the locale, and only the order', async function (assert) {
     await render(<template><KnownDate @locale='ja-JP' /></template>);
     assert.deepEqual(

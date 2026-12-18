@@ -515,6 +515,20 @@ export class KnownDate extends Component<KnownDateSignature> {
   get hintId(): string {
     return this.guid + '-known-hint';
   }
+  get verdictId(): string {
+    return this.guid + '-known-verdict';
+  }
+  /** the hint, then the verdict line while it shows an issue on an enabled
+   *  control */
+  get describedBy(): string | undefined {
+    let ids = [
+      this.args.hint ? this.hintId : undefined,
+      this.invalid && !this.args.quiet && !this.args.disabled
+        ? this.verdictId
+        : undefined,
+    ].filter(Boolean);
+    return ids.length ? ids.join(' ') : undefined;
+  }
   get parts(): KnownDateParts {
     return { day: this.dayText, month: this.monthText, year: this.yearText };
   }
@@ -678,7 +692,7 @@ export class KnownDate extends Component<KnownDateSignature> {
                 @onInput={{this.handlerFor slot.part}}
                 inputmode={{slot.inputmode}}
                 autocomplete={{slot.autocomplete}}
-                aria-describedby={{if @hint this.hintId}}
+                @describedBy={{this.describedBy}}
                 data-test-pretui-known-date-part={{slot.part}}
               />
             </span>
@@ -688,6 +702,7 @@ export class KnownDate extends Component<KnownDateSignature> {
       {{#unless @quiet}}
         <p
           class='pretui-knowndate-verdict'
+          id={{this.verdictId}}
           role='status'
           aria-live='polite'
           data-test-pretui-known-date-verdict

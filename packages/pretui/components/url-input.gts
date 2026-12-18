@@ -19,6 +19,8 @@ export interface UrlInputSignature {
     disabled?: boolean;
     required?: boolean;
     controlId?: string;
+    /** ids of elements that describe the control, read before its error */
+    describedBy?: string;
     onInput?: (value: string) => void;
     onValidation?: (error: string | null) => void;
   };
@@ -94,7 +96,7 @@ export class UrlInput extends Component<UrlInputSignature> {
       @errorMessage={{this.errorMessage}}
       data-state={{this.state}}
       data-test-pretui-url-input
-      as |messages|
+      as |field|
     >
       <TextControl
         @id={{@controlId}}
@@ -103,8 +105,8 @@ export class UrlInput extends Component<UrlInputSignature> {
         @placeholder={{@placeholder}}
         @disabled={{this.disabled}}
         @required={{this.required}}
-        @invalid={{this.invalid}}
-        @errorId={{messages.errorId}}
+        @field={{field}}
+        @describedBy={{@describedBy}}
         @onInput={{this.handleInput}}
         @onBlur={{this.handleBlur}}
         ...attributes

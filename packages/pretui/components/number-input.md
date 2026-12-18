@@ -6,7 +6,7 @@ A numeric text field with min/max clamping and decimal-precision rounding. Use i
 
 ```
 @value?, @min?, @max?, @precision?, @placeholder?
-@disabled?, @required?, @controlId?
+@disabled?, @required?, @controlId?, @describedBy?
 @onInput?(value: number | null)
 ```
 

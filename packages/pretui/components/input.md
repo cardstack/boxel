@@ -26,14 +26,14 @@ The genuine improvement over both: **invalid styling travels through a token.** 
 
 ## Accessibility
 
-Native `<input>`; no APG pattern needed. The wiring that matters: `aria-invalid` when `@invalid` and not `@disabled`, `aria-errormessage` pointing at the rendered error row, and `aria-describedby` naming the `@describedBy` ids, then the error row, then the helper row, so the error is read with the field even where `aria-errormessage` isn't supported. The error row sits in a polite live region that is there from the first render, so an error that appears later is announced.
+Native `<input>`; no APG pattern needed. The wiring that matters: `aria-invalid` when `@invalid` and the field isn't disabled, `aria-errormessage` pointing at the rendered error row, and `aria-describedby` naming the `@describedBy` ids, then the error row, then the helper row, so the error is read with the field even where `aria-errormessage` isn't supported. A native `aria-describedby` replaces that list, so pass extra ids through `@describedBy` when the field has its own error or helper row. The error row sits in a polite live region that is there from the first render, so an error that appears later is announced.
 
 Honest gaps:
 
-- **`@invalid` and `@errorMessage` are independent.** Passing `@invalid` without `@errorMessage` produces a control marked only by its error edge and `aria-invalid`; passing `@errorMessage` without `@invalid` renders nothing (the error row is gated on validation state). Nothing warns you. Always pass both, or use **FormField**, which does it for you.
+- **Pass `@invalid` and `@errorMessage` together**, or describe the error elsewhere and point at it with `@describedBy`. `@invalid` with neither shows an alert icon at the end of the field, which stays when focus swaps the red edge for the focus ring. A `Field` with `@error` hides the icon, since its error line describes the field; a splatted `aria-describedby` does not, so use `@describedBy`. A valid field hides the error message.
 - **No accessible name of its own.** An `<Input>` used outside `Field`/`FormField`/`FormField`'s descendants and without an explicit `aria-label` is unlabeled. A placeholder is not a label.
 - `@required` sets the native attribute, which is correct, and suppresses the "Optional" indicator. `@optional` is a purely visual marker with no ARIA meaning — fine, but do not read it as the inverse of `@required`.
-- `@disabled` uses the native attribute, so the control leaves the tab order and its value is not submitted. If you need a read-only-but-focusable field, pass `readonly` through `...attributes` instead.
+- `@disabled`, native `disabled` and a disabled fieldset all suppress validation feedback and keep the helper text visible. A disabled field leaves the tab order and isn't submitted; for a read-only but focusable field, pass `@readonly`.
 - The focus ring is the kit's 2px `--ring` outline laid over the edge, so it still shows in forced-colors mode.
 
 ## Theming

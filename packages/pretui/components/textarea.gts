@@ -66,7 +66,7 @@ export class Textarea extends Component<TextareaSignature> {
       @errorMessage={{@errorMessage}}
       @helperText={{this.helperText}}
       data-test-pretui-textarea
-      as |messages|
+      as |field|
     >
       <TextControl
         @multiline={{true}}
@@ -76,10 +76,8 @@ export class Textarea extends Component<TextareaSignature> {
         @disabled={{this.disabled}}
         @readonly={{this.readonly}}
         @required={{this.required}}
-        @invalid={{this.invalid}}
+        @field={{field}}
         @describedBy={{@describedBy}}
-        @errorId={{messages.errorId}}
-        @helperId={{messages.helperId}}
         @onInput={{this.handleInput}}
         ...attributes
       />

@@ -12,10 +12,11 @@ import { FieldDress } from '../internal/field-dress';
 import { TextControl } from '../internal/text-control';
 import { IconButton } from './icon-button';
 
-// A TextControl @type='password' plus a reveal toggle: an eye IconButton
-// inside the field's end flips the native type to text while pressed. Its
-// label stays 'Show password' and aria-pressed carries the state, so voice
-// control keeps working once it's pressed. @autocomplete defaults to
+// A TextControl, masked by a type attribute set after the caller's, plus a
+// reveal toggle: an eye IconButton inside the field's end flips the native
+// type to text while pressed. Its label stays 'Show password' and
+// aria-pressed carries the state, so voice control keeps working once it's
+// pressed. @autocomplete defaults to
 // 'current-password'; pass 'new-password' for signup forms, 'off' to opt
 // out. @revealable={{false}} removes the toggle.
 //
@@ -178,10 +179,10 @@ export class PasswordInput extends Component<PasswordInputSignature> {
       @disabled={{this.disabled}}
       data-revealed={{if this.revealed 'true'}}
       data-test-pretui-password-input
+      as |field|
     >
       <TextControl
         @id={{@controlId}}
-        @type={{this.type}}
         @value={{@value}}
         @placeholder={{@placeholder}}
         @disabled={{this.disabled}}
@@ -190,6 +191,8 @@ export class PasswordInput extends Component<PasswordInputSignature> {
         @hasEnd={{this.revealable}}
         @onInput={{this.handleInput}}
         ...attributes
+        {{! Only the reveal toggle may change masking. }}
+        type={{this.type}}
       />
       {{#if this.revealable}}
         <IconButton
@@ -203,7 +206,7 @@ export class PasswordInput extends Component<PasswordInputSignature> {
           @size='s'
           @pressed={{this.revealed}}
           @pressedTint={{false}}
-          @disabled={{this.disabled}}
+          @disabled={{field.disabled}}
           {{on 'click' this.toggle}}
           data-test-pretui-password-reveal
         />

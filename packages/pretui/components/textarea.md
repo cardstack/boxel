@@ -32,10 +32,10 @@ Native `<textarea>`; no APG pattern. `aria-invalid`, `aria-errormessage` and `ar
 
 Gaps, plainly:
 
-- **`@invalid` and `@errorMessage` are independent args.** `@invalid` alone gives a red control that announces nothing; `@errorMessage` alone renders nothing, because the error row is gated on validation state. Pass both, or use **FormField**.
+- **Pass `@invalid` and `@errorMessage` together**, or describe the error elsewhere and point at it with `@describedBy`. `@invalid` with neither shows an alert icon at the end of the field, which stays when focus swaps the red edge for the focus ring. A `Field` with `@error` hides the icon, since its error line describes the field; a splatted `aria-describedby` does not, so use `@describedBy`. A valid field hides the error message.
 - **No accessible name of its own.** Outside `Field`/`FormField`, and without an explicit `aria-label`, the control is unnamed. A placeholder is not a label (and in a textarea it disappears the instant a character is typed, so it is worse here than on Input).
 - No `rows` arg means the initial height cannot express expected length — a one-sentence field and a five-paragraph field look identical, which is a WCAG 3.3.2 _instructions_ smell even though it is not a failure.
-- `@disabled` is the native attribute: out of the tab order, value not submitted. Use `readonly` via `...attributes` if you need focusable-but-fixed.
+- `@disabled`, native `disabled` and a disabled fieldset all suppress validation feedback and keep the helper text visible. A disabled field leaves the tab order and isn't submitted; for a read-only but focusable field, pass `@readonly`.
 - `resize: vertical` is good for 1.4.4/1.4.10 reflow; the focus ring is Input's 2px `--ring` outline.
 
 ## Theming
