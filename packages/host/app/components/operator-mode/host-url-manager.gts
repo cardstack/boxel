@@ -57,6 +57,7 @@ interface ContentArgs {
   // The realm's sites published with v1.
   v1SiteURLs: string[];
   removeV1Site: (url: string) => Promise<void>;
+  onClose: () => void;
 }
 
 interface Signature {
@@ -738,6 +739,7 @@ class HostURLs extends Component<{ Args: ContentArgs }> {
           <HostURLVisitorAccess
             @realmURL={{@realmURL}}
             @onChange={{this.recheckHomePage}}
+            @onLeave={{@onClose}}
           />
         {{/if}}
         <p class='muted' data-test-visibility-note>
@@ -1017,6 +1019,7 @@ const HostURLManager: TemplateOnlyComponent<Signature> = <template>
         @realmURL={{@realmURL}}
         @v1SiteURLs={{@v1SiteURLs}}
         @removeV1Site={{@removeV1Site}}
+        @onClose={{@onClose}}
       />
     </:content>
   </ModalContainer>

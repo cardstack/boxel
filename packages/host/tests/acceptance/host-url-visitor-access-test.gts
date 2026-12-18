@@ -134,6 +134,21 @@ module('Acceptance | host URL manager | visitor access', function (hooks) {
     assert.deepEqual(fake.calls, ['everyone can not read']);
   });
 
+  test('the custom choice explains policy rules and saves nothing', async function (assert) {
+    await openManager();
+    await waitFor('[data-test-visitor-access-current]');
+
+    await click('[data-test-pretui-radio-option="custom"] input');
+    assert.dom('[data-test-visitor-access-preview]').doesNotExist();
+    assert.dom('[data-test-visitor-access-save]').doesNotExist();
+    assert
+      .dom('[data-test-visitor-access-custom]')
+      .containsText('This realm has no policy card yet');
+    assert.dom('[data-test-visitor-access-open-policy]').doesNotExist();
+    assert.strictEqual(await readRealmJSON('policy.json'), undefined);
+    assert.deepEqual(fake.calls, []);
+  });
+
   test('a realm whose policy card is in another realm can only be opened whole', async function (assert) {
     fake.policyCardOverride = 'http://elsewhere.test/org/policies/shared';
     await openManager();
@@ -144,6 +159,9 @@ module('Acceptance | host URL manager | visitor access', function (hooks) {
     assert.dom('[data-test-pretui-radio-option="linked"] input').isDisabled();
     assert.dom('[data-test-pretui-radio-option="home"] input').isDisabled();
     assert.dom('[data-test-pretui-radio-option="everyone"] input').isChecked();
+    assert
+      .dom('[data-test-pretui-radio-option="custom"] input')
+      .isNotDisabled('the policy card can still be changed by hand');
   });
 });
 
@@ -194,6 +212,28 @@ module(
       );
       assert.deepEqual(fake.calls, []);
       assert.dom('[data-test-visitor-access-make-private]').doesNotExist();
+      assert
+        .dom('[data-test-pretui-radio-option="custom"] input')
+        .isChecked('only rules written by hand are a custom setup');
+      assert
+        .dom('[data-test-visitor-access-open-policy]')
+        .hasText('Open access/policy.json');
+    });
+
+    test('the custom choice opens the policy card in code mode', async function (assert) {
+      await openManager();
+      await waitFor('[data-test-visitor-access-current="linked"]');
+
+      await click('[data-test-pretui-radio-option="custom"] input');
+      await click('[data-test-visitor-access-open-policy]');
+
+      assert.dom('[data-test-host-url-manager]').doesNotExist();
+      let { state } = getService('operator-mode-state-service');
+      assert.strictEqual(state.submode, 'code');
+      assert.strictEqual(
+        String(state.codePath),
+        `${testRealmURL}access/policy.json`,
+      );
     });
 
     test('changing the choice replaces the rules it wrote and keeps the others', async function (assert) {

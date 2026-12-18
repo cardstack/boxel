@@ -11,7 +11,9 @@ import { RadioGroup } from '@cardstack/pretui/components/radio-group';
 import { eq } from '@cardstack/pretui/helpers';
 import { restartableTask, task } from 'ember-concurrency';
 
+import { Submodes } from '@cardstack/host/components/submode-switcher';
 import type CardService from '@cardstack/host/services/card-service';
+import type OperatorModeStateService from '@cardstack/host/services/operator-mode-state-service';
 import type RealmService from '@cardstack/host/services/realm';
 import type RealmServerService from '@cardstack/host/services/realm-server';
 import type {
@@ -39,8 +41,12 @@ import {
 // "Make private again" removes what the dialog opened: its own rules, which
 // it finds by their form (`utils/visitor-access-policy.ts`), and the
 // permission that lets everyone read the realm. Rules anyone else wrote stay.
+//
+// The three choices it writes are shortcuts for common setups. A fourth,
+// custom choice writes nothing: it explains that the policy card can open
+// anything else, and opens that card in code mode.
 
-type Choice = VisitorAccessOption | 'everyone';
+type Choice = VisitorAccessOption | 'everyone' | 'custom';
 
 // What visitors can see now, as far as the dialog can tell.
 type Current =
@@ -60,6 +66,7 @@ const CHOICE_LABELS: Record<Choice, string> = {
   linked: 'The home card and the cards it leads to',
   home: 'Only the home card',
   everyone: 'Every card in this realm',
+  custom: 'Custom rules in the policy card',
 };
 
 interface Signature {
@@ -67,11 +74,14 @@ interface Signature {
     realmURL: string;
     // Called after a change, so the dialog can check the home page again.
     onChange: () => Promise<void> | void;
+    // Closes the dialog, before the policy card opens in code mode.
+    onLeave?: () => void;
   };
 }
 
 export default class HostURLVisitorAccess extends Component<Signature> {
   @service declare private cardService: CardService;
+  @service declare private operatorModeStateService: OperatorModeStateService;
   @service declare private realm: RealmService;
   @service declare private realmServer: RealmServerService;
 
@@ -142,6 +152,10 @@ export default class HostURLVisitorAccess extends Component<Signature> {
     if (current === 'everyone' || current === 'linked' || current === 'home') {
       return current;
     }
+    // Rules someone else wrote are a custom setup.
+    if (current === 'policy') {
+      return 'custom';
+    }
     return this.canWritePolicy ? 'linked' : 'everyone';
   }
 
@@ -158,6 +172,31 @@ export default class HostURLVisitorAccess extends Component<Signature> {
     return report?.policyCard && !report.policyCardInRealm
       ? report.policyCard
       : undefined;
+  }
+
+  // The file of the policy card that governs this realm, wherever it is.
+  private get policyCardFile(): string | undefined {
+    let card = this.report?.policyCard;
+    if (!card) {
+      return undefined;
+    }
+    return card.endsWith('.json') ? card : `${card}.json`;
+  }
+
+  private get policyCardPath(): string | undefined {
+    let file = this.policyCardFile;
+    return file ? this.path(file) : undefined;
+  }
+
+  @action
+  private async openPolicyCard() {
+    let file = this.policyCardFile;
+    if (!file) {
+      return;
+    }
+    this.args.onLeave?.();
+    this.operatorModeStateService.updateSubmode(Submodes.Code);
+    await this.operatorModeStateService.updateCodePath(new URL(file));
   }
 
   private get options() {
@@ -183,12 +222,20 @@ export default class HostURLVisitorAccess extends Component<Signature> {
         description:
           'Every card, file and module in the realm, including drafts and cards that nothing links to.',
       },
+      // Not a setup the dialog writes: it points to the policy card, where
+      // rules can open anything the three shortcuts above don't.
+      {
+        value: 'custom',
+        label: CHOICE_LABELS.custom,
+        description:
+          'Write rules in the realm’s policy card for exactly what visitors can see: some folders, only some card types, signed-in users, rate limits.',
+      },
     ];
   }
 
   private get preview(): VisitorAccessPreview | undefined {
     let selected = this.selected;
-    return selected === 'everyone'
+    return selected === 'everyone' || selected === 'custom'
       ? undefined
       : this.report?.options[selected]?.preview;
   }
@@ -214,6 +261,7 @@ export default class HostURLVisitorAccess extends Component<Signature> {
     let selected = this.selected;
     return (
       !this.report ||
+      selected === 'custom' ||
       selected === this.current ||
       (selected !== 'everyone' && !this.canWritePolicy)
     );
@@ -250,7 +298,7 @@ export default class HostURLVisitorAccess extends Component<Signature> {
 
   private saveTask = task(async (target: Choice | 'private') => {
     let report = this.report;
-    if (!report) {
+    if (!report || target === 'custom') {
       return;
     }
     this.saveError = undefined;
@@ -407,6 +455,38 @@ export default class HostURLVisitorAccess extends Component<Signature> {
               </p>
             {{/if}}
           </div>
+        {{else if (eq this.selected 'custom')}}
+          <div class='preview' data-test-visitor-access-custom>
+            <p>
+              A
+              <code>RealmPolicy</code>
+              card holds rules that say who can do what, on which cards and
+              files. Rules can name folders or files, card types, signed-in
+              users, and rate limits. The dialog keeps any rule it didn’t write.
+            </p>
+            {{#if this.policyCardFile}}
+              <p>
+                <Button
+                  @tone='primary'
+                  @size='sm'
+                  {{on 'click' this.openPolicyCard}}
+                  data-test-visitor-access-open-policy
+                >Open {{this.policyCardPath}}</Button>
+              </p>
+            {{else}}
+              <p>
+                This realm has no policy card yet. Save one of the first two
+                choices to create
+                <code>policy.json</code>, then change its rules. Or create a
+                <code>RealmPolicy</code>
+                card yourself and set
+                <code>policy</code>
+                in
+                <code>realm.json</code>
+                to it.
+              </p>
+            {{/if}}
+          </div>
         {{else if (eq this.selected 'everyone')}}
           <Alert
             @tone='warning'
@@ -420,15 +500,17 @@ export default class HostURLVisitorAccess extends Component<Signature> {
         {{/if}}
 
         <div class='actions'>
-          <Button
-            @tone='primary'
-            @appearance='accent'
-            @size='sm'
-            @busy={{this.saveTask.isRunning}}
-            @disabled={{this.isSaveDisabled}}
-            {{on 'click' this.save}}
-            data-test-visitor-access-save
-          >Save</Button>
+          {{#unless (eq this.selected 'custom')}}
+            <Button
+              @tone='primary'
+              @appearance='accent'
+              @size='sm'
+              @busy={{this.saveTask.isRunning}}
+              @disabled={{this.isSaveDisabled}}
+              {{on 'click' this.save}}
+              data-test-visitor-access-save
+            >Save</Button>
+          {{/unless}}
           {{#if this.canMakePrivate}}
             <Button
               @tone='neutral'
