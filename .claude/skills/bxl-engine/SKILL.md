@@ -69,6 +69,30 @@ Two things follow, and both are load-bearing:
 - **The two implementations must agree exactly.** Where the same function
   exists on both routes, a change to one is a change to half of production.
 
+The step budget bounds work, not depth. The streaming evaluator runs jq
+recursion on the JavaScript stack, so a builtin defined as one recursive call
+per iteration overflows it after a few hundred iterations, long before the
+step limit applies, and fails with "Maximum call stack size exceeded" instead
+of the runtime-limit error. That is why `until`, `while`, `repeat` and
+`recurse` are natives registered through `closureNativeFilters`: the evaluator
+hands them one closure per argument instead of evaluated values, and they walk
+the recursion on an explicit stack. A new builtin that loops belongs there too,
+or in a jq definition built on `reduce`, `foreach` or `range`.
+
+Recursion through a program's own `def` is bounded by `maxDepth` instead, which
+counts nested calls while their bodies are on the stack (`CallDepthIterator` in
+`evaluate.ts`). Builtin library definitions, the helpers inside them and
+filter-parameter closures carry `UNCOUNTED_DEF` and don't count, or a builtin
+such as `walk` (three calls per nesting level) would spend the limit on its
+data's depth. Its default, 80, sits below the depth at which a plain jq `def`
+overflows a cold V8 stack (about 109 calls); a warm process reaches about three
+times that, so a limit set by overflow alone would answer differently from one
+run to the next. A body whose calls each run builtins overflows sooner (a
+readable `DEF` through `IF` at about 52 cold), and the stack-overflow
+conversion catches what gets past the limit. Raising the default, or adding
+stack frames per call, means measuring again in a fresh process. Every runtime-limit error, the converted stack overflow included, is
+uncatchable by `try`, or a program could swallow the limit meant to stop it.
+
 ## The builtin registry
 
 `src/bxl/registry/index.ts` composes `BXL_REGISTRY` from the core jq library

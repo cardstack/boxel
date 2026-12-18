@@ -50,7 +50,15 @@ Changes:
    boundary inside `evaluateForeach`, around expensive builtin calls, and at
    `generateValues` entry. Allows BXL's sandbox layer to enforce step /
    output / byte / wall-clock limits without re-architecting the evaluator.
-4. **Default registry** switched to core-only (`resolveCoreRegistry()`). BXL's
+4. **Call depth.** Each call of the program's own `def`s runs its body inside
+   `enterCall`/`exitCall`, which enforce the `maxDepth` runtime limit while
+   the body is on the JavaScript stack. Builtin definitions and
+   filter-parameter closures carry `UNCOUNTED_DEF` and aren't counted. A stack overflow the limit doesn't
+   prevent is turned into a `RuntimeLimitError`, and `try` rethrows every
+   runtime-limit error instead of catching it.
+5. **Lazy `if`.** Upstream collects every output of the condition and of the
+   chosen branch before yielding; this follows jq and yields as it goes.
+6. **Default registry** switched to core-only (`resolveCoreRegistry()`). BXL's
    entry points explicitly pass the formula-enabled registry.
 
 ### `evaluate/filters/builtinJqFilters.ts` and `builtinNativeFilters.ts`
@@ -78,6 +86,16 @@ contributed upstream:
   `reduce` over `match`.
 - `_match_impl/3` drops repeated flags before building its `RegExp`, which
   refuses them. jq accepts them, and jq 1.8.1's `gsub/3` passes `g` twice.
+- `until/2`, `while/2`, `repeat/1`, `recurse/1` and `recurse/2` are native
+  filters in `builtinNativeFilters.ts` instead of jq definitions. jq defines
+  each as one recursive call per iteration, and this evaluator runs jq
+  recursion on the JavaScript stack, so they overflowed it after a few
+  hundred iterations, before the step limit could stop them. The natives
+  take their arguments unevaluated (`closureNativeFilters`, which the
+  evaluator calls with one closure per argument), walk the recursion on an
+  explicit stack, and keep each jq definition's output order and laziness.
+  `_nwise/1` visits upstream's chunk offsets from `range/2` instead of
+  recursing once per chunk, for the same reason.
 
 ## jq 1.7 and 1.8 semantics
 

@@ -17,8 +17,12 @@ import {
   Type,
   typeOf,
 } from '../utils/utils.ts';
-import type { NativeFilter } from './lib/nativeFilter.ts';
-import { wrapBareNativeFilters } from './lib/nativeFilter.ts';
+import type { Item, ItemIterator } from '../utils/utils.ts';
+import type { FilterArgument, NativeFilter } from './lib/nativeFilter.ts';
+import {
+  closureNativeFilters,
+  wrapBareNativeFilters,
+} from './lib/nativeFilter.ts';
 import { notImplementedError } from '../evaluateErrors.ts';
 import { compare } from '../compare.ts';
 import {
@@ -37,11 +41,49 @@ import {
   strptime as strptimeValue,
 } from '../dateTime.ts';
 import {
+  checkRuntimeBudget,
   emitDebugMessage,
   emitStderrChunk,
   halt,
   snapshotForDiagnostics,
 } from '../runtimeState.ts';
+
+type TreeStep = { emit: Item } | { visit: Item };
+
+// Walks the values a recursive jq builtin produces, depth first and in the
+// order its jq definition emits them, on a stack held in an array. `expand`
+// describes one level of the recursion: `emit` outputs a value, and `visit`
+// recurses into one before the rest of the level continues. This evaluator
+// runs jq recursion on the JS call stack, which overflows within a few hundred
+// levels; walking it here leaves each iteration to the step budget instead.
+function* depthFirst(
+  root: Item,
+  expand: (item: Item) => Iterator<TreeStep>,
+): ItemIterator {
+  const stack = [expand(root)];
+  try {
+    while (stack.length > 0) {
+      checkRuntimeBudget();
+      const step = stack[stack.length - 1].next();
+      if (step.done) {
+        stack.pop();
+      } else if ('emit' in step.value) {
+        yield step.value.emit;
+      } else {
+        stack.push(expand(step.value.visit));
+      }
+    }
+  } finally {
+    // A consumer such as `limit` can stop early; close every level still open.
+    for (const level of stack) level.return?.();
+  }
+}
+
+// What `if cond then … end` branches on, one output of `cond` at a time, so a
+// branch runs before `cond` produces its next output, as in jq.
+function* conditions(cond: FilterArgument, item: Item): Generator<boolean> {
+  for (const output of cond(item)) yield isTrue(output.value);
+}
 
 // A bad format directive is the caller's format, not their input; say so
 // instead of blaming the datetime.
@@ -525,6 +567,59 @@ export const builtinNativeFilters: Record<string, NativeFilter> = {
   *'path/1'(_input, value) {
     yield createItem(value.path);
   },
+  // jq defines these recursively, once per iteration. Each keeps its jq
+  // definition's output order and laziness, which the comment above each
+  // gives.
+  ...closureNativeFilters({
+    // def until(cond; next): def _until: if cond then . else (next|_until) end; _until;
+    *'until/2'(input, cond, next) {
+      yield* depthFirst(input, function* (item) {
+        for (const done of conditions(cond, item)) {
+          if (done) {
+            yield { emit: item };
+          } else {
+            for (const following of next(item)) yield { visit: following };
+          }
+        }
+      });
+    },
+    // def while(cond; update): def _while: if cond then ., (update|_while) else empty end; _while;
+    *'while/2'(input, cond, update) {
+      yield* depthFirst(input, function* (item) {
+        for (const going of conditions(cond, item)) {
+          if (going) {
+            yield { emit: item };
+            for (const following of update(item)) yield { visit: following };
+          }
+        }
+      });
+    },
+    // def repeat(exp): def _repeat: exp, _repeat; _repeat;
+    *'repeat/1'(input, exp) {
+      for (;;) {
+        checkRuntimeBudget();
+        yield* exp(input);
+      }
+    },
+    // def recurse(f): def r: ., (f | r); r;
+    *'recurse/1'(input, f) {
+      yield* depthFirst(input, function* (item) {
+        yield { emit: item };
+        for (const child of f(item)) yield { visit: child };
+      });
+    },
+    // def recurse(f; cond): def r: ., (f | select(cond) | r); r;
+    *'recurse/2'(input, f, cond) {
+      yield* depthFirst(input, function* (item) {
+        yield { emit: item };
+        for (const child of f(item)) {
+          for (const keep of conditions(cond, child)) {
+            if (keep) yield { visit: child };
+          }
+        }
+      });
+    },
+  }),
   ...wrapBareNativeFilters({
     *'_negate/0'(input: unknown) {
       yield -assertNumber(input);

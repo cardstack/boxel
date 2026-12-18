@@ -38,9 +38,7 @@ def _modify(paths; update):
     );
 def map_values(f): .[] |= f;
 
-# recurse
-def recurse(f): def r: ., (f | r); r;
-def recurse(f; cond): def r: ., (f | select(cond) | r); r;
+# recurse/1 and recurse/2 are native, see builtinNativeFilters.ts.
 def recurse: recurse(.[]?);
 def recurse_down: recurse;
 
@@ -106,8 +104,20 @@ def scan($re): scan($re; null);
 #
 # If input is an array, then emit a stream of successive subarrays of length n (or less),
 # and similarly for strings.
-def _nwise(a; $n): if a|length <= $n then a else a[0:$n] , _nwise(a[$n:]; $n) end;
-def _nwise($n): _nwise(.; $n);
+# Upstream recurses once per chunk, emitting .[0:$n] and recursing on .[$n:]
+# until at most $n remain. This visits the same chunk offsets from native
+# range/2: a slice start rounds down, so each offset moves by $n rounded down.
+def _nwise($n):
+  length as $len
+  | if $len <= $n then . else
+      . as $a
+      | ($n | floor) as $step
+      | label $done
+      | range(0; if $step > 0 then $len / $step | ceil else 0 end)
+      | . * $step
+      | if $len - . <= $n then $a[.:], break $done else $a[.:. + $n] end
+    end;
+def _nwise(a; $n): a | _nwise($n);
 #
 # splits/1 produces a stream; split/1 is retained for backward compatibility.
 def splits($re; flags): . as $s
@@ -143,14 +153,7 @@ def gsub($re; s): sub($re; s; "g");
 
 ########################################################################
 # generic iterator/generator
-def while(cond; update):
-     def _while:
-         if cond then ., (update | _while) else empty end;
-     _while;
-def until(cond; next):
-     def _until:
-         if cond then . else (next|_until) end;
-     _until;
+# while/2, until/2 and repeat/1 are native, see builtinNativeFilters.ts.
 def limit($n; exp):
     if $n > 0 then label $out | foreach exp as $item ($n; .-1; $item, if . <= 0 then break $out else empty end)
     elif $n == 0 then empty
@@ -199,10 +202,6 @@ def transpose:
   end;
 def in(xs): . as $x | xs | has($x);
 def inside(xs): . as $x | xs | contains($x);
-def repeat(exp):
-     def _repeat:
-         exp, _repeat;
-     _repeat;
 # inputs is native here, not repeat(input): the sandbox has no input stream at
 # all, so input/0 raises rather than signalling end-of-input for the catch to
 # absorb. See builtinNativeFilters.ts.
