@@ -2578,6 +2578,18 @@ class Compiler {
       : nameToken.value;
     if (!params.length) {
       this.bindings.set(name, name);
+    } else if (
+      formatFunctionCallSource(
+        name,
+        params.map((source) => ({ source, changed: false, warnings: [] })),
+      ) !== `${name}(${params.join('; ')})`
+    ) {
+      // Calls to a variadic builtin pack their arguments into one array
+      // (`sum(a; b)` becomes `SUM([a, b])`), so they would reach the builtin
+      // instead of a helper defined with separate parameters.
+      throw new ReadableSyntaxError(
+        `def ${nameToken.value} with ${params.length} parameters would be shadowed by the builtin ${name}, whose calls pack their arguments into one array. Rename the helper.`,
+      );
     }
 
     const bindings = new Map(this.bindings);

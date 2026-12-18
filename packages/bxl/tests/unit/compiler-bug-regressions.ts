@@ -592,6 +592,18 @@ strictEqual(
   '#11 the head and body keep the parameter names; the call arguments are fields',
 );
 
+for (const bxl of [
+  'def sum(a; b): a * b; sum(2; 3)',
+  'def max(a; b): 0; max(2; 3)',
+  'def concat(a; b): "z"; concat("a"; "b")',
+]) {
+  throws(
+    () => compileReadableSyntax(bxl, { schema: invoiceSchema }),
+    /shadowed by the builtin/,
+    `#11 a multi-parameter helper named like a variadic builtin is refused: ${bxl}`,
+  );
+}
+
 deepStrictEqual(
   evaluateBxl('def f(qty): qty; [f(5), Qty]', invoice, {
     schema: invoiceSchema,

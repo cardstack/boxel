@@ -110,7 +110,10 @@ versions may change syntax behavior until `1.0.0`.
   (`Discount Percent` beside `discount`), still reads the field. A
   zero-arity helper's name takes precedence the same way, from its own body
   to the end of the enclosing expression, so `def qty: 5; qty + 1` calls the
-  helper on a card with a Qty field instead of failing to compile.
+  helper on a card with a Qty field instead of failing to compile. A helper
+  with several parameters named like a variadic builtin (`def sum(a; b)`) is
+  refused with an error naming the builtin, since its calls pack their
+  arguments into one array and would run the builtin.
 - A slice keeps the type of what it slices, as in jq. The readable compiler
   used to iterate every slice as an array, so `.s[0:3]`, `.s | .[:3]` and
   `Name[#1..#4]` failed on text with "string … is not iterable". A

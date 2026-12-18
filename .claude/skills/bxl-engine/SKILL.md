@@ -306,7 +306,11 @@ The head of a helper with parameters is spelled through
 `analyzeReadableFunctionCall`, the dispatch its calls go through, never as
 written: calls uppercase an Excel name (`abs(x)` becomes `ABS(x)`), so a head
 spelled `abs` would leave every call running Excel's `ABS` instead of the
-helper, with no error.
+helper, with no error. A variadic builtin also repacks its arguments
+(`formatFunctionCallSource` turns `sum(a; b)` into `SUM([a, b])`), so a call
+can't reach a multi-parameter helper of that name at all; `tryCompileDef`
+builds the head the way such a call is built and refuses the definition when
+the two differ.
 
 ### Vendored divergence is recorded, and the record is prose
 
