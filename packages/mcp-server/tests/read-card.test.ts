@@ -24,7 +24,6 @@ import {
 } from '../src/tools/read-card.ts';
 import { MCP_TOOLS } from '../src/tools.ts';
 import { CHECK_NEXT } from '../src/write-check.ts';
-import { inMemoryWriteLog, noWrites, type WriteLog } from '../src/write-log.ts';
 
 const READER: McpCaller = { scopes: ['boxel:read'] };
 const REALM = 'https://boxel.example/u/notes/';
@@ -110,20 +109,11 @@ async function call(
   args: Record<string, unknown>,
   realmAccess: RealmAccess,
   report: McpCallReport = {},
-  writes: WriteLog = noWrites(),
 ) {
   return await readCardTool.call(args, READER, report, {
     realmAccess,
-    writes,
     limits: DEFAULT_LIMITS,
   });
-}
-
-// A log holding one write this connection made to the card's workspace.
-function wrote(writeId: string): WriteLog {
-  let writes = inMemoryWriteLog({ connectionOf: () => 'connection' });
-  writes.record(READER, writeId, { workspace: REALM });
-  return writes;
 }
 
 // What the realm reports on one write, as `_indexing-errors?touchedBy=` does.
@@ -302,8 +292,6 @@ test('after a write, checks the write first within its budget, then answers the 
   let result = await call(
     { url: CARD, afterWrite: 'w1' },
     answering(READ, { indexing: reportOn('w1', 'clean'), seen }),
-    {},
-    wrote('w1'),
   );
   assert.equal(result.isError, undefined);
   let value = result.structuredContent as Record<string, unknown>;
@@ -321,7 +309,11 @@ test('after a write, checks the write first within its budget, then answers the 
     'the card is read once its write is checked',
   );
   let [asked] = seen.asked ?? [];
-  assert.equal(asked.realm, REALM, 'the write is asked about where it went');
+  assert.equal(
+    asked.realm,
+    CARD,
+    'the write is asked about in the workspace that holds the card',
+  );
   assert.equal(asked.touchedBy, 'w1');
   assert.ok(
     (asked.waitMs ?? 0) < AFTER_WRITE_BUDGET_MS,
@@ -334,8 +326,6 @@ test('after a write that broke something, the check lists the errors beside the 
   let result = await call(
     { url: CARD, afterWrite: 'w1' },
     answering(READ, { indexing: reportOn('w1', 'errors', [broken]) }),
-    {},
-    wrote('w1'),
   );
   let { check } = result.structuredContent as {
     check: { checks: string; errors: JsonApiResource[]; next: string };
@@ -349,8 +339,6 @@ test('after a write still indexing, the card is read and the check says pending'
   let result = await call(
     { url: CARD, afterWrite: 'w1' },
     answering(READ, { indexing: reportOn('w1', 'pending') }),
-    {},
-    wrote('w1'),
   );
   let value = result.structuredContent as {
     id: string;
@@ -362,26 +350,22 @@ test('after a write still indexing, the card is read and the check says pending'
   assert.equal(value.check.next, CHECK_NEXT.pending);
 });
 
-test("a writeId this connection didn't make still reads the card, and the check says only why it is missing", async () => {
-  let seen: { calls?: string[] } = {};
+test("a writeId no indexing in the card's workspace carries still reads the card, and the check says it hasn't started", async () => {
   let result = await call(
-    { url: CARD, afterWrite: 'someone-elses' },
-    answering(READ, { seen }),
-    {},
-    wrote('w1'),
+    { url: CARD, afterWrite: 'elsewhere' },
+    answering(READ, { indexing: reportOn('elsewhere', 'no-index-pass') }),
   );
   assert.equal(result.isError, undefined);
   let value = result.structuredContent as {
     id: string;
-    check: Record<string, unknown>;
+    check: { checks: string; next: string; writes: unknown[] };
   };
   assert.equal(value.id, CARD);
-  assert.deepEqual(Object.keys(value.check), ['next']);
-  assert.match(
-    value.check.next as string,
-    /someone-elses isn't a write this connection made in the last 24 hours/,
-  );
-  assert.deepEqual(seen.calls, ['readCard'], 'the realm is not asked');
+  assert.equal(value.check.checks, 'pending');
+  assert.deepEqual(value.check.writes, [
+    { writeId: 'elsewhere', checks: 'pending', cause: 'not-started' },
+  ]);
+  assert.equal(value.check.next, CHECK_NEXT['not-started']);
 });
 
 test('a check the realm refuses still reads the card, and says the check can be tried again', async () => {
@@ -390,8 +374,6 @@ test('a check the realm refuses still reads the card, and says the check can be 
     answering(READ, {
       indexing: { refused: 'unavailable', message: 'the realm is busy' },
     }),
-    {},
-    wrote('w1'),
   );
   assert.equal(result.isError, undefined);
   let value = result.structuredContent as {
@@ -411,8 +393,6 @@ test('a card that failed to index after a write carries the check with its error
       { cardError: { status: 500, message: 'firstName is not a field' } },
       { indexing: reportOn('w1', 'errors', [finding(CARD)]) },
     ),
-    {},
-    wrote('w1'),
   );
   let value = result.structuredContent as {
     error: unknown;
@@ -435,7 +415,6 @@ test("errors that don't fit beside the card are left to boxel_check, and the car
     { url: CARD, afterWrite: 'w1' },
     answering(READ, { indexing: reportOn('w1', 'errors', many) }),
     report,
-    wrote('w1'),
   );
   let value = result.structuredContent as {
     attributes: unknown;
@@ -468,7 +447,6 @@ test("errors that don't fit beside a card that failed to index are left to boxel
       { indexing: reportOn('w1', 'errors', many) },
     ),
     report,
-    wrote('w1'),
   );
   assert.equal(result.isError, undefined);
   let value = result.structuredContent as {

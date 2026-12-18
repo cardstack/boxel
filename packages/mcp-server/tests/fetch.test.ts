@@ -16,7 +16,6 @@ import {
 } from '../src/realm-access.ts';
 import { FETCH_TOOL_NAME, fetchTool } from '../src/tools/fetch.ts';
 import { MCP_TOOLS } from '../src/tools.ts';
-import { noWrites } from '../src/write-log.ts';
 
 const READER: McpCaller = { scopes: ['boxel:read'] };
 const REALM = 'https://boxel.example/u/notes/';
@@ -89,7 +88,6 @@ async function call(
 ) {
   return await fetchTool.call(args, READER, report, {
     realmAccess,
-    writes: noWrites(),
     limits: { ...DEFAULT_LIMITS, resultBytes },
   });
 }
