@@ -592,6 +592,7 @@ function computeFields(
       if (
         !(primitive in maybeField.card) ||
         maybeField.computeVia ||
+        maybeField.derived ||
         !['contains', 'containsMany'].includes(maybeField.fieldType)
       ) {
         // `usedLinksToFieldsOnly` keeps only the link fields the card actually
@@ -634,7 +635,12 @@ function computeFields(
         ) {
           return [];
         }
-        if (maybeField.computeVia && !opts?.includeComputeds) {
+        // A derived field is listed on the terms a computed is: the realm
+        // fills it, so it is not part of what a card stores or saves.
+        if (
+          (maybeField.computeVia || maybeField.derived) &&
+          !opts?.includeComputeds
+        ) {
           return [];
         }
       }

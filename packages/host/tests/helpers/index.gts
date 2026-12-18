@@ -304,6 +304,7 @@ export async function withCachedRealmSetup<T>(
 async function drainRealmIndexing(): Promise<void> {
   for (let { realm } of getTestRealmRegistry().values()) {
     await realm.incrementalIndexing();
+    await realm.derivedFieldsSettled();
   }
 }
 
@@ -1166,6 +1167,7 @@ export function setupLocalIndexing(hooks: NestedHooks) {
     // / flaky reads from the index.
     for (let entry of getTestRealmRegistry().values()) {
       await entry.realm.incrementalIndexing();
+      await entry.realm.derivedFieldsSettled();
     }
     let context = this as RenderingContextWithPrerender;
     if (context.__cardPrerenderElement) {
@@ -1870,6 +1872,7 @@ export async function settleRealmRenders(): Promise<void> {
   let dbAdapter = await getDbAdapter();
   for (let { realm } of getTestRealmRegistry().values()) {
     await realm.incrementalIndexing();
+    await realm.derivedFieldsSettled();
     await realm.indexing();
     let rendered = await awaitPublishedHtmlReady(dbAdapter, realm.url, {
       timeoutMs: 30_000,

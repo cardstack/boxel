@@ -1542,6 +1542,134 @@ module(basename(import.meta.filename), function () {
           return await pending.send(JSON.stringify(doc));
         }
 
+        function removals(names: string[]) {
+          return {
+            'atomic:operations': names.map((name) => ({
+              op: 'remove',
+              href: `${name}.json`,
+            })),
+          };
+        }
+
+        test('a batch of removes takes every file away and sends one incremental event', async function (assert) {
+          let names = ['gone-a', 'gone-b', 'gone-c'];
+          assert.strictEqual(
+            (await postAtomic(peopleBatch(names))).status,
+            201,
+          );
+          await testRealm.incrementalIndexing();
+
+          let events = recordRealmEvents();
+          let response = await postAtomic(removals(names));
+          assert.strictEqual(response.status, 201, response.text);
+          await testRealm.incrementalIndexing();
+
+          assert.deepEqual(
+            response.body['atomic:results'],
+            names.map((name) => ({
+              data: { id: `${testRealmHref}${name}.json` },
+              meta: { removed: true },
+            })),
+            'each removal is reported with the id of the file it took away',
+          );
+          for (let name of names) {
+            assert.false(
+              await testRealmAdapter.exists(`${name}.json`),
+              `${name}.json is gone`,
+            );
+            await request
+              .get(`/${name}`)
+              .set('Accept', SupportedMimeType.CardJson)
+              .expect(404);
+          }
+          assert.strictEqual(
+            eventKinds(events).filter((kind) => kind === 'index:incremental')
+              .length,
+            1,
+            'the removals are announced once, not once per file',
+          );
+          let incremental = events.find(
+            (event) =>
+              'indexType' in event && event.indexType === 'incremental',
+          ) as IncrementalIndexEventContent;
+          assert.deepEqual(
+            [...incremental.invalidations].sort(),
+            names.map((name) => `${testRealmHref}${name}`),
+            'the one event names every card removed',
+          );
+        });
+
+        test('one request can add a card and remove another', async function (assert) {
+          assert.strictEqual(
+            (await postAtomic(peopleBatch(['swap-old']))).status,
+            201,
+          );
+          let response = await postAtomic({
+            'atomic:operations': [
+              ...removals(['swap-old'])['atomic:operations'],
+              ...peopleBatch(['swap-new'])['atomic:operations'],
+            ],
+          });
+          assert.strictEqual(response.status, 201, response.text);
+          assert.deepEqual(
+            response.body['atomic:results'].map(
+              (result: { data: { id: string }; meta: { removed?: true } }) => [
+                result.data.id,
+                result.meta.removed === true,
+              ],
+            ),
+            [
+              [`${testRealmHref}swap-new.json`, false],
+              [`${testRealmHref}swap-old.json`, true],
+            ],
+            'the write is reported before the removal, the order they landed in',
+          );
+          assert.true(await testRealmAdapter.exists('swap-new.json'));
+          assert.false(await testRealmAdapter.exists('swap-old.json'));
+        });
+
+        test('a remove of a file that is not there refuses the whole request', async function (assert) {
+          assert.strictEqual(
+            (await postAtomic(peopleBatch(['stays']))).status,
+            201,
+          );
+          let response = await postAtomic(removals(['stays', 'never-was']));
+          assert.strictEqual(response.status, 404, response.text);
+          assert.strictEqual(
+            response.body.errors[0].detail,
+            'Resource never-was.json does not exist',
+          );
+          assert.true(
+            await testRealmAdapter.exists('stays.json'),
+            'the file the request also named is still there',
+          );
+        });
+
+        test('a remove that carries data, or names a file the request also writes, is refused', async function (assert) {
+          let withData = await postAtomic({
+            'atomic:operations': [
+              { op: 'remove', href: 'x.json', data: { type: 'card' } },
+            ],
+          });
+          assert.strictEqual(withData.status, 400);
+          assert.strictEqual(
+            withData.body.errors[0].detail,
+            `A 'remove' operation must not contain 'data'`,
+          );
+          let both = await postAtomic({
+            'atomic:operations': [
+              ...peopleBatch(['both'])['atomic:operations'],
+              ...removals(['both'])['atomic:operations'],
+            ],
+          });
+          assert.strictEqual(both.status, 400);
+          assert.strictEqual(
+            both.body.errors[0].detail,
+            `Request both writes and removes 'both.json'`,
+          );
+          assert.false(await testRealmAdapter.exists('both.json'));
+        });
+
         test('a multi-file batch sends one initiation, one update and one incremental event', async function (assert) {
           let events = recordRealmEvents();
           let response = await postAtomic(
@@ -2424,7 +2552,7 @@ module(basename(import.meta.filename), function () {
           assert.strictEqual(error1.status, 422);
           assert.strictEqual(
             error1.detail,
-            `You tried to use an unsupported operation type: 'delete'. Only 'add' and 'update' operations are currently supported`,
+            `You tried to use an unsupported operation type: 'delete'. Only 'add', 'update' and 'remove' operations are currently supported`,
           );
           assert.strictEqual(error2.title, 'Invalid atomic:operations format');
           assert.strictEqual(error2.status, 400);

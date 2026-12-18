@@ -1,3 +1,4 @@
+import { destroy } from '@ember/destroyable';
 import { service } from '@ember/service';
 import {
   type RenderingTestContext,
@@ -24,9 +25,11 @@ import {
 import { FileDef } from '@cardstack/base/file-api';
 import StringField from '@cardstack/base/string';
 import { getService } from '@universal-ember/test-support';
+import { cloneDeep } from 'lodash-es';
 import { module, test } from 'qunit';
 
 import {
+  annotationsFor,
   CardError,
   isCardInstance,
   isFileDefInstance,
@@ -1954,6 +1957,554 @@ module('Integration | Store', function (hooks) {
       );
     } finally {
       delete (globalThis as any).__emulateServerPatchFailure;
+    }
+  });
+
+  // Watch the requests the app sends, and answer some of them in place of the
+  // realm. `answer` gets each request first: a response it returns is the
+  // request's answer; undefined sends the request on.
+  function interceptFetches(
+    answer?: (
+      url: string,
+      init: RequestInit | undefined,
+      send: () => Promise<Response>,
+    ) => Promise<Response | undefined> | Response | undefined,
+  ) {
+    let network = getService('network');
+    let original = network.authedFetch;
+    let sent: { url: string; method: string; body?: string }[] = [];
+    Object.defineProperty(network, 'authedFetch', {
+      configurable: true,
+      get() {
+        return async (input: RequestInfo | URL, init?: RequestInit) => {
+          let url = input instanceof Request ? input.url : String(input);
+          sent.push({
+            url,
+            method: (init?.method ?? 'GET').toUpperCase(),
+            body: typeof init?.body === 'string' ? init.body : undefined,
+          });
+          let send = () => original(input, init);
+          return (await answer?.(url, init, send)) ?? (await send());
+        };
+      },
+    });
+    return {
+      sent,
+      atomic: () => sent.filter(({ url }) => url.includes('/_atomic')),
+      restore() {
+        delete (network as any).authedFetch;
+      },
+    };
+  }
+
+  async function personFile(path: string) {
+    let file = await testRealmAdapter.openFile(path);
+    return JSON.parse(String(file?.content)).data;
+  }
+
+  test('updateMany changes many cards in one request, and they show the change before it is answered', async function (assert) {
+    let hassanURL = `${testRealmURL}Person/hassan`;
+    let jadeURL = `${testRealmURL}Person/jade`;
+    let hassan = (await storeService.get(hassanURL)) as CardDef & {
+      name: string;
+    };
+    let jade = (await storeService.get(jadeURL)) as CardDef & {
+      name: string;
+    };
+    let held = new Deferred<void>();
+    let answered = false;
+    let requests = interceptFetches(async (url, _init, send) => {
+      if (url.includes('/_atomic')) {
+        await held.promise;
+        let response = await send();
+        answered = true;
+        return response;
+      }
+      return undefined;
+    });
+    try {
+      let done = storeService.updateMany(
+        [
+          { id: hassanURL, attributes: { name: 'Hassan Again' } },
+          { id: jadeURL, attributes: { name: 'Jade Again' } },
+        ],
+        { skipIndexWait: true },
+      );
+      await waitUntil(() => requests.atomic().length === 1);
+      await waitUntil(
+        () => hassan.name === 'Hassan Again' && jade.name === 'Jade Again',
+      );
+      assert.false(answered, 'the request is still out');
+      assert.deepEqual(
+        [hassan.name, jade.name],
+        ['Hassan Again', 'Jade Again'],
+        'the instances hold the change while the request is out',
+      );
+      held.fulfill();
+      await done;
+      await settled();
+      assert.strictEqual(requests.atomic().length, 1, 'one request is sent');
+      assert.deepEqual(
+        requests.sent
+          .filter(({ method }) => method === 'PATCH' || method === 'POST')
+          .filter(({ url }) => !url.includes('/_atomic'))
+          .map(({ url }) => url),
+        [],
+        'no save of either card is sent besides it',
+      );
+      assert.true(
+        requests.atomic()[0].url.includes('update=merge'),
+        'the request asks for its updates to be merged',
+      );
+      let ops = JSON.parse(requests.atomic()[0].body!)['atomic:operations'];
+      assert.deepEqual(
+        ops.map((op: any) => [op.op, Object.keys(op.data.attributes)]),
+        [
+          ['update', ['name']],
+          ['update', ['name']],
+        ],
+        'each update carries the field it changes',
+      );
+      assert.strictEqual(
+        (await personFile('Person/hassan.json')).attributes.name,
+        'Hassan Again',
+      );
+      assert.strictEqual(
+        (await personFile('Person/jade.json')).attributes.name,
+        'Jade Again',
+      );
+      assert.strictEqual(hassan.name, 'Hassan Again');
+    } finally {
+      held.fulfill();
+      requests.restore();
+    }
+  });
+
+  test('updateMany merges into the card: a field the update does not name keeps what the realm holds', async function (assert) {
+    let url = `${testRealmURL}Person/hassan`;
+    await storeService.get(url);
+    // The realm moves another field on without the tab hearing of it.
+    await testRealmAdapter.write(
+      'Person/hassan.json',
+      JSON.stringify({
+        data: {
+          attributes: { name: 'Hassan', hasError: false },
+          relationships: {
+            bestFriend: { links: { self: './jade' } },
+          },
+          meta: {
+            adoptsFrom: { module: testRRI('person'), name: 'Person' },
+          },
+        },
+      }),
+    );
+    await storeService.updateMany([
+      { id: url, attributes: { name: 'Hassan Merged' } },
+    ]);
+    let stored = await personFile('Person/hassan.json');
+    assert.strictEqual(stored.attributes.name, 'Hassan Merged');
+    assert.strictEqual(
+      stored.relationships?.bestFriend?.links?.self,
+      './jade',
+      'the link the update did not name is kept',
+    );
+  });
+
+  test('updateMany puts every card back when the realm refuses the request', async function (assert) {
+    let hassanURL = `${testRealmURL}Person/hassan`;
+    let jadeURL = `${testRealmURL}Person/jade`;
+    let hassan = (await storeService.get(hassanURL)) as CardDef & {
+      name: string;
+    };
+    let jade = (await storeService.get(jadeURL)) as CardDef & {
+      name: string;
+    };
+    let requests = interceptFetches((url) =>
+      url.includes('/_atomic')
+        ? new Response(
+            JSON.stringify({
+              errors: [{ title: 'Refused', detail: 'not today', status: 403 }],
+            }),
+            {
+              status: 403,
+              headers: { 'content-type': SupportedMimeType.JSONAPI },
+            },
+          )
+        : undefined,
+    );
+    try {
+      await assert.rejects(
+        storeService.updateMany([
+          { id: hassanURL, attributes: { name: 'Hassan Refused' } },
+          { id: jadeURL, attributes: { name: 'Jade Refused' } },
+        ]),
+        /refused/,
+      );
+      await settled();
+      assert.strictEqual(hassan.name, 'Hassan', 'the first card is put back');
+      assert.strictEqual(jade.name, 'Jade', 'the second card is put back');
+      assert.strictEqual(requests.atomic().length, 1);
+      assert.deepEqual(
+        requests.sent
+          .filter(({ method }) => method === 'PATCH')
+          .map(({ url }) => url),
+        [],
+        'nothing saves the refused change afterwards',
+      );
+    } finally {
+      requests.restore();
+    }
+  });
+
+  test('an unsaved edit of another field of an updated card survives the batch and its refusal', async function (assert) {
+    let url = `${testRealmURL}Person/hassan`;
+    let hassan = (await storeService.get(url)) as CardDef & {
+      name: string;
+      hasError: boolean;
+    };
+    let refuse = false;
+    let requests = interceptFetches((fetchUrl) =>
+      refuse && fetchUrl.includes('/_atomic')
+        ? new Response(JSON.stringify({ errors: [{ title: 'Refused' }] }), {
+            status: 403,
+            headers: { 'content-type': SupportedMimeType.JSONAPI },
+          })
+        : undefined,
+    );
+    try {
+      // Being typed: not saved yet.
+      let jadeURL = `${testRealmURL}Person/jade`;
+      let jade = (await storeService.get(jadeURL)) as CardDef;
+      (hassan as any).bestFriend = jade;
+      await storeService.updateMany([
+        { id: url, attributes: { name: 'Hassan Batched' } },
+      ]);
+      let ops = JSON.parse(requests.atomic()[0].body!)['atomic:operations'];
+      assert.deepEqual(
+        Object.keys(ops[0].data.relationships ?? {}),
+        [],
+        'the batch does not send the edit of the other field',
+      );
+      assert.strictEqual(
+        (hassan as any).bestFriend,
+        jade,
+        'the edit is still on the card',
+      );
+      refuse = true;
+      await assert.rejects(
+        storeService.updateMany([
+          { id: url, attributes: { name: 'Hassan Refused' } },
+        ]),
+      );
+      assert.strictEqual(hassan.name, 'Hassan Batched');
+      assert.strictEqual(
+        (hassan as any).bestFriend,
+        jade,
+        'the edit survives the refusal too',
+      );
+      refuse = false;
+      await settled();
+      let stored = await personFile('Person/hassan.json');
+      assert.strictEqual(stored.attributes.name, 'Hassan Batched');
+      assert.ok(
+        String(stored.relationships?.bestFriend?.links?.self).endsWith('jade'),
+        "the edit is saved by the card's own save",
+      );
+    } finally {
+      requests.restore();
+    }
+  });
+
+  test('a batch asks for its write answer once and takes the cards it brings', async function (assert) {
+    let hassanURL = `${testRealmURL}Person/hassan`;
+    let boris = `${testRealmURL}Person/boris`;
+    await storeService.get(hassanURL);
+    // Held by the page, so the store follows the realm's events for it.
+    storeService.addReference(boris);
+    await storeService.flush();
+    let borisCard = storeService.peek(boris) as CardDef & { name: string };
+    // What the realm's refresh of a card the batch moved would announce: a
+    // change to the card, made here behind the store's back.
+    let realmEvents = interceptRealmEvents();
+    await writePerson('Person/boris.json', 'Boris Moved By The Batch');
+    let borisEvent = await realmEvents.nextEventFor(boris);
+    realmEvents.restore();
+    let borisDoc = cloneDeep(
+      await getService('card-service').fetchJSON(boris),
+    ) as any;
+    borisDoc.data.attributes.name = 'Boris Moved By The Batch';
+    let answerAt = `${testRealmURL}_derived-write-result?request=test`;
+    let asked = 0;
+    let requests = interceptFetches(async (url, _init, send) => {
+      if (url.includes('/_atomic')) {
+        let response = await send();
+        let headers = new Headers(response.headers);
+        headers.set('X-Boxel-Derived-Write', answerAt);
+        return new Response(await response.text(), {
+          status: response.status,
+          headers,
+        });
+      }
+      if (url === answerAt) {
+        asked++;
+        return new Response(
+          JSON.stringify({
+            data: {
+              type: 'derived-write-result',
+              id: 'test',
+              attributes: {
+                // Announced after the batch's own commit.
+                events: [
+                  {
+                    ...borisEvent,
+                    clientRequestId: null,
+                    generation: (borisEvent.generation ?? 0) + 100,
+                  },
+                ],
+                cards: { [boris]: borisDoc },
+              },
+            },
+          }),
+          { headers: { 'content-type': SupportedMimeType.JSONAPI } },
+        );
+      }
+      return undefined;
+    });
+    let reads = countCardReads('Person/boris');
+    try {
+      await storeService.updateMany(
+        [{ id: hassanURL, attributes: { name: 'Hassan Answered' } }],
+        { skipIndexWait: true },
+      );
+      await waitUntil(() => borisCard.name === 'Boris Moved By The Batch', {
+        timeout: 5_000,
+      });
+      await settled();
+      assert.strictEqual(asked, 1, 'the answer is asked once');
+      assert.strictEqual(
+        borisCard.name,
+        'Boris Moved By The Batch',
+        'the card the answer brings is applied',
+      );
+      assert.strictEqual(reads.count, 0, 'that card is not read on its own');
+    } finally {
+      reads.stop();
+      requests.restore();
+    }
+  });
+
+  test("a write answer read before the tab's next save does not take back what that save wrote", async function (assert) {
+    let id = `${testRealmURL}Person/hassan`;
+    // Held by the page, so the store follows the realm's events for it.
+    storeService.addReference(id);
+    await storeService.flush();
+    let instance = storeService.peek(id) as CardDef & { name: string };
+    let answerAt = `${testRealmURL}_derived-write-result?request=typing`;
+    let releaseAnswer!: () => void;
+    let answerHeld = new Promise<void>((resolve) => (releaseAnswer = resolve));
+    // What the answer to the first save carries: the card as it was read just
+    // after that save, and an event naming it.
+    let answerBody: string | undefined;
+    let asked = false;
+    let patches = 0;
+    let realmEvents = interceptRealmEvents();
+    let requests = interceptFetches(async (url, init, send) => {
+      if (url.startsWith(id) && init?.method === 'PATCH') {
+        patches++;
+        let response = await send();
+        if (patches > 1) {
+          return response;
+        }
+        let headers = new Headers(response.headers);
+        headers.set('X-Boxel-Derived-Write', answerAt);
+        return new Response(await response.text(), {
+          status: response.status,
+          headers,
+        });
+      }
+      if (url === answerAt) {
+        asked = true;
+        await answerHeld;
+        return new Response(answerBody, {
+          headers: { 'content-type': SupportedMimeType.JSONAPI },
+        });
+      }
+      return undefined;
+    });
+    try {
+      instance.name = 'Bad';
+      await storeService.flushSaves();
+      await waitUntil(() => asked, { timeout: 5_000 });
+      let event = await realmEvents.nextEventFor(id);
+      let readThen = cloneDeep(
+        await getService('card-service').fetchJSON(id),
+      ) as any;
+      assert.strictEqual(readThen.data.attributes.name, 'Bad');
+      answerBody = JSON.stringify({
+        data: {
+          type: 'derived-write-result',
+          id: 'typing',
+          attributes: {
+            // A refresh's event naming the card, after the save's commit.
+            events: [
+              {
+                eventName: 'index',
+                indexType: 'incremental',
+                invalidations: [id],
+                realmURL: event.realmURL,
+                clientRequestId: null,
+                generation: 1_000_000,
+              },
+            ],
+            cards: { [id]: readThen },
+          },
+        },
+      });
+      // The next keystroke is saved, and the realm acknowledges it, before
+      // the first save's answer arrives.
+      instance.name = 'Badg';
+      await storeService.flushSaves();
+      assert.strictEqual(patches, 2, 'the second save went out');
+      // The realm event stream stays held back, so nothing but the answer
+      // brings the card: its events go past the hold. What each reload left
+      // in the card is what the user's next keystroke would build on.
+      let afterReloads: string[] = [];
+      let stopWatching = storeService.onCardReloaded((reloaded) => {
+        if (reloaded.id === id) {
+          afterReloads.push((reloaded as CardDef & { name: string }).name);
+        }
+      });
+      releaseAnswer();
+      // The answer is read outside the test waiters.
+      await waitUntil(() => afterReloads.length > 0, {
+        timeout: 5_000,
+        timeoutMessage: 'the answer did not reload the card',
+      });
+      await settled();
+      stopWatching();
+      assert.deepEqual(
+        afterReloads.filter((name) => name !== 'Badg'),
+        [],
+        'no reload put back what the card held before its last save',
+      );
+      assert.false(
+        getService('card-service').hasWriteDoc(id),
+        "a reload took the answer's card",
+      );
+      assert.strictEqual(
+        instance.name,
+        'Badg',
+        'the card keeps what its last save wrote',
+      );
+      await storeService.flushSaves();
+      let stored = (await getService('card-service').fetchJSON(id)) as any;
+      assert.strictEqual(
+        stored.data.attributes.name,
+        'Badg',
+        'the realm holds it too',
+      );
+    } finally {
+      releaseAnswer();
+      realmEvents.restore();
+      requests.restore();
+      storeService.dropReference(id);
+    }
+  });
+
+  test('a batch of more than 50 cards takes its events from the realm event stream, not the write answer', async function (assert) {
+    let answerAt = `${testRealmURL}_derived-write-result?request=large`;
+    let asked = 0;
+    let requests = interceptFetches(async (url, _init, send) => {
+      if (url.includes('/_atomic')) {
+        let response = await send();
+        let headers = new Headers(response.headers);
+        headers.set('X-Boxel-Derived-Write', answerAt);
+        return new Response(await response.text(), {
+          status: response.status,
+          headers,
+        });
+      }
+      if (url === answerAt) {
+        asked++;
+      }
+      return undefined;
+    });
+    try {
+      await storeService.addMany(
+        Array.from({ length: 51 }, (_, i) => ({
+          data: {
+            id: `${testRealmURL}Person/many-${i}`,
+            type: 'card',
+            attributes: { name: `Many ${i}` },
+            meta: {
+              adoptsFrom: { module: testRRI('person'), name: 'Person' },
+            },
+          },
+        })),
+        { realm: testRealmURL, skipIndexWait: true },
+      );
+      await settled();
+      assert.strictEqual(requests.atomic().length, 1, 'one request is sent');
+      assert.strictEqual(asked, 0, 'the write answer is not asked for');
+    } finally {
+      requests.restore();
+    }
+  });
+
+  test('writeMany creates, changes and deletes cards in one request', async function (assert) {
+    let hassanURL = `${testRealmURL}Person/hassan`;
+    let borisURL = `${testRealmURL}Person/boris`;
+    let hassan = (await storeService.get(hassanURL)) as CardDef & {
+      name: string;
+    };
+    await storeService.get(borisURL);
+    let requests = interceptFetches();
+    try {
+      let { added } = await storeService.writeMany(
+        {
+          add: [
+            {
+              data: {
+                id: `${testRealmURL}Person/newcomer`,
+                type: 'card',
+                attributes: { name: 'Newcomer' },
+                meta: {
+                  adoptsFrom: { module: testRRI('person'), name: 'Person' },
+                },
+              },
+            },
+          ],
+          update: [{ id: hassanURL, attributes: { name: 'Hassan Mixed' } }],
+          remove: [borisURL],
+        },
+        { skipIndexWait: true },
+      );
+      assert.strictEqual(requests.atomic().length, 1, 'one request is sent');
+      assert.deepEqual(
+        JSON.parse(requests.atomic()[0].body!)['atomic:operations'].map(
+          (op: any) => op.op,
+        ),
+        ['add', 'update', 'remove'],
+      );
+      assert.deepEqual(added, [
+        `${testRealmURL}Person/newcomer`.replace(testRealmURL, testRealmURL),
+      ]);
+      assert.strictEqual(hassan.name, 'Hassan Mixed');
+      assert.strictEqual(
+        (await personFile('Person/newcomer.json')).attributes.name,
+        'Newcomer',
+      );
+      assert.notOk(
+        await testRealmAdapter.openFile('Person/boris.json'),
+        'the removed card is gone',
+      );
+      assert.strictEqual(
+        storeService.peek(borisURL),
+        undefined,
+        'the store lets go of it',
+      );
+    } finally {
+      requests.restore();
     }
   });
 
@@ -5623,6 +6174,405 @@ module('Integration | Store', function (hooks) {
     }
   });
 
+  test('a card a search delivered is not read again for an event at the generation the search read', async function (assert) {
+    let url = `${testRealmURL}Person/found`;
+    let events = interceptRealmEvents();
+    let reads: ReturnType<typeof countCardReads> | undefined;
+    try {
+      // The store hears nothing of the write: the card reaches it through
+      // the search alone.
+      await writePerson('Person/found.json', 'Found By Search');
+      let event = await events.nextEventFor(url);
+      let results = await storeService.search(
+        {
+          filter: {
+            on: { module: testRRI('person'), name: 'Person' },
+            eq: { name: 'Found By Search' },
+          },
+        },
+        [testRealmURL],
+      );
+      assert.strictEqual(results.length, 1, 'the search found the card');
+      assert.true(
+        isCardInstance(storeService.peek(url)),
+        'and the store holds an instance made from its result',
+      );
+
+      // Without `versions`, so the generation is what answers.
+      let { versions: _versions, ...onGeneration } = event;
+      reads = countCardReads('Person/found');
+      events.deliver(onGeneration as RealmEventContent);
+      await settled();
+      assert.strictEqual(
+        reads.count,
+        0,
+        'the event that announced the row the search read does not read the card again',
+      );
+    } finally {
+      reads?.stop();
+      events.restore();
+    }
+  });
+
+  test('a card a live search holds is brought up to date from its answer, without a read of its own', async function (assert) {
+    let url = `${testRealmURL}Person/searched`;
+    let events = interceptRealmEvents();
+    let reads: ReturnType<typeof countCardReads> | undefined;
+    let owner = {};
+    try {
+      await writePerson('Person/searched.json', 'Searched');
+      await events.nextEventFor(url);
+      events.restore();
+      let search = storeService.getSearchResource(
+        owner,
+        () => ({
+          filter: {
+            type: { module: testRRI('person'), name: 'Person' },
+          },
+        }),
+        () => [testRealmURL],
+        { isLive: true },
+      );
+      await waitUntil(() => search.instances.some((card) => card.id === url), {
+        timeout: 10_000,
+      });
+      let instance = search.instances.find((card) => card.id === url) as
+        | (CardDef & { name: string })
+        | undefined;
+      assert.strictEqual(instance?.name, 'Searched');
+
+      // The realm moves the card on, keeping it in the search's results.
+      reads = countCardReads('Person/searched');
+      let before = storeService.peek(url);
+      await testRealm.write(
+        'Person/searched.json',
+        JSON.stringify({
+          data: {
+            attributes: { name: 'Moved On' },
+            meta: {
+              adoptsFrom: { module: testRRI('person'), name: 'Person' },
+            },
+          },
+        } as LooseSingleCardDocument),
+      );
+      await waitUntil(() => instance?.name === 'Moved On', {
+        timeout: 10_000,
+      });
+      await settled();
+      assert.strictEqual(
+        instance?.name,
+        'Moved On',
+        'the instance has the new value',
+      );
+      assert.strictEqual(
+        reads.count,
+        0,
+        'the event for it does not read the card on its own',
+      );
+      assert.strictEqual(
+        storeService.peek(url),
+        before,
+        'the store keeps the instance the search holds',
+      );
+    } finally {
+      reads?.stop();
+      events.restore();
+      destroy(owner);
+    }
+  });
+
+  test("a live search's answer read before the tab's next save does not take back what that save wrote", async function (assert) {
+    let url = `${testRealmURL}Person/typing`;
+    let owner = {};
+    let realmEvents: ReturnType<typeof interceptRealmEvents> | undefined;
+    let restoreFetch: (() => void) | undefined;
+    let releaseSearch!: () => void;
+    let searchHeld = new Promise<void>((resolve) => (releaseSearch = resolve));
+    try {
+      let events = interceptRealmEvents();
+      await writePerson('Person/typing.json', 'Bad');
+      let written = await events.nextEventFor(url);
+      events.restore();
+      let search = storeService.getSearchResource(
+        owner,
+        () => ({
+          filter: {
+            type: { module: testRRI('person'), name: 'Person' },
+          },
+        }),
+        () => [testRealmURL],
+        { isLive: true },
+      );
+      await waitUntil(() => search.instances.some((card) => card.id === url), {
+        timeout: 10_000,
+      });
+      let instance = search.instances.find((card) => card.id === url) as
+        | (CardDef & { name: string })
+        | undefined;
+      assert.strictEqual(instance?.name, 'Bad');
+      await settled();
+
+      // An event naming the card: the live search runs again for it, and
+      // the realm answers it with the card as it is now. The answer then
+      // waits while the user types and the save of that is acknowledged.
+      let searchRead = false;
+      let generation = 1_000_000;
+      let network = getService('network');
+      let originalFetch = network.fetch;
+      Object.defineProperty(network, 'fetch', {
+        configurable: true,
+        get() {
+          return async (input: RequestInfo | URL, init?: RequestInit) => {
+            let fetchUrl = input instanceof Request ? input.url : String(input);
+            if (!fetchUrl.includes('_federated-search') || searchRead) {
+              return await originalFetch(input, init);
+            }
+            searchRead = true;
+            let response = await originalFetch(input, init);
+            let json = await response.json();
+            for (let entry of json.data ?? []) {
+              entry.meta = { ...entry.meta, generation };
+            }
+            await searchHeld;
+            return new Response(JSON.stringify(json), {
+              status: response.status,
+              headers: response.headers,
+            });
+          };
+        },
+      });
+      restoreFetch = () => delete (network as any).fetch;
+      realmEvents = interceptRealmEvents();
+      realmEvents.deliver({
+        ...written,
+        clientRequestId: null,
+        generation,
+      });
+      await waitUntil(() => searchRead, { timeout: 5_000 });
+      instance!.name = 'Badg';
+      await storeService.flushSaves();
+      releaseSearch();
+      await settled();
+      assert.strictEqual(
+        instance?.name,
+        'Badg',
+        'the card keeps what its last save wrote',
+      );
+      let stored = (await getService('card-service').fetchJSON(url)) as any;
+      assert.strictEqual(
+        stored.data.attributes.name,
+        'Badg',
+        'the realm holds it too',
+      );
+    } finally {
+      releaseSearch();
+      realmEvents?.restore();
+      restoreFetch?.();
+      destroy(owner);
+    }
+  });
+
+  test('a card an event says its commit removed is let go of without being read', async function (assert) {
+    let url = `${testRealmURL}Person/leaving`;
+    let events = interceptRealmEvents();
+    let reads: ReturnType<typeof countCardReads> | undefined;
+    try {
+      await writePerson('Person/leaving.json', 'Leaving');
+      let { versions: _versions, ...event } = await events.nextEventFor(url);
+      storeService.addReference(url);
+      await storeService.flush();
+      assert.true(isCardInstance(storeService.peek(url)), 'the card is held');
+
+      // The same card named at a later generation, first as changed and then
+      // as removed.
+      let later = {
+        ...event,
+        generation: event.generation! + 1,
+        atRowCommit: true,
+      } as RealmEventContent;
+      reads = countCardReads('Person/leaving');
+      events.deliver(later);
+      await settled();
+      assert.strictEqual(reads.count, 1, 'an event that names it reads it');
+      assert.true(isCardInstance(storeService.peek(url)), 'and it stays');
+
+      events.deliver({
+        ...later,
+        generation: event.generation! + 2,
+        removed: [url],
+      } as RealmEventContent);
+      await settled();
+      assert.strictEqual(
+        reads.count,
+        1,
+        'an event that says it was removed does not read it',
+      );
+      assert.strictEqual(
+        storeService.peek(url),
+        undefined,
+        'and the store has let go of it',
+      );
+    } finally {
+      reads?.stop();
+      events.restore();
+    }
+  });
+
+  test('an event that carries the state of derived fields sets their annotations on a card the store holds, and does not read it', async function (assert) {
+    let url = `${testRealmURL}Person/due`;
+    let events = interceptRealmEvents();
+    let reads: ReturnType<typeof countCardReads> | undefined;
+    try {
+      await writePerson('Person/due.json', 'Due');
+      let { versions: _versions, ...event } = await events.nextEventFor(url);
+      storeService.addReference(url);
+      await storeService.flush();
+      assert.strictEqual(annotationsFor(url, 'name').derived, undefined);
+
+      reads = countCardReads('Person/due');
+      // As the realm sends it when a field becomes due and no row moved.
+      events.deliver({
+        ...event,
+        clientRequestId: null,
+        invalidatedTypes: [],
+        generation: event.generation! + 1,
+        derivedStates: { [url]: { name: { pending: true, lag: '5s' } } },
+      } as RealmEventContent);
+      await settled();
+      assert.strictEqual(reads.count, 0, 'the card is not read');
+      assert.deepEqual(
+        annotationsFor(url, 'name').derived,
+        { pending: true, lag: '5s' },
+        "the field's derived annotation is the state the event carried",
+      );
+      assert.true(annotationsFor(url, 'name').status.pending);
+
+      // An event of the same kind without states for the card reads it.
+      events.deliver({
+        ...event,
+        clientRequestId: null,
+        invalidatedTypes: [],
+        generation: event.generation! + 2,
+      } as RealmEventContent);
+      await settled();
+      assert.strictEqual(reads.count, 1, 'one without states reads the card');
+    } finally {
+      reads?.stop();
+      events.restore();
+    }
+  });
+
+  test('a card held while one of its derived fields is due is read again for an event at the generation it holds', async function (assert) {
+    let url = `${testRealmURL}Person/settling`;
+    let events = interceptRealmEvents();
+    let reads: ReturnType<typeof countCardReads> | undefined;
+    try {
+      await writePerson('Person/settling.json', 'Settling');
+      let { versions: _versions, ...event } = await events.nextEventFor(url);
+      storeService.addReference(url);
+      await storeService.flush();
+
+      reads = countCardReads('Person/settling');
+      events.deliver(event as RealmEventContent);
+      await settled();
+      assert.strictEqual(
+        reads.count,
+        0,
+        'an event at the generation the card holds does not read it',
+      );
+
+      // The field became due, as the realm says without moving the row.
+      events.deliver({
+        ...event,
+        clientRequestId: null,
+        invalidatedTypes: [],
+        derivedStates: { [url]: { name: { pending: true, lag: '0' } } },
+      } as RealmEventContent);
+      await settled();
+      assert.true(annotationsFor(url, 'name').status.pending);
+
+      // The realm settles the field at the same generation.
+      events.deliver(event as RealmEventContent);
+      await settled();
+      assert.strictEqual(
+        reads.count,
+        1,
+        'the card is read, since what it holds was read while a field was due',
+      );
+    } finally {
+      reads?.stop();
+      events.restore();
+    }
+  });
+
+  test('events naming a card while its reload is out are answered by one more read', async function (assert) {
+    let url = `${testRealmURL}Person/burst`;
+    let events = interceptRealmEvents();
+    let cardService = getService('card-service') as any;
+    let originalFetchJSON = cardService.fetchJSON.bind(cardService);
+    let reads = 0;
+    let firstReadOut = new Deferred<void>();
+    let letReadsThrough = new Deferred<void>();
+    try {
+      await writePerson('Person/burst.json', 'Burst');
+      await events.nextEventFor(url);
+      storeService.addReference(url);
+      await storeService.flush();
+
+      await writePerson('Person/burst.json', 'Burst Again');
+      let { versions: _versions, ...event } = await events.nextEventFor(url);
+      let generation = event.generation!;
+
+      cardService.fetchJSON = async (fetchUrl: string | URL, args?: any) => {
+        if (
+          String(fetchUrl).includes('Person/burst') &&
+          (args?.method ?? 'GET') === 'GET'
+        ) {
+          reads++;
+          firstReadOut.fulfill();
+          await letReadsThrough.promise;
+        }
+        return originalFetchJSON(fetchUrl, args);
+      };
+
+      events.deliver(event as RealmEventContent);
+      await firstReadOut.promise;
+      // Three more events for the same card, each at a higher generation, as
+      // a card that depends on many changed cards gets them.
+      for (let later of [1, 2, 3]) {
+        events.deliver({
+          ...event,
+          generation: generation + later,
+        } as RealmEventContent);
+      }
+      assert.strictEqual(reads, 1, 'no second read starts while one is out');
+
+      letReadsThrough.fulfill();
+      await settled();
+      assert.strictEqual(
+        reads,
+        2,
+        'the three events that waited are answered by one read, not one each',
+      );
+      assert.strictEqual(
+        (storeService.peek(url) as any).name,
+        'Burst Again',
+        'and the store holds what the realm has',
+      );
+
+      events.deliver({
+        ...event,
+        generation: generation + 4,
+      } as RealmEventContent);
+      await settled();
+      assert.strictEqual(reads, 3, 'an event after the burst reloads as usual');
+    } finally {
+      letReadsThrough.fulfill();
+      delete cardService.fetchJSON;
+      events.restore();
+    }
+  });
+
   test('a duplicate arriving while the first reload is still in flight is coalesced into it', async function (assert) {
     // The rules read the instance, and an instance does not reflect a reload
     // until that reload returns — so a second delivery inside that window is
@@ -5672,6 +6622,148 @@ module('Integration | Store', function (hooks) {
       );
     } finally {
       reads?.stop();
+      events.restore();
+    }
+  });
+
+  // One pass that wrote every card in `names`, and the realm's event for it,
+  // which the store has not heard. The store holds each card from before it.
+  async function heldThenRewritten(names: string[]) {
+    let urls = names.map((name) => `${testRealmURL}Person/${name}`);
+    let files = (suffix: string) =>
+      new Map(
+        names.map((name) => [
+          `Person/${name}.json`,
+          JSON.stringify({
+            data: {
+              attributes: { name: `${name}${suffix}` },
+              meta: {
+                adoptsFrom: { module: testRRI('person'), name: 'Person' },
+              },
+            },
+          } as LooseSingleCardDocument),
+        ]),
+      );
+    let events = interceptRealmEvents();
+    await testRealm.writeMany(files(''));
+    await events.nextEventFor(urls[urls.length - 1]);
+    for (let url of urls) {
+      storeService.addReference(url);
+    }
+    await storeService.flush();
+    await testRealm.writeMany(files(' Again'));
+    let event = await events.nextEventFor(urls[urls.length - 1]);
+    return { urls, event, events };
+  }
+
+  test('the cards one event re-reads are applied together, in one render pass', async function (assert) {
+    let names = ['batch-a', 'batch-b', 'batch-c', 'batch-d', 'batch-e'];
+    let { urls, event, events } = await heldThenRewritten(names);
+    let cardService = getService('card-service') as any;
+    let originalFetchJSON = cardService.fetchJSON.bind(cardService);
+    try {
+      assert.deepEqual(
+        urls.filter((url) => event.invalidations.includes(url)),
+        urls,
+        'the one event names every card',
+      );
+      let cards = urls.map((url) => storeService.peek(url) as any);
+      let passes = 0;
+      let shown = (held: any[]) => {
+        passes++;
+        return held.map((card) => card.name).join(', ');
+      };
+      await renderComponent(
+        class TestDriver extends GlimmerComponent {
+          <template>
+            <div data-test-batch-names>{{shown cards}}</div>
+          </template>
+        },
+      );
+      assert.dom('[data-test-batch-names]').hasText(names.join(', '));
+      let before = passes;
+
+      // Each read answers in a task of its own, a little after the one
+      // before it, as a page's many reads come back from a realm.
+      let reads = 0;
+      cardService.fetchJSON = async (fetchUrl: string | URL, args?: any) => {
+        if (
+          String(fetchUrl).includes('Person/batch-') &&
+          (args?.method ?? 'GET') === 'GET'
+        ) {
+          let delay = 20 * ++reads;
+          let doc = await originalFetchJSON(fetchUrl, args);
+          await new Promise((resolve) => setTimeout(resolve, delay));
+          return doc;
+        }
+        return originalFetchJSON(fetchUrl, args);
+      };
+      events.deliver(event);
+      await settled();
+
+      assert.strictEqual(reads, names.length, 'each card is read once');
+      assert
+        .dom('[data-test-batch-names]')
+        .hasText(names.map((name) => `${name} Again`).join(', '));
+      assert.strictEqual(
+        passes - before,
+        1,
+        'the page renders the five new documents in one pass, not one per card',
+      );
+    } finally {
+      delete cardService.fetchJSON;
+      events.restore();
+    }
+  });
+
+  test('a card two overlapping events name is read once', async function (assert) {
+    let names = ['overlap-a', 'overlap-b', 'overlap-c', 'overlap-d'];
+    let { urls, event, events } = await heldThenRewritten(names);
+    let cardService = getService('card-service') as any;
+    let originalFetchJSON = cardService.fetchJSON.bind(cardService);
+    let readsOf = new Map<string, number>();
+    let readsOut = new Deferred<void>();
+    let letReadsThrough = new Deferred<void>();
+    try {
+      cardService.fetchJSON = async (fetchUrl: string | URL, args?: any) => {
+        let name = names.find((name) => String(fetchUrl).includes(name));
+        if (name && (args?.method ?? 'GET') === 'GET') {
+          readsOf.set(name, (readsOf.get(name) ?? 0) + 1);
+          if (readsOf.size === 3) {
+            readsOut.fulfill();
+          }
+          await letReadsThrough.promise;
+        }
+        return originalFetchJSON(fetchUrl, args);
+      };
+      // The pass is announced twice, as overlapping events naming some of
+      // the same cards: the first three cards, then the last three, while
+      // the first event's reads are still out.
+      events.deliver({
+        ...event,
+        invalidations: urls.slice(0, 3),
+      } as RealmEventContent);
+      await readsOut.promise;
+      events.deliver({
+        ...event,
+        invalidations: urls.slice(1),
+      } as RealmEventContent);
+      letReadsThrough.fulfill();
+      await settled();
+
+      assert.deepEqual(
+        names.map((name) => readsOf.get(name)),
+        [1, 1, 1, 1],
+        'every card is read once, the two both events name included',
+      );
+      assert.deepEqual(
+        urls.map((url) => (storeService.peek(url) as any).name),
+        names.map((name) => `${name} Again`),
+        'and the store holds what the pass wrote',
+      );
+    } finally {
+      letReadsThrough.fulfill();
+      delete cardService.fetchJSON;
       events.restore();
     }
   });

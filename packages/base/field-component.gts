@@ -190,8 +190,9 @@ export function getBoxComponent(
       userFormat && availableFormats.includes(userFormat)
         ? { fieldDef: userFormat, cardDef: userFormat }
         : defaultFormats;
-    if (field?.computeVia && result.fieldDef === 'edit') {
-      // Computed fields should never render in edit mode.
+    if ((field?.computeVia || field?.derived) && result.fieldDef === 'edit') {
+      // Computed fields should never render in edit mode, nor a derived
+      // field, which the realm fills.
       result = { ...result, fieldDef: 'embedded' };
     }
     return result;
@@ -422,6 +423,7 @@ export function getBoxComponent(
                             @editCard={{cardCrudFunctions.editCard}}
                             @canEdit={{and
                               (not field.computeVia)
+                              (not field.derived)
                               (not field.queryDefinition)
                               permissions.canWrite
                             }}
@@ -462,6 +464,7 @@ export function getBoxComponent(
                           @editCard={{cardCrudFunctions.editCard}}
                           @canEdit={{and
                             (not field.computeVia)
+                            (not field.derived)
                             (not field.queryDefinition)
                             permissions.canWrite
                           }}
@@ -488,6 +491,7 @@ export function getBoxComponent(
                         @editCard={{cardCrudFunctions.editCard}}
                         @canEdit={{and
                           (not field.computeVia)
+                          (not field.derived)
                           (not field.queryDefinition)
                           permissions.canWrite
                         }}
@@ -609,7 +613,7 @@ function getFields(card: typeof CardDef): {
       if (!maybeField) {
         return [];
       }
-      if (maybeField.computeVia) {
+      if (maybeField.computeVia || maybeField.derived) {
         return [];
       }
       return [[maybeFieldName, maybeField]];

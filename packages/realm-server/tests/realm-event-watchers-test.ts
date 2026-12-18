@@ -144,6 +144,7 @@ const ALLOWED_MEMBERS = [
   'clientRequestId',
   'clientAuthored',
   'coalescedWrites',
+  'atRowCommit',
   'realmWide',
   'realmURL',
 ];
@@ -820,6 +821,22 @@ module(basename(import.meta.filename), function (hooks) {
         invalidations: [A, B],
         clientRequestId: 'teacher-request',
         clientAuthored: [B],
+        realmURL: REALM,
+      });
+    });
+
+    test("a row commit stays a row commit in a watcher's copy", function (assert) {
+      let copy = watcherListedCopy(
+        { kind: 'listed', invalidations: [A, B], atRowCommit: true },
+        TEACHER_ID,
+        [A],
+        REALM,
+      );
+      assert.deepEqual(copy, {
+        eventName: 'index',
+        indexType: 'incremental',
+        invalidations: [A],
+        atRowCommit: true,
         realmURL: REALM,
       });
     });

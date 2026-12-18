@@ -163,7 +163,8 @@ export default class CardTypeService extends Service {
         async ([name, field]: [string, Field<typeof BaseDef, any>]) => ({
           name,
           type: field.fieldType,
-          isComputed: field.computeVia != undefined,
+          isComputed:
+            field.computeVia != undefined || field.derived != undefined,
           isQueryField: field.queryDefinition != undefined,
           card: await resolveField(field.card),
         }),

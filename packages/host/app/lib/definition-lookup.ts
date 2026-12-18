@@ -36,13 +36,17 @@ export function makeDefinitionLookup(
   return async (codeRef: CodeRef) => {
     try {
       let card = await loadCardDef(codeRef, { loader });
-      let { fields, fieldDefs } = getFieldDefinitions(api, card);
+      let { fields, fieldDefs, derivedRefused } = getFieldDefinitions(
+        api,
+        card,
+      );
       return {
         codeRef,
         fields,
         fieldDefs,
         type: definitionKind(card),
         displayName: definitionDisplayName(card),
+        ...(derivedRefused ? { derivedRefused } : {}),
       };
     } catch (err: any) {
       console.warn(

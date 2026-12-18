@@ -385,6 +385,9 @@ async function prepare(
   clearance: Clearance,
   host: Pick<Reads, 'paths' | 'drainOwnIndexing'>,
 ): Promise<{ localPath: LocalPath; url: URL }> {
+  let localPath =
+    host.paths.local(new URL(input.url)).replace(/\.json$/, '') || 'index';
+  let url = host.paths.fileURL(localPath);
   // Read-your-writes: wait, scoped to the requester and bounded, on their own
   // in-flight indexing before reading the card from the index.
   await host.drainOwnIndexing({
@@ -392,10 +395,9 @@ async function prepare(
     user: clearance.effectiveUser,
     anonymous: clearance.anonymous === true,
     duringPrerender: input.duringPrerender,
+    card: url,
   });
-  let localPath =
-    host.paths.local(new URL(input.url)).replace(/\.json$/, '') || 'index';
-  return { localPath, url: host.paths.fileURL(localPath) };
+  return { localPath, url };
 }
 
 // Who the read runs for: the user the call acts as, what the ACL declined, an

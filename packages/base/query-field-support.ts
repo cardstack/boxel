@@ -950,7 +950,7 @@ function buildFieldDefinition(field: Field): FieldDefinition | undefined {
   return {
     type: field.fieldType,
     isPrimitive: false,
-    isComputed: !!field.computeVia,
+    isComputed: !!field.computeVia || !!field.derived,
     fieldOrCard: ref,
   };
 }

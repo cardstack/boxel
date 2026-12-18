@@ -251,13 +251,19 @@ export default class OperationsService
     // answer of nothing means it declined without applying or sending
     // anything, and the batch goes out below exactly as it would have.
     if (opts?.optimistic) {
-      let optimistic = await this.ledger().attempt({
+      let attempt = this.ledger().attempt({
         realmURL,
         envelope,
         candidate: opts.optimistic,
         clientRequestId,
         ...(opts.skipIndexWait ? { skipIndexWait: true } : {}),
       });
+      // The write's own index event can arrive before its answer, while the
+      // card holds the operation's effect but not the version the answer
+      // reports. The store decides on it once the ledger has taken the answer
+      // in, rather than reading the card again for a state it already holds.
+      this.store.awaitOperationAnswer(clientRequestId, attempt);
+      let optimistic = await attempt;
       if (optimistic) {
         return optimistic;
       }
