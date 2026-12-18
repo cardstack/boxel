@@ -304,14 +304,14 @@ the walk would recurse on. A helper nested in another is its own vertex, so a
 nested helper that names its parent is recursion only if the parent calls it.
 Both checks see only what `childNodes` returns, so a node kind whose
 expressions it leaves out is a hole in both. A computed destructuring key
-(`. as {(f): $x}`) was one: it runs, and preparation walks it, so it is carried
-on the binding node as `keys`. A new AST node kind that holds an expression has
+(`. as {(f): $x}`) runs, and preparation walks it, so the binding node carries it
+as `keys`. A new AST node kind that holds an expression has
 to return it from `childNodes` for the same reason.
 
 Preparation's walk follows a helper call into its body once per calling scope
 and origin (`markDefWalked`), not once per call. Walked per call, a chain of
-helpers that each call the previous one twice is exponential: 24 of them took a
-minute to prepare, before any runtime budget applies.
+helpers that each call the previous one twice is exponential to prepare, and
+preparation has no runtime budget.
 
 ### Vendored divergence is recorded, and the record is prose
 
