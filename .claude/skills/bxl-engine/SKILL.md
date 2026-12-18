@@ -371,7 +371,9 @@ host failure and rejects the evaluation; it is never turned into `null`. So
 does a runtime limit that says nothing about the formula, an aborted `signal`
 or `maxMillis`: the evaluator wraps what it catches in `NativeJqDialectError`,
 so the pass finds the `RuntimeLimitError` down the `cause` chain and rethrows
-it instead of keeping a `null` in the memo.
+it instead of keeping a `null` in the memo. A formula reading the aborted field can
+catch that rethrow with `?`, so the pass also records the abort (`#abort`):
+while it is set nothing is memoized, and the attempt rejects with it.
 
 The memo keeps values as the formula produced them, stand-ins included, so a
 formula can read through a computed field that returns a card. Values become

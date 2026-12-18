@@ -589,6 +589,39 @@ await check(
   },
 );
 
+await check(
+  'a maxMillis abort caught by ? still rejects and keeps nothing',
+  async () => {
+    const B: LinkedCardType = {
+      fields: {
+        g: {
+          type: 'contains',
+          computed: { mode: 'jq', source: '[range(0;100000)] | length' },
+        },
+      },
+    };
+    const A: LinkedCardType = {
+      fields: {
+        b: { type: 'linksTo' },
+        f: {
+          type: 'contains',
+          computed: { mode: 'jq', source: '.b.g? // "fallback"' },
+        },
+      },
+    };
+    let t = 0;
+    const { reader } = memoryReader({ 'b/1': found(B, {}) });
+    const p = createLinkedEvaluationPass(reader, {
+      runtimeLimits: { maxMillis: 50, clock: () => (t += 1) },
+    });
+    await rejects(
+      p.evaluateField({ id: 'a/1', type: A, fields: { b: 'b/1' } }, 'f'),
+      /exceeded/,
+    );
+    strictEqual(p.stats().evaluations, 0);
+  },
+);
+
 console.log(`BXL link evaluation: ${pass}/${pass + fail} cases passed`);
 if (fail > 0) {
   console.log('Failures:');
