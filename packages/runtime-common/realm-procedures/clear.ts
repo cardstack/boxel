@@ -11,7 +11,8 @@
 // ACL, whose decision is recorded; the archived seal; policy and anonymous
 // admission for a caller the ACL declined; a non-reader's `HEAD`; the index
 // being available; the read question of a `HEAD` answered with a read's
-// headers; the anonymous budget; and the write lane of a route that asks
+// headers; the anonymous budget; a run's staged write, which only a run
+// acting as a direct writer may make; and the write lane of a route that asks
 // about writes under a read. It answers with the clearance
 // the call runs under, or with a refusal as a value, never a response (ADR
 // 056 §1.2).
@@ -50,6 +51,8 @@ export interface RealmClearHost {
   automation: boolean;
   // Whether a URL an `/mcp` call names is in this realm.
   inRealm(url: string): boolean;
+  // The path a URL in this realm names, as its refusals name it.
+  localPath(url: string): string;
   // Opens the call: its request context, with the caller Identify found
   // and the draft Clear's steps record on.
   open(requester: Requester): Promise<RequestContext>;
@@ -349,6 +352,36 @@ export async function clearRealmCall(
     let turnedAway = host.turnedAway(context);
     if (turnedAway) {
       return turnedAway;
+    }
+    // A run's write on a route that stages it in the run's overlay (ADR 027
+    // §1.2). A run acts as a direct writer of its realm (ADR 026 §1.5), so a
+    // run whose person the realm ACL declined is refused before it stages
+    // anything, in the words its commit would refuse it in; a policy grant
+    // never reaches a run's writes. A removal by a run that may only read the
+    // realm has no overlay to be staged in.
+    let staging = dispatch.stagesRunWrites;
+    if (staging && run) {
+      if (run.readOnly) {
+        if (staging === 'removal') {
+          return refusalOf(
+            context,
+            level,
+            declined(
+              'run-read-only-removal',
+              `an automation run may not remove ${host.localPath(target.url) || '/'}: it may only read this realm`,
+            ),
+          );
+        }
+      } else if (context.coarseAllowed === false) {
+        return refusalOf(
+          context,
+          level,
+          declined(
+            'not-a-direct-writer',
+            "The person this run acts as is not a direct writer of this workspace, so the run's write was not staged",
+          ),
+        );
+      }
     }
     // A route that answers about writes under a call judged as a read has
     // the write lane settled last, for a caller every step has admitted. It

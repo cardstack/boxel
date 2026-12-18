@@ -86,6 +86,7 @@ import {
   registerListUser,
   setWorkspaceListOf,
 } from './helpers/workspace-list.ts';
+import { registerServedRealm } from './helpers/capture-route.ts';
 
 // ============================================================================
 // The realm server's in-process `RealmAccess` (`lib/mcp-realm-access.ts`),
@@ -129,6 +130,17 @@ const READ_REALM_FILES = {
   [`${READ_WORKSPACE.directory}/${READ_WORKSPACE.file}`]:
     READ_WORKSPACE.fileContent,
 };
+
+// The test server mounts the read workspace without the `realm_registry` row
+// a deployment gives it; a realm-server procedure that names it as its target
+// finds it there.
+async function registerReadRealm(db: PgAdapter): Promise<void> {
+  await query(db, [
+    `INSERT INTO realm_registry (url, kind, disk_id, owner_username) VALUES (`,
+    param(READ_REALM),
+    `, 'source', 'test/read', 'test-owner') ON CONFLICT (url) DO NOTHING`,
+  ]);
+}
 
 // The read workspace is the only realm a URL names here: a call that names
 // any other is not found.
@@ -222,6 +234,10 @@ module(basename(import.meta.filename), function (hooks) {
     },
   });
 
+  hooks.beforeEach(async function () {
+    await registerServedRealm(db, READ_REALM);
+  });
+
   let harness: RealmAccessHarness<RealmServerMcpCaller> = {
     access: () => inProcessRealmAccess(mcpHost(db, readRealm)),
     served: [
@@ -232,8 +248,11 @@ module(basename(import.meta.filename), function (hooks) {
       'indexingErrors',
       'readFile',
       'checkCapabilities',
+      'prerenderModule',
+      'capture',
     ],
     async readWorkspace() {
+      await registerReadRealm(db);
       return {
         url: READ_REALM,
         reader: callerOf(READ_REALM_READER, ['boxel:read']),
@@ -437,6 +456,48 @@ module(basename(import.meta.filename), function (hooks) {
     }
   });
 
+  // A module check runs code the caller chose under the user's permissions,
+  // which only a tab token could hold to the grant (ADR 021 §1.5): Clear
+  // refuses every `/mcp` caller before the prerenderer is asked, whatever the
+  // connection's scopes.
+  test('refuses a module check for a read or a write connection, without rendering', async function (assert) {
+    await registerReadRealm(db);
+    let rendered: string[] = [];
+    let access = inProcessRealmAccess({
+      ...mcpHost(db, readRealm),
+      prerenderer: {
+        async prerenderModule(args) {
+          rendered.push(args.url);
+          throw new Error('a refused module check never renders');
+        },
+        async prerenderVisit() {
+          throw new Error('not used by a module check');
+        },
+        async runCommand() {
+          throw new Error('not used by a module check');
+        },
+      },
+    });
+    for (let scopes of [['boxel:read'], ['boxel:read', 'boxel:write']]) {
+      let refusal = refusalIn(
+        await access.prerenderModule(
+          { url: `${READ_REALM}person.gts` },
+          callerOf(READ_REALM_READER, scopes),
+        ),
+      );
+      assert.strictEqual(
+        refusal.refused,
+        'render-credential-unavailable',
+        scopes.join(' '),
+      );
+      assert.true(
+        refusal.message.includes('render'),
+        `the refusal says why: ${refusal.message}`,
+      );
+    }
+    assert.deepEqual(rendered, [], 'the prerenderer is never asked');
+  });
+
   // The procedure refuses a caller whose credential can't list, and the
   // access passes that on as the connector's code. None of these can reach
   // the tool: see the last test.
@@ -605,6 +666,7 @@ module(basename(import.meta.filename), function (hooks) {
       'form-body-too-large': 'invalid-input',
       forbidden: 'forbidden',
       'not-a-direct-writer': 'forbidden',
+      'run-write-not-staged': 'forbidden',
       'route-not-mapped': 'forbidden',
       'insufficient-scope': 'forbidden',
       'assume-user': 'forbidden',
@@ -615,6 +677,7 @@ module(basename(import.meta.filename), function (hooks) {
       conflict: 'version-conflict',
       unprocessable: 'invalid-input',
       'too-early': 'unavailable',
+      'card-write-refused': 'version-conflict',
       'run-staged': 'invalid-input',
       'index-unavailable': 'unavailable',
       'rate-limited': 'rate-limited',
@@ -624,6 +687,7 @@ module(basename(import.meta.filename), function (hooks) {
       'invalid-query': 'invalid-input',
       'invalid-capability-check': 'invalid-input',
       'connect-session-dead': 'authentication-required',
+      'render-credential-unavailable': 'render-credential-unavailable',
     };
     for (let code of REFUSAL_REASON_CODES) {
       let reason = (
@@ -634,9 +698,18 @@ module(basename(import.meta.filename), function (hooks) {
             : code === 'operation-refused' ||
                 code === 'invalid-capability-check'
               ? { code, error: operationError(404, 'unknown-operation') }
-              : code === 'run-staged'
-                ? { code, id: 'http://127.0.0.1:4444/realm/_indexing-errors' }
-                : { code }
+              : code === 'card-write-refused'
+                ? {
+                    code,
+                    error: {
+                      status: 412,
+                      title: 'Precondition Failed',
+                      detail: 'the card moved',
+                    },
+                  }
+                : code === 'run-staged'
+                  ? { code, id: 'http://127.0.0.1:4444/realm/_indexing-errors' }
+                  : { code }
       ) as RefusalReason;
       assert.strictEqual(
         connectorRefusal(refusalWith(reason)).refused,
@@ -895,6 +968,35 @@ module(basename(import.meta.filename), function (hooks) {
         })),
         [{ event: 'rate-limited', bucket: 'call', unavailable: true }],
       );
+    });
+
+    // A capture names no card here, so it is refused once Clear admits it
+    // and before anything renders: the token is taken between the two.
+    test('a capture takes from its connection’s capture bucket once Clear admits it', async function (assert) {
+      let limits = limitsWith({ capture: ONE_CALL });
+      let access = inProcessRealmAccess(mcpHost(db, readRealm, limits));
+      let pool = (lines: { message: string }[]) =>
+        events(lines)
+          .filter(({ bucket }) => bucket === 'capture')
+          .map(({ event }) => event);
+
+      let stranger = await logLinesDuring([MCP_CHANNEL], async () => {
+        let outcome = await access.capture(
+          { realm: READ_REALM },
+          callerOf(READ_REALM_STRANGER, ['boxel:read']),
+        );
+        assert.strictEqual(refusalIn(outcome).refused, 'forbidden');
+      });
+      assert.deepEqual(pool(stranger), [], 'a refused caller takes nothing');
+
+      let reader = callerOf(READ_REALM_READER, ['boxel:read']);
+      let first = await logLinesDuring([MCP_CHANNEL], async () => {
+        let outcome = await access.capture({ realm: READ_REALM }, reader);
+        assert.strictEqual(refusalIn(outcome).refused, 'invalid-input');
+      });
+      assert.deepEqual(pool(first), ['prerender-pool-use']);
+      let second = await access.capture({ realm: READ_REALM }, reader);
+      assert.strictEqual(refusalIn(second).refused, 'rate-limited');
     });
 
     test('a bucket for the prerender pool is counted apart from calls, and its use is logged', async function (assert) {

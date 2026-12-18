@@ -215,6 +215,20 @@ function memoryRealmAccess(
         })),
       };
     },
+    // Every caller is an OAuth caller, which a module check refuses for the
+    // render once the URL names a workspace this store holds.
+    async prerenderModule({ url }) {
+      if (!URL.canParse(url)) {
+        return { refused: 'invalid-input', message: `${url} is not a URL` };
+      }
+      if (![...files.keys()].some((held) => url.startsWith(held))) {
+        return { refused: 'not-found', message: `no workspace holds ${url}` };
+      }
+      return {
+        refused: 'render-credential-unavailable',
+        message: 'a module check runs code you chose in a render',
+      };
+    },
     searchCards: async (input) =>
       memorySearch(store, input.query, input.realms),
     searchEntries: async (input) =>
@@ -338,6 +352,7 @@ function harness(): RealmAccessHarness<MemoryCaller> {
       'readFile',
       'listDirectory',
       'checkCapabilities',
+      'prerenderModule',
     ],
     async readWorkspace() {
       return {

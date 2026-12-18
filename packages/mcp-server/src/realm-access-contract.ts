@@ -13,6 +13,7 @@ import type { McpCaller } from './types.ts';
 import {
   REALM_ACCESS_CALLS,
   isRealmRefusal,
+  type CaptureInput,
   type RealmAccess,
   type Capabilities,
   type CheckCapabilitiesInput,
@@ -53,8 +54,8 @@ export interface RealmAccessHarness<C extends McpCaller> {
   served?: readonly RealmAccessCall[];
   // The workspace the read cases read, holding what `READ_WORKSPACE`
   // describes, with a caller who may read it and one who may not. Where an
-  // implementation serves `readCard`, `readFile` or `listDirectory`, it
-  // supplies one.
+  // implementation serves `readCard`, `readFile`, `listDirectory`,
+  // `prerenderModule` or `capture`, it supplies one.
   readWorkspace?(): Promise<ReadWorkspace<C>>;
 }
 
@@ -718,5 +719,93 @@ export function realmAccessContract<C extends McpCaller>(
     };
   }
 
+  // The module check, where the implementation serves it. The connector's
+  // callers are all OAuth callers, and a module check runs code the caller
+  // chose under the user's permissions, which only a tab token could hold to
+  // the grant (ADR 021 §1.5): until the route has a tab-token path, a module
+  // in a workspace the caller reads is refused for the render.
+  if (served.has('prerenderModule')) {
+    let check = (caller: C, url: string) =>
+      harness.access().prerenderModule({ url }, caller);
+    tests['prerenderModule: a URL that is not one is invalid input'] = async (
+      assert,
+    ) => {
+      let { reader } = await readWorkspace();
+      await refusedAs(assert, check(reader, 'not a url'), 'invalid-input');
+    };
+    tests['prerenderModule: a URL no workspace here holds is not found'] =
+      async (assert) => {
+        let { reader } = await readWorkspace();
+        await refusedAs(
+          assert,
+          check(reader, `${unique()}nowhere/person.gts`),
+          'not-found',
+        );
+      };
+    tests[
+      'prerenderModule: a module in a workspace the caller reads is refused render-credential-unavailable'
+    ] = async (assert) => {
+      let { url, reader } = await readWorkspace();
+      await refusedAs(
+        assert,
+        check(reader, `${url}person.gts`),
+        'render-credential-unavailable',
+      );
+    };
+  }
+
+  // A capture of the read workspace's card, where the implementation serves
+  // it: each way it is refused before anything is drawn. Drawing it needs a
+  // renderer, which the implementation's own tests bring.
+  if (served.has('capture')) {
+    let captureOf = (
+      caller: C,
+      realm: string,
+      attributes: Partial<CaptureInput> = {},
+    ) =>
+      harness.access().capture(
+        {
+          realm,
+          cardId: `${realm}${READ_WORKSPACE.card}`,
+          format: 'isolated',
+          ...attributes,
+        },
+        caller,
+      );
+    tests['capture: a realm that is not a URL is invalid input'] = async (
+      assert,
+    ) => {
+      let { reader } = await readWorkspace();
+      await refusedAs(
+        assert,
+        captureOf(reader, 'not a url', { cardId: 'not a url either' }),
+        'invalid-input',
+      );
+    };
+    tests['capture: a realm no workspace here holds is not found'] = async (
+      assert,
+    ) => {
+      let { reader } = await readWorkspace();
+      await refusedAs(
+        assert,
+        captureOf(reader, `${unique()}nowhere/`),
+        'not-found',
+      );
+    };
+    tests['capture: a caller who may not read the workspace is refused'] =
+      async (assert) => {
+        let { url, stranger } = await readWorkspace();
+        await refusedAs(assert, captureOf(stranger, url), 'forbidden');
+      };
+    tests['capture: a call naming neither a card nor a file is invalid input'] =
+      async (assert) => {
+        let { url, reader } = await readWorkspace();
+        await refusedAs(
+          assert,
+          captureOf(reader, url, { cardId: undefined }),
+          'invalid-input',
+        );
+      };
+  }
   return tests;
 }

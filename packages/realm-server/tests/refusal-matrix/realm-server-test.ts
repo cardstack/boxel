@@ -442,6 +442,21 @@ const REALM_SCOPED_SERVER_PROBES: ServerProbe[] = [
     accept: SupportedMimeType.JSONAPI,
   },
   {
+    // The realm is read from the body, then Clear admits the caller at read
+    // on it; the rest of the body is read only after, so a caller it admits
+    // is answered 400 for naming no card.
+    label: 'POST /_capture (read)',
+    lands: 'POST /_capture',
+    method: 'POST',
+    path: '/_capture',
+    accept: SupportedMimeType.JSONAPI,
+    contentType: SupportedMimeType.JSONAPI,
+    body: (realmURL) =>
+      JSON.stringify({
+        data: { type: 'capture', attributes: { realmURL, format: 'isolated' } },
+      }),
+  },
+  {
     label: 'GET /_download-realm',
     lands: 'GET /_download-realm',
     method: 'GET',
