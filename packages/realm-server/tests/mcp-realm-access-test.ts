@@ -37,6 +37,8 @@ import type {
 import type { OAuthCaller } from '@cardstack/runtime-common/oauth-route-admission';
 import {
   isRealmRefusal,
+  type CardDocument,
+  type CardError,
   type RealmRefusal,
   type RealmRefusalCode,
 } from '@cardstack/mcp-server/src/realm-access';
@@ -789,29 +791,21 @@ module(basename(import.meta.filename), function (hooks) {
     );
   });
 
-  test("a card whose index row records an error is refused by the error's status, and as unavailable where the route would not mirror it", async function (assert) {
+  test('a card whose index row records an error is answered with the error, whatever its status, and a healthy card with its validator', async function (assert) {
     let access = inProcessRealmAccess(mcpHost(db, readRealm));
     let caller = callerOf(READ_REALM_READER, ['boxel:read']);
     let url = `${READ_REALM}${READ_WORKSPACE.card}`;
-    let cases: [number, RealmRefusalCode][] = [
-      [400, 'invalid-input'],
-      [401, 'authentication-required'],
-      [403, 'forbidden'],
-      [409, 'version-conflict'],
-      [422, 'invalid-input'],
-      [429, 'rate-limited'],
-      [500, 'unavailable'],
-      // A status in range that no refusal names, and one past the range.
-      [520, 'unavailable'],
-      [600, 'unavailable'],
-      // The route keeps 404 for a card that isn't there, and answers an
-      // errored row's 404 as a 500.
-      [404, 'unavailable'],
-      // No HTTP error at all: a fetch failure recorded as 0, and a success.
-      [0, 'unavailable'],
-      [200, 'unavailable'],
-    ];
-    for (let [status, refused] of cases) {
+    let healthy = await access.readCard({ url }, caller);
+    assert.false(isRealmRefusal(healthy), JSON.stringify(healthy));
+    assert.strictEqual(
+      typeof (healthy as CardDocument).etag,
+      'string',
+      `a validator: ${JSON.stringify(healthy)}`,
+    );
+    // Each a status the route would mirror, one it keeps for a card that
+    // isn't there, and ones no HTTP error has: the error is the card's,
+    // whatever status it was recorded with.
+    for (let status of [400, 403, 404, 422, 500, 520, 0]) {
       // The instance row is keyed by its `.json` URL, with the card's URL as
       // its alias.
       await db.execute(
@@ -830,12 +824,15 @@ module(basename(import.meta.filename), function (hooks) {
           ],
         },
       );
-      let outcome = refusalIn(await access.readCard({ url }, caller));
-      assert.strictEqual(outcome.refused, refused, `status ${status}`);
+      let outcome = await access.readCard({ url }, caller);
+      assert.false(isRealmRefusal(outcome), `status ${status}: not refused`);
+      let { cardError } = outcome as CardError;
+      assert.strictEqual(cardError?.title, 'Some Error', `status ${status}`);
       assert.true(
-        outcome.message.includes('boom'),
-        `status ${status}: the message carries the error's: ${outcome.message}`,
+        cardError.message.includes('boom'),
+        `status ${status}: the message is the error's: ${cardError.message}`,
       );
+      assert.strictEqual(typeof cardError.status, 'number');
     }
   });
 
