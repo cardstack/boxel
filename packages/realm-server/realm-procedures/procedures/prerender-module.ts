@@ -140,20 +140,20 @@ async function prerenderModuleRun(
   // an index pass sends go to tabs under the realm's authority session, a
   // different affinity from this caller's, so the two series don't alternate
   // on one tab.
-  try {
-    let loaderEpoch = await readRealmLoaderEpoch(dbAdapter, realm);
-    return await prerenderer.prerenderModule({
-      affinityType: 'realm',
-      affinityValue: realm,
-      realm,
-      url,
-      auth,
-      renderOptions: {
-        ...(renderOptions ? { ...renderOptions, clearCache: undefined } : {}),
-        loaderEpoch,
-      },
-    });
-  } catch {
-    throw new ProcedureFailure(500, 'Error proxying prerender request');
-  }
+  //
+  // A module that fails to evaluate is a result (`status: 'error'`), not a
+  // throw. What throws here is the prerenderer or the database failing, which
+  // the caller's transport answers and reports as the procedure's failure.
+  let loaderEpoch = await readRealmLoaderEpoch(dbAdapter, realm);
+  return await prerenderer.prerenderModule({
+    affinityType: 'realm',
+    affinityValue: realm,
+    realm,
+    url,
+    auth,
+    renderOptions: {
+      ...(renderOptions ? { ...renderOptions, clearCache: undefined } : {}),
+      loaderEpoch,
+    },
+  });
 }

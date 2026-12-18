@@ -607,6 +607,49 @@ module(basename(import.meta.filename), function () {
       assert.deepEqual(renderCalls, [], 'nothing renders');
     });
 
+    test('answers a prerenderer that fails as the module check’s failure', async function (assert) {
+      let realm = 'http://example.test/';
+      let dbAdapter = makeDbAdapter([
+        {
+          username: '@someone:localhost',
+          read: true,
+          write: false,
+          realm_owner: false,
+        },
+      ]);
+      let { prerenderer } = makePrerenderer();
+      prerenderer.prerenderModule = async () => {
+        throw new Error('prerender server unreachable');
+      };
+      let app = new Koa();
+      let router = new Router();
+      router.post(
+        '/_prerender-module',
+        jwtMiddleware(realmSecretSeed, dbAdapter),
+        moduleCheck(dbAdapter, prerenderer),
+      );
+      app.use(router.routes());
+      let token = createJWT(
+        { user: '@someone:localhost', sessionRoom: '!room:localhost' },
+        realmSecretSeed,
+      );
+
+      let response = await supertest(app.callback())
+        .post('/_prerender-module')
+        .set('Authorization', `Bearer ${token}`)
+        .send({ data: { attributes: { realm, url: `${realm}module.gts` } } });
+
+      assert.strictEqual(response.status, 503);
+      assert.true(
+        response.text.includes('The module could not be checked. Try again.'),
+        response.text,
+      );
+      assert.false(
+        response.text.includes('prerender server unreachable'),
+        'the cause stays out of the answer',
+      );
+    });
+
     test('drops a caller-supplied loaderEpoch and clearCache before it reaches the prerenderer', async function (assert) {
       let { prerenderer, renderCalls } = makePrerenderer();
       let realm = 'http://example.test/';
