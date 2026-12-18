@@ -131,12 +131,10 @@ because it runs no code. `StringField` and the realm primitives in
 - **Give pass-through a registered name as well,** so every primitive records
   a `serializerName`. That changes every tab-built definition of a
   pass-through field, and definition parity compares `serializerName` [6].
-  It is left open (§4).
+  An unnamed serializer that passes values through is enough [10].
 
 ## 4. Open questions
 
-- Should pass-through get a registered name, such as `json`, so that the Node
-  indexer's lookup has no special case? Ask Luke Melia.
 - How many production realms declare a primitive that overrides a hook? The
   spec's first task for shadow module definitions, counting definitions that
   rely on JavaScript outside computed fields, answers it [6]. Each one is a
@@ -163,6 +161,8 @@ because it runs no code. `StringField` and the realm primitives in
 8. `AGENTS.md`, "Catalog-owned definitions".
 9. Luke Melia, 2026-12-18: primitives may be declared outside the base realm,
    but serializers may not; `PolicyPredicateField` is a good example.
+10. Luke Melia, 2026-12-18: an unnamed serializer being a pass-through is
+    fine.
 
 ## 6. Remediation
 
