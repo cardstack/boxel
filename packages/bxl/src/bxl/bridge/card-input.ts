@@ -144,6 +144,23 @@ function isCard(value: object): boolean {
   return GET_FIELDS_BRIDGE in value || IS_BASE_INSTANCE in value;
 }
 
+/**
+ * The card or field value a builtin was handed, or `undefined` when it isn't
+ * one. A value that reached the program through the lazy view is read
+ * through to its raw target, so the builtin sees the instance itself, with
+ * its class and symbol-keyed state, rather than the facade.
+ */
+export function cardBehind(value: unknown): object | undefined {
+  if (value === null || typeof value !== 'object') {
+    return undefined;
+  }
+  const target =
+    ((value as Record<symbol, unknown>)[MATERIALIZED_TARGET] as
+      | object
+      | undefined) ?? value;
+  return isCard(target) ? target : undefined;
+}
+
 function idOf(value: object): unknown {
   try {
     return (value as { id?: unknown }).id;

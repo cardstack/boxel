@@ -428,6 +428,22 @@ const LOWERCASE_BXL_HELPERS = new Set([
 
 export const BXL_COMMA_ARGUMENT_HELPERS = LOWERCASE_BXL_HELPERS;
 
+/**
+ * The card-input builtins (`bridge/card-input-native.ts`), keyed by their
+ * lower-cased name. They dispatch as helpers, so a formula may separate
+ * their arguments with commas as it does an Excel function's, and any
+ * casing reaches the one camelCase name the registry holds.
+ */
+const CARD_INPUT_HELPERS = new Map(
+  [
+    'cardDisplayName',
+    'cardMeta',
+    'formatNumber',
+    'markdownText',
+    'resolveURL',
+  ].map((name) => [name.toLowerCase(), name]),
+);
+
 const REMOVED_STRING_WORD_OPERATORS = new Set([
   'CONTAINS',
   'STARTSWITH',
@@ -682,6 +698,11 @@ export function dispatchReadableFunctionCall({
   const validationName = canonicalValidationFunctionName(name, explicitArity);
   if (validationName) {
     return { name: validationName, dialect: 'bxl-helper' };
+  }
+
+  const cardInputName = CARD_INPUT_HELPERS.get(lower);
+  if (cardInputName) {
+    return { name: cardInputName, dialect: 'bxl-helper' };
   }
 
   if (LOWERCASE_BXL_HELPERS.has(lower) || lower === 'all' || lower === 'any') {

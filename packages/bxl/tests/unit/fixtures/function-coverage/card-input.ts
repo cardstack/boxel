@@ -1,0 +1,201 @@
+/**
+ * The card-input builtins: `cardDisplayName`, `cardMeta`, `resolveURL`,
+ * `formatNumber` and `markdownText`.
+ *
+ * Each expected value comes from the JavaScript a computed field wrote
+ * before the builtin existed, run here on the same value: the class's
+ * `displayName`, the card's `[meta]`, `new URL(reference, base)`,
+ * `toLocaleString('en-US', …)`. `markdownText` has no JavaScript original,
+ * so its expectations are written out by hand from the Markdown.
+ *
+ * The card stand-ins carry what a card-api instance carries: the `getFields`
+ * stamp that marks a value as a card, a class with a `displayName`, its
+ * metadata under `cardstack-meta` (a prototype getter, as card-api's is), and
+ * for a field value its location under `cardstack-relative-to`.
+ */
+import type { CoverageCase } from './case.ts';
+
+const GET_FIELDS = Symbol.for('cardstack.getFields');
+const META = Symbol.for('cardstack-meta');
+const RELATIVE_TO = Symbol.for('cardstack-relative-to');
+
+class StubCard {
+  static displayName = 'Booking';
+  id = 'https://realm.example/bookings/b-1';
+  logoURL = '../images/logo.png';
+  get [META]() {
+    return { lastModified: 1765000000, realmURL: 'https://realm.example/' };
+  }
+}
+Object.defineProperty(StubCard.prototype, GET_FIELDS, {
+  value: () => ({ logoURL: { fieldType: 'contains' } }),
+});
+
+class StubField {
+  static displayName = 'Venue';
+  [RELATIVE_TO] = '@cardstack/catalog/events/event-1';
+  photo = './photos/hall.jpg';
+}
+Object.defineProperty(StubField.prototype, GET_FIELDS, {
+  value: () => ({ photo: { fieldType: 'contains' } }),
+});
+
+const card = new StubCard();
+const venue = new StubField();
+
+const formatValues = [0, 7, -7, 1234, 1234.5, 1234567.891, -0.5, 0.0005, 1e21];
+
+export const cardInputCases: CoverageCase[] = [
+  {
+    covers: 'cardDisplayName/0',
+    source: '"Untitled " & cardDisplayName()',
+    input: card,
+    expected: `Untitled ${StubCard.displayName}`,
+  },
+  {
+    covers: 'cardDisplayName/0',
+    source: 'cardDisplayName()',
+    input: venue,
+    expected: StubField.displayName,
+  },
+  {
+    covers: 'cardDisplayName/0',
+    source: 'cardDisplayName()',
+    input: { name: 'plain data, not a card' },
+    expected: null,
+  },
+  {
+    covers: 'cardMeta/1',
+    source: 'cardMeta("lastModified")',
+    input: card,
+    expected: card[META].lastModified,
+  },
+  {
+    covers: 'cardMeta/1',
+    source: 'cardMeta("notAKey")',
+    input: card,
+    expected: null,
+  },
+  {
+    // A key off the prototype chain is not metadata.
+    covers: 'cardMeta/1',
+    source: 'cardMeta("toString")',
+    input: card,
+    expected: null,
+  },
+  {
+    covers: 'cardMeta/1',
+    source: 'cardMeta(1)',
+    input: card,
+    throws: /cardMeta\(key\) takes a key name as a string/,
+  },
+  {
+    covers: 'cardMeta/0',
+    source: 'cardMeta()',
+    input: card,
+    expected: card[META],
+  },
+  {
+    covers: 'cardMeta/0',
+    source: 'cardMeta()',
+    input: 'not a card',
+    expected: null,
+  },
+  {
+    covers: 'resolveURL/1',
+    source: 'resolveURL(LogoURL)',
+    input: card,
+    expected: new URL(card.logoURL, card.id).href,
+  },
+  {
+    // A field value has no id; it resolves from the card it sits on, which
+    // here is a prefix-form id, so the result stays in prefix form.
+    covers: 'resolveURL/1',
+    source: 'resolveURL(Photo)',
+    input: venue,
+    expected: '@cardstack/catalog/events/photos/hall.jpg',
+  },
+  {
+    covers: 'resolveURL/1',
+    source: 'resolveURL("https://cdn.example/a b.png")',
+    input: card,
+    expected: new URL('https://cdn.example/a b.png').href,
+  },
+  {
+    // Nothing to resolve a relative reference against.
+    covers: 'resolveURL/1',
+    source: 'resolveURL("./x.png")',
+    input: { logoURL: './x.png' },
+    expected: null,
+  },
+  {
+    covers: 'resolveURL/2',
+    source: 'resolveURL("../b?q=1#h", "https://realm.example/a/c/d")',
+    expected: new URL('../b?q=1#h', 'https://realm.example/a/c/d').href,
+  },
+  {
+    covers: 'resolveURL/2',
+    source: 'resolveURL(null, "https://realm.example/")',
+    expected: null,
+  },
+  ...formatValues.map(
+    (value): CoverageCase => ({
+      covers: 'formatNumber/1',
+      source: 'formatNumber(.)',
+      input: value,
+      expected: value.toLocaleString('en-US'),
+    }),
+  ),
+  ...formatValues.map(
+    (value): CoverageCase => ({
+      covers: 'formatNumber/2',
+      source: 'formatNumber(., 2)',
+      input: value,
+      expected: value.toLocaleString('en-US', {
+        minimumFractionDigits: 2,
+        maximumFractionDigits: 2,
+      }),
+    }),
+  ),
+  {
+    covers: 'formatNumber/1',
+    source: 'formatNumber(.)',
+    input: '1234',
+    expected: null,
+  },
+  {
+    covers: 'formatNumber/2',
+    source: 'formatNumber(1, 1.5)',
+    throws: /decimals as a whole number from 0 to 20/,
+  },
+  {
+    covers: 'markdownText/1',
+    source: 'markdownText(.)',
+    input:
+      '# Title\n\nSome **bold** and _soft_ text, with `code` and a ' +
+      '[link](https://x.example) and ![alt text](pic.png).\n\n' +
+      '```js\nconst skipped = true;\n```\n\n> quoted\n- one\n2. two',
+    expected:
+      'Title Some bold and soft text, with and a link and alt text. ' +
+      'quoted one two',
+  },
+  {
+    covers: 'markdownText/1',
+    source: 'words(markdownText(.))',
+    input: '## Heading\n\n*one*   two\nthree-four `x`',
+    expected: 4,
+  },
+  {
+    // Intraword underscores aren't emphasis, and a thematic break is not text.
+    covers: 'markdownText/1',
+    source: 'markdownText(.)',
+    input: 'Set _max_retries_ in snake_case_name\n\n---\n\n__done__',
+    expected: 'Set max_retries in snake_case_name done',
+  },
+  {
+    covers: 'markdownText/1',
+    source: 'markdownText(.)',
+    input: null,
+    expected: null,
+  },
+];

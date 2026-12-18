@@ -386,6 +386,32 @@ metadata helpers are rejected before the field can run. `evaluateBxl` remains
 the full compute surface for ad-hoc tooling unless you explicitly ask for a
 profile.
 
+### Reading the card itself
+
+A few inputs a formula needs aren't fields. These builtins read them from
+the card the formula runs on, or, after a path, from whatever card or field
+value the path reached. Each one is deterministic and allowed in `derive`:
+
+| Builtin                                        | Answers                                                                                                          | JavaScript it replaces                      |
+| ---------------------------------------------- | ---------------------------------------------------------------------------------------------------------------- | ------------------------------------------- |
+| `cardDisplayName()`                            | The display name of the card's type, or of a field value's field type                                            | `this.constructor.displayName`              |
+| `cardMeta("key")`, `cardMeta()`                | One key of the metadata the realm keeps beside the card's fields, such as `lastModified` (seconds), or all of it | `getCardMeta(this, 'key')`                  |
+| `resolveURL(ref)`, `resolveURL(ref, base)`     | `ref` resolved against the card's id, or a field value's location, or `base`                                     | `new URL(ref, this[relativeTo])`            |
+| `formatNumber(n)`, `formatNumber(n, decimals)` | `n` as `toLocaleString('en-US')` writes it, whatever the host's locale                                           | `n.toLocaleString()`                        |
+| `markdownText(s)`                              | The text a reader sees in a Markdown body, on one line                                                           | Stripping Markdown with regular expressions |
+
+```bxl
+IF(ISBLANK(Title), "Untitled " & cardDisplayName(), Title)
+resolveURL(LogoURL)
+words(markdownText(Body))
+Customer | cardDisplayName()
+```
+
+Write them with parentheses: a bare `cardDisplayName` in readable syntax is
+a field label. A value that isn't a card or field value has no type,
+metadata or location, so these read as `null` there, as does a relative
+reference with nothing to resolve against.
+
 ### Linked cards, cycles, and bounded references
 
 A card graph is legitimately cyclic — a Claim links to a Policy whose

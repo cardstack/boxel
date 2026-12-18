@@ -1,0 +1,234 @@
+/**
+ * The card-input builtins: `cardDisplayName`, `cardMeta`, `resolveURL`,
+ * `formatNumber` and `markdownText`.
+ *
+ * They are the platform inputs a computed field's JavaScript reached for and
+ * BXL had no way to say: the display name of the card's type, the metadata
+ * the realm keeps beside a card's fields, a URL resolved against the card it
+ * sits on, a number formatted the way `toLocaleString` formats it, and the
+ * plain text of a Markdown body. Each one reads only the value it is handed
+ * and the card behind it, never the clock, the host's locale or zone, or the
+ * network, so a field computed from them gets the same value in the indexer
+ * as in any browser.
+ *
+ * The three that read a card take it as their input, `.`. At the top of a
+ * formula that is the card the field is on; after a path it is whatever the
+ * path reached, so `.customer | cardDisplayName()` names the linked card's
+ * type. A value that isn't a card or field value reads as having no type, no
+ * metadata and no location.
+ *
+ * A card arrives in one of two shapes. A card-api instance carries its type
+ * as its class, its metadata under the `cardstack-meta` symbol and, for a
+ * field value, its location under `cardstack-relative-to`. A stand-in the
+ * linked-card pass builds from stored data carries the same metadata symbol
+ * and its display name under {@link CARD_DISPLAY_NAME}, since it has no class
+ * of its own.
+ */
+import {
+  type BareNativeFilter,
+  wrapBareNativeFilters,
+} from '../../jqtools/evaluate/filters/lib/nativeFilter.ts';
+import { JqArgumentError } from '../../jqtools/errors.ts';
+import { deepClone } from '../../jqtools/evaluate/utils/utils.ts';
+import { cardBehind } from './card-input.ts';
+
+/** A stand-in card's display name, for a card that has no class to read. */
+export const CARD_DISPLAY_NAME = Symbol.for('cardstack.bxl.displayName');
+/** The card's metadata, under the symbol card-api keeps it under. */
+export const CARD_META = Symbol.for('cardstack-meta');
+const RELATIVE_TO = Symbol.for('cardstack-relative-to');
+
+function displayNameOf(card: object): string | null {
+  const own = (card as Record<symbol, unknown>)[CARD_DISPLAY_NAME];
+  if (typeof own === 'string') {
+    return own;
+  }
+  const name = (card.constructor as { displayName?: unknown } | undefined)
+    ?.displayName;
+  return typeof name === 'string' ? name : null;
+}
+
+function metaOf(card: object): Record<string, unknown> | null {
+  let meta: unknown;
+  try {
+    meta = (card as Record<symbol, unknown>)[CARD_META];
+  } catch {
+    return null;
+  }
+  return meta && typeof meta === 'object' && !Array.isArray(meta)
+    ? (meta as Record<string, unknown>)
+    : null;
+}
+
+/** Where a relative URL on this card resolves from: its id, else its location. */
+function baseOf(card: object): string | null {
+  for (const read of [
+    () => (card as { id?: unknown }).id,
+    () => (card as Record<symbol, unknown>)[RELATIVE_TO],
+  ]) {
+    let value: unknown;
+    try {
+      value = read();
+    } catch {
+      continue;
+    }
+    if (typeof value === 'string' && value !== '') return value;
+    if (value instanceof URL) return value.href;
+  }
+  return null;
+}
+
+const SCHEME = /^[a-z][a-z0-9+.-]*:/i;
+// Resolves a relative reference against a base that isn't a URL, such as a
+// prefix-form id (`@cardstack/catalog/x`), by borrowing an origin no real
+// reference can have and taking it off again.
+const PLACEHOLDER_ORIGIN = 'https://bxl-relative.invalid/';
+
+/**
+ * `reference` resolved against `base`, by the WHATWG URL rules. An absolute
+ * reference comes back as the URL parser writes it. A base that is itself a
+ * reference rather than a URL, such as a prefix-form card id, resolves the
+ * way its path would, and stays in that form.
+ */
+function resolveReference(reference: unknown, base: unknown): string | null {
+  if (typeof reference !== 'string') {
+    return null;
+  }
+  if (SCHEME.test(reference)) {
+    try {
+      return new URL(reference).href;
+    } catch {
+      return null;
+    }
+  }
+  if (typeof base !== 'string' || base === '') {
+    return null;
+  }
+  try {
+    if (SCHEME.test(base)) {
+      return new URL(reference, base).href;
+    }
+    const resolved = new URL(
+      reference,
+      new URL(base.replace(/^\/+/, ''), PLACEHOLDER_ORIGIN),
+    );
+    if (resolved.origin !== new URL(PLACEHOLDER_ORIGIN).origin) {
+      return resolved.href;
+    }
+    return `${resolved.pathname.slice(1)}${resolved.search}${resolved.hash}`;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * `Number.prototype.toLocaleString` in `en-US`, whatever the host's locale:
+ * grouped thousands and, by default, at most three fraction digits. With
+ * `decimals`, exactly that many, rounded half away from zero.
+ */
+function formatNumber(value: unknown, decimals?: unknown): string | null {
+  if (typeof value !== 'number' || !Number.isFinite(value)) {
+    return null;
+  }
+  let options: Intl.NumberFormatOptions = {};
+  if (decimals !== undefined) {
+    if (
+      typeof decimals !== 'number' ||
+      !Number.isInteger(decimals) ||
+      decimals < 0 ||
+      decimals > 20
+    ) {
+      throw new JqArgumentError(
+        'formatNumber(value; decimals) takes decimals as a whole number ' +
+          `from 0 to 20, not ${JSON.stringify(decimals)}.`,
+      );
+    }
+    options = {
+      minimumFractionDigits: decimals,
+      maximumFractionDigits: decimals,
+    };
+  }
+  return new Intl.NumberFormat('en-US', options).format(value);
+}
+
+const FENCED_CODE = /```[\s\S]*?```|~~~[\s\S]*?~~~/g;
+const INLINE_CODE = new RegExp('`[^`\\n]*`', 'g');
+const IMAGE_OR_LINK = /!?\[([^\]]*)\]\([^)]*\)/g;
+const HTML_TAG = /<\/?[a-z][^>]*>/gi;
+const LINE_MARKER =
+  /^[ \t]*(?:#{1,6}[ \t]+|>[ \t]?|[-*+][ \t]+|\d+[.)][ \t]+)/gm;
+const THEMATIC_BREAK = /^[ \t]*([-*_])(?:[ \t]*\1){2,}[ \t]*$/gm;
+const EMPHASIS = /(\*{1,3}|~~)(?=\S)([\s\S]*?\S)\1/g;
+// Underscores mark emphasis only at a word's edge, as in CommonMark, so
+// `snake_case_name` keeps its underscores.
+const UNDERSCORE_EMPHASIS =
+  /(?<![\p{L}\p{N}_])(_{1,3})(?=\S)([\s\S]*?\S)\1(?![\p{L}\p{N}_])/gu;
+const WHITESPACE = /\s+/g;
+
+/**
+ * The text a reader sees in a Markdown body, as one line: code blocks and
+ * inline code dropped, links and images reduced to their text, heading,
+ * quote and list markers and emphasis removed, whitespace collapsed to single
+ * spaces. `words(markdownText(Body))` counts its words.
+ */
+function markdownText(value: unknown): string | null {
+  if (typeof value !== 'string') {
+    return null;
+  }
+  let text = value
+    .replace(FENCED_CODE, ' ')
+    .replace(INLINE_CODE, ' ')
+    .replace(IMAGE_OR_LINK, '$1')
+    .replace(HTML_TAG, ' ')
+    .replace(THEMATIC_BREAK, ' ')
+    .replace(LINE_MARKER, '');
+  // Emphasis nests, `***x***` and `**_x_**`, so strip until nothing changes.
+  for (let previous = ''; previous !== text; ) {
+    previous = text;
+    text = text.replace(EMPHASIS, '$2').replace(UNDERSCORE_EMPHASIS, '$2');
+  }
+  return text.replace(WHITESPACE, ' ').trim();
+}
+
+const bareNativeFilters: Record<string, BareNativeFilter> = {
+  'cardDisplayName/0': function* (input) {
+    const card = cardBehind(input);
+    yield card ? displayNameOf(card) : null;
+  },
+  'cardMeta/0': function* (input) {
+    const card = cardBehind(input);
+    const meta = card ? metaOf(card) : null;
+    yield meta ? deepClone(meta) : null;
+  },
+  'cardMeta/1': function* (input, key) {
+    if (typeof key !== 'string') {
+      throw new JqArgumentError(
+        `cardMeta(key) takes a key name as a string, not ${
+          key === null ? 'null' : Array.isArray(key) ? 'an array' : typeof key
+        }.`,
+      );
+    }
+    const card = cardBehind(input);
+    const meta = card ? metaOf(card) : null;
+    const value = meta && Object.hasOwn(meta, key) ? (meta[key] ?? null) : null;
+    yield deepClone(value);
+  },
+  'resolveURL/1': function* (input, reference) {
+    const card = cardBehind(input);
+    yield resolveReference(reference, card ? baseOf(card) : null);
+  },
+  'resolveURL/2': function* (_input, reference, base) {
+    yield resolveReference(reference, base);
+  },
+  'formatNumber/1': function* (_input, value) {
+    yield formatNumber(value);
+  },
+  'formatNumber/2': function* (_input, value, decimals) {
+    yield formatNumber(value, decimals);
+  },
+  'markdownText/1': function* (_input, value) {
+    yield markdownText(value);
+  },
+};
+
+export const cardInputNativeFilters = wrapBareNativeFilters(bareNativeFilters);
