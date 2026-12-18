@@ -1123,9 +1123,9 @@ module(basename(import.meta.filename), function (hooks) {
     let ids = [];
     for (let url of [cardURL, cardURL.replace(/^http:/, 'https:')]) {
       let outcome = (await access.readCard({ url }, caller)) as {
-        data?: { id?: string };
+        document?: { data?: { id?: string } };
       };
-      ids.push(outcome.data?.id);
+      ids.push(outcome.document?.data?.id);
     }
     assert.deepEqual(
       ids,

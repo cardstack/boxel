@@ -252,7 +252,11 @@ export function inProcessRealmAccess(
                 .slice(AUTOMATION_RUN_CARD_PREFIX.length),
             ),
           }),
-          answer: (document) => document as unknown as JsonApiDocument,
+          // The run card route sends no validator, so the read carries no
+          // `etag`.
+          answer: (document) => ({
+            document: document as unknown as JsonApiDocument,
+          }),
           failure: {
             answer: 'The card could not be read. Try again.',
             log: 'read a card',
