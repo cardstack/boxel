@@ -26,13 +26,21 @@ strictEqual(
 for (const [source, cycle] of [
   [
     'def countdown: if . > 0 then . - 1 | countdown else . end; countdown',
-    /countdown\/0 calls itself/,
+    /countdown\/0 may call itself/,
   ],
   [
     'def isEven: if . == 0 then true else . - 1 | def isOdd: if . == 0 then false else . - 1 | isEven end; isOdd end; isEven',
-    /isEven\/0 → isOdd\/0 → isEven\/0 call each other/,
+    /isEven\/0 → isOdd\/0 → isEven\/0 may call back into itself/,
   ],
-  ['def step(f): f; def loop: step(loop); loop', /loop\/0 calls itself/],
+  ['def step(f): f; def loop: step(loop); loop', /loop\/0 may call itself/],
+  // A computed destructuring key runs like any other expression.
+  ['def f: . as {(f): $x} | $x; f', /f\/0 may call itself/],
+  // Not recursive under jq's lexical scoping, but preparation resolves a
+  // helper name in the caller's scope and lets no parameter hide a helper, so
+  // it would recurse on both. The check must keep refusing them until that
+  // walk is scoped the way jq is.
+  ['def f: 1; def g: f; def f: g; f', /f\/0 → g\/0 → f\/0/],
+  ['def g(f): f; def f: g(1); f', /g\/1 → f\/0 → g\/1/],
 ] as const) {
   throws(
     () => bxl(source, { readableSyntax: false }),
@@ -48,6 +56,27 @@ throws(
   /derive-call-banned:.*NOW/,
   'a volatile call stays banned when it is reached through another helper',
 );
+
+throws(
+  () => bxl(jq`. as {(now | tostring | .[0:2]): $x} | $x`).call({ '17': 'x' }),
+  /derive-call-banned:.*now/,
+  'a volatile call in a computed destructuring key is banned',
+);
+
+// Preparation walks a helper's body once per calling scope, not once per
+// call: walked per call, this program's 2^24 expansions take about a minute.
+{
+  const helpers = Array.from(
+    { length: 24 },
+    (_, i) => `def f${i + 1}: f${i} + f${i};`,
+  ).join(' ');
+  const started = performance.now();
+  bxl(`def f0: .; ${helpers} f24`, { readableSyntax: false });
+  ok(
+    performance.now() - started < 2000,
+    'computeVia preparation stays linear in helper fan-out',
+  );
+}
 
 throws(
   () => evaluateBxlBare('AND([true, true])', {}),

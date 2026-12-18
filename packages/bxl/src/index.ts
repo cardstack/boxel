@@ -11,6 +11,7 @@
 
 import {
   parseNativeJq,
+  parseNativeJqForRuntime,
   prepareNativeJqAsync,
   prepareNativeJq,
   prepareNativeJqForRuntime,
@@ -1040,7 +1041,7 @@ export function bxl(
     libraries: merged.libraries ?? DEFAULT_BUILTIN_LIBRARIES,
     runtimeLimits: merged.runtimeLimits,
   };
-  const parsedNative = parseNativeJq(source, nativeOptions);
+  const parsedNative = parseNativeJqForRuntime(source, nativeOptions);
   assertComputeViaDeriveProfile(parsedNative, merged);
   const preparedNative = prepareParsedNativeJq(parsedNative, nativeOptions);
   const prepared = preparedBxlFromNative(preparedNative, merged);

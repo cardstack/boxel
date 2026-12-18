@@ -391,12 +391,12 @@ expectProfileIssue(
   'derive-def-recursive',
   {
     readableSyntax: false,
-    messageIncludes: 'again/0 calls itself',
+    messageIncludes: 'again/0 may call itself',
   },
 );
 expectProfileIssue('def a: def b: a; b; a', 'derive', 'derive-def-recursive', {
   readableSyntax: false,
-  messageIncludes: 'a/0 → b/0 → a/0 call each other',
+  messageIncludes: 'a/0 → b/0 → a/0 may call back into itself',
 });
 expectProfileIssue(
   'def stamp: NOW(); def caption: stamp | tostring; caption',

@@ -234,6 +234,11 @@ export interface BxlBindingNode {
   type: 'binding';
   expr: BxlAstNode;
   names: string[];
+  /**
+   * Computed destructuring keys, such as the `f` in `. as {(f): $x}`. They
+   * run like any other expression, so the profile checks visit them.
+   */
+  keys?: BxlAstNode[];
   next: BxlAstNode;
 }
 
@@ -637,8 +642,8 @@ function validateDeriveHelperRecursion(
         severity: 'error',
         message:
           cycle.length === 1
-            ? `Profile.derive is for deterministic write/index-time computation and does not allow recursive helpers: ${cycle[0]} calls itself.`
-            : `Profile.derive is for deterministic write/index-time computation and does not allow recursive helpers: ${[...cycle, cycle[0]].join(' → ')} call each other.`,
+            ? `Profile.derive is for deterministic write/index-time computation and does not allow recursive helpers: ${cycle[0]} may call itself. If it calls a parameter or another helper that shares its name, rename one.`
+            : `Profile.derive is for deterministic write/index-time computation and does not allow recursive helpers: ${[...cycle, cycle[0]].join(' → ')} may call back into itself. If one of these names is a parameter or another helper that shares a name, rename one.`,
         nodeType: 'def',
       });
     }
@@ -1009,10 +1014,12 @@ function fromJqForeach(node: ForeachAst): BxlForeachNode {
 }
 
 function fromJqVarDeclaration(node: VarDeclarationAst): BxlBindingNode {
+  const keys = node.destructuring.flatMap(destructuringKeys);
   return {
     type: 'binding',
     expr: fromJqExpression(node.expr),
     names: node.destructuring.flatMap(destructuringNames),
+    ...(keys.length > 0 ? { keys } : {}),
     next: fromJqExpression(node.next),
   };
 }
@@ -1170,6 +1177,23 @@ function destructuringNames(
   });
 }
 
+function destructuringKeys(
+  destructuring: VarDeclarationAst['destructuring'][number],
+): BxlAstNode[] {
+  if (destructuring.type === 'var') {
+    return [];
+  }
+  if (destructuring.type === 'arrayDestructuring') {
+    return destructuring.destructuring.flatMap(destructuringKeys);
+  }
+  return destructuring.entries.flatMap((entry) => [
+    ...(typeof entry.key !== 'string' && entry.key.type !== 'var'
+      ? [fromJqExpression(entry.key)]
+      : []),
+    ...(entry.destructuring ? destructuringKeys(entry.destructuring) : []),
+  ]);
+}
+
 function childNodes(node: BxlAstNode): BxlAstNode[] {
   switch (node.type) {
     case 'literal':
@@ -1239,7 +1263,7 @@ function childNodes(node: BxlAstNode): BxlAstNode[] {
         ...(node.extract ? [node.extract] : []),
       ];
     case 'binding':
-      return [node.expr, node.next];
+      return [node.expr, ...(node.keys ?? []), node.next];
     case 'label':
       return [node.next];
   }
