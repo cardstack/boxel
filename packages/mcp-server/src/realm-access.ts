@@ -173,9 +173,9 @@ export interface ListDirectoryInput {
   url: string;
 }
 
-// A card, field or file type's definition, by its module's absolute URL and
-// the name the module exports it under: the `readDefinition` realm procedure,
-// which no route serves yet.
+// `GET <realm>/_definition`: a card, field or file type's definition, by its
+// module, as an absolute URL or in prefix form (`@cardstack/base/string`, as a
+// definition names a field's type), and the name the module exports it under.
 export interface ReadDefinitionInput {
   module: string;
   name: string;

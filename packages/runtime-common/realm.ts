@@ -139,6 +139,7 @@ import {
   type SearchEntryQuery,
 } from './search-entry.ts';
 import {
+  resolveRRIReference,
   ri,
   rri,
   type RealmResourceIdentifier,
@@ -732,6 +733,12 @@ import {
   type ConnectRenewal,
   type RenewConnectSessionInput,
 } from './realm-procedures/procedures/renew-connect-session.ts';
+import {
+  definitionDocument,
+  readDefinition,
+  type DefinitionRead,
+  type ReadDefinitionInput,
+} from './realm-procedures/procedures/read-definition.ts';
 import {
   indexingErrors,
   runStagedMessage,
@@ -1763,6 +1770,8 @@ const READINESS_CHECK_PATH = '/_readiness-check';
 //   the whole realm at once: every type it holds, every file's modification
 //   time, and every card's indexing state. A grant reaches a card, not the
 //   realm.
+// - `_definition` answers what one of the realm's modules declares, which is
+//   code, as `_dependencies` analyzes it, and no grant reaches code.
 // - `_host-routes` answers the realm's whole validated route tree, which is
 //   as visible as the realm and names no one card.
 // - `_dependencies`, `_card-dependencies` and `_lint` analyze the realm's
@@ -4302,6 +4311,56 @@ const indexingErrorsCodec: RealmCodec<
   },
 };
 
+// The definition route's codec around `readDefinition`: the type is named by
+// the `module` and `name` query parameters. A module may be a URL, a prefix
+// form (`@cardstack/base/string`, as a definition names a field's type) or a
+// path relative to the realm. A type the module doesn't export is the realm's
+// 404, and a definition not built in time a 503 that says when to retry, as
+// the card read answers its type's.
+const definitionCodec: RealmCodec<ReadDefinitionInput, DefinitionRead> = {
+  target: (request) => ({ url: request.url }),
+  input: async (request) => ({ codeRef: codeRefNamedBy(request) }),
+  encode: (read, { request, requestContext }) => {
+    if (!read) {
+      let { module, name } = codeRefNamedBy(request);
+      return notFound(
+        request,
+        requestContext,
+        `${module} exports no card, field or file type named ${name}`,
+      );
+    }
+    if (read.kind === 'not-ready') {
+      let error = new CardError(read.detail, {
+        status: 503,
+        title: read.title,
+        id: request.url,
+      });
+      if (read.retryAfterSeconds !== undefined) {
+        error.meta = { retryAfterSeconds: read.retryAfterSeconds };
+      }
+      return responseWithError(error, requestContext);
+    }
+    return createResponse({
+      body: JSON.stringify(definitionDocument(read.definition), null, 2),
+      init: { headers: { 'content-type': SupportedMimeType.JSONAPI } },
+      requestContext,
+    });
+  },
+};
+
+// The type a definition request names. A parameter left out is empty, which
+// the procedure refuses.
+function codeRefNamedBy(request: Request): ResolvedCodeRef {
+  let params = new URL(request.url).searchParams;
+  let module = params.get('module') ?? '';
+  return {
+    module: rri(
+      module ? resolveRRIReference(module, new URL(request.url)) : '',
+    ),
+    name: params.get('name') ?? '',
+  };
+}
+
 // The capability check route's codec around `capabilityCheck`: the body's
 // questions, and what the realm records about a caller who isn't signed in.
 // It answers plain JSON, never a card document: what it carries is a list of
@@ -5664,6 +5723,11 @@ export class Realm {
         '/_indexing-errors',
         SupportedMimeType.JSONAPI,
         this.serve(indexingErrors, indexingErrorsCodec),
+      )
+      .get(
+        '/_definition',
+        SupportedMimeType.JSONAPI,
+        this.serve(readDefinition, definitionCodec),
       )
       // The realm's validated host routes, which answer for the whole realm
       // at once, so they are answered on the realm ACL alone too.
