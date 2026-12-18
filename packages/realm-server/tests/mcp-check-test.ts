@@ -7,7 +7,6 @@ import { param, query, type Realm } from '@cardstack/runtime-common';
 import { DEFAULT_LIMITS } from '@cardstack/mcp-server/src/limits';
 import { checkTool } from '@cardstack/mcp-server/src/tools/check';
 import { CHECK_NEXT } from '@cardstack/mcp-server/src/write-check';
-import { inMemoryWriteLog } from '@cardstack/mcp-server/src/write-log';
 import { inProcessRealmAccess } from '../lib/mcp-realm-access.ts';
 import type { RealmServerMcpCaller } from '../lib/mcp-telemetry.ts';
 import {
@@ -25,15 +24,16 @@ import { inProcessHostFor } from './helpers/workspace-list.ts';
 
 // ============================================================================
 // `boxel_check` over the realm server's in-process access, against a mounted
-// realm: a write made with a client request id, recorded in the connection's
-// write log, is checked through the realm's report on that one write, its
-// dependents included. The report itself is `indexing-errors-test.ts`'s ("a
-// report on one write"); this is the tool, the log and the access together.
+// realm: a write made with a client request id is checked, by its workspace
+// and that id, through the realm's report on that one write, its dependents
+// included. The report itself is `indexing-errors-test.ts`'s ("a report on one
+// write"); this is the tool and the access together.
 // ============================================================================
 
 const SERVER = 'http://127.0.0.1:4444/';
 const REALM = `${SERVER}check/`;
 const WRITER = '@mcp-check-writer:localhost';
+const OUTSIDER = '@mcp-check-outsider:localhost';
 
 const MCP = buildRegistry(SERVER).find(
   (resource) => resourcePath(resource) === MCP_RESOURCE_PATH,
@@ -108,38 +108,23 @@ module(basename(import.meta.filename), function (hooks) {
     },
   });
 
-  // `boxel_check` as `/mcp` runs it for `caller`, with the writes `recorded`
-  // in the connection's log.
-  async function check(
-    caller: RealmServerMcpCaller,
-    writeIds: string[],
-    recorded: string[] = writeIds,
-  ) {
+  // `boxel_check` as `/mcp` runs it for `caller`.
+  async function check(caller: RealmServerMcpCaller, writeIds: string[]) {
     await query(db, [
       `INSERT INTO realm_registry (url, kind, disk_id, owner_username) VALUES (`,
       param(REALM),
       `, 'source', 'test/check', 'test-owner') ON CONFLICT (url) DO NOTHING`,
     ]);
-    let writes = inMemoryWriteLog<RealmServerMcpCaller>({
-      connectionOf: (c) => c.oauthCaller.grantId,
-    });
-    for (let writeId of recorded) {
-      writes.record(caller, writeId, { workspace: REALM });
-    }
     let realmAccess = inProcessRealmAccess(
       inProcessHostFor(db, SERVER, async (url) =>
         String(url).startsWith(realm.url) ? realm : undefined,
       ),
     );
     let result = await checkTool.call(
-      { writeIds },
+      { workspace: REALM, writeIds },
       caller,
       {},
-      {
-        realmAccess,
-        writes,
-        limits: DEFAULT_LIMITS,
-      },
+      { realmAccess, limits: DEFAULT_LIMITS },
     );
     return result.structuredContent as Record<string, any>;
   }
@@ -177,7 +162,7 @@ module(basename(import.meta.filename), function (hooks) {
     );
   });
 
-  test("a write whose indexing hasn't started checks pending, and says the content may be unchanged", async function (assert) {
+  test("a write whose indexing hasn't started in the workspace checks pending, and says to check the workspace it went to", async function (assert) {
     let answer = await check(callerOf(WRITER, ['boxel:write']), [
       'check-never-written',
     ]);
@@ -185,12 +170,13 @@ module(basename(import.meta.filename), function (hooks) {
     assert.strictEqual(answer.next, CHECK_NEXT['not-started']);
   });
 
-  test("a writeId this connection didn't make isn't found", async function (assert) {
+  test("a caller who can't read the workspace is refused with the realm's code", async function (assert) {
     await realm.write('person-1.json', person('Kiwi'), {
-      clientRequestId: 'check-elsewhere',
+      clientRequestId: 'check-unreadable',
     });
-    let caller = callerOf(WRITER, ['boxel:write']);
-    let answer = await check(caller, ['check-elsewhere'], []);
-    assert.strictEqual(answer.refused, 'not-found');
+    let answer = await check(callerOf(OUTSIDER, ['boxel:read']), [
+      'check-unreadable',
+    ]);
+    assert.strictEqual(answer.refused, 'forbidden', JSON.stringify(answer));
   });
 });

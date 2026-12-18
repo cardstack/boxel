@@ -7,6 +7,7 @@ scope:
   - packages/mcp-server/src/tool-results.ts
   - packages/mcp-server/src/card-results.ts
   - packages/mcp-server/src/limits.ts
+  - packages/mcp-server/src/write-check.ts
   - packages/mcp-server/src/types.ts
   - packages/mcp-server/src/handler.ts
   - packages/mcp-server/src/realm-access.ts
@@ -119,6 +120,17 @@ form the route takes them, canonicalizing what the model sends (ADR 002
 and ChatGPT's `search`/`fetch` convention both name it, so `id` counts as
 such a field where it holds that URL.
 
+### 1.7. A write is checked by its workspace and writeId
+
+A tool that checks a write MUST take the workspace the write went to with
+the writeId the write answered, and MUST ask that workspace's report on the
+one write (`indexingErrors` with the writeId as `touchedBy`,
+`src/write-check.ts`). The connector MUST NOT keep a writeId, or what it
+names, between calls: the realm's index jobs hold the write, so any replica
+answers, after a restart too. A tool MUST pass the report's refusal on as
+§1.2 says, `forbidden` included; whom the report admits is the realm's to
+decide.
+
 ## 2. Rationale
 
 The connector's tools are the surface an outside model acts through, so what
@@ -148,6 +160,11 @@ whether to ask the user before a tool runs.
   the first grows a tool list the model cannot choose from and ties the
   connector to the catalog; the second gives the model the whole route table
   with none of the shaping the tools exist for.
+- **A log of the connection's writes, so a check takes only writeIds.**
+  Rejected: a log in the connector's memory is lost to another replica and
+  on restart, and a durable one adds a store that repeats what the realm's
+  index jobs already record. The write's answer names its workspace, so the
+  model passes it back.
 - **Leaving annotations to clients.** Rejected: a client that cannot tell a
   read from a write either asks before every call or before none.
 

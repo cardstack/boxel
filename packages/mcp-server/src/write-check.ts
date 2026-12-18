@@ -17,7 +17,8 @@ import {
 import type { McpCaller } from './types.ts';
 
 // What a check found, worst first: a workspace whose indexing failed, errors
-// to fix, indexing not finished, a check that can't be made, and clean.
+// to fix, indexing not finished, a workspace that answered without a report
+// on the write, and clean.
 export const CHECK_RESULTS = [
   'index-failed',
   'errors',
@@ -28,12 +29,11 @@ export const CHECK_RESULTS = [
 
 export type CheckResult = (typeof CHECK_RESULTS)[number];
 
-// Why a write is `pending` or `unavailable`, where it isn't the usual reason:
-// - `not-started`: no indexing carries its id yet. A write that saved what
-//   was already there starts none, so asking again would never end.
-// - `not-reported`: the workspace answered without a report on the write, so
-//   its findings can't be told apart from the rest of the workspace's.
-export type CheckCause = 'not-started' | 'not-reported';
+// Why a write is `pending`, where it isn't the usual reason:
+// - `not-started`: no indexing in the workspace carries its id yet. A write
+//   that saved what was already there starts none, and neither does a write
+//   to another workspace, so asking again would never end.
+export type CheckCause = 'not-started';
 
 // One write's check.
 export interface CheckedWrite {
@@ -71,14 +71,13 @@ export const CHECK_NEXT: Record<NextKey, string> = {
     'still fail, stop and show the user the errors.',
   pending: "Saved. Call `boxel_check` with this writeId; don't write again.",
   'not-started':
-    "Saved, but indexing hasn't started for this write. Call `boxel_check` " +
-    'once more with this writeId; if it is still pending, the content may be ' +
-    "unchanged: read it back to confirm. Don't write again.",
+    "Indexing hasn't started for this write in this workspace. If the write " +
+    'went to another workspace, check it there. Otherwise call ' +
+    '`boxel_check` once more with this writeId; if it is still pending, the ' +
+    "content may be unchanged: read it back to confirm. Don't write again.",
   'index-failed':
     "Saved, but this workspace's indexing has failed; tell the user.",
   unavailable:
-    "Saved; it can't be checked with your access. Read it back to confirm.",
-  'not-reported':
     "Saved, but this workspace can't report on one write. Read it back to " +
     'confirm.',
 };
@@ -88,16 +87,14 @@ export const CHECK_NEXT_MANY: Record<NextKey, string> = {
   ...CHECK_NEXT,
   pending: "Saved. Call `boxel_check` with these writeIds; don't write again.",
   'not-started':
-    "Saved, but indexing hasn't started for these writes. Call " +
-    '`boxel_check` once more with these writeIds; if they are still pending, ' +
-    "their content may be unchanged: read them back to confirm. Don't write " +
-    'again.',
+    "Indexing hasn't started for these writes in this workspace. If they " +
+    'went to another workspace, check them there. Otherwise call ' +
+    '`boxel_check` once more with these writeIds; if they are still ' +
+    'pending, their content may be unchanged: read them back to confirm. ' +
+    "Don't write again.",
   unavailable:
-    "Saved; they can't be checked with your access. Read them back to " +
-    'confirm.',
-  'not-reported':
-    "Saved, but this workspace can't report on one write. Read them back to " +
-    'confirm.',
+    "Saved, but this workspace can't report on one write. Read them back " +
+    'to confirm.',
 };
 
 // The longest wait the realm takes for one write (its `waitMs` cap), and the
@@ -107,9 +104,8 @@ export const WAIT_MARGIN_MS = 1_000;
 
 // The writes `writeIds` made to `workspace`, checked within `budgetMs`: a
 // write not indexed by then is `pending`, and so is every write once `signal`
-// aborts. A refusal of the check is the answer, except `forbidden`: a caller
-// a realm policy admits to write but not to read the workspace's indexing
-// errors gets `unavailable`.
+// aborts. A refusal of the check, `forbidden` included, is the answer
+// (ADR 057 §1.2).
 export async function checkWrites<C extends McpCaller>(
   access: RealmAccess<C>,
   caller: C,
@@ -235,9 +231,7 @@ async function checkOne<C extends McpCaller>(
     return one({ checks: 'pending' });
   }
   if (isRealmRefusal(answer)) {
-    return answer.refused === 'forbidden'
-      ? one({ checks: 'unavailable' })
-      : answer;
+    return answer;
   }
   let report = answer.meta?.write as WriteReport | undefined;
   switch (report?.outcome) {
@@ -260,6 +254,6 @@ async function checkOne<C extends McpCaller>(
           : {}),
       });
     default:
-      return one({ checks: 'unavailable', cause: 'not-reported' });
+      return one({ checks: 'unavailable' });
   }
 }

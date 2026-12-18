@@ -19,7 +19,6 @@ import {
   searchCardsTool,
 } from '../src/tools/search-cards.ts';
 import { MCP_TOOLS } from '../src/tools.ts';
-import { noWrites } from '../src/write-log.ts';
 
 const READER: McpCaller = { scopes: ['boxel:read'] };
 const REALM = 'https://boxel.example/u/notes/';
@@ -91,7 +90,6 @@ async function call(
 ) {
   return searchCardsTool.call(args, READER, report, {
     realmAccess: access,
-    writes: noWrites(),
     limits,
   });
 }

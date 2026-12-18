@@ -13,7 +13,6 @@ import type { OAuthCaller } from '@cardstack/runtime-common/oauth-route-admissio
 import type { RealmRefusal } from '@cardstack/mcp-server/src/realm-access';
 import type { McpCallReport } from '@cardstack/mcp-server/src/types';
 import { DEFAULT_LIMITS } from '@cardstack/mcp-server/src/limits';
-import { noWrites } from '@cardstack/mcp-server/src/write-log';
 import { searchCardsTool } from '@cardstack/mcp-server/src/tools/search-cards';
 import { searchTool } from '@cardstack/mcp-server/src/tools/search';
 import { inProcessRealmAccess } from '../lib/mcp-realm-access.ts';
@@ -185,7 +184,6 @@ module(basename(import.meta.filename), function (hooks) {
           },
         ),
       ),
-      writes: noWrites(),
       limits: DEFAULT_LIMITS,
     };
   }
