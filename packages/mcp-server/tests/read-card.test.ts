@@ -430,10 +430,11 @@ test("errors that don't fit beside the card are left to boxel_check, and the car
   let many = Array.from({ length: 400 }, (_, n) =>
     finding(`${REALM}Card/${n}`, 'x'.repeat(200)),
   );
+  let report: McpCallReport = {};
   let result = await call(
     { url: CARD, afterWrite: 'w1' },
     answering(READ, { indexing: reportOn('w1', 'errors', many) }),
-    {},
+    report,
     wrote('w1'),
   );
   let value = result.structuredContent as {
@@ -448,6 +449,41 @@ test("errors that don't fit beside the card are left to boxel_check, and the car
   assert.equal('errors' in value.check, false);
   assert.equal(value.check.truncated, true);
   assert.match(value.check.next as string, /boxel_check/);
+  assert.ok(
+    JSON.stringify(result.structuredContent).length <=
+      DEFAULT_LIMITS.resultBytes,
+  );
+  assert.equal(report.truncated, true, "the call's report says it was cut");
+});
+
+test("errors that don't fit beside a card that failed to index are left to boxel_check, and its error is kept", async () => {
+  let many = Array.from({ length: 40 }, (_, n) =>
+    finding(`${REALM}Card/${n}`, 'x'.repeat(2000)),
+  );
+  let report: McpCallReport = {};
+  let result = await call(
+    { url: CARD, afterWrite: 'w1' },
+    answering(
+      { cardError: { status: 500, title: 'Card Error', message: 'broken' } },
+      { indexing: reportOn('w1', 'errors', many) },
+    ),
+    report,
+    wrote('w1'),
+  );
+  assert.equal(result.isError, undefined);
+  let value = result.structuredContent as {
+    error: unknown;
+    check: Record<string, unknown>;
+  };
+  assert.deepEqual(value.error, {
+    status: 500,
+    title: 'Card Error',
+    message: 'broken',
+  });
+  assert.equal(value.check.checks, 'errors');
+  assert.equal('errors' in value.check, false);
+  assert.equal(value.check.truncated, true);
+  assert.equal(report.truncated, true);
   assert.ok(
     JSON.stringify(result.structuredContent).length <=
       DEFAULT_LIMITS.resultBytes,

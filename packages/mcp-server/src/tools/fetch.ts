@@ -2,8 +2,8 @@
 // shapes an item (`{ id, title, text, url, metadata }`), which deep research
 // and company knowledge require. A thin wrapper over `RealmAccess.readCard`,
 // and over `readFile` where the URL holds a file (ADR 057 §1.1): the card
-// read says which the URL names, so the tool needs no table of file types,
-// and the realm decides what the caller may read (ADR 057 §1.2).
+// read says which the URL names, the file read whether a file is text, and the
+// realm decides what the caller may read (ADR 057 §1.2).
 
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 import type {
@@ -24,10 +24,12 @@ import { refusedResult, toolResult } from '../tool-results.ts';
 
 export const FETCH_TOOL_NAME = 'fetch';
 
-// The media types whose bytes are never read, since a result carries no
-// bytes of a binary file: its metadata already says what it is.
+// The media types that are binary whatever their bytes, whose bytes are never
+// read: a result carries no bytes of a binary file, and its metadata already
+// says what it is. Any other file is read, and the read says whether it is
+// text. An SVG image is text.
 const BINARY_MEDIA =
-  /^(image|audio|video|font)\/|^application\/(octet-stream|pdf|zip|gzip|wasm)$/;
+  /^(image\/(?!svg\+xml$)|audio\/|video\/|font\/)|^application\/(octet-stream|pdf|zip|gzip|wasm)$/;
 
 // What is left of the result's size limit for the rest of the result besides
 // the text: the URLs, the title and the metadata.
@@ -143,11 +145,16 @@ async function fetchFile<C extends McpCaller>(
   let url = typeof found.meta?.id === 'string' ? found.meta.id : id;
   let title = titleOf(found.meta, url);
   let error = found.error ? { error: found.error.cardError } : {};
-  let metadataOnly = (contentType: unknown, extra = {}) =>
+  let metadataOnly = (
+    contentType: unknown,
+    etag: unknown,
+    extra: { size?: number } = {},
+  ) =>
     toolResult({
       ...entryOf(url, title),
       text: '',
       metadata: {
+        ...(typeof etag === 'string' ? { etag } : {}),
         ...(typeof contentType === 'string' ? { contentType } : {}),
         ...(typeof size === 'number' ? { size } : {}),
         ...extra,
@@ -155,7 +162,10 @@ async function fetchFile<C extends McpCaller>(
       },
     });
   if (typeof metaType === 'string' && BINARY_MEDIA.test(metaType)) {
-    return metadataOnly(metaType);
+    // The indexed metadata's content hash is the version a read of the whole
+    // file answers (`computeContentHashFromRanges` and `computeContentHash`
+    // agree by design), so the bytes needn't be read for it.
+    return metadataOnly(metaType, attributes.contentHash);
   }
   let file = await realmAccess.readFile(
     {
@@ -168,7 +178,7 @@ async function fetchFile<C extends McpCaller>(
     return refusedResult(file, report);
   }
   if (file.encoding === 'base64') {
-    return metadataOnly(file.contentType, {
+    return metadataOnly(file.contentType, file.version, {
       ...(file.size !== undefined ? { size: file.size } : {}),
     });
   }

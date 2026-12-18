@@ -46,9 +46,9 @@ export const readCardTool: McpTool = {
       '`etag` and `contentVersion` are the two versions of what you read: a ' +
       'write that changes the card sends one of them back, so it is refused ' +
       'if the card changed since. `etag` is left out where the realm gives ' +
-      'none, as for a card that reads another workspace. `can` lists what you may do to the card ' +
-      'now (`update`, `delete`); it is advisory, since each call is judged ' +
-      'again when it is made. A card that failed to index is answered with ' +
+      'none, as for a card that reads another workspace. `can` lists what ' +
+      'you may do to the card now (`update`, `delete`); it is advisory, ' +
+      'since each call is judged again when it is made. A card that failed to index is answered with ' +
       'its `error` instead of its fields: read its stored file with `fetch` ' +
       'to fix it. After writing the card, pass the writeId the write ' +
       'answered as `afterWrite`: the read waits up to 5 seconds for the ' +
@@ -123,14 +123,18 @@ async function readCard<C extends McpCaller>(
     return refusedResult(read, report);
   }
   if (isCardError(read)) {
-    return toolResult({
-      id: url,
-      error: read.cardError,
-      next:
-        'This card failed to index. Read its stored file with `fetch`, fix ' +
-        'what the error names, and read the card again.',
-      ...checked,
-    });
+    return boundedCardAnswer(
+      {
+        id: url,
+        error: read.cardError,
+        next:
+          'This card failed to index. Read its stored file with `fetch`, ' +
+          'fix what the error names, and read the card again.',
+        ...checked,
+      },
+      report,
+      limits,
+    );
   }
   let resource = Array.isArray(read.document.data)
     ? undefined
@@ -150,7 +154,7 @@ async function readCard<C extends McpCaller>(
   }
   let contentVersion = resource.meta?.version;
   let can = await canOf(realmAccess, caller, resource, card.id);
-  return boundedCheck(
+  return boundedCardAnswer(
     {
       ...card,
       ...(read.etag !== undefined ? { etag: read.etag } : {}),
@@ -158,6 +162,7 @@ async function readCard<C extends McpCaller>(
       ...(can ? { can } : {}),
       ...checked,
     },
+    report,
     limits,
   );
 }
@@ -194,12 +199,14 @@ async function checkOf<C extends McpCaller>(
   return check;
 }
 
-// A card's answer within the size limit. A check whose findings would take it
-// over keeps its result and leaves the findings to `boxel_check`, which cuts
-// them to fit; the card itself is never cut, so one too large is left for the
-// handler to refuse.
-function boundedCheck(
+// A card's answer, or its error, within the size limit. A check whose
+// findings would take it over keeps its result and leaves the findings to
+// `boxel_check`, which cuts them to fit, with `truncated` set on the check and
+// on the call's report; the card itself is never cut, so one too large is
+// left for the handler to refuse.
+function boundedCardAnswer(
   value: Record<string, unknown> & { check?: AfterWriteCheck },
+  report: McpCallReport,
   { resultBytes }: { resultBytes: number },
 ): CallToolResult {
   let { check } = value;
@@ -211,6 +218,7 @@ function boundedCheck(
     resultTextBytes(result) > resultBytes
   ) {
     let { errors: _errors, ...rest } = check;
+    report.truncated = true;
     return toolResult({
       ...value,
       check: {
