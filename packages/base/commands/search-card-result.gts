@@ -126,6 +126,10 @@ class SearchCardsResultIsolatedView extends Component<
         --pretui-field-label-offset: 0;
         overflow-wrap: break-word;
       }
+      /* the rows hold no controls, so each is only as tall as its content */
+      .fields > * {
+        min-block-size: auto;
+      }
       .fields > * + * {
         margin-block-start: var(--boxel-sp-2xs);
       }

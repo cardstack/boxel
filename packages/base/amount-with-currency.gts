@@ -54,7 +54,7 @@ class Edit extends Component<typeof AmountWithCurrency> {
   }
 
   // An entry that isn't a number in range is reported and not stored, so the
-  // stored amount keeps its last good value while the entry stays as typed.
+  // stored amount keeps its last good value while the entry stays in the box.
   @action
   setAmount(val: number | null) {
     if (val == null && this.badInput) {
