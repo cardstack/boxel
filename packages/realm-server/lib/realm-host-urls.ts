@@ -359,6 +359,35 @@ export function toRealmURL(requestURL: URL, match: HostURLMatch): URL {
   return target;
 }
 
+// The same address as `requestURL` on the realm's canonical host URL: the
+// same path below it, and the same query. `requestURL` names the realm's URL,
+// as `resolveHostURLs` leaves it. A path that names the realm's URL without
+// its trailing slash names the canonical host URL with one. Undefined when
+// the request came in on the canonical host URL, when the realm has none, or
+// when `requestURL` is not below the realm's URL.
+export function canonicalHostAddress(
+  requestURL: URL,
+  match: HostURLMatch,
+): URL | undefined {
+  if (match.isCanonical || !match.canonicalHostURL) {
+    return undefined;
+  }
+  let realmPath = new URL(match.realmURL).pathname;
+  let path = requestURL.pathname;
+  let rest = path.startsWith(realmPath)
+    ? path.slice(realmPath.length)
+    : `${path}/` === realmPath
+      ? ''
+      : undefined;
+  if (rest === undefined) {
+    return undefined;
+  }
+  let target = new URL(match.canonicalHostURL);
+  target.pathname = `${target.pathname}${rest}`;
+  target.search = requestURL.search;
+  return target;
+}
+
 const HOST_URL_STATE = 'hostURL';
 
 // The host URL a request came in on, when it came in on one.
