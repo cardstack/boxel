@@ -34,6 +34,11 @@ const perRequestTokenRealms = new Set();
 // of <img> tags doesn't trigger a burst of postMessages.
 const inflightTokenRequests = new Map();
 
+// Ids of the tabs another tab switched to another account, whose requests the
+// worker leaves alone (the page's 'hold-client' message). A tab that reloads
+// gets a new id.
+const heldClients = new Set();
+
 // Common-case budget. Refresh path posts `{type:'pending'}` to extend.
 const TOKEN_REQUEST_TIMEOUT_MS = 200;
 const TOKEN_REQUEST_REFRESH_TIMEOUT_MS = 3000;
@@ -174,6 +179,13 @@ self.addEventListener('message', (event) => {
       // Keep realmHosts: clearing tokens (e.g. logout) doesn't change which
       // hosts are "realm hosts," and keeping the set means the on-miss
       // fallback still asks the page after re-login.
+      break;
+    case 'hold-client':
+      // The tab was switched away from in another tab: its requests go out
+      // without a session from now on.
+      if (event.source && event.source.id) {
+        heldClients.add(event.source.id);
+      }
       break;
     case 'sync-tokens':
       // Bulk sync: data.tokens is a {realmURL: token} object
@@ -323,6 +335,12 @@ self.addEventListener('fetch', (event) => {
 
   // Don't inject if request already has an Authorization header
   if (request.headers.get('Authorization')) {
+    return;
+  }
+
+  // Nor for a tab another tab switched to another account: the tokens this
+  // worker holds are the new account's.
+  if (event.clientId && heldClients.has(event.clientId)) {
     return;
   }
 

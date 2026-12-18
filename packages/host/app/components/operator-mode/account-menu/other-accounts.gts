@@ -49,7 +49,7 @@ export default class OtherAccounts extends Component<Signature> {
         {{on 'click' this.addAccount}}
         data-test-add-account-button
       >
-        <Plus class='icon' aria-hidden='true' />
+        <Plus class='icon' width='18' height='18' aria-hidden='true' />
         <span class='label'>Add another account</span>
       </Button>
       {{#if this.atLimit}}
@@ -77,7 +77,7 @@ export default class OtherAccounts extends Component<Signature> {
         gap: var(--boxel-sp-sm);
         width: 100%;
         font-size: var(--boxel-font-size-sm);
-        font-weight: 600;
+        font-weight: 400;
       }
       .icon {
         flex: none;

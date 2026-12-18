@@ -82,6 +82,12 @@ export function createTokenRequestHandler(deps: AuthServiceWorkerDeps) {
     if (!port) {
       return;
     }
+    // A tab another tab switched away from answers for no account: the
+    // sessions it could read are the new account's (ADR 060 §1.3).
+    if (areSharedSessionsHeld()) {
+      port.postMessage({});
+      return;
+    }
     let requestURL: string | undefined = event.data.requestURL;
 
     let { realmURL, token, forThisRequestOnly } =
@@ -128,6 +134,16 @@ export function createTokenRequestHandler(deps: AuthServiceWorkerDeps) {
       }
     }
   };
+}
+
+// Once another tab switched this browser to another account, the worker
+// attaches no session to this tab's requests: its map holds the new
+// account's. It lets them through untouched, without asking this tab.
+export function stopWorkerAuthorizingThisTab(): void {
+  if (!isServiceWorkerSupported()) {
+    return;
+  }
+  navigator.serviceWorker.controller?.postMessage({ type: 'hold-client' });
 }
 
 export function syncTokenToServiceWorker(

@@ -5,6 +5,7 @@ import Component from '@glimmer/component';
 import { Button } from '@cardstack/pretui/components/button';
 import { EmptyState } from '@cardstack/pretui/components/empty-state';
 
+import { framing } from '@cardstack/host/lib/secure-sign-in';
 import { isRealmInfoRefusal } from '@cardstack/host/services/realm';
 import type { CardErrorJSONAPI } from '@cardstack/host/services/store';
 
@@ -52,16 +53,20 @@ export default class RefusedCard extends Component {
     >
       <:action>
         <div class='actions'>
-          {{! The account menu closes on a click outside it, and this button
-              is outside it; the attribute exempts the click that opens it. }}
-          <Button
-            @tone='primary'
-            @appearance='accent'
-            @shape='pill'
-            {{on 'click' this.accountMenu.openToSwitch}}
-            data-account-menu-opener
-            data-test-refused-card-switch-account
-          >Switch account</Button>
+          {{! A framed app's menu offers no switch. }}
+          {{#unless this.isFramed}}
+            {{! The account menu closes on a click outside it, and this
+                button is outside it; the attribute exempts the click that
+                opens it. }}
+            <Button
+              @tone='primary'
+              @appearance='accent'
+              @shape='pill'
+              {{on 'click' this.accountMenu.openToSwitch}}
+              data-account-menu-opener
+              data-test-refused-card-switch-account
+            >Switch account</Button>
+          {{/unless}}
           <Button
             @tone='neutral'
             @appearance='outlined'
@@ -96,6 +101,10 @@ export default class RefusedCard extends Component {
       this.matrixService.userId ||
       'This account'
     );
+  }
+
+  private get isFramed() {
+    return framing.isFramed();
   }
 
   private goHome = () => {

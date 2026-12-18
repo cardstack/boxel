@@ -179,12 +179,12 @@ export default class AccountMenu extends Component<Signature> {
         {{#if this.hasKept}}
           <Button
             class='row'
-            @tone='danger'
+            @tone='neutral'
             @appearance='plain'
             {{on 'click' this.logoutAll}}
             data-test-signout-all-button
           >
-            <LogOut class='icon' aria-hidden='true' />
+            <LogOut class='icon' width='18' height='18' aria-hidden='true' />
             Sign out of all accounts
           </Button>
         {{/if}}

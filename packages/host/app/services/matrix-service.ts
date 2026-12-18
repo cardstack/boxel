@@ -108,6 +108,7 @@ import {
   PERSONAL_REALM_ENDPOINT,
 } from '@cardstack/host/lib/utils';
 import { getMatrixProfile } from '@cardstack/host/resources/matrix-profile';
+import { stopWorkerAuthorizingThisTab } from '@cardstack/host/utils/auth-service-worker-registration';
 import {
   clearLocalStorage,
   RealmServerSessionLocalStorageKey,
@@ -115,6 +116,7 @@ import {
 } from '@cardstack/host/utils/local-storage-keys';
 import type { LoginHandoff } from '@cardstack/host/utils/login-token';
 import {
+  areSharedSessionsHeld,
   holdSharedSessions,
   releaseSharedSessions,
 } from '@cardstack/host/utils/realm-sessions';
@@ -395,11 +397,12 @@ export default class MatrixService extends Service {
   // another account's, and the device this tab acts with has been signed out.
   // This tab stops its Matrix client and refuses every request that carries
   // the old account's realm sessions, which it also stops writing over the
-  // new account's (`holdSharedSessions`), so it makes no further request as
-  // the old account. Its UI shows a notice that offers to reload (ADR 060
+  // new account's (`holdSharedSessions`), and the auth service worker stops
+  // authorizing its requests, so it makes no further request as the old
+  // account. Its UI shows a notice that offers to reload (ADR 060
   // §1.3). It never reloads on its own, so nothing typed is lost unseen.
   private onStoredAuthChange = (event: StorageEvent) => {
-    if (event.key !== 'auth' || !event.newValue || !this.userId) {
+    if (event.key !== 'auth' || !event.newValue) {
       return;
     }
     let user: unknown;
@@ -408,10 +411,23 @@ export default class MatrixService extends Service {
     } catch {
       return;
     }
-    if (typeof user !== 'string' || user === this.userId) {
+    if (typeof user !== 'string') {
+      return;
+    }
+    // Already held: the alert names whichever account the browser is on now,
+    // this tab's own included, since its device was signed out at the first
+    // switch and it still has to reload.
+    if (this.otherTabAccount) {
+      this.otherTabAccount = user;
+      return;
+    }
+    // Before the Matrix SDK has loaded there is no account to compare with.
+    let current = this.loadedUserId;
+    if (!current || user === current) {
       return;
     }
     holdSharedSessions();
+    stopWorkerAuthorizingThisTab();
     this.otherTabAccount = user;
     this.teardownClient();
   };
@@ -535,7 +551,13 @@ export default class MatrixService extends Service {
     return this.storage;
   }
 
+  // A tab another tab switched away from writes no `auth` over the new
+  // account's (`holdSharedSessions`), as when the switch lands while this tab
+  // is booting.
   private saveAuth(auth: LoginResponse) {
+    if (areSharedSessionsHeld()) {
+      return;
+    }
     this.storage?.setItem('auth', JSON.stringify(auth));
   }
 
@@ -921,7 +943,11 @@ export default class MatrixService extends Service {
       // Logout is the explicit boundary where we forget persisted workspace UI
       // state for the signed-in user. Generic reset paths must stay in-memory
       // only so tests and app reloads do not accidentally wipe durable state.
-      clearLocalStorage(window.localStorage);
+      // A held tab's logout leaves the shared state, which is the new
+      // account's now.
+      if (!areSharedSessionsHeld()) {
+        clearLocalStorage(window.localStorage);
+      }
       this.session.notifySessionEnded();
       this.loaderService.resetSessionBoundary('logout');
       this.unbindEventListeners();
@@ -3777,7 +3803,9 @@ export default class MatrixService extends Service {
   }
 
   private clearAuth() {
-    this.storage?.removeItem('auth');
+    if (!areSharedSessionsHeld()) {
+      this.storage?.removeItem('auth');
+    }
     this.localPersistenceService.setCurrentRoomId(undefined);
   }
 
@@ -3788,6 +3816,9 @@ export default class MatrixService extends Service {
   // that one, which it is not invited to and cannot join. Forget them whenever
   // the persisted account changes.
   private forgetRealmSessionTokens() {
+    if (areSharedSessionsHeld()) {
+      return;
+    }
     window.localStorage.removeItem(RealmServerSessionLocalStorageKey);
     window.localStorage.removeItem(SessionLocalStorageKey);
   }

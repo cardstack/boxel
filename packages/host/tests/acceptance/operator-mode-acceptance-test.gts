@@ -1870,7 +1870,7 @@ module('Acceptance | operator mode tests', function (hooks) {
         assert
           .dom('[data-test-other-tab-account]')
           .hasText('@someone-else:localhost');
-        assert.dom('[data-test-other-tab-reload]').isFocused();
+        assert.dom('[data-test-other-tab-switched]').isFocused();
         assert
           .dom('[data-test-stack-card]')
           .exists('the page stays on screen behind the alert');

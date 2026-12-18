@@ -9,8 +9,9 @@ import { modifier } from 'ember-modifier';
 import type MatrixService from '@cardstack/host/services/matrix-service';
 
 // What a tab still lets the user do once another tab switched accounts:
-// move around the page, select its text and copy it.
+// move around the page, select its text and copy it, and reload it.
 const NAVIGATION_KEYS = new Set([
+  'F5',
   'Tab',
   'Shift',
   'Control',
@@ -30,7 +31,7 @@ function leavesPageAlone(event: KeyboardEvent) {
   return (
     NAVIGATION_KEYS.has(event.key) ||
     ((event.metaKey || event.ctrlKey) &&
-      ['a', 'c'].includes(event.key.toLowerCase()))
+      ['a', 'c', 'r'].includes(event.key.toLowerCase()))
   );
 }
 
@@ -46,12 +47,29 @@ const REFUSED = [
   'drop',
 ];
 // Events the app's own handlers act on, but whose default action is what
-// selects text, so only the handlers are kept from them.
-const UNHEARD = ['pointerdown', 'mousedown', 'touchstart', 'dragstart'];
+// selects text, so only the handlers are kept from them. `input` and `change`
+// are here because the arrow keys the hold lets through still change a
+// focused radio button, range or select.
+const UNHEARD = [
+  'pointerdown',
+  'mousedown',
+  'touchstart',
+  'dragstart',
+  'input',
+  'change',
+];
 
 // Holds the page still behind the alert: nothing outside it can act, while
 // its text stays selectable and its fields can still be copied from.
 const holdPageStill = modifier((alert: HTMLElement) => {
+  // A modal dialog open on the page would cover the alert and make it inert,
+  // and the hold would refuse every way of closing the dialog. Nothing in one
+  // is lost by closing it: the hold would keep it from acting anyway.
+  for (let dialog of document.querySelectorAll<HTMLDialogElement>(
+    'dialog:modal',
+  )) {
+    dialog.close();
+  }
   let outside = (event: Event) =>
     !(event.target instanceof Node && alert.contains(event.target));
   let refuse = (event: Event) => {
@@ -103,9 +121,15 @@ export default class OtherTabSwitched extends Component {
   <template>
     {{#if this.matrixService.otherTabAccount}}
       <div class='other-tab-switched' {{holdPageStill}}>
+        {{! Focus lands on the alert rather than on Reload: the switch
+            usually lands while this tab is in the background, and a key
+            pressed on coming back would otherwise reload away unsaved text.
+            Reload is one Tab away. }}
         <Alert
           @tone='warning'
           @title='You switched accounts in another tab'
+          tabindex='-1'
+          {{focusOnInsert}}
           data-test-other-tab-switched
         >
           <:default>
@@ -118,10 +142,10 @@ export default class OtherTabSwitched extends Component {
           </:default>
           <:action>
             <Button
-              @variant='primary'
+              @tone='primary'
+              @appearance='accent'
               @shape='pill'
               {{on 'click' this.reload}}
-              {{focusOnInsert}}
               data-test-other-tab-reload
             >Reload</Button>
           </:action>

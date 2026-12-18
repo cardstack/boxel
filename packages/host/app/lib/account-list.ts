@@ -1,3 +1,5 @@
+import { isOnThisMachine } from './credential-fields';
+
 // The other accounts this browser keeps are listed by the secure origin, in a
 // frame in the account menu (`packages/secure-origin`'s
 // `security/account-frame.js`): their sessions stay on that origin, where
@@ -20,7 +22,7 @@ export function accountListURL(
     : `${secureOriginURL}/`;
   let url = new URL('accounts', base);
   let params = new URLSearchParams({ origin: pageOrigin }).toString();
-  if (!/localhost|127\.0\.0\.1|\[::1\]/i.test(pageOrigin)) {
+  if (!isOnThisMachine(pageOrigin)) {
     url.search = params;
   }
   url.hash = params;
