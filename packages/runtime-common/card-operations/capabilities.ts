@@ -565,13 +565,21 @@ function targetKey(target: string | ResolvedCodeRef): string {
 // truncated answer would read as "these are all denied" to the view driving
 // off it.
 //
-// A body that asks only `grantedPaths` may leave `checks` out.
+// A body that asks only `grantedPaths` may leave `checks` out, and one that
+// asks neither is asked about no pairs, so `{}` is answered with no answers.
+// A body that is not an object asks nothing anyone can read, and is refused.
 export function parseCapabilityChecks(body: unknown): CapabilityCheck[] {
-  let { checks, grantedPaths: asked } = (body ?? {}) as {
+  let isObject =
+    typeof body === 'object' && body !== null && !Array.isArray(body);
+  let { checks, grantedPaths: asked } = (isObject ? body : {}) as {
     checks?: unknown;
     grantedPaths?: unknown;
   };
-  if (checks === undefined && Array.isArray(asked)) {
+  if (
+    isObject &&
+    checks === undefined &&
+    (asked === undefined || Array.isArray(asked))
+  ) {
     return [];
   }
   if (!Array.isArray(checks)) {

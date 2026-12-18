@@ -601,10 +601,10 @@ export function realmAccessContract<C extends McpCaller>(
         });
       };
     tests[
-      'checkCapabilities: a call that asks neither kind of question is invalid input'
+      'checkCapabilities: a call that asks nothing is answered with no answers'
     ] = async (assert) => {
       let { url, reader } = await readWorkspace();
-      await refusedAs(assert, check(reader, {}, url), 'invalid-input');
+      assert.deepEqual(await check(reader, {}, url), { checks: [] });
     };
     tests[
       'checkCapabilities: a connection that may only read is told no about a write its user may make'

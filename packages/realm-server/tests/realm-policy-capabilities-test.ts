@@ -1277,7 +1277,9 @@ module(basename(import.meta.filename), function (hooks) {
 
     test('a body that is not a list of pairs is refused whole', async function (assert) {
       for (let body of [
-        {},
+        [],
+        'null',
+        { grantedPaths: 'read' },
         { checks: 'read' },
         { checks: [{ target: ROOM_204 }] },
       ]) {
@@ -1293,6 +1295,17 @@ module(basename(import.meta.filename), function (hooks) {
           `refused: ${JSON.stringify(body)}`,
         );
       }
+    });
+
+    test('a body that asks neither kind of question is answered with no answers', async function (assert) {
+      let response = await request
+        .post(`${path(EDUCATION)}_capabilities`)
+        .set('Accept', SupportedMimeType.JSON)
+        .set('Content-Type', SupportedMimeType.JSON)
+        .set('Authorization', AUTH.teacher())
+        .send({});
+      assert.strictEqual(response.status, 200);
+      assert.deepEqual(response.body, { checks: [] });
     });
 
     test('a body that is not JSON is refused with the error, as the check words its answers', async function (assert) {
