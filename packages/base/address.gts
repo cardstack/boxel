@@ -1,9 +1,16 @@
+import { fn, get } from '@ember/helper';
+import { action } from '@ember/object';
 import { contains, field, Component, FieldDef } from './card-api';
 import StringField from './string';
 import CountryField from './country';
 import MapPinIcon from '@cardstack/boxel-icons/map-pin';
-import { EntityDisplayWithIcon } from '@cardstack/boxel-ui/components';
-import { markdownEscape } from '@cardstack/boxel-ui/helpers';
+import { startCase } from 'lodash-es';
+import { markdownEscape, not } from '@cardstack/boxel-ui/helpers';
+import { EntityDisplay } from '@cardstack/pretui/components/entity-display';
+import { Field } from '@cardstack/pretui/components/field';
+import { Fieldset } from '@cardstack/pretui/components/fieldset';
+import { Input } from '@cardstack/pretui/components/input';
+import { ignoredByPasswordManagers } from './components/password-managers';
 
 function getAddressRows(
   addressLine1: string | undefined,
@@ -35,11 +42,140 @@ class Atom extends Component<typeof AddressField> {
     );
   }
   <template>
-    <EntityDisplayWithIcon @title={{this.label}}>
-      <:icon>
+    <EntityDisplay @title={{this.label}}>
+      <:visual>
         <MapPinIcon />
-      </:icon>
-    </EntityDisplayWithIcon>
+      </:visual>
+    </EntityDisplay>
+  </template>
+}
+
+type TextPart =
+  | 'addressLine1'
+  | 'addressLine2'
+  | 'city'
+  | 'state'
+  | 'postalCode'
+  | 'poBoxNumber';
+
+// The parts in the order the default edit template showed them, with the
+// country picker between the postal code and the PO box.
+const PARTS_BEFORE_COUNTRY: { key: TextPart; label: string }[] = [
+  { key: 'addressLine1', label: 'Address Line 1' },
+  { key: 'addressLine2', label: 'Address Line 2' },
+  { key: 'city', label: 'City' },
+  { key: 'state', label: 'State' },
+  { key: 'postalCode', label: 'Postal Code' },
+];
+
+// The fields this template lays out itself. Any other field, such as one a
+// subclass adds, follows them with its own edit component, as the default edit
+// template would show it.
+const OWN_FIELDS = new Set([
+  'id',
+  'addressLine1',
+  'addressLine2',
+  'city',
+  'state',
+  'postalCode',
+  'country',
+  'poBoxNumber',
+  'fullAddress',
+]);
+
+class Edit extends Component<typeof AddressField> {
+  @action setPart(key: TextPart, value: string) {
+    this.args.model[key] = value;
+  }
+
+  isOwnField = (key: string) => OWN_FIELDS.has(key);
+  labelFor = (key: string) => startCase(key);
+
+  <template>
+    <Fieldset
+      @legend='Address'
+      @hideLegend={{true}}
+      @disabled={{not @canEdit}}
+      class='address-edit'
+    >
+      {{#each PARTS_BEFORE_COUNTRY as |part|}}
+        <Field
+          @label={{part.label}}
+          @reserveMessage={{false}}
+          data-test-field={{part.key}}
+        >
+          <:default as |controlId|>
+            <Input
+              @controlId={{controlId}}
+              @value={{get @model part.key}}
+              @onInput={{fn this.setPart part.key}}
+              @disabled={{not @canEdit}}
+              {{ignoredByPasswordManagers}}
+            />
+          </:default>
+        </Field>
+      {{/each}}
+      <Field
+        @label='Country'
+        @labelTag='span'
+        @reserveMessage={{false}}
+        data-test-field='country'
+      >
+        {{! the picker renders inside the field's own wrapper, which would
+            otherwise shrink to the picker's width }}
+        <div class='country'>
+          <@fields.country />
+        </div>
+      </Field>
+      <Field
+        @label='PO Box Number'
+        @reserveMessage={{false}}
+        data-test-field='poBoxNumber'
+      >
+        <:default as |controlId|>
+          <Input
+            @controlId={{controlId}}
+            @value={{@model.poBoxNumber}}
+            @onInput={{fn this.setPart 'poBoxNumber'}}
+            @disabled={{not @canEdit}}
+            {{ignoredByPasswordManagers}}
+          />
+        </:default>
+      </Field>
+      {{#each-in @fields as |key PartField|}}
+        {{#unless (this.isOwnField key)}}
+          <Field
+            @label={{this.labelFor key}}
+            @labelTag='span'
+            @reserveMessage={{false}}
+            data-test-field={{key}}
+          >
+            <div class='part'>
+              <PartField />
+            </div>
+          </Field>
+        {{/unless}}
+      {{/each-in}}
+      <Field
+        @label='Full Address'
+        @labelTag='span'
+        @reserveMessage={{false}}
+        data-test-field='fullAddress'
+      >
+        {{@model.fullAddress}}
+      </Field>
+    </Fieldset>
+    <style scoped>
+      .address-edit {
+        /* the app's full control size, as the country picker has */
+        --pretui-field-h: var(--boxel-form-control-height);
+        --pretui-field-font-size: var(--boxel-font-size-sm);
+      }
+      .country,
+      .part {
+        justify-self: stretch;
+      }
+    </style>
   </template>
 }
 
@@ -93,6 +229,7 @@ export default class AddressField extends FieldDef {
   };
 
   static atom = Atom;
+  static edit = Edit;
 
   // CS-10786: emit the address as a CommonMark hard-break-delimited block so
   // downstream consumers preserve line structure. Each logical row is
