@@ -847,7 +847,11 @@ function rejectionMessage(jobId: number, result: PgPrimitive): string {
 // `jobs_finished` notification) and on every poll tick. The poll is the
 // guarantee: a slow or failed LISTEN must never block the answer or the
 // timeout. Every waiter shares the adapter's one LISTEN connection, so many
-// concurrent waits cost no extra connections.
+// concurrent waits cost no extra connections. The notification carries no
+// payload, so any job finishing anywhere wakes every waiter: checks start at
+// least `RECHECK_MIN_GAP_MS` apart, which bounds each waiter's queries while
+// jobs keep finishing elsewhere and delays its answer by at most that gap.
+const RECHECK_MIN_GAP_MS = 250;
 async function waitForJobsFinished(
   dbAdapter: DBAdapter,
   check: () => Promise<boolean>,
@@ -870,8 +874,12 @@ async function waitForJobsFinished(
   };
   // One check at a time: a signal that arrives while one runs asks for one
   // more after it, so a burst of finished jobs costs two checks, not one each.
+  // A signal that comes sooner than the minimum gap after the last check
+  // started waits out the rest of the gap.
   let checking = false;
   let checkAgain = false;
+  let lastCheckAt = Date.now();
+  let gapTimer: ReturnType<typeof setTimeout> | undefined;
   let recheck = () => {
     if (settled) {
       return;
@@ -880,7 +888,16 @@ async function waitForJobsFinished(
       checkAgain = true;
       return;
     }
+    let wait = lastCheckAt + RECHECK_MIN_GAP_MS - Date.now();
+    if (wait > 0) {
+      gapTimer ??= setTimeout(() => {
+        gapTimer = undefined;
+        recheck();
+      }, wait);
+      return;
+    }
     checking = true;
+    lastCheckAt = Date.now();
     check()
       .then(
         (done) => {
@@ -935,6 +952,7 @@ async function waitForJobsFinished(
   } finally {
     clearInterval(poll);
     clearTimeout(timer);
+    clearTimeout(gapTimer);
     await subscription?.unsubscribe();
   }
 }
