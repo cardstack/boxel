@@ -352,6 +352,13 @@ module('Pretui | known date | render', function (hooks) {
         );
       }
     }
+    let disabled = document.querySelector<HTMLElement>('[data-test-disabled]')!;
+    assert.strictEqual(disabled.dataset['invalid'], undefined, 'a disabled date shows no issue');
+    assert.strictEqual(
+      disabled.querySelector('[data-test-pretui-known-date-verdict]')!.textContent!.trim(),
+      '',
+      'its verdict line does not name the problem',
+    );
   });
 
   test('the field order follows the locale, and only the order', async function (assert) {

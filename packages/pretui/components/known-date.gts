@@ -518,14 +518,11 @@ export class KnownDate extends Component<KnownDateSignature> {
   get verdictId(): string {
     return this.guid + '-known-verdict';
   }
-  /** the hint, then the verdict line while it shows an issue on an enabled
-   *  control */
+  /** the hint, then the verdict line while it shows an issue */
   get describedBy(): string | undefined {
     let ids = [
       this.args.hint ? this.hintId : undefined,
-      this.invalid && !this.args.quiet && !this.args.disabled
-        ? this.verdictId
-        : undefined,
+      this.invalid && !this.args.quiet ? this.verdictId : undefined,
     ].filter(Boolean);
     return ids.length ? ids.join(' ') : undefined;
   }
@@ -562,8 +559,9 @@ export class KnownDate extends Component<KnownDateSignature> {
       max: this.args.max,
     });
   }
+  // A disabled control can't be fixed, so its issue isn't shown.
   get invalid(): boolean {
-    return this.result.issue !== undefined;
+    return this.result.issue !== undefined && !this.args.disabled;
   }
 
   /** The parsed date written out in full, for the reader to check against
@@ -593,7 +591,7 @@ export class KnownDate extends Component<KnownDateSignature> {
     return knownDatePhrase(iso, reference);
   }
   get verdict(): string {
-    if (this.result.issue) {
+    if (this.invalid && this.result.issue) {
       return this.result.issue;
     }
     if (!this.echo) {
