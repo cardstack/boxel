@@ -16,14 +16,17 @@ import {
   type ModuleRenderResponse,
   type RenderRouteOptions,
 } from '@cardstack/runtime-common';
+import { RealmPaths } from '@cardstack/runtime-common/paths';
 import {
   defineProcedure,
   ProcedureFailure,
 } from '@cardstack/runtime-common/realm-procedures/contract';
+import type { Refusal } from '@cardstack/runtime-common/realm-procedures/refusal';
 import type { UserRequester } from '@cardstack/runtime-common/realm-procedures/requester';
 import type { ServerClearance } from '../clearance.ts';
 import type { ServerDescriptor, ServerProcedure } from '../procedure.ts';
 import type { RealmServerDeps } from '../server.ts';
+import { invalidInput } from '../work-refusals.ts';
 
 export interface PrerenderModuleInput {
   // The module to load, in the target realm.
@@ -93,7 +96,7 @@ async function prerenderModuleRun(
   { url, renderOptions }: PrerenderModuleInput,
   clearance: ServerClearance<UserRequester>,
   { prerenderer, dbAdapter, createPrerenderAuth }: Reads,
-): Promise<ModuleRenderResponse> {
+): Promise<ModuleRenderResponse | Refusal> {
   if (!prerenderer) {
     throw new ProcedureFailure(
       500,
@@ -105,6 +108,19 @@ async function prerenderModuleRun(
     throw new Error(`prerenderModule was cleared for a ${subject.kind}`);
   }
   let { realm, actions } = subject;
+  // The tab loads the module under a session for this realm alone, so the
+  // module must be one of the realm's: a URL anywhere else would run under
+  // this realm's session. A caller naming a realm and a module outside it
+  // sent input that contradicts itself.
+  let moduleURL: URL;
+  try {
+    moduleURL = new URL(url);
+  } catch {
+    return invalidInput(requester, `Invalid url: ${url} is not a URL`);
+  }
+  if (!new RealmPaths(new URL(realm)).inRealm(moduleURL)) {
+    return invalidInput(requester, `${url} is not in realm ${realm}`);
+  }
   // The effective set the realm itself enforces, which Clear read: its
   // `users` and `*` grants unioned with the caller's own row. A session whose
   // permissions claim differs from that union is rejected by the realm, so

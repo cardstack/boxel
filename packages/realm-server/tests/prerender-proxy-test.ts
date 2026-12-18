@@ -555,6 +555,58 @@ module(basename(import.meta.filename), function () {
       );
     });
 
+    test('refuses a module URL that is not one of the target realm’s', async function (assert) {
+      let realm = 'http://example.test/';
+      let dbAdapter = makeDbAdapter([
+        {
+          username: '@someone:localhost',
+          read: true,
+          write: false,
+          realm_owner: false,
+        },
+      ]);
+      let { prerenderer, renderCalls } = makePrerenderer();
+      let app = new Koa();
+      let router = new Router();
+      router.post(
+        '/_prerender-module',
+        jwtMiddleware(realmSecretSeed, dbAdapter),
+        moduleCheck(dbAdapter, prerenderer),
+      );
+      app.use(router.routes());
+      let token = createJWT(
+        { user: '@someone:localhost', sessionRoom: '!room:localhost' },
+        realmSecretSeed,
+      );
+      async function check(url: string) {
+        return await supertest(app.callback())
+          .post('/_prerender-module')
+          .set('Authorization', `Bearer ${token}`)
+          .send({ data: { attributes: { realm, url } } });
+      }
+
+      let notAURL = await check('module.gts');
+      assert.strictEqual(notAURL.status, 400, 'a url that is not a URL');
+      assert.true(
+        notAURL.text.includes('Invalid url: module.gts is not a URL'),
+        notAURL.text,
+      );
+
+      for (let url of [
+        'http://elsewhere.test/module.gts',
+        'http://example.test.elsewhere/module.gts',
+      ]) {
+        let outside = await check(url);
+        assert.strictEqual(outside.status, 400, `${url} is outside the realm`);
+        assert.true(
+          outside.text.includes(`${url} is not in realm ${realm}`),
+          outside.text,
+        );
+      }
+
+      assert.deepEqual(renderCalls, [], 'nothing renders');
+    });
+
     test('drops a caller-supplied loaderEpoch and clearCache before it reaches the prerenderer', async function (assert) {
       let { prerenderer, renderCalls } = makePrerenderer();
       let realm = 'http://example.test/';
