@@ -97,7 +97,8 @@ export const LINT_THREAD_START_TIMEOUT_MS = 300_000;
 
 // A thread start that takes at least this long is logged as a warning, with
 // the time each step took.
-export const SLOW_LINT_THREAD_START_MS = 10_000;
+// EXPERIMENT ONLY: log every start of the shared thread, fast or slow.
+export const SLOW_LINT_THREAD_START_MS = 0;
 
 // What a lint reports as it goes: its thread is still starting, or one of its
 // passes completed.
@@ -198,8 +199,18 @@ export class LintThread {
   }
 
   #start(): Worker {
+    // EXPERIMENT ONLY: delay the first start of the shared thread, to stand
+    // in for a slow engine load on a busy CI runner.
+    let startDelayMs = 0;
+    if (this === sharedLintThread && !experimentDelayUsed) {
+      experimentDelayUsed = true;
+      startDelayMs = Number(
+        process.env.LINT_THREAD_EXPERIMENT_START_DELAY_MS ?? 0,
+      );
+    }
     let worker = new Worker(new URL('./lint-thread.ts', import.meta.url), {
       resourceLimits: { maxOldGenerationSizeMb: this.heapLimitMb },
+      workerData: { startDelayMs },
     });
     worker.unref();
     let startup: LintThreadStartup = {
@@ -373,6 +384,7 @@ function describeStartupIo({
 }
 
 let sharedLintThread: LintThread | undefined;
+let experimentDelayUsed = false;
 
 const lintThreadLog = logger('lint-thread');
 

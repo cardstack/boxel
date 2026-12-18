@@ -4,7 +4,7 @@
 // at a time and gets back `{ id, result }`, or `{ id, error }` when the
 // engines threw. While a lint runs, the thread posts `{ id, pass }` as each of
 // its passes completes.
-import { parentPort } from 'node:worker_threads';
+import { parentPort, workerData } from 'node:worker_threads';
 
 import {
   lintOne,
@@ -42,16 +42,21 @@ function post(response: LintThreadResponse) {
 
 // A failed load is not reported here: each lint that needs the engine meets
 // the same rejection and returns it as its own error.
-let enginesLoaded = loadEngines((stage) => {
-  let { user, system } = process.threadCpuUsage();
-  post({
-    engineStage: {
-      stage,
-      at: Date.now(),
-      cpuMs: Math.round((user + system) / 1000),
-    },
-  });
-})
+// EXPERIMENT ONLY: see LINT_THREAD_EXPERIMENT_START_DELAY_MS in lint.ts.
+let startDelayMs = Number(workerData?.startDelayMs ?? 0);
+let enginesLoaded = new Promise((r) => setTimeout(r, startDelayMs))
+  .then(() =>
+    loadEngines((stage) => {
+      let { user, system } = process.threadCpuUsage();
+      post({
+        engineStage: {
+          stage,
+          at: Date.now(),
+          cpuMs: Math.round((user + system) / 1000),
+        },
+      });
+    }),
+  )
   .catch(() => {})
   .finally(() => post({ ready: true }));
 
