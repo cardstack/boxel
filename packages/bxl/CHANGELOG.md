@@ -14,8 +14,9 @@ versions may change syntax behavior until `1.0.0`.
 
 - **Card-input builtins.** A computed field can now read what a JavaScript
   `computeVia` reached for outside the card's fields: `cardDisplayName()`
-  (the type's display name), `cardMeta(key)` / `cardMeta()` (the card's
-  metadata, such as `lastModified`), `resolveURL(ref)` /
+  (the type's display name), `cardMeta("lastModified")` / `cardMeta()` (when
+  the card last changed, the one metadata key whose indexed value matches a
+  live read), `resolveURL(ref)` /
   `resolveURL(ref, base)` (a URL resolved against the card's id or a field
   value's location, keeping a prefix-form id inside its realm),
   `formatNumber(n)` / `formatNumber(n, decimals)`

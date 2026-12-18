@@ -392,13 +392,13 @@ A few inputs a formula needs aren't fields. These builtins read them from
 the card the formula runs on, or, after a path, from whatever card or field
 value the path reached. Each one is deterministic and allowed in `derive`:
 
-| Builtin                                        | Answers                                                                                                          | JavaScript it replaces                      |
-| ---------------------------------------------- | ---------------------------------------------------------------------------------------------------------------- | ------------------------------------------- |
-| `cardDisplayName()`                            | The display name of the card's type, or of a field value's field type                                            | `this.constructor.displayName`              |
-| `cardMeta("key")`, `cardMeta()`                | One key of the metadata the realm keeps beside the card's fields, such as `lastModified` (seconds), or all of it | `getCardMeta(this, 'key')`                  |
-| `resolveURL(ref)`, `resolveURL(ref, base)`     | `ref` resolved against the card's id, or a field value's location, or `base`                                     | `new URL(ref, this[relativeTo])`            |
-| `formatNumber(n)`, `formatNumber(n, decimals)` | `n` as `toLocaleString('en-US')` writes it, whatever the host's locale                                           | `n.toLocaleString()`                        |
-| `markdownText(s)`                              | The text a reader sees in a Markdown body, on one line                                                           | Stripping Markdown with regular expressions |
+| Builtin                                        | Answers                                                                                         | JavaScript it replaces                      |
+| ---------------------------------------------- | ----------------------------------------------------------------------------------------------- | ------------------------------------------- |
+| `cardDisplayName()`                            | The display name of the card's type, or of a field value's field type                           | `this.constructor.displayName`              |
+| `cardMeta("lastModified")`, `cardMeta()`       | When the card last changed, in seconds, or `{ lastModified }`; any other key is an error        | `getCardMeta(this, 'lastModified')`         |
+| `resolveURL(ref)`, `resolveURL(ref, base)`     | `ref` resolved against the card's id, or a field value's location, or `base`                    | `new URL(ref, this[relativeTo])`            |
+| `formatNumber(n)`, `formatNumber(n, decimals)` | `n` as `toLocaleString('en-US')` writes it, whatever the host's locale                          | `n.toLocaleString()`                        |
+| `markdownText(s)`                              | The text a reader sees in a Markdown body, on one line, with links, escapes and markup resolved | Stripping Markdown with regular expressions |
 
 ```bxl
 IF(LEN(TRIM(Title)) > 0, Title, "Untitled " & cardDisplayName())
@@ -409,8 +409,11 @@ Customer | cardDisplayName()
 
 Write them with parentheses: with them, any casing calls the builtin, but a
 bare PascalCase `CardDisplayName` in readable syntax is a field label and
-reads as `null`. A prefix-form `ref` (`@scope/name/…`) is already absolute,
-and against a prefix-form base a reference resolves inside that realm. A
+reads as `null`. `cardMeta` reads only `lastModified`: the realm fills in
+its other metadata after indexing or when it serves the card, so a computed
+field that stored it would disagree with the live card. A prefix-form `ref`
+(`@scope/name/…`) is already absolute, and against a prefix-form base a
+reference resolves inside that realm, `$REALM/…` from its root. A
 value that isn't a card or field value has no type, metadata or location,
 so these read as `null` there, as does a relative reference with nothing to
 resolve against.

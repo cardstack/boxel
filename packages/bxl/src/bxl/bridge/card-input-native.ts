@@ -60,6 +60,18 @@ function metaOf(card: object): Record<string, unknown> | null {
     : null;
 }
 
+// The metadata keys a computed field may read: those the indexing render
+// gives a card with the same value a live read of the card has. The realm
+// adds the others after the render (`resourceCreatedAt`), only to the
+// documents it serves (`generation`, `renderError`), or from its current
+// settings (`realmInfo`), so an indexed value of theirs would be `null` or
+// stale while the live card shows another.
+const STABLE_META_KEYS = ['lastModified'];
+
+function stableMetaValue(meta: Record<string, unknown>, key: string): unknown {
+  return Object.hasOwn(meta, key) ? deepClone(meta[key] ?? null) : null;
+}
+
 /** Where a relative URL on this card resolves from: its id, else its location. */
 function baseOf(card: object): string | null {
   for (const read of [
@@ -90,7 +102,13 @@ const PLACEHOLDER_ORIGIN = 'https://bxl-relative.invalid/';
  * (`@scope/name/…`) comes back unchanged. Against a prefix-form base the
  * reference resolves inside the base's realm, the `@scope/name` namespace of
  * its first two segments, as `resolveRRIReference` in runtime-common does: a
- * root-relative path starts at the realm's root, and `..` stops there.
+ * root-relative path starts at the realm's root, `..` stops there, and
+ * `$REALM/…` names a path from the realm's root.
+ *
+ * Two answers differ from `resolveRRIReference`, which returns a reference
+ * it can't place unchanged: `$REALM/…` against a URL base, whose realm root
+ * the base doesn't say, and a protocol-relative `//host/…` against a base
+ * that isn't a URL, which has no scheme to lend it, both give `null`.
  */
 function resolveReference(reference: unknown, base: unknown): string | null {
   if (typeof reference !== 'string') {
@@ -98,6 +116,15 @@ function resolveReference(reference: unknown, base: unknown): string | null {
   }
   if (reference.startsWith('@')) {
     return reference;
+  }
+  if (reference.startsWith('$REALM/')) {
+    if (typeof base !== 'string' || !base.startsWith('@')) {
+      return null;
+    }
+    const [scope, name] = base.split('/');
+    return name === undefined
+      ? null
+      : `${scope}/${name}/${reference.slice('$REALM/'.length)}`;
   }
   if (SCHEME.test(reference)) {
     try {
@@ -125,7 +152,7 @@ function resolveReference(reference: unknown, base: unknown): string | null {
     }
     const resolved = new URL(reference, new URL(path, PLACEHOLDER_ORIGIN));
     if (resolved.origin !== new URL(PLACEHOLDER_ORIGIN).origin) {
-      return resolved.href;
+      return null;
     }
     const resolvedPath = `${resolved.pathname}${resolved.search}${resolved.hash}`;
     return namespace ? `${namespace}${resolvedPath}` : resolvedPath.slice(1);
@@ -179,24 +206,45 @@ function numberFormat(decimals: number | undefined): Intl.NumberFormat {
 }
 
 const FENCED_CODE = /```[\s\S]*?```|~~~[\s\S]*?~~~/g;
-const INLINE_CODE = new RegExp('`[^`\\n]*`', 'g');
-const IMAGE_OR_LINK = /!?\[([^\]]*)\]\([^)]*\)/g;
-const HTML_TAG = /<\/?[a-z][^>]*>/gi;
+// Every inline pattern caps the span it may cross, so a body with many
+// unclosed openers takes time linear in its length rather than quadratic.
+// Regex work isn't counted against the runtime's step budget, so this is the
+// only bound on it. Markup spanning more than the cap is left as written.
+const INLINE_CODE = new RegExp('`[^`\\n]{0,1000}`', 'g');
+// A backslash-escaped punctuation mark is that mark, never markup, so it is
+// held aside as a private-use character until the markup is gone.
+const ESCAPED = /\\([!-/:-@[-`{-~])/g;
+const ESCAPE_BASE = 0xe000;
+const HELD_ESCAPE = /[\ue000-\ue07f]/g;
+const LINK_DEFINITION = /^[ \t]{0,3}\[([^\]\n]{1,500})\]:[ \t]*\S.*$/gm;
+const IMAGE_OR_LINK = /!?\[([^\]\n]{0,500})\]\([^)\n]{0,1000}\)/g;
+const REFERENCE_LINK = /!?\[([^\]\n]{0,500})\]\[[^\]\n]{0,500}\]/g;
+const SHORTCUT_LINK = /!?\[([^\]\n]{1,500})\]/g;
+const AUTOLINK =
+  /<([a-z][a-z0-9+.-]{1,31}:[^\s<>]{0,1000}|[^\s<>@]{1,256}@[^\s<>]{1,256})>/gi;
+const HTML_TAG = /<\/?[a-z][^>\n]{0,500}>/gi;
 const LINE_MARKER =
   /^[ \t]*(?:#{1,6}[ \t]+|>[ \t]?|[-*+][ \t]+|\d+[.)][ \t]+)/gm;
 const THEMATIC_BREAK = /^[ \t]*([-*_])(?:[ \t]*\1){2,}[ \t]*$/gm;
-const EMPHASIS = /(\*{1,3}|~~)(?=\S)([\s\S]*?\S)\1/g;
+// The `===` or `---` line under a setext heading.
+const SETEXT_UNDERLINE = /^[ \t]{0,3}(?:=+|-+)[ \t]*$/gm;
+const EMPHASIS = /(\*{1,3}|~~)(?=\S)([\s\S]{0,1000}?\S)\1/g;
 // Underscores mark emphasis only at a word's edge, as in CommonMark, so
 // `snake_case_name` keeps its underscores.
 const UNDERSCORE_EMPHASIS =
-  /(?<![\p{L}\p{N}_])(_{1,3})(?=\S)([\s\S]*?\S)\1(?![\p{L}\p{N}_])/gu;
+  /(?<![\p{L}\p{N}_])(_{1,3})(?=\S)([\s\S]{0,1000}?\S)\1(?![\p{L}\p{N}_])/gu;
+// Emphasis nests, `***x***` and `**_x_**`; deeper nesting than this is left.
+const EMPHASIS_PASSES = 4;
 const WHITESPACE = /\s+/g;
 
 /**
  * The text a reader sees in a Markdown body, as one line: code blocks and
- * inline code dropped, links and images reduced to their text, heading,
- * quote and list markers and emphasis removed, whitespace collapsed to single
- * spaces. `words(markdownText(Body))` counts its words.
+ * inline code dropped; inline, reference and shortcut links and images
+ * reduced to their text, autolinks to their address, and link definitions
+ * dropped; heading, quote and list markers, setext underlines, thematic
+ * breaks, HTML tags and emphasis removed; backslash escapes resolved;
+ * whitespace collapsed to single spaces. `words(markdownText(Body))` counts
+ * its words.
  */
 function markdownText(value: unknown): string | null {
   if (typeof value !== 'string') {
@@ -205,16 +253,36 @@ function markdownText(value: unknown): string | null {
   let text = value
     .replace(FENCED_CODE, ' ')
     .replace(INLINE_CODE, ' ')
+    .replace(ESCAPED, (_match, mark: string) =>
+      String.fromCharCode(ESCAPE_BASE + mark.charCodeAt(0)),
+    );
+  const labels = new Set<string>();
+  text = text.replace(LINK_DEFINITION, (_match, label: string) => {
+    labels.add(label.trim().toLowerCase());
+    return ' ';
+  });
+  text = text
     .replace(IMAGE_OR_LINK, '$1')
+    .replace(REFERENCE_LINK, '$1')
+    .replace(SHORTCUT_LINK, (match, label: string) =>
+      labels.has(label.trim().toLowerCase()) ? label : match,
+    )
+    .replace(AUTOLINK, '$1')
     .replace(HTML_TAG, ' ')
     .replace(THEMATIC_BREAK, ' ')
+    .replace(SETEXT_UNDERLINE, ' ')
     .replace(LINE_MARKER, '');
-  // Emphasis nests, `***x***` and `**_x_**`, so strip until nothing changes.
-  for (let previous = ''; previous !== text; ) {
-    previous = text;
+  for (let pass = 0; pass < EMPHASIS_PASSES; pass++) {
+    const previous = text;
     text = text.replace(EMPHASIS, '$2').replace(UNDERSCORE_EMPHASIS, '$2');
+    if (text === previous) break;
   }
-  return text.replace(WHITESPACE, ' ').trim();
+  return text
+    .replace(HELD_ESCAPE, (held) =>
+      String.fromCharCode(held.charCodeAt(0) - ESCAPE_BASE),
+    )
+    .replace(WHITESPACE, ' ')
+    .trim();
 }
 
 const bareNativeFilters: Record<string, BareNativeFilter> = {
@@ -225,7 +293,11 @@ const bareNativeFilters: Record<string, BareNativeFilter> = {
   'cardMeta/0': function* (input) {
     const card = cardBehind(input);
     const meta = card ? metaOf(card) : null;
-    yield meta ? deepClone(meta) : null;
+    yield meta
+      ? Object.fromEntries(
+          STABLE_META_KEYS.map((key) => [key, stableMetaValue(meta, key)]),
+        )
+      : null;
   },
   'cardMeta/1': function* (input, key) {
     if (typeof key !== 'string') {
@@ -235,10 +307,16 @@ const bareNativeFilters: Record<string, BareNativeFilter> = {
         }.`,
       );
     }
+    if (!STABLE_META_KEYS.includes(key)) {
+      throw new JqArgumentError(
+        `cardMeta(key) reads ${STABLE_META_KEYS.map((k) => JSON.stringify(k)).join(', ')}, ` +
+          `not ${JSON.stringify(key)}: the indexed value of any other ` +
+          `metadata differs from a live read of the card.`,
+      );
+    }
     const card = cardBehind(input);
     const meta = card ? metaOf(card) : null;
-    const value = meta && Object.hasOwn(meta, key) ? (meta[key] ?? null) : null;
-    yield deepClone(value);
+    yield meta ? stableMetaValue(meta, key) : null;
   },
   'resolveURL/1': function* (input, reference) {
     const card = cardBehind(input);

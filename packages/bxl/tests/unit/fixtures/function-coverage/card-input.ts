@@ -71,17 +71,31 @@ export const cardInputCases: CoverageCase[] = [
     expected: card[META].lastModified,
   },
   {
+    // A card with no metadata has no lastModified.
     covers: 'cardMeta/1',
-    source: 'cardMeta("notAKey")',
-    input: card,
+    source: 'cardMeta("lastModified")',
+    input: venue,
     expected: null,
+  },
+  {
+    // Present on the card, but its indexed value isn't the live one.
+    covers: 'cardMeta/1',
+    source: 'cardMeta("realmURL")',
+    input: card,
+    throws: /cardMeta\(key\) reads "lastModified", not "realmURL"/,
+  },
+  {
+    covers: 'cardMeta/1',
+    source: 'cardMeta("resourceCreatedAt")',
+    input: card,
+    throws: /cardMeta\(key\) reads "lastModified", not "resourceCreatedAt"/,
   },
   {
     // A key off the prototype chain is not metadata.
     covers: 'cardMeta/1',
     source: 'cardMeta("toString")',
     input: card,
-    expected: null,
+    throws: /cardMeta\(key\) reads "lastModified", not "toString"/,
   },
   {
     covers: 'cardMeta/1',
@@ -93,7 +107,7 @@ export const cardInputCases: CoverageCase[] = [
     covers: 'cardMeta/0',
     source: 'cardMeta()',
     input: card,
-    expected: card[META],
+    expected: { lastModified: card[META].lastModified },
   },
   {
     covers: 'cardMeta/0',
@@ -162,6 +176,28 @@ export const cardInputCases: CoverageCase[] = [
     source: 'resolveURL("../a?q=1#h", "@cardstack/catalog/Listing/l-1")',
     expected: '@cardstack/catalog/a?q=1#h',
   },
+  {
+    covers: 'resolveURL/2',
+    source: 'resolveURL("$REALM/x.png", "@cardstack/catalog/Listing/l-1")',
+    expected: '@cardstack/catalog/x.png',
+  },
+  {
+    // A URL base doesn't say where its realm's root is.
+    covers: 'resolveURL/2',
+    source: 'resolveURL("$REALM/x.png", "https://realm.example/a/b")',
+    expected: null,
+  },
+  {
+    // A prefix-form base has no scheme to lend a protocol-relative reference.
+    covers: 'resolveURL/2',
+    source: 'resolveURL("//cdn.example/x", "@cardstack/catalog/Listing/l-1")',
+    expected: null,
+  },
+  {
+    covers: 'resolveURL/2',
+    source: 'resolveURL("//cdn.example/x", "https://realm.example/a/b")',
+    expected: new URL('//cdn.example/x', 'https://realm.example/a/b').href,
+  },
   ...formatValues.map(
     (value): CoverageCase => ({
       covers: 'formatNumber/1',
@@ -215,6 +251,37 @@ export const cardInputCases: CoverageCase[] = [
     source: 'markdownText(.)',
     input: 'Set _max_retries_ in snake_case_name\n\n---\n\n__done__',
     expected: 'Set max_retries in snake_case_name done',
+  },
+  {
+    // An escaped mark is text; an autolink reads as its address.
+    covers: 'markdownText/1',
+    source: 'markdownText(.)',
+    input: 'A \\*literal\\* star, \\_x\\_ and \\[y\\] at <https://x.example/a>',
+    expected: 'A *literal* star, _x_ and [y] at https://x.example/a',
+  },
+  {
+    // A setext heading's underline is not a word.
+    covers: 'markdownText/1',
+    source: 'words(markdownText(.))',
+    input: 'Big Title\n=========\n\nSmaller one\n---\n\nBody text',
+    expected: 6,
+  },
+  {
+    // Reference and shortcut links read as their text; definitions are dropped.
+    covers: 'markdownText/1',
+    source: 'markdownText(.)',
+    input:
+      'See [the docs][d], [Spec][] and [home].\n\n' +
+      '[d]: https://x.example/docs\n[spec]: https://x.example/spec "Spec"\n' +
+      '[home]: /',
+    expected: 'See the docs, Spec and home.',
+  },
+  {
+    // Unclosed openers in a large body stay as written, in linear time.
+    covers: 'markdownText/1',
+    source: 'markdownText(.)',
+    input: '*a _a ~~a [a <a '.repeat(20000),
+    expected: '*a _a ~~a [a <a '.repeat(20000).trim(),
   },
   {
     covers: 'markdownText/1',

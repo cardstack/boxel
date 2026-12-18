@@ -452,7 +452,7 @@ JavaScript `computeVia` reached for outside the card's fields:
 `cardDisplayName/0`, `cardMeta/0` and `/1`, `resolveURL/1` and `/2`,
 `formatNumber/1` and `/2`, `markdownText/1`. They live in the eager
 `card-input` library, which `DEFAULT_BUILTIN_LIBRARIES` includes, so every
-computed field resolves them. Five rules hold them together:
+computed field resolves them. Seven rules hold them together:
 
 - **They read the raw card, not the lazy view.** A card reaches a builtin as
   the facade `materializeCardInput` built, which has no class and no
@@ -485,8 +485,24 @@ computed field resolves them. Five rules hold them together:
   `resolveRRIReference` (`packages/runtime-common/realm-identifiers.ts`): a
   prefix-form reference comes back unchanged, and against a prefix-form base
   the `@scope/name` namespace is split off before the path resolves, so `/`
-  and `..` stop at the realm's root. A change to either resolver needs the
-  other, and the prefix-form coverage cases, changed with it.
+  and `..` stop at the realm's root, and `$REALM/` starts there. Two answers
+  differ on purpose, where runtime-common hands the reference back unplaced:
+  `$REALM/` against a URL base and a protocol-relative `//host` against a
+  prefix-form base give `null`. A change to either resolver needs the other,
+  and the prefix-form coverage cases, changed with it.
+- **`cardMeta` reads only keys whose indexed value is the live one.**
+  `STABLE_META_KEYS` holds `lastModified`, the one key the indexing render
+  sets as a live read sees it. The realm adds `resourceCreatedAt` after the
+  render, `generation` and `renderError` only to served documents, and
+  `realmInfo` from its current settings, so a stored computed reading them
+  would index `null` or a stale value. Add a key only once the render route
+  gives it the live value.
+- **`markdownText`'s patterns cap every span.** Regex work isn't counted
+  against the runtime's step budget, so an uncapped lazy span such as
+  `[\s\S]*?` makes a body of unclosed openers (`_a _a …`) quadratic: 15 s at
+  240 KB. Each inline pattern caps what it may cross, the emphasis loop stops
+  after `EMPHASIS_PASSES`, and the coverage cases include a large body of
+  unclosed openers.
 
 ## Key files
 

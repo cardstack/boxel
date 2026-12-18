@@ -189,7 +189,7 @@ reached, rather than its fields.
 | Name                    | Case      | Source | Purpose                                                           |
 | ----------------------- | --------- | ------ | ----------------------------------------------------------------- |
 | `cardDisplayName()`     | camelCase | BXL    | Display name of the card's type, or a field value's field type.   |
-| `cardMeta(key)`         | camelCase | BXL    | One key of the card's metadata, such as `lastModified`.           |
+| `cardMeta(key)`         | camelCase | BXL    | When the card last changed, in seconds: `lastModified` only.      |
 | `resolveURL(ref)`       | camelCase | BXL    | `ref` resolved against the card's id or a field's location.       |
 | `resolveURL(ref, base)` | camelCase | BXL    | `ref` resolved against `base`.                                    |
 | `formatNumber(n, d)`    | camelCase | BXL    | `n` grouped as `toLocaleString('en-US')` writes it; `d` decimals. |
