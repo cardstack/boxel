@@ -6,7 +6,7 @@ A numeric text field with min/max clamping and decimal-precision rounding. Use i
 
 ```
 @value?, @min?, @max?, @precision?, @placeholder?
-@disabled?, @required?, @controlId?
+@disabled?, @required?, @controlId?, @describedBy?
 @onInput?(value: number | null)
 ```
 
@@ -18,7 +18,7 @@ A numeric text field with min/max clamping and decimal-precision rounding. Use i
 
 ## Prior art
 
-A **thin runtime wrap of boxel-ui's number input**, per the standing reuse directive — the parsing and commit machinery is boxel-ui's, and the wrapper re-dresses it through the semantic-token + `--boxel-*` channel with no CSS reaching boxel markup.
+A native `type="number"` input on Input's control (`internal/text-control`), with the clamp-and-round commit handled here.
 
 **Web Awesome `wa-number-input`** is the fullest reference: `step` (`number | 'any'`), `without-steppers`, `inputMode` (`numeric | decimal`), localized `increment`/`decrement` `aria-label`s, steppers auto-disabled at bounds, and the decrement button rendered _before_ the input in the DOM. **React Spectrum `NumberField`** takes `formatOptions` (an `Intl.NumberFormat` bag), `minValue`/`maxValue`/`step`, and picks `inputMode` from the format options and locale.
 

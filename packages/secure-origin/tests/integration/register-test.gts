@@ -36,7 +36,7 @@ const CLI = {
 
 const field = (name: string) => `[data-test-secure-field="${name}"]`;
 const error = (name: string) =>
-  `${field(name)} :is([data-test-boxel-input-error-message], [data-test-boxel-input-group-error-message])`;
+  `${field(name)} :is([data-test-pretui-text-control-error], [data-test-boxel-input-group-error-message])`;
 
 // A Matrix server that lets anyone register once their email is validated,
 // which it is once `validated()` is called.

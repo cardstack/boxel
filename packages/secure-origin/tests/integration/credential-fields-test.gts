@@ -73,7 +73,7 @@ const HINTS = [
 function inputs() {
   return [
     ...document.querySelectorAll<HTMLInputElement>(
-      '#credential-fields input[data-test-boxel-input]',
+      '#credential-fields input[data-test-pretui-text-control]',
     ),
   ];
 }
@@ -120,7 +120,7 @@ module('Integration | credential fields', function (hooks) {
       assert
         .dom('[data-test-password-field]')
         .hasAttribute('autocomplete', 'current-password')
-        .hasAttribute('data-test-boxel-input-validation-state', 'none');
+        .doesNotHaveAttribute('aria-invalid');
     });
   });
 
@@ -194,14 +194,12 @@ module('Integration | credential fields', function (hooks) {
       await blur('[data-test-new-password-field]');
       assert
         .dom('[data-test-new-password-field]')
-        .hasClass('invalid')
-        .hasAttribute('aria-invalid', 'true')
-        .hasAttribute('data-test-boxel-input-validation-state', 'invalid');
+        .hasAttribute('aria-invalid', 'true');
       assert
-        .dom('[data-test-boxel-input-error-message]')
+        .dom('[data-test-pretui-text-control-error]')
         .hasText('Password must be at least 8 characters long');
       let errorId = document
-        .querySelector('[data-test-boxel-input-error-message]')!
+        .querySelector('[data-test-pretui-text-control-error]')!
         .getAttribute('id');
       assert
         .dom('[data-test-new-password-field]')
@@ -210,10 +208,8 @@ module('Integration | credential fields', function (hooks) {
       await fillIn('[data-test-new-password-field]', 'shorter');
       assert
         .dom('[data-test-new-password-field]')
-        .doesNotHaveClass('invalid')
-        .doesNotHaveAttribute('aria-invalid')
-        .hasAttribute('data-test-boxel-input-validation-state', 'none');
-      assert.dom('[data-test-boxel-input-error-message]').doesNotExist();
+        .doesNotHaveAttribute('aria-invalid');
+      assert.dom('[data-test-pretui-text-control-error]').doesNotExist();
     });
 
     test('takes a value that arrives with only a `change` event', async function (assert) {
@@ -241,7 +237,7 @@ module('Integration | credential fields', function (hooks) {
       await triggerEvent('[data-test-password-field]', 'change');
       assert.strictEqual(frame.error('current'), 'Wrong password');
       assert
-        .dom('[data-test-boxel-input-error-message]')
+        .dom('[data-test-pretui-text-control-error]')
         .hasText('Wrong password');
     });
 
@@ -249,7 +245,7 @@ module('Integration | credential fields', function (hooks) {
       await renderForm('change-password');
       await fillIn('[data-test-new-password-field]', 'short');
       await blur('[data-test-new-password-field]');
-      assert.dom('[data-test-boxel-input-error-message]').exists();
+      assert.dom('[data-test-pretui-text-control-error]').exists();
       let input = document.querySelector('[data-test-new-password-field]')!;
       let labelId = input.getAttribute('aria-labelledby');
       assert.ok(labelId, 'the input names its label');
@@ -281,7 +277,7 @@ module('Integration | credential fields', function (hooks) {
       assert.strictEqual(described, input.getAttribute('aria-errormessage'));
       assert
         .dom(document.getElementById(described!))
-        .hasAttribute('data-test-boxel-input-error-message')
+        .hasAttribute('data-test-pretui-text-control-error')
         .hasText('Invalid password');
     });
 
@@ -294,9 +290,11 @@ module('Integration | credential fields', function (hooks) {
       });
       await settled();
       assert
-        .dom('[data-test-boxel-input-error-message]')
+        .dom('[data-test-pretui-text-control-error]')
         .hasText('Invalid password');
-      assert.dom('[data-test-current-password-field]').hasClass('invalid');
+      assert
+        .dom('[data-test-current-password-field]')
+        .hasAttribute('aria-invalid', 'true');
     });
 
     test('Enter in a field asks the app to submit', async function (assert) {

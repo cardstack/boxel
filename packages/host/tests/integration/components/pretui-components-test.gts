@@ -416,23 +416,6 @@ module('Integration | pretui components', function (hooks) {
     }
   });
 
-  test("an invalid Textarea leaves its end inset to BoxelInput's validation icon column", async function (assert) {
-    await renderComponent(
-      class TestDriver extends GlimmerComponent {
-        <template>
-          <PretuiTextarea @invalid={{true}} data-test-invalid />
-        </template>
-      },
-    );
-
-    let textarea = document.querySelector<HTMLElement>('[data-test-invalid]')!;
-    assert.strictEqual(
-      textarea.style.paddingInlineEnd,
-      '',
-      'no inline end padding overrides the column BoxelInput reserves',
-    );
-  });
-
   test('a disabled Input drops the error edge', async function (assert) {
     await renderComponent(
       class TestDriver extends GlimmerComponent {

@@ -7,11 +7,11 @@ import type { EmailFormatValidationError } from '@cardstack/boxel-ui/helpers';
 import { emit, firstDefined } from '../pretui-primitives';
 import type { ControlAliasArgs } from '../pretui-primitives';
 import { TYPED_FONT } from '../internal/extras';
-import { FieldDress } from '../internal/field-dress';
+import { BoxelInputDress } from '../internal/boxel-input-dress';
 
 // boxel-ui's validation engine (format checks, debounced feedback,
 // blur-gated error surfacing) is the value; only the cloth changes. The
-// shared FieldDress wrapper carries the re-skin through the semantic-token +
+// shared BoxelInputDress wrapper carries the re-skin through the semantic-token +
 // --boxel-* custom-property channel — no CSS reaches into boxel-ui markup. Surface
 // adaptation: boxel's 3-arg onChange(value, validationError, ev) splits
 // into Pretui's @onInput(value) + @onValidation(errorMessage | null).
@@ -51,7 +51,7 @@ export class EmailInput extends Component<EmailInputSignature> {
     this.args.onValidation?.(validation ? validation.message : null);
   };
   <template>
-    <FieldDress data-test-pretui-email-input ...attributes>
+    <BoxelInputDress data-test-pretui-email-input ...attributes>
       <BoxelEmailInput
         @value={{this.boxelValue}}
         @onChange={{this.handleChange}}
@@ -61,6 +61,6 @@ export class EmailInput extends Component<EmailInputSignature> {
         id={{@controlId}}
         style={{TYPED_FONT}}
       />
-    </FieldDress>
+    </BoxelInputDress>
   </template>
 }

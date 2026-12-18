@@ -367,7 +367,7 @@ export class EditInPlace extends Component<EditInPlaceSignature> {
                   @controlId={{this.controlId}}
                   @invalid={{@invalid}}
                   @onInput={{this.handleDraftInput}}
-                  aria-describedby={{this.describedBy}}
+                  @describedBy={{this.describedBy}}
                   data-test-pretui-edit-in-place-input
                 />
               {{/if}}

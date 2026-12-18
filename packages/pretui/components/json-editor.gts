@@ -175,9 +175,9 @@ export class JsonEditor extends JsonRowsBase<JsonEditorSignature> {
   get seedInvalid(): boolean | undefined {
     return this.seedIssue ? true : undefined;
   }
-  /** The whole of the empty-state copy. One word when all is well. */
-  get seedHint(): string {
-    return this.seedIssue ?? 'JSON';
+  /** The empty-state copy while the text parses; an issue takes its line. */
+  get seedHint(): string | undefined {
+    return this.seedIssue ? undefined : 'JSON';
   }
 
   seedInput = (text: string): void => {
@@ -733,6 +733,7 @@ export class JsonEditor extends JsonRowsBase<JsonEditorSignature> {
             @value={{this.seedText}}
             placeholder='{ "name": "value" }'
             @invalid={{this.seedInvalid}}
+            @errorMessage={{this.seedIssue}}
             @helperText={{this.seedHint}}
             @onInput={{this.seedInput}}
             aria-label={{this.seedLabel}}

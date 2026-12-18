@@ -213,6 +213,18 @@ module('Pretui | components/form-field', function (hooks) {
     assert.true(described.includes('Includes tax.'), 'the described text resolves through a real id');
   });
 
+  test('a disabled field with a blocking issue is not announced as invalid', async function (assert) {
+    await render(
+      <template>
+        <FormField @label='Total' @disabled={{true}} @issues={{MIXED}}>
+          <:control as |c|><input id={{c.id}} aria-invalid={{if c.invalid 'true'}} data-test-control /></:control>
+        </FormField>
+      </template>,
+    );
+    assert.strictEqual(control().getAttribute('aria-invalid'), null);
+    assert.strictEqual(field().dataset['invalid'], undefined);
+  });
+
   test('reflects disabled, readonly, layout and span for the CSS and the control', async function (assert) {
     await render(
       <template>

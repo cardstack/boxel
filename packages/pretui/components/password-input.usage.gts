@@ -58,7 +58,7 @@ class PasswordInputUsage extends Component {
   <template>
     <FreestyleUsage
       @name='PasswordInput'
-      @description="Password entry riding boxel-ui BoxelInput (@type=password) plus the reveal toggle boxel-ui doesn't ship — the eye button flips the native type to text while pressed state holds (aria-pressed carries it for assistive tech). Strength estimation is opt-in: switch it on and the zxcvbn estimator is fetched on the first settled keystroke, never before. It is advice — nothing here gates submission, and per NIST 800-63B a long passphrase with no symbols beats a short one that has them. Try 'chris1985' with and without userInputs."
+      @description="Password entry plus a reveal toggle — the eye button flips the native type to text while pressed; its label stays 'Show password' and aria-pressed carries the state. Strength estimation is opt-in: switch it on and the zxcvbn estimator is fetched on the first settled keystroke, never before. It is advice — nothing here gates submission, and per NIST 800-63B a long passphrase with no symbols beats a short one that has them. Try 'chris1985' with and without userInputs."
       @source={{this.usage}}
     >
       <:example>
