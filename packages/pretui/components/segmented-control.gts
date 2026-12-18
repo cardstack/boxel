@@ -14,8 +14,9 @@ export interface SegmentOption {
   label: string;
   /** shown before the label; @display 'selected-text' and 'icon' need it */
   icon?: ComponentLike<{ Element: SVGSVGElement }>;
-  /** dimmed and never selected, but still reached by the arrow keys and
-   * announced as unavailable, so the group keeps one shape between visits */
+  /** dimmed and never selected by the reader, but still reached by the
+   * arrow keys and announced as unavailable, so the group keeps one shape
+   * between visits */
   disabled?: boolean;
 }
 
@@ -97,6 +98,9 @@ export class SegmentedControl extends Component<SegmentedControlSignature> {
       });
   }
   isActive = (option: SegmentOption) => this.value === option.value;
+  // @disabled already disables every radio natively
+  isUnavailable = (option: SegmentOption) =>
+    Boolean(option.disabled) && !this.args.disabled;
   // an option without an icon always shows its label
   hidesText = (option: SegmentOption) => {
     let display = this.args.display;
@@ -130,7 +134,7 @@ export class SegmentedControl extends Component<SegmentedControlSignature> {
             value={{option.value}}
             checked={{this.isActive option}}
             disabled={{@disabled}}
-            aria-disabled={{if option.disabled 'true'}}
+            aria-disabled={{if (this.isUnavailable option) 'true'}}
             data-pretui-seg-radio
             {{on 'change' (fn this.pick option)}}
             data-test-pretui-segmented-option={{option.value}}
@@ -176,7 +180,7 @@ export class SegmentedControl extends Component<SegmentedControlSignature> {
           box-shadow: 0 0 0 1px var(--border);
         }
         .pretui-seg:has(.pretui-seg-input:disabled) {
-          opacity: 0.5;
+          opacity: var(--boxel-disabled-opacity);
         }
         .pretui-seg-item {
           /* above the pill, which is a sibling, not the label's background;
@@ -207,11 +211,10 @@ export class SegmentedControl extends Component<SegmentedControlSignature> {
           /* the ink shift keeps the pill's timing, so the two read as one move */
           transition: color 180ms cubic-bezier(0.23, 1, 0.32, 1);
         }
-        .pretui-seg-item:has(.pretui-seg-input:disabled) {
+        .pretui-seg-item:has(
+            .pretui-seg-input:is(:disabled, [aria-disabled='true'])
+          ) {
           cursor: default;
-        }
-        .pretui-seg-item:has(.pretui-seg-input[aria-disabled='true']) {
-          cursor: not-allowed;
         }
         /* a disabled option is still focused, so its icon and text dim, not
            the label, which would dim the focus ring with them */

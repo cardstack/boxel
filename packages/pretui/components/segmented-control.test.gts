@@ -18,6 +18,7 @@ const VIEWS: SegmentOption[] = [
   { value: 'list', label: 'List' },
   { value: 'board', label: 'Board' },
 ];
+const SOME_OFF: SegmentOption[] = [VIEWS[0]!, { ...VIEWS[1]!, disabled: true }, VIEWS[2]!];
 
 function root(): HTMLElement {
   return document.querySelector('[data-test-pretui-segmented]') as HTMLElement;
@@ -158,8 +159,7 @@ module('Pretui | components/segmented-control', function (hooks) {
     assert.deepEqual(hidden(), ['Grid', 'List'], 'the label follows the selection');
   });
 
-  test('a disabled option stays reachable and announces itself as unavailable', async function (assert) {
-    const SOME_OFF: SegmentOption[] = [VIEWS[0]!, { ...VIEWS[1]!, disabled: true }, VIEWS[2]!];
+  test('a disabled option is aria-disabled, not natively disabled', async function (assert) {
     await render(<template><SegmentedControl @options={{SOME_OFF}} /></template>);
     assert.deepEqual(
       inputs().map((i) => i.getAttribute('aria-disabled')),
@@ -172,13 +172,22 @@ module('Pretui | components/segmented-control', function (hooks) {
     );
   });
 
+  test('@disabled disables every radio natively and marks none aria-disabled', async function (assert) {
+    await render(<template><SegmentedControl @options={{SOME_OFF}} @disabled={{true}} /></template>);
+    assert.deepEqual(inputs().map((i) => i.disabled), [true, true, true]);
+    assert.deepEqual(
+      inputs().map((i) => i.getAttribute('aria-disabled')),
+      [null, null, null],
+      'one radio never says it is disabled two ways',
+    );
+  });
+
   test('a click on a disabled option is undone and reports nothing', async function (assert) {
-    const SOME_OFF: SegmentOption[] = [VIEWS[0]!, { ...VIEWS[1]!, disabled: true }, VIEWS[2]!];
     let seen: string[] = [];
     const record = (v: string) => seen.push(v);
     await render(
       <template>
-        <SegmentedControl @options={{SOME_OFF}} @onValueChange={{record}} />
+        <SegmentedControl @options={{SOME_OFF}} @onValueChange={{record}} @onChange={{record}} />
         <SegmentedControl @options={{SOME_OFF}} @value='board' @onValueChange={{record}} />
       </template>,
     );
@@ -205,6 +214,32 @@ module('Pretui | components/segmented-control', function (hooks) {
     await render(<template><SegmentedControl @options={{FIRST_OFF}} /></template>);
     assert.deepEqual(activeLabels(), ['List'], 'a disabled option is never chosen for the reader');
     assert.true(inputs()[1]?.checked);
+  });
+
+  test('a @value or @defaultValue that names a disabled option is shown as given', async function (assert) {
+    await render(
+      <template>
+        <SegmentedControl @options={{SOME_OFF}} @defaultValue='list' />
+        <SegmentedControl @options={{SOME_OFF}} @value='list' />
+      </template>,
+    );
+    let groups = Array.from(document.querySelectorAll('[data-test-pretui-segmented]'));
+    assert.deepEqual(
+      groups.map((group) => group.querySelector('[data-state="active"]')?.textContent?.trim()),
+      ['List', 'List'],
+      'the owner chose it, so it is not skipped',
+    );
+    assert.deepEqual(
+      groups.map((group) => (group.querySelectorAll('input')[1] as HTMLInputElement).checked),
+      [true, true],
+    );
+  });
+
+  test('selects the first option when every option is disabled', async function (assert) {
+    const ALL_OFF: SegmentOption[] = VIEWS.map((v) => ({ ...v, disabled: true }));
+    await render(<template><SegmentedControl @options={{ALL_OFF}} /></template>);
+    assert.deepEqual(activeLabels(), ['Grid'], 'a view switcher is never in no view');
+    assert.true(inputs()[0]?.checked);
   });
 
   test("@display 'icon' shows no label, and a label without an icon stays", async function (assert) {
