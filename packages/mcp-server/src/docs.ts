@@ -26,9 +26,14 @@ const SERVED_EXTENSIONS = new Set(['.md', '.gts', '.ts', '.js', '.json']);
 // The skill folders' entry file.
 const SKILL_FILE = 'SKILL.md';
 
-// A file at the top of the release that the index lists as a topic, by its
-// name without `.md`.
-const LISTED_TOP_FILES = ['glossary.md'];
+// The files at the top of the release that the index lists as topics.
+const LISTED_TOP_FILES: readonly DocsListedFile[] = [
+  {
+    topic: 'glossary',
+    path: 'glossary.md',
+    description: 'What the words the skills use mean.',
+  },
+];
 
 // A file at the top of the release that is readable by its path but neither
 // listed nor searched: boxel-skills' `index.md` routes the Boxel app's own
@@ -51,8 +56,14 @@ export interface Docs {
   // Each served file's text, by its path from the top of the release: a
   // skill's `catalog-reuse/SKILL.md`, a top file's `glossary.md`.
   files: ReadonlyMap<string, string>;
-  // The top files the index lists, by topic (`glossary`) and path.
-  listedFiles: readonly { topic: string; path: string }[];
+  // The top files the index lists.
+  listedFiles: readonly DocsListedFile[];
+}
+
+export interface DocsListedFile {
+  topic: string;
+  path: string;
+  description: string;
 }
 
 // The docs with nothing in them: what a handler built without any serves.
@@ -80,22 +91,35 @@ export function loadDocs({ ownSkillsDir, boxelSkills }: LoadDocsOptions): Docs {
   let own = readSkills(ownSkillsDir, files, new Set());
   let ownNames = new Set(own.map((skill) => skill.name));
   skills.push(...own.sort(byName));
-  let listedFiles: { topic: string; path: string }[] = [];
+  let listedFiles: DocsListedFile[] = [];
   let source: string | undefined;
   if (boxelSkills && existsSync(boxelSkills.dir)) {
     source = boxelSkills.source;
     skills.push(...readSkills(boxelSkills.dir, files, ownNames).sort(byName));
-    for (let name of [...LISTED_TOP_FILES, ...UNLISTED_TOP_FILES]) {
-      let path = join(boxelSkills.dir, name);
-      if (existsSync(path)) {
-        files.set(name, readFileSync(path, 'utf8'));
-        if (LISTED_TOP_FILES.includes(name)) {
-          listedFiles.push({ topic: name.replace(/\.md$/, ''), path: name });
-        }
+    for (let file of LISTED_TOP_FILES) {
+      if (readTopFile(boxelSkills.dir, file.path, files)) {
+        listedFiles.push(file);
       }
+    }
+    for (let path of UNLISTED_TOP_FILES) {
+      readTopFile(boxelSkills.dir, path, files);
     }
   }
   return { source, skills, files, listedFiles };
+}
+
+// Adds a file at the top of the release to `files`, if it is there.
+function readTopFile(
+  dir: string,
+  path: string,
+  files: Map<string, string>,
+): boolean {
+  let file = join(dir, path);
+  if (!existsSync(file)) {
+    return false;
+  }
+  files.set(path, readFileSync(file, 'utf8'));
+  return true;
 }
 
 function byName(a: DocsSkill, b: DocsSkill): number {
@@ -157,6 +181,10 @@ function servedFiles(folder: string, prefix = ''): string[] {
   return found;
 }
 
+// A file's front matter: what lies between its opening `---` line and the
+// next.
+const FRONT_MATTER = /^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/;
+
 export interface FrontMatter {
   name?: string;
   description?: string;
@@ -170,7 +198,7 @@ export interface FrontMatter {
 // It reads a top-level `name` and `description`, plain, quoted or as a `>` or
 // `|` block, and `surface` under the top-level `boxel` map.
 export function readFrontMatter(text: string): FrontMatter {
-  let match = /^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/.exec(text);
+  let match = FRONT_MATTER.exec(text);
   if (!match) {
     return {};
   }
@@ -276,10 +304,11 @@ function unquote(value: string): string {
 // a skill's name gives its `SKILL.md`, a listed top file's topic its file,
 // and anything else is read as a path from the top of the release, with `.`
 // and `..` resolved, so a link a skill makes relative to itself
-// (`catalog-reuse/../boxel/SKILL.md`) works too.
+// (`catalog-reuse/../boxel/SKILL.md`) works too. A folder's path gives its
+// `README.md`, or its `SKILL.md`.
 export function topicPath(docs: Docs, topic: string): string | undefined {
   let name = topic.trim().replace(/^\/+|\/+$/g, '');
-  if (docs.skills.some((skill) => skill.name === name)) {
+  if (hasSkill(docs, name)) {
     return `${name}/${SKILL_FILE}`;
   }
   let listed = docs.listedFiles.find((file) => file.topic === name);
@@ -290,7 +319,10 @@ export function topicPath(docs: Docs, topic: string): string | undefined {
   if (path.startsWith('..') || path.startsWith('/')) {
     return undefined;
   }
-  return docs.files.has(path) ? path : undefined;
+  // A link to a folder reads the file that introduces it.
+  return [path, `${path}/README.md`, `${path}/${SKILL_FILE}`].find((file) =>
+    docs.files.has(file),
+  );
 }
 
 // A file's text cut into pages, each at most `budget` bytes once written as
@@ -399,41 +431,81 @@ export const PASSAGE_CHARACTERS = 1500;
 // The words of a query that are searched for: at most this many.
 const MAX_QUERY_WORDS = 12;
 
-const sectionsByDocs = new WeakMap<Docs, SearchSection[]>();
+// Words a question is full of that say nothing about what it asks: a query
+// isn't matched on them.
+const STOP_WORDS = new Set(
+  (
+    'a an and are as at be but by can do does for from how i if in into is ' +
+    'it its me my of on one or should so that the their them then there ' +
+    'these this to use using want was we what when where which who why will ' +
+    'with would you your'
+  ).split(' '),
+);
+
+// How much a word's count in a section counts, and how much a long section
+// is discounted (BM25's `k1` and `b`).
+const COUNT_SATURATION = 1.2;
+const LENGTH_DISCOUNT = 0.75;
+
+// A word in a section's heading counts as this many in its text.
+const HEADING_WEIGHT = 3;
+
+interface SearchIndex {
+  sections: SearchSection[];
+  // How many sections hold each word.
+  sectionsWith: Map<string, number>;
+  averageLength: number;
+}
 
 interface SearchSection extends Section {
   path: string;
-  lowerHeading: string;
-  lowerText: string;
+  // How often each word is in the section, its heading counted
+  // `HEADING_WEIGHT` times.
+  counts: Map<string, number>;
+  // How many words the section holds.
+  length: number;
 }
 
-// The markdown sections that hold the most of the query's words, best first:
-// a section holding more of the words ranks first, then one holding them
-// more often, a word in its heading counting more. Only markdown files are
-// searched, and not the top files left unlisted.
+const indexByDocs = new WeakMap<Docs, SearchIndex>();
+
+// The markdown sections that best match the query's words, best first. Each
+// word is matched whole (a plural matching its singular), and counts by how
+// rare it is in the docs, how often the section holds it and how short the
+// section is (BM25), so a long section full of common words doesn't win.
+// Only markdown files are searched, and not the top files left unlisted.
 export function searchDocs(
   docs: Docs,
   query: string,
   limit: number,
 ): DocsPassage[] {
-  let words = queryWords(query);
+  let words = [...new Set(wordsOf(query))]
+    .filter((word) => !STOP_WORDS.has(word))
+    .slice(0, MAX_QUERY_WORDS);
   if (words.length === 0) {
     return [];
   }
+  let { sections, sectionsWith, averageLength } = searchIndex(docs);
+  let total = sections.length;
   let scored: { section: SearchSection; score: number }[] = [];
-  for (let section of searchSections(docs)) {
-    let matched = 0;
-    let hits = 0;
+  for (let section of sections) {
+    let score = 0;
     for (let word of words) {
-      let inHeading = occurrences(section.lowerHeading, word);
-      let inText = occurrences(section.lowerText, word);
-      if (inText > 0) {
-        matched++;
-        hits += Math.min(inText, 20) + inHeading * 5;
+      let count = section.counts.get(word);
+      if (!count) {
+        continue;
       }
+      let holding = sectionsWith.get(word) ?? 0;
+      let rarity = Math.log(1 + (total - holding + 0.5) / (holding + 0.5));
+      let lengthFactor =
+        1 -
+        LENGTH_DISCOUNT +
+        LENGTH_DISCOUNT * (section.length / averageLength);
+      score +=
+        (rarity * (count * (COUNT_SATURATION + 1))) /
+        (count + COUNT_SATURATION * lengthFactor);
     }
-    if (matched > 0) {
-      scored.push({ section, score: matched * 10_000 + hits });
+    if (score > 0) {
+      scored.push({ section, score });
     }
   }
   scored.sort((a, b) => b.score - a.score);
@@ -444,72 +516,100 @@ export function searchDocs(
   }));
 }
 
-function queryWords(query: string): string[] {
-  let words = query.toLowerCase().match(/[\p{L}\p{N}][\p{L}\p{N}_.-]*/gu) ?? [];
-  return [...new Set(words.map((word) => word.replace(/[.-]+$/, '')))]
-    .filter((word) => word.length >= 2)
-    .slice(0, MAX_QUERY_WORDS);
+// A text's words, lowercased, each plural made singular, so `cards` matches
+// `card`.
+function wordsOf(text: string): string[] {
+  return (text.toLowerCase().match(/[\p{L}\p{N}][\p{L}\p{N}_]*/gu) ?? []).map(
+    singular,
+  );
 }
 
-function occurrences(text: string, word: string): number {
-  let count = 0;
-  for (
-    let at = text.indexOf(word);
-    at !== -1;
-    at = text.indexOf(word, at + word.length)
-  ) {
-    count++;
-  }
-  return count;
+function singular(word: string): string {
+  return word.length > 3 && word.endsWith('s') && !word.endsWith('ss')
+    ? word.slice(0, -1)
+    : word;
 }
 
-function searchSections(docs: Docs): SearchSection[] {
-  let cached = sectionsByDocs.get(docs);
+function searchIndex(docs: Docs): SearchIndex {
+  let cached = indexByDocs.get(docs);
   if (cached) {
     return cached;
   }
   let sections: SearchSection[] = [];
+  let sectionsWith = new Map<string, number>();
+  let totalLength = 0;
   for (let [path, text] of docs.files) {
     if (!path.endsWith('.md') || UNLISTED_TOP_FILES.includes(path)) {
       continue;
     }
     for (let section of sectionsOf(withoutFrontMatter(text))) {
-      sections.push({
-        ...section,
-        path,
-        lowerHeading: section.heading.toLowerCase(),
-        lowerText: section.text.toLowerCase(),
-      });
+      let counts = new Map<string, number>();
+      let textWords = wordsOf(section.text);
+      for (let word of textWords) {
+        counts.set(word, (counts.get(word) ?? 0) + 1);
+      }
+      for (let word of wordsOf(section.heading)) {
+        counts.set(word, (counts.get(word) ?? 0) + HEADING_WEIGHT - 1);
+      }
+      for (let word of counts.keys()) {
+        sectionsWith.set(word, (sectionsWith.get(word) ?? 0) + 1);
+      }
+      totalLength += textWords.length;
+      sections.push({ ...section, path, counts, length: textWords.length });
     }
   }
-  sectionsByDocs.set(docs, sections);
-  return sections;
+  let index = {
+    sections,
+    sectionsWith,
+    averageLength: sections.length ? totalLength / sections.length : 1,
+  };
+  indexByDocs.set(docs, index);
+  return index;
 }
 
 function withoutFrontMatter(text: string): string {
-  return text.replace(/^---\r?\n[\s\S]*?\r?\n---(?:\r?\n|$)/, '');
+  return text.replace(FRONT_MATTER, '');
+}
+
+// The topic index: each skill, the server's own first, then each listed top
+// file, with what it is for.
+export function docsTopics(
+  docs: Docs,
+): { topic: string; description: string }[] {
+  return [
+    ...docs.skills.map(({ name, description }) => ({
+      topic: name,
+      description,
+    })),
+    ...docs.listedFiles.map(({ topic, description }) => ({
+      topic,
+      description,
+    })),
+  ];
+}
+
+function hasSkill(docs: Docs, name: string): boolean {
+  return docs.skills.some((skill) => skill.name === name);
 }
 
 // The topic that reads the file at `path`.
 export function topicOf(docs: Docs, path: string): string {
   let skill = /^([^/]+)\/SKILL\.md$/.exec(path)?.[1];
-  if (skill && docs.skills.some((s) => s.name === skill)) {
+  if (skill && hasSkill(docs, skill)) {
     return skill;
   }
   return docs.listedFiles.find((file) => file.path === path)?.topic ?? path;
 }
 
-// A section's text, cut to `PASSAGE_CHARACTERS` around the first line that
-// holds one of the words: from its heading when that line is near the top,
-// else from a little before the line.
+// A section's text, cut to `PASSAGE_CHARACTERS` around the first place it
+// holds one of the words: from its start when that is near the top, else
+// from the line a little before it.
 function excerpt(section: SearchSection, words: string[]): string {
-  let { text, lowerText } = section;
+  let { text } = section;
   if (text.length <= PASSAGE_CHARACTERS) {
     return text.trimEnd();
   }
-  let first = Math.min(
-    ...words.map((word) => lowerText.indexOf(word)).filter((at) => at !== -1),
-  );
+  let first = firstWordAt(text, new Set(words));
   let start = 0;
   if (first > PASSAGE_CHARACTERS / 2) {
     let lineStart = text.lastIndexOf('\n', first - PASSAGE_CHARACTERS / 4);
@@ -517,4 +617,14 @@ function excerpt(section: SearchSection, words: string[]): string {
   }
   let cut = text.slice(start, start + PASSAGE_CHARACTERS).trimEnd();
   return `${start > 0 ? '…' : ''}${cut}…`;
+}
+
+// Where in `text` the first of `words` is, or 0 when none is.
+function firstWordAt(text: string, words: Set<string>): number {
+  for (let match of text.matchAll(/[\p{L}\p{N}][\p{L}\p{N}_]*/gu)) {
+    if (words.has(singular(match[0].toLowerCase()))) {
+      return match.index;
+    }
+  }
+  return 0;
 }

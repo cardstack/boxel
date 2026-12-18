@@ -273,6 +273,61 @@ test('with a query, returns the passages that hold the most of its words', async
   assert.ok(topics.includes('catalog-reuse'));
 });
 
+test('a question in full sentences ranks the section about its subject first, not a long one full of common words', async () => {
+  let filler =
+    'How do I do this? You can use it for one thing or another, and my card is here.\n'.repeat(
+      60,
+    );
+  let docs = loadDocs({
+    ownSkillsDir: folder({
+      'long/SKILL.md': skill('long', 'Long.', `# Everything\n\n${filler}`),
+      'links/SKILL.md': skill(
+        'links',
+        'Links.',
+        '# Links\n\n## Link a card to another\n\nA `linksTo` field links one card to another card.\n',
+      ),
+    }),
+  });
+  let { value } = await call(docs, {
+    query: 'how do I link one card to another',
+  });
+  assert.equal(value.passages[0].topic, 'links');
+  assert.equal(value.passages[0].heading, 'Link a card to another');
+});
+
+test('a query matches whole words, a plural matching its singular', async () => {
+  let docs = loadDocs({
+    ownSkillsDir: folder({
+      'docs/SKILL.md': skill(
+        'docs',
+        'Docs.',
+        '# Documents\n\nA document holds cards.\n',
+      ),
+    }),
+  });
+  let { value: partial } = await call(docs, { query: 'doc' });
+  assert.deepEqual(partial.passages, [], '"doc" is not "document"');
+  let { value: plural } = await call(docs, { query: 'card' });
+  assert.equal(plural.passages.length, 1, '"card" matches "cards"');
+});
+
+test('a topic that names a folder reads its README.md or SKILL.md', async () => {
+  let docs = loadDocs({
+    ownSkillsDir: folder({
+      'patterns/SKILL.md': skill('patterns', 'Patterns.', '# Patterns\n'),
+      'patterns/list-view/README.md': '# List view\n',
+    }),
+  });
+  for (let [topic, path] of [
+    ['patterns/list-view/', 'patterns/list-view/README.md'],
+    ['patterns/list-view', 'patterns/list-view/README.md'],
+    ['patterns/', 'patterns/SKILL.md'],
+  ]) {
+    let { value } = await call(docs, { topic });
+    assert.equal(value.path, path, topic);
+  }
+});
+
 test('a query finds nothing in app-only skills, boxel-skills’ index or front matter', async () => {
   let docs = docsFor();
   for (let query of ['zebracorn', 'realm.ask', 'quokkaflux']) {
@@ -431,5 +486,14 @@ test(
     let search = await call(docs, { query: 'linksToMany relationship' });
     assert.ok(search.value.passages.length > 0);
     assert.ok(resultTextBytes(search.result) <= DEFAULT_LIMITS.resultBytes);
+    let question = await call(docs, {
+      query: 'how do I link one card to another',
+    });
+    assert.ok(
+      question.value.passages
+        .slice(0, 3)
+        .some((p: { text: string }) => /linksTo/.test(p.text)),
+      'a question about linking finds a passage about linksTo in its top 3',
+    );
   },
 );
