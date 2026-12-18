@@ -24,6 +24,7 @@ docker exec boxel-pg pg_dump \
   --exclude-table-and-children=realm_history_path_state \
   --exclude-table-and-children=realm_historian_leases \
   --exclude-table-and-children=realm_host_urls \
+  --exclude-table-and-children=realm_publicly_readable_prerender_epoch \
   --exclude-table-and-children=realm_connections \
   --exclude-table-and-children=realm_connect_codes \
   --exclude-table-and-children=realm_connect_consents \

@@ -1435,6 +1435,7 @@ export function buildPrerenderApp(options: {
               source: rawCardSource.source,
               realmURL: rawCardSource.realmURL,
               lastModified: rawCardSource.lastModified,
+              ...linkedSourcesOf(rawCardSource.linked),
             }
           : undefined;
       if (rawCardSource && !cardSource) {
@@ -2222,4 +2223,23 @@ export function createPrerenderHttpServer(options?: {
     }
   });
   return server;
+}
+
+// The linked cards' sources a visit carries, each held to the same ceiling as
+// the card's own. One that isn't a string, or is over it, is left out, and the
+// render reads that card for itself.
+function linkedSourcesOf(raw: unknown): { linked?: Record<string, string> } {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    return {};
+  }
+  let linked: Record<string, string> = {};
+  for (let [id, source] of Object.entries(raw)) {
+    if (
+      typeof source === 'string' &&
+      source.length <= MAX_STASHED_CARD_SOURCE_LENGTH
+    ) {
+      linked[id] = source;
+    }
+  }
+  return Object.keys(linked).length > 0 ? { linked } : {};
 }

@@ -28,6 +28,7 @@ export type { CardJsonAssembly };
 import type { AnonymousRequest } from '../../card-operations/anonymous-request.ts';
 import type { LocalPath } from '../../paths.ts';
 import type { CrossRealmReader } from '../../realm-index-query-engine.ts';
+import type { Query } from '../../query.ts';
 import type { ArchivedRealmError } from '../../router.ts';
 import { refusalOfWork, type Clearance } from '../clearance.ts';
 import { defineProcedure } from '../contract.ts';
@@ -168,6 +169,10 @@ export interface CardReader {
   // `CrossRealmReader`). Unset for the realm's own read, which reads as its
   // owner.
   crossRealmReader?: CrossRealmReader;
+  // The query a query field of the card runs in this realm for this reader,
+  // or undefined where it admits none of their rows. Unset, it runs as
+  // declared, as the realm's owner.
+  scopeQueryField?: (query: Query) => Promise<Query | undefined>;
 }
 
 // What the headers-only read answers: nothing a caller the ACL declined may
@@ -234,6 +239,7 @@ type Reads = Pick<
   | 'withStagedCards'
   | 'createdAt'
   | 'crossRealmReader'
+  | 'queryFieldScope'
 >;
 
 export const readCard: RealmProcedure<ReadCardInput, CardRead, Reads> =
@@ -273,9 +279,11 @@ async function read(
   }
   let linkShape = input.linkShape();
   let crossRealmReader = await host.crossRealmReader(clearance);
+  let scopeQueryField = host.queryFieldScope(clearance);
   let reader: CardReader = {
     ...readerOf(input, clearance, { sealed: true }),
     ...(crossRealmReader ? { crossRealmReader } : {}),
+    ...(scopeQueryField ? { scopeQueryField } : {}),
   };
   // A run that has staged anything is sent its own document, which no
   // validator describes, so it is not answered from one: a validator it read

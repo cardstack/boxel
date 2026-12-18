@@ -357,6 +357,57 @@ export async function findStalePrerenderedHtmlRows(
   }));
 }
 
+// How many stale publicly readable prerenders one sweep takes on. A change to
+// what a visitor who isn't signed in may read leaves every copy of the realm
+// stale at once, and the realm's queued repair covers the rows it names, so the
+// next sweep takes the rest.
+export const PUBLICLY_READABLE_PRERENDER_REPAIR_ROWS_MAX = 20_000;
+
+// Cards of a realm with a host URL whose publicly readable prerender (see
+// `publicly-readable-prerender.ts`) is missing or was rendered under an earlier
+// publicly readable prerender epoch than the realm's: a change to what such a
+// visitor may read has stopped it being served, the realm got its first host
+// URL, or the card's rendering predates the copies. Restricted, like the stale
+// rows, to live instance rows that are not errored: a failed render records its
+// row as current with no copy (`#keptPubliclyReadablePrerenderColumns`), so a
+// card that keeps failing is not rendered again every sweep. A realm's epoch
+// only grows and starts at 0, so a stale copy's epoch is below it and a row
+// with none is keyed at -1, which the partial index on the rows' epoch
+// (`prerendered_html_publicly_readable_prerender_epoch_index`) answers as one
+// range: in the steady state it finds nothing without reading the rows.
+// Postgres only.
+export async function findStalePubliclyReadablePrerenderRows(
+  dbAdapter: DBAdapter,
+): Promise<StalePrerenderedHtmlRow[]> {
+  if (dbAdapter.kind !== 'pg') {
+    return [];
+  }
+  let rows = (await query(dbAdapter, [
+    `SELECT i.realm_url, i.url, i.generation
+     FROM (
+       SELECT DISTINCT r.url AS realm_url
+         FROM realm_host_urls h
+         JOIN realm_registry r ON r.id = h.realm_id
+     ) hosted
+     JOIN prerendered_html ph ON ph.realm_url = hosted.realm_url
+     JOIN boxel_index i
+       ON i.url = ph.url AND i.realm_url = ph.realm_url AND i.type = ph.type
+     LEFT JOIN realm_publicly_readable_prerender_epoch a ON a.realm_url = hosted.realm_url
+     WHERE ph.type = 'instance'
+       AND ph.is_deleted IS NOT TRUE
+       AND ph.error_doc IS NULL
+       AND i.is_deleted IS NOT TRUE
+       AND i.has_error IS NOT TRUE
+       AND COALESCE(ph.publicly_readable_prerender_epoch, -1) < COALESCE(a.epoch, 0)
+     LIMIT ${PUBLICLY_READABLE_PRERENDER_REPAIR_ROWS_MAX}`,
+  ])) as { realm_url: string; url: string; generation: number | string }[];
+  return rows.map((row) => ({
+    realmURL: row.realm_url,
+    url: row.url,
+    generation: Number(row.generation),
+  }));
+}
+
 // Renderings due a retry of a transient failure: the writer kept the prior
 // render over a render that did not finish (or, with none to keep, stored the
 // failure as the row's error) and stamped `diagnostics.transientRenderFailure`.

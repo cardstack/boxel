@@ -1,5 +1,10 @@
 import type { DBAdapter } from '@cardstack/runtime-common';
-import { query } from '@cardstack/runtime-common';
+import {
+  publiclyReadablePrerenderColumn,
+  publiclyReadablePrerenderIsCurrent,
+  joinedPubliclyReadablePrerenderEpoch,
+  query,
+} from '@cardstack/runtime-common';
 import { indexURLCandidates, pageRowExpressions } from './index-url-utils.ts';
 
 // Prerendered markup read for a page, with the card or file it was read from:
@@ -7,6 +12,10 @@ import { indexURLCandidates, pageRowExpressions } from './index-url-utils.ts';
 // and `foo/index.json`), and whatever governs the markup is that card's.
 export interface RetrievedMarkup {
   html: string | null;
+  // For a read of the publicly readable prerender, how the page's card's
+  // publicly readable prerender ended, when it was made under the realm's
+  // current epoch (see `publicly-readable-prerender.ts`).
+  publiclyReadablePrerenderStatus?: string | null;
   // The card or file whose row the markup came from; null when no row held
   // any.
   read: PageRead | null;
@@ -36,13 +45,25 @@ export function matchedRead(
   };
 }
 
+// The markup of a page served on a host URL comes from the set its card was
+// rendered in as a visitor who isn't signed in
+// (`usePubliclyReadablePrerender`), since a page request there carries no
+// session (see `publicly-readable-prerender.ts`). Only a copy made under the realm's current
+// publicly readable prerender epoch is served; without one the page has no
+// stored markup and renders in the browser as the visitor.
+const PUBLICLY_READABLE_PRERENDER_EPOCH_JOIN = `LEFT JOIN realm_publicly_readable_prerender_epoch AS aa ON aa.realm_url = ph.realm_url`;
+const PUBLICLY_READABLE_PRERENDER_EPOCH =
+  joinedPubliclyReadablePrerenderEpoch('aa');
+
 export async function retrieveHeadHTML({
   cardURL,
   dbAdapter,
+  usePubliclyReadablePrerender = false,
   log,
 }: {
   cardURL: URL;
   dbAdapter: DBAdapter;
+  usePubliclyReadablePrerender?: boolean;
   log?: {
     debug: (...args: unknown[]) => void;
   };
@@ -61,13 +82,21 @@ export async function retrieveHeadHTML({
   // The head HTML lives on prerendered_html; the boxel_index join scopes the
   // lookup to a live row serving the page (see `pageRowExpressions`) and
   // supplies the generation for logging.
+  let headColumn = usePubliclyReadablePrerender
+    ? publiclyReadablePrerenderColumn(
+        'ph',
+        'head_html',
+        PUBLICLY_READABLE_PRERENDER_EPOCH,
+      )
+    : 'ph.head_html';
   let rows = await query(dbAdapter, [
     `
-      SELECT ph.head_html AS head_html, i.url AS url, i.type AS type, i.generation
+      SELECT ${headColumn} AS head_html, i.url AS url, i.type AS type, i.generation
       FROM boxel_index AS i
       JOIN prerendered_html AS ph
         ON ph.url = i.url AND ph.realm_url = i.realm_url AND ph.type = i.type
-      WHERE ph.head_html IS NOT NULL
+      ${usePubliclyReadablePrerender ? PUBLICLY_READABLE_PRERENDER_EPOCH_JOIN : ''}
+      WHERE ${headColumn} IS NOT NULL
        AND i.is_deleted IS NOT TRUE
        AND
     `,
@@ -105,10 +134,12 @@ export async function retrieveHeadHTML({
 export async function retrieveIsolatedHTML({
   cardURL,
   dbAdapter,
+  usePubliclyReadablePrerender = false,
   log,
 }: {
   cardURL: URL;
   dbAdapter: DBAdapter;
+  usePubliclyReadablePrerender?: boolean;
   log?: {
     debug: (...args: unknown[]) => void;
   };
@@ -127,13 +158,34 @@ export async function retrieveIsolatedHTML({
   // The isolated HTML lives on prerendered_html; the boxel_index join scopes
   // the lookup to a live row serving the page (see `pageRowExpressions`) and
   // supplies the generation for logging.
+  // A read of the publicly readable prerender also reads how the page's
+  // card's current publicly readable prerender ended
+  // where it made no copy, so a card whose own code a visitor can't load is
+  // told apart from one that has no copy yet.
+  let isolatedColumn = usePubliclyReadablePrerender
+    ? publiclyReadablePrerenderColumn(
+        'ph',
+        'isolated_html',
+        PUBLICLY_READABLE_PRERENDER_EPOCH,
+      )
+    : 'ph.isolated_html';
   let rows = await query(dbAdapter, [
     `
-      SELECT ph.isolated_html AS isolated_html, i.url AS url, i.type AS type, i.generation
+      SELECT ${isolatedColumn} AS isolated_html, i.url AS url, i.type AS type, i.generation
+      ${
+        usePubliclyReadablePrerender
+          ? `, CASE WHEN ph.type = 'instance' AND ${publiclyReadablePrerenderIsCurrent('ph', PUBLICLY_READABLE_PRERENDER_EPOCH)} THEN ph.publicly_readable_prerender_status END AS publicly_readable_prerender_status`
+          : ''
+      }
       FROM boxel_index AS i
       JOIN prerendered_html AS ph
         ON ph.url = i.url AND ph.realm_url = i.realm_url AND ph.type = i.type
-      WHERE ph.isolated_html IS NOT NULL
+      ${usePubliclyReadablePrerender ? PUBLICLY_READABLE_PRERENDER_EPOCH_JOIN : ''}
+      WHERE ${
+        usePubliclyReadablePrerender
+          ? `(${isolatedColumn} IS NOT NULL OR (ph.type = 'instance' AND ${publiclyReadablePrerenderIsCurrent('ph', PUBLICLY_READABLE_PRERENDER_EPOCH)}))`
+          : 'ph.isolated_html IS NOT NULL'
+      }
         AND i.is_deleted IS NOT TRUE
         AND
       `,
@@ -149,6 +201,7 @@ export async function retrieveIsolatedHTML({
   let isolatedRow = rows[0] as
     | {
         isolated_html?: string | null;
+        publicly_readable_prerender_status?: string | null;
         url?: string;
         type?: string;
         generation?: string | number;
@@ -166,6 +219,12 @@ export async function retrieveIsolatedHTML({
   return {
     html: isolatedRow?.isolated_html ?? null,
     read: matchedRead(isolatedRow),
+    ...(usePubliclyReadablePrerender
+      ? {
+          publiclyReadablePrerenderStatus:
+            isolatedRow?.publicly_readable_prerender_status ?? null,
+        }
+      : {}),
   };
 }
 
