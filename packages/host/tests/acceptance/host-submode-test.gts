@@ -528,17 +528,32 @@ module('Acceptance | host submode', function (hooks) {
       assert.dom('[data-test-publish-button]').isNotDisabled();
     });
 
-    test('the publish modal warns while the workspace is still indexing and checks again on request', async function (assert) {
+    // Answers `index-pending` until the test says indexing has finished.
+    function stubIndexingReport() {
       let realm = getService('realm') as RealmService;
       let original = realm.fetchPrivateDependencyReport;
-      let checks = 0;
-      realm.fetchPrivateDependencyReport = async (realmURL: string) => ({
-        realmURL,
-        violations: [],
-        ...(checks++ === 0
-          ? { publishable: false, warningTypes: ['index-pending'] }
-          : { publishable: true, warningTypes: [] }),
-      });
+      let stub = {
+        indexing: true,
+        checks: 0,
+        restore: () => {
+          realm.fetchPrivateDependencyReport = original;
+        },
+      };
+      realm.fetchPrivateDependencyReport = async (realmURL: string) => {
+        stub.checks++;
+        return {
+          realmURL,
+          violations: [],
+          ...(stub.indexing
+            ? { publishable: false, warningTypes: ['index-pending'] }
+            : { publishable: true, warningTypes: [] }),
+        };
+      };
+      return stub;
+    }
+
+    test('the publish modal warns while the workspace is still indexing and asks again until it finishes', async function (assert) {
+      let stub = stubIndexingReport();
       try {
         await visitOperatorMode({
           submode: 'host',
@@ -550,6 +565,32 @@ module('Acceptance | host submode', function (hooks) {
           .dom('[data-test-index-pending-warning]')
           .containsText('still indexing');
 
+        stub.indexing = false;
+        await waitFor('[data-test-recheck-clean]', { timeout: 5000 });
+        assert
+          .dom('[data-test-index-pending-warning]')
+          .doesNotExist('a report from a settled index clears the warning');
+        assert
+          .dom('[data-test-recheck-clean]')
+          .containsText('Indexing finished', 'the clean result is stated')
+          .isNotFocused('a re-check nobody asked for leaves focus alone');
+        assert.true(stub.checks >= 2, 'the modal asked again by itself');
+      } finally {
+        stub.restore();
+      }
+    });
+
+    test('the publish modal checks again on request while the workspace is still indexing', async function (assert) {
+      let stub = stubIndexingReport();
+      try {
+        await visitOperatorMode({
+          submode: 'host',
+          trail: [`${testRealmURL}Person/1.json`],
+        });
+        await click('[data-test-publish-realm-button]');
+        await waitFor('[data-test-index-pending-warning]');
+
+        stub.indexing = false;
         await click('[data-test-index-pending-recheck]');
         assert
           .dom('[data-test-index-pending-warning]')
@@ -559,7 +600,7 @@ module('Acceptance | host submode', function (hooks) {
           .containsText('Indexing finished', 'the clean result is stated')
           .isFocused('focus moves to the stated result');
       } finally {
-        realm.fetchPrivateDependencyReport = original;
+        stub.restore();
       }
     });
 
