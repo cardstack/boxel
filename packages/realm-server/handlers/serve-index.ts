@@ -511,6 +511,21 @@ export function createServeIndex(deps: ServeIndexDeps): ServeIndexHandlers {
     ];
   }
 
+  // Whether a request is on a host that a host URL could be on (a Space
+  // subdomain, a site name or a custom domain) that names no host URL and no
+  // realm. Such a host is no site, and its page answers 404 (ADR 033 §1.3).
+  let isOnNoSite = async (ctxt: Koa.Context, requestURL: URL) =>
+    !requestHostURL(ctxt) &&
+    hostURLDomains.mayHaveHostURLs(hostKey(requestURL)) &&
+    !(await findOrMountRealm(requestURL, routingDeps));
+
+  // The page still carries the app, which shows its not-found page. It isn't
+  // stored, so a host URL added there later is served at once.
+  let answerNoSite = (ctxt: Koa.Context) => {
+    ctxt.status = 404;
+    ctxt.set('Cache-Control', 'no-store');
+  };
+
   let serveRoutedIndex = async (ctxt: Koa.Context, next: Koa.Next) => {
     // Derive the request URL via fullRequestURL so the protocol honors
     // `x-forwarded-proto` from a TLS-terminating proxy (ALB/Traefik), matching
@@ -855,14 +870,8 @@ export function createServeIndex(deps: ServeIndexDeps): ServeIndexHandlers {
         indexHTML,
         `<title>Boxel</title>\n${defaultIconLinks().join('\n')}`,
       );
-      // A host that a host URL could be on, but that names no host URL and
-      // no realm, is no site: a site name that was unmounted or never
-      // claimed. Its page answers 404 (ADR 033 §1.3), which the app shows
-      // as its not-found page. It isn't stored, so a site mounted there
-      // later is served at once.
-      if (!routedRealm && hostURLDomains.mayHaveHostURLs(hostKey(requestURL))) {
-        ctxt.status = 404;
-        ctxt.set('Cache-Control', 'no-store');
+      if (!routedRealm && (await isOnNoSite(ctxt, requestURL))) {
+        answerNoSite(ctxt);
       }
       return;
     }
@@ -1550,6 +1559,9 @@ export function createServeIndex(deps: ServeIndexDeps): ServeIndexHandlers {
       await retrieveIndexHTML(),
       `<title>Boxel</title>\n${defaultIconLinks().join('\n')}`,
     );
+    if (await isOnNoSite(ctxt, fullRequestURL(ctxt))) {
+      answerNoSite(ctxt);
+    }
   };
 
   return {

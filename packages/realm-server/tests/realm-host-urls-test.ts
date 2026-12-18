@@ -645,6 +645,16 @@ module(basename(import.meta.filename), function () {
         404,
         'at any path',
       );
+      assert.strictEqual(
+        (
+          await request
+            .head('/')
+            .set('Host', 'never-claimed.localhost')
+            .set('Accept', '*/*')
+        ).status,
+        404,
+        'to a HEAD request that accepts anything',
+      );
 
       // A realm whose registry URL is on the site domain is still served
       // there, also when visitors who aren't signed in can't read it.
