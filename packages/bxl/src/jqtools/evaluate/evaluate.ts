@@ -67,6 +67,7 @@ import {
   isBinaryOperatorType,
 } from './utils/binaryOperator.ts';
 import { getPath } from './utils/getPath.ts';
+import { UNCOUNTED_DEF } from './filters/lib/parseBuiltinJqFilters.ts';
 import type { ResolvedBuiltinRegistry } from './filters/registry.ts';
 import { resolveCoreRegistry } from './filters/registry.ts';
 import {
@@ -664,11 +665,12 @@ class Environment {
                   );
                   break;
                 case 'filterArg': {
-                  const def: DefAst = {
+                  const def: DefAst & { [UNCOUNTED_DEF]: true } = {
                     type: 'def',
                     name: argDefAst.name,
                     args: [],
                     body: argExprAst,
+                    [UNCOUNTED_DEF]: true,
                   };
                   argSets.push([def]);
                   break;
@@ -683,9 +685,10 @@ class Environment {
                 const argDefAst = def.value.args[i];
                 scope.setVar(argDefAst.name, combination[i], this);
               }
-              yield* new CallDepthIterator(
-                scope.evaluate(def.value.body, single(item)),
-              );
+              const body = scope.evaluate(def.value.body, single(item));
+              yield* (def.value as { [UNCOUNTED_DEF]?: true })[UNCOUNTED_DEF]
+                ? body
+                : new CallDepthIterator(body);
             }
           }
         }

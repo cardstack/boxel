@@ -79,14 +79,18 @@ hands them one closure per argument instead of evaluated values, and they walk
 the recursion on an explicit stack. A new builtin that loops belongs there too,
 or in a jq definition built on `reduce`, `foreach` or `range`.
 
-Recursion through a `def` is bounded by `maxDepth` instead, which counts nested
-jq calls while their bodies are on the stack (`CallDepthIterator` in
-`evaluate.ts`). Its default, 80, sits below the shallowest depth measured to
-overflow a cold V8 stack (about 104 calls, for a body with arithmetic around the
-recursive call); a warm process goes deeper, so a limit set by overflow alone
-would answer differently from one run to the next. Raising the default, or
-adding stack frames per call, means measuring that depth again in a fresh
-process. Every runtime-limit error, the converted stack overflow included, is
+Recursion through a program's own `def` is bounded by `maxDepth` instead, which
+counts nested calls while their bodies are on the stack (`CallDepthIterator` in
+`evaluate.ts`). Builtin library definitions, the helpers inside them and
+filter-parameter closures carry `UNCOUNTED_DEF` and don't count, or a builtin
+such as `walk` (three calls per nesting level) would spend the limit on its
+data's depth. Its default, 80, sits below the depth at which a plain jq `def`
+overflows a cold V8 stack (about 109 calls); a warm process reaches about three
+times that, so a limit set by overflow alone would answer differently from one
+run to the next. A body whose calls each run builtins overflows sooner (a
+readable `DEF` through `IF` at about 52 cold), and the stack-overflow
+conversion catches what gets past the limit. Raising the default, or adding
+stack frames per call, means measuring again in a fresh process. Every runtime-limit error, the converted stack overflow included, is
 uncatchable by `try`, or a program could swallow the limit meant to stop it.
 
 ## The builtin registry

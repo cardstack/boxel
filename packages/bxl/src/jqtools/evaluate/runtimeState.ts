@@ -22,7 +22,9 @@ export type NativeRuntimeClock = 'wall' | 'cpu' | (() => number);
 
 export interface NativeRuntimeLimits {
   maxSteps?: number;
-  // How deeply jq function calls may nest, a `def` calling itself included.
+  // How deeply the program's own jq function calls may nest, a `def` calling
+  // itself included. Builtin definitions and filter-parameter closures don't
+  // count, so a builtin such as `walk` isn't limited by how deep its data is.
   // The evaluator runs each call on the JavaScript stack, so this stops deep
   // recursion with a runtime-limit error, at the same depth on every engine,
   // before the stack overflows.

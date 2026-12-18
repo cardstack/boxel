@@ -276,6 +276,12 @@ deepStrictEqual(
   [90],
   'a host can raise maxDepth',
 );
+// Builtin calls don't count against it, so a builtin walks nested data as
+// deep as the stack allows.
+let nestedObject: unknown = 1;
+for (let i = 0; i < 40; i++) nestedObject = { a: nestedObject };
+deepStrictEqual(outputs('walk(.)', nestedObject), [nestedObject]);
+deepStrictEqual(outputs('[tostream] | length', nestedObject), [41]);
 let nested: unknown = 1;
 for (let i = 0; i < 20_000; i++) nested = [nested];
 ok(

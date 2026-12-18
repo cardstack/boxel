@@ -50,9 +50,10 @@ Changes:
    boundary inside `evaluateForeach`, around expensive builtin calls, and at
    `generateValues` entry. Allows BXL's sandbox layer to enforce step /
    output / byte / wall-clock limits without re-architecting the evaluator.
-4. **Call depth.** Each jq function call's body runs inside
+4. **Call depth.** Each call of the program's own `def`s runs its body inside
    `enterCall`/`exitCall`, which enforce the `maxDepth` runtime limit while
-   the body is on the JavaScript stack. A stack overflow the limit doesn't
+   the body is on the JavaScript stack. Builtin definitions and
+   filter-parameter closures carry `UNCOUNTED_DEF` and aren't counted. A stack overflow the limit doesn't
    prevent is turned into a `RuntimeLimitError`, and `try` rethrows every
    runtime-limit error instead of catching it.
 5. **Lazy `if`.** Upstream collects every output of the condition and of the
