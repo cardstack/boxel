@@ -1,6 +1,6 @@
 import QUnit from 'qunit';
 const { module, test } = QUnit;
-import {
+import fs, {
   mkdtempSync,
   mkdirSync,
   readFileSync,
@@ -1357,6 +1357,137 @@ module(`server-endpoints/${basename(import.meta.filename)}`, function () {
             'the record is left for someone to fix',
           );
         } finally {
+          checksum.compare.restore();
+          checksum.write.restore();
+        }
+      });
+
+      test('post-deployment endpoint holds reindex requests back while it cannot write the record of seen requests', async function (assert: Assert) {
+        let checksum = stubBoxelUIChecksum('same', 'same');
+        checksum.compare.onFirstCall().resolves({
+          previousChecksum: 'old-checksum',
+          currentChecksum: 'new-checksum',
+        });
+        // Counts the hook's publishes rather than job rows: a full reindex
+        // published while an earlier one is still pending joins it.
+        let publish = sinon.spy(context.publisher, 'publish');
+        // A stub rather than permission bits, which don't stop root.
+        let writeFile = sinon.stub(fs, 'writeFileSync').callThrough();
+        writeFile
+          .withArgs(`${reindexRequestPaths.seenFile}.tmp`)
+          .throws(new Error('EROFS: read-only file system'));
+        try {
+          addReindexRequests('2026-02-01-request.md');
+
+          let response = await postDeployment();
+
+          assert.strictEqual(
+            response.status,
+            200,
+            'HTTP 200 status, so the release goes on',
+          );
+          assert.ok(
+            response.body.reindexRequestsError,
+            'the response reports the record that cannot be written',
+          );
+          assert.deepEqual(
+            response.body.newReindexRequests,
+            [],
+            'the request waits for a later deploy',
+          );
+          assert.strictEqual(
+            publish.callCount,
+            1,
+            "the checksum's full reindex is queued",
+          );
+          assert.ok(
+            checksum.write.calledOnceWith('new-checksum'),
+            'the new checksum is recorded',
+          );
+
+          let nextResponse = await postDeployment();
+
+          assert.strictEqual(nextResponse.status, 200, 'HTTP 200 status');
+          assert.ok(
+            nextResponse.body.reindexRequestsError,
+            'the next deploy reports the error again',
+          );
+          assert.strictEqual(
+            publish.callCount,
+            1,
+            'the next deploy queues no full reindex for the request',
+          );
+
+          writeFile.restore();
+          let repairedResponse = await postDeployment();
+
+          assert.deepEqual(
+            repairedResponse.body.newReindexRequests,
+            ['2026-02-01-request.md'],
+            'once the record can be written, the request is queued',
+          );
+          assert.strictEqual(
+            publish.callCount,
+            2,
+            'one full reindex covers the request',
+          );
+          assert.deepEqual(
+            seenReindexRequests(),
+            ['2026-02-01-request.md'],
+            'the request is recorded',
+          );
+        } finally {
+          publish.restore();
+          writeFile.restore();
+          checksum.compare.restore();
+          checksum.write.restore();
+        }
+      });
+
+      test('post-deployment endpoint answers 200 when it cannot record reindex requests after queuing their job', async function (assert: Assert) {
+        let checksum = stubBoxelUIChecksum('old-checksum', 'new-checksum');
+        // The hook puts the record in place only after the queue has the job,
+        // so this rename fails after the publish.
+        let rename = sinon.stub(fs, 'renameSync').callThrough();
+        rename
+          .withArgs(`${reindexRequestPaths.seenFile}.tmp`)
+          .throws(new Error('EROFS: read-only file system'));
+        try {
+          addReindexRequests('2026-02-01-request.md');
+          let jobsBefore = await fullReindexJobCount();
+
+          let response = await postDeployment();
+
+          assert.strictEqual(
+            response.status,
+            200,
+            'HTTP 200 status, so the release goes on',
+          );
+          assert.ok(
+            response.body.reindexRequestsError,
+            'the response reports the record that was not written',
+          );
+          assert.deepEqual(
+            response.body.newReindexRequests,
+            ['2026-02-01-request.md'],
+            'the response names the request the job covers',
+          );
+          assert.strictEqual(
+            await fullReindexJobCount(),
+            jobsBefore + 1,
+            'the full reindex is queued',
+          );
+          assert.deepEqual(
+            seenReindexRequests(),
+            [],
+            'the record is unchanged',
+          );
+          assert.ok(
+            checksum.write.calledOnceWith('new-checksum'),
+            'the new checksum is still recorded',
+          );
+        } finally {
+          rename.restore();
           checksum.compare.restore();
           checksum.write.restore();
         }
