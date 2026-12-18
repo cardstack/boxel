@@ -806,6 +806,61 @@ export function realmAccessContract<C extends McpCaller>(
           'invalid-input',
         );
       };
+
+    // A call that names no realm is about the workspace that holds the card
+    // or file it names, and is refused as a call naming that workspace is.
+    let captureAlone = (caller: C, attributes: Partial<CaptureInput>) =>
+      harness.access().capture({ format: 'isolated', ...attributes }, caller);
+    tests[
+      'capture: a card named alone by a value that is not a URL is invalid input'
+    ] = async (assert) => {
+      let { reader } = await readWorkspace();
+      await refusedAs(
+        assert,
+        captureAlone(reader, { cardId: 'not a url' }),
+        'invalid-input',
+      );
+    };
+    tests[
+      'capture: a card named alone that no workspace here holds is not found'
+    ] = async (assert) => {
+      let { reader } = await readWorkspace();
+      await refusedAs(
+        assert,
+        captureAlone(reader, {
+          cardId: `${unique()}nowhere/${READ_WORKSPACE.card}`,
+        }),
+        'not-found',
+      );
+    };
+    tests[
+      'capture: a card named alone, in a workspace the caller may not read, is refused'
+    ] = async (assert) => {
+      let { url, stranger } = await readWorkspace();
+      await refusedAs(
+        assert,
+        captureAlone(stranger, { cardId: `${url}${READ_WORKSPACE.card}` }),
+        'forbidden',
+      );
+    };
+    tests[
+      'capture: a file named alone, in a workspace the caller may not read, is refused'
+    ] = async (assert) => {
+      let { url, stranger } = await readWorkspace();
+      await refusedAs(
+        assert,
+        captureAlone(stranger, {
+          fileURL: `${url}${READ_WORKSPACE.directory}/${READ_WORKSPACE.file}`,
+        }),
+        'forbidden',
+      );
+    };
+    tests[
+      'capture: a call naming no realm and neither a card nor a file is invalid input'
+    ] = async (assert) => {
+      let { reader } = await readWorkspace();
+      await refusedAs(assert, captureAlone(reader, {}), 'invalid-input');
+    };
   }
   return tests;
 }

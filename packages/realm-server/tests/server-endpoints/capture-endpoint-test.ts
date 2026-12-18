@@ -9,11 +9,16 @@ import {
 } from '@cardstack/mcp-server/src/realm-access';
 import { createJWT as createRealmServerJWT } from '../../utils/jwt.ts';
 import { realmSecretSeed, insertUser } from '../helpers/index.ts';
-import { colorCoverage } from '../helpers/png.ts';
+import { colorCoverage, decodePngRGBA } from '../helpers/png.ts';
 import { FakeMediaCacheAdapter } from '../helpers/fake-media-cache-adapter.ts';
 import { mintOAuthToken } from '../helpers/oauth-provider-flow.ts';
 import { registerServedRealm } from '../helpers/capture-route.ts';
 import { inProcessHostFor } from '../helpers/workspace-list.ts';
+import { DBRateLimitStore } from '@cardstack/runtime-common';
+import { DEFAULT_LIMITS } from '@cardstack/mcp-server/src/limits';
+import type { McpCallReport } from '@cardstack/mcp-server/src/types';
+import { VIEW_TOOL_NAME, viewTool } from '@cardstack/mcp-server/src/tools/view';
+import type { McpLimits } from '../../lib/mcp-limits.ts';
 import { inProcessRealmAccess } from '../../lib/mcp-realm-access.ts';
 import type { RealmServerMcpCaller } from '../../lib/mcp-telemetry.ts';
 import { revokeUserOAuthGrants } from '../../lib/oauth-provider/grants.ts';
@@ -241,6 +246,30 @@ module(`server-endpoints/${basename(import.meta.filename)}`, function () {
                 </style>
               </template>
             };
+            static embedded = class extends Component<typeof this> {
+              <template>
+                <div class='embedded-swatch'></div>
+                <style scoped>
+                  .embedded-swatch {
+                    width: 800px;
+                    height: 600px;
+                    background: #0000ff;
+                  }
+                </style>
+              </template>
+            };
+            static fitted = class extends Component<typeof this> {
+              <template>
+                <div class='fitted-swatch'></div>
+                <style scoped>
+                  .fitted-swatch {
+                    width: 100%;
+                    height: 100%;
+                    background: #00ff00;
+                  }
+                </style>
+              </template>
+            };
           }
         `,
         'Framed/red.json': {
@@ -429,6 +458,212 @@ module(`server-endpoints/${basename(import.meta.filename)}`, function () {
         (outcome as { refused: string }).refused,
         'render-failed',
         JSON.stringify(outcome),
+      );
+    });
+
+    // `boxel_view` through `/mcp`, as an MCP client calls it, with a token
+    // for this server's `/mcp`: the card is named by its URL alone.
+    async function viewThroughMcp(
+      args: Record<string, unknown>,
+      user = captureReaderUserId,
+    ) {
+      let [{ id: userId }] = (await context.dbAdapter.execute(
+        `INSERT INTO users (matrix_user_id) VALUES ($1)
+           ON CONFLICT (matrix_user_id)
+           DO UPDATE SET matrix_user_id = EXCLUDED.matrix_user_id
+           RETURNING id`,
+        { bind: [user] },
+      )) as { id: string }[];
+      let { token } = await mintOAuthToken(context.dbAdapter, {
+        userId,
+        resource: MCP.id,
+        scope: 'boxel:read',
+      });
+      let response = await context.request
+        .post('/mcp')
+        .set('Host', testRealmURL.host)
+        .set('Accept', 'application/json, text/event-stream')
+        .set('Content-Type', 'application/json')
+        .set('MCP-Protocol-Version', '2025-06-18')
+        .set('Authorization', `Bearer ${token}`)
+        .send({
+          jsonrpc: '2.0',
+          id: 1,
+          method: 'tools/call',
+          params: { name: VIEW_TOOL_NAME, arguments: args },
+        });
+      if (response.status !== 200 || !response.body?.result) {
+        throw new Error(`/mcp answered ${response.status}: ${response.text}`);
+      }
+      return response.body.result as {
+        isError?: boolean;
+        structuredContent?: { refused?: string; message?: string };
+        content: (
+          | { type: 'image'; data: string; mimeType: string }
+          | { type: 'text'; text: string }
+        )[];
+      };
+    }
+
+    // Each format's template draws its own color, so the picture shows which
+    // template was drawn.
+    for (let [format, size, color] of [
+      ['isolated', { width: 800, height: 600 }, [255, 0, 0]],
+      ['embedded', { width: 800, height: 600 }, [0, 0, 255]],
+      ['fitted', { width: 250, height: 170 }, [0, 255, 0]],
+    ] as const) {
+      test(`boxel_view through /mcp draws the card from the private realm, ${format}, named by its URL alone`, async function (assert) {
+        let url = `${testRealmURL.href}Framed/red`;
+        let result = await viewThroughMcp({ url, format });
+        assert.notOk(result.isError, JSON.stringify(result.structuredContent));
+        let [image, text] = result.content;
+        assert.strictEqual(image?.type, 'image');
+        image = image as { type: 'image'; data: string; mimeType: string };
+        assert.strictEqual(image.mimeType, 'image/png');
+        let { width, height } = decodePngRGBA(image.data);
+        assert.deepEqual({ width, height }, size, 'drawn at its size');
+        let coverage = colorCoverage(image.data, [...color]);
+        assert.true(
+          coverage > 0.33,
+          `the ${format} template draws (${Math.round(coverage * 100)}% of the capture)`,
+        );
+        assert.deepEqual(
+          text?.type === 'text' ? JSON.parse(text.text) : undefined,
+          { url, kind: 'card', format, viewport: size },
+          'it says what it is a picture of',
+        );
+        let job = await lastCaptureJob();
+        assert.strictEqual(job?.format, format);
+      });
+    }
+
+    test('boxel_view through /mcp refuses a user who may not read the realm, as the realm does', async function (assert) {
+      let result = await viewThroughMcp(
+        { url: `${testRealmURL.href}Framed/red` },
+        '@capture-stranger:localhost',
+      );
+      assert.true(result.isError);
+      assert.strictEqual(
+        result.structuredContent?.refused,
+        'forbidden',
+        JSON.stringify(result.structuredContent),
+      );
+    });
+
+    test("boxel_view through /mcp passes on the capture procedure's refusal of a format it does not draw", async function (assert) {
+      let result = await viewThroughMcp({
+        url: `${testRealmURL.href}Framed/red`,
+        format: 'atom',
+      });
+      assert.true(result.isError);
+      assert.strictEqual(
+        result.structuredContent?.refused,
+        'invalid-input',
+        JSON.stringify(result.structuredContent),
+      );
+      assert.ok(
+        result.structuredContent?.message?.startsWith('format must be one of'),
+        result.structuredContent?.message,
+      );
+    });
+
+    test('boxel_view through /mcp answers a URL no workspace here holds not-found', async function (assert) {
+      let result = await viewThroughMcp({
+        url: 'http://127.0.0.1:1/nowhere/Framed/red',
+      });
+      assert.true(result.isError);
+      assert.strictEqual(
+        result.structuredContent?.refused,
+        'not-found',
+        JSON.stringify(result.structuredContent),
+      );
+    });
+
+    // `boxel_view` over the in-process access, with a queue whose renders
+    // never finish, so a view waits out `captureSyncWaitMs`, and the capture
+    // bucket `mcpLimits` names.
+    async function viewWith(
+      args: Record<string, unknown>,
+      {
+        captureSyncWaitMs = 50,
+        mcpLimits,
+      }: { captureSyncWaitMs?: number; mcpLimits?: McpLimits } = {},
+      caller?: RealmServerMcpCaller,
+    ) {
+      let realmFor = async (url: URL) =>
+        url.href.startsWith(context.testRealm.url)
+          ? context.testRealm
+          : undefined;
+      let access = inProcessRealmAccess(
+        inProcessHostFor(
+          context.dbAdapter,
+          ISSUER,
+          realmFor,
+          undefined,
+          mcpLimits,
+          { queue: neverFinishingQueue(), captureSyncWaitMs },
+        ),
+      );
+      let report: McpCallReport = {};
+      let result = await viewTool.call(
+        args,
+        caller ?? (await mcpCaller()),
+        report,
+        {
+          realmAccess: access,
+          limits: DEFAULT_LIMITS,
+        },
+      );
+      return { result, report };
+    }
+
+    test('boxel_view passes on a render still running when the wait ran out as unavailable, with its message', async function (assert) {
+      let { result, report } = await viewWith({
+        url: `${testRealmURL.href}Framed/red`,
+      });
+      assert.true(result.isError);
+      let answer = result.structuredContent as {
+        refused: string;
+        message: string;
+      };
+      assert.strictEqual(answer.refused, 'unavailable', answer.message);
+      assert.ok(
+        answer.message.startsWith('The capture is still rendering.'),
+        answer.message,
+      );
+      assert.strictEqual(report.refused, 'unavailable');
+    });
+
+    test("boxel_view takes from the connection's capture bucket, and is refused rate-limited once it is empty", async function (assert) {
+      let mcpLimits: McpLimits = {
+        rate: {
+          ...DEFAULT_LIMITS.rate,
+          capture: { burst: 1, refillPerMinute: 1 },
+        },
+        resultBytes: DEFAULT_LIMITS.resultBytes,
+        store: new DBRateLimitStore(context.dbAdapter),
+      };
+      let caller = await mcpCaller();
+      let url = `${testRealmURL.href}Framed/red`;
+      let first = await viewWith({ url }, { mcpLimits }, caller);
+      assert.strictEqual(
+        (first.result.structuredContent as { refused: string }).refused,
+        'unavailable',
+        'the first view takes the one token, and its render is queued',
+      );
+      let second = await viewWith({ url }, { mcpLimits }, caller);
+      let answer = second.result.structuredContent as {
+        refused: string;
+        retryAfterSeconds?: number;
+      };
+      assert.strictEqual(
+        answer.refused,
+        'rate-limited',
+        JSON.stringify(answer),
+      );
+      assert.ok(
+        (answer.retryAfterSeconds ?? 0) >= 1,
+        'it says when to try again',
       );
     });
 

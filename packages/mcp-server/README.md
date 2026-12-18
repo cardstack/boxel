@@ -53,6 +53,12 @@ implementation to. ADR 057 has the rules a tool and an implementation follow.
   each with its URL, its title, whether it is a card or a file (`kind`), and a
   link that opens it in the Boxel app, as ChatGPT's `search`/`fetch`
   convention names them.
+- `boxel_view` (`boxel:read`): one card, or one file, drawn by the prerender
+  pool and answered as an image, in the `isolated` (default), `embedded` or
+  `fitted` format. `viewport` is the window it is drawn in (800x600 by
+  default), or for `fitted` the box it is fitted into (250x170 by default).
+  Each view takes from the connection's `capture` rate bucket as well as
+  `call`.
 
 ## Connect locally
 
@@ -122,7 +128,10 @@ took from a bucket for the prerender pool.
 The handler holds every tool call to its `limits` (`src/limits.ts`, whose
 `DEFAULT_LIMITS` the realm server passes). A result over `resultBytes` is
 refused `result-too-large`; a tool that answers a list cuts it first with
-`boundedResult` and says so with `truncated: true`. A call still running after
+`boundedResult` and says so with `truncated: true`. A result's images don't
+count toward that limit: their base64 data is held to `imageBytes`
+(5,000,000 characters), under Claude's 5 MB limit for one image, and a result
+over it is refused `result-too-large` too. A call still running after
 `callTimeoutMs` is answered `timed-out`, or by the tool's own `timedOut`, and
 keeps running.
 
@@ -134,10 +143,10 @@ the bucket can't be read) and its tool never runs. `initialize`, `ping`,
 `tools/list` and a call refused for its scopes take none. The other buckets
 (`capture`, `prerender-module`, `definition-miss`) are for the prerender pool,
 and the realm server takes them in each procedure's Limits step, besides the
-call's token (ADR 057 §1.5). Nothing takes them yet: they are for tools that
-render or load a definition, none of which exists yet, and such a tool names
-its bucket on its procedure's descriptor (`limits.bucket`) or takes it from
-its work (`WorkLimits.take`).
+call's token (ADR 057 §1.5). A tool that renders or loads a definition names
+its bucket on its procedure's descriptor (`limits.bucket`), as the capture
+`boxel_view` runs names `capture`, or takes it from its work
+(`WorkLimits.take`).
 
 A `readFile` through the realm server takes at most
 `readBytesWithin(resultBytes)` bytes of the file (44,232 at the default
