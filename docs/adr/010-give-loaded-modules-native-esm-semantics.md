@@ -157,9 +157,9 @@ This is the closed list of ways the Loader departs from native ESM.
    that holds the host's current Loader
    (`packages/runtime-common/bundled-module-loader.ts`).
 
-   A package whose modules shims serve from the host's bundle MUST meet these
-   rules, so that each of its modules has one instance and a bundled module
-   behaves as the copy a Loader would evaluate:
+   A package whose modules the host serves this way, from its own bundle,
+   MUST meet these rules, so that each module has one instance and a bundled
+   module behaves as the copy a Loader would evaluate:
    - Every module the package's realm serves MUST be bundled, or listed as
      realm-only with the reason it stays out.
    - The bundled set MUST be closed under imports. A module of the package
@@ -182,8 +182,8 @@ This is the closed list of ways the Loader departs from native ESM.
 
    `packages/host/scripts/check-bundled-base.mjs` and
    `packages/host/scripts/check-bundled-pretui.mjs` check these rules for base
-   and Pret UI. A package that the host starts to bundle MUST get such a
-   check, run by host's lint.
+   and Pret UI. Each package the host bundles MUST have such a check, run by
+   host's lint.
 
 3. **Observation APIs.** The module-map queries
    (`isModuleLoaded`, `moduleKey`, `loadedModuleKeys`, `canonicalURLFor`),
