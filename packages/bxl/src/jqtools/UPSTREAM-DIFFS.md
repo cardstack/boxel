@@ -78,6 +78,16 @@ contributed upstream:
   `reduce` over `match`.
 - `_match_impl/3` drops repeated flags before building its `RegExp`, which
   refuses them. jq accepts them, and jq 1.8.1's `gsub/3` passes `g` twice.
+- `until/2`, `while/2`, `repeat/1`, `recurse/1` and `recurse/2` are native
+  filters in `builtinNativeFilters.ts` instead of jq definitions. jq defines
+  each as one recursive call per iteration, and this evaluator runs jq
+  recursion on the JavaScript stack, so they overflowed it after a few
+  hundred iterations, before the step limit could stop them. The natives
+  take their arguments unevaluated (`closureNativeFilters`, which the
+  evaluator calls with one closure per argument), walk the recursion on an
+  explicit stack, and keep each jq definition's output order and laziness.
+  `_nwise/1` slices every chunk from one `range` instead of recursing once
+  per chunk, for the same reason.
 
 ## jq 1.7 and 1.8 semantics
 

@@ -51,7 +51,10 @@ import type { NativeFilter } from './filters/lib/nativeFilter.ts';
 import {
   getBareNativeFilter,
   isNativeFilter,
+  takesFilterArguments,
   type BareNativeFilter,
+  type ClosureNativeFilter,
+  type FilterArgument,
 } from './filters/lib/nativeFilter.ts';
 import {
   cannotSliceError,
@@ -292,6 +295,18 @@ class Environment {
     arity: number,
     item: Item,
   ): ItemIterator {
+    if (takesFilterArguments(nativeFilter)) {
+      const args: FilterArgument[] = ast.args
+        .slice(0, arity)
+        .map((arg) => (input: Item) => this.evaluate(arg, single(input)));
+      const closureFilter = nativeFilter as unknown as ClosureNativeFilter;
+      for (const nativeItem of closureFilter(item, ...args)) {
+        checkRuntimeBudget();
+        yield nativeItem;
+      }
+      return;
+    }
+
     const bareFilter = getBareNativeFilter(nativeFilter);
     if (bareFilter) {
       yield* this.evaluateBareNativeFilterCall(bareFilter, ast, arity, item);

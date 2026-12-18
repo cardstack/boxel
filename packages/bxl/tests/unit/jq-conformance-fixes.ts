@@ -159,6 +159,54 @@ ok(
   'a bad directive is reported as a format error',
 );
 
+// 8. Builtins that jq defines as one recursive call per iteration (`until`,
+//    `while`, `repeat`, `recurse` and `range/3`, which `while` drives) run
+//    past thousands of iterations, and a loop that never ends stops at the
+//    step limit instead of overflowing the stack. `splits` stands for the
+//    builtins that chunk through `_nwise`.
+deepStrictEqual(outputs('until(. >= 5000; . + 1)', 0), [5000]);
+deepStrictEqual(outputs('[while(. < 5000; . + 1)] | length', 0), [5000]);
+deepStrictEqual(outputs('[range(0; 10000; 2)] | length'), [5000]);
+deepStrictEqual(outputs('[limit(5000; repeat(1))] | length'), [5000]);
+deepStrictEqual(
+  outputs('[recurse(if . < 5000 then . + 1 else empty end)] | length', 0),
+  [5001],
+);
+deepStrictEqual(outputs('[recurse(. + 1; . <= 5000)] | last', 0), [5000]);
+deepStrictEqual(
+  outputs('[splits(",")] | length', Array(3000).fill('a').join(',')),
+  [3000],
+);
+for (const endless of [
+  'until(false; .)',
+  'until(false; . + 1)',
+  'last(while(true; . + 1))',
+  'last(repeat(empty))',
+  'last(recurse(. + 1))',
+]) {
+  const { error } = attempt(endless, 0);
+  ok(
+    /exceeded the 250000 step runtime limit/.test(message(error)),
+    `${endless} stops at the step limit, not ${message(error)}`,
+  );
+}
+// Each keeps jq's output order when the condition or update emits several
+// values.
+deepStrictEqual(outputs('[until(. >= 2; . + 1, . + 2)]', 0), [[2, 3, 2]]);
+deepStrictEqual(outputs('[until((. >= 2), (. >= 1); . + 1)]', 0), [
+  [2, 2, 1, 2, 2, 1],
+]);
+deepStrictEqual(outputs('[while(. < 3; . + 1, . + 2)]', 0), [[0, 1, 2, 2]]);
+deepStrictEqual(
+  outputs('[recurse(if . < 3 then . + 1, . + 10 else empty end)]', 0),
+  [[0, 1, 2, 3, 12, 11, 10]],
+);
+deepStrictEqual(outputs('[recurse(. + 1, . + 2; . < 4)]', 1), [[1, 2, 3, 3]]);
+deepStrictEqual(outputs('[limit(4; repeat(1, 2))]'), [[1, 2, 1, 2]]);
+deepStrictEqual(outputs('[paths]', { a: [1, { b: 2 }] }), [
+  [['a'], ['a', 0], ['a', 1], ['a', 1, 'b']],
+]);
+
 console.log(
-  'jq conformance: prototype, keywords, escapes, clock, gsub, strftime flag',
+  'jq conformance: prototype, keywords, escapes, clock, gsub, strftime flag, iterative loops',
 );

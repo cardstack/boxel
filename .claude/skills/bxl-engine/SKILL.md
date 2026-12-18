@@ -69,6 +69,16 @@ Two things follow, and both are load-bearing:
 - **The two implementations must agree exactly.** Where the same function
   exists on both routes, a change to one is a change to half of production.
 
+The step budget bounds work, not depth. The streaming evaluator runs jq
+recursion on the JavaScript stack, so a builtin defined as one recursive call
+per iteration overflows it after a few hundred iterations, long before the
+step limit applies, and fails with "Maximum call stack size exceeded" instead
+of the runtime-limit error. That is why `until`, `while`, `repeat` and
+`recurse` are natives registered through `closureNativeFilters`: the evaluator
+hands them one closure per argument instead of evaluated values, and they walk
+the recursion on an explicit stack. A new builtin that loops belongs there too,
+or in a jq definition built on `reduce`, `foreach` or `range`.
+
 ## The builtin registry
 
 `src/bxl/registry/index.ts` composes `BXL_REGISTRY` from the core jq library

@@ -112,6 +112,15 @@ versions may change syntax behavior until `1.0.0`.
 
 ### Fixed
 
+- `until`, `while`, `repeat`, `recurse/1`, `recurse/2` and everything built
+  on them (`range/3`, `paths`, `bsearch`), plus `splits` and `split/2`, run
+  any number of iterations up to the runtime limits. They used to recurse
+  once per iteration and overflow the JavaScript stack after a few hundred,
+  so `0 | until(. >= 200; . + 1)` failed with "Maximum call stack size
+  exceeded" and a loop that never ends did the same instead of stopping at
+  the step limit. Each now stops with the usual step-limit error, and keeps
+  jq's output order when its condition or update emits several values.
+
 - Inside a `def`, a parameter takes precedence over a field label of the
   same name. The readable compiler used to compile such a parameter as the
   field's path, in the parameter list and in the body, so
