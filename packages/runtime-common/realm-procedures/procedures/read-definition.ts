@@ -1,8 +1,9 @@
 // `readDefinition`: what a realm records about one exported card, field or
-// file type, as a procedure (ADR 055 §1.1, §1.3). `/mcp`'s in-process access
-// runs it through `Realm.execute` (`RealmAccess.readDefinition`), under the
-// clearance the realm's Clear granted the call. No HTTP route serves it yet;
-// one that does shares this procedure (ADR 057 §1.1).
+// file type, as a procedure (ADR 055 §1.1, §1.3). The definition route
+// (`GET <realm>/_definition?module=…&name=…`) serves it, and `/mcp`'s
+// in-process access runs it through `Realm.execute`
+// (`RealmAccess.readDefinition`), so the two give one answer for one caller
+// (ADR 057 §1.1). Both answer `definitionDocument` of what it reads.
 //
 // The answer is the type's definition as the realm's definition cache holds
 // it: its kind, display name, every field (its own and the ones it inherits)
@@ -27,10 +28,11 @@
 // (`run-staged`, ADR 027 §1.3): the cache holds only what the realm's
 // committed modules define.
 
-import type { CodeRef, ResolvedCodeRef } from '../../code-ref.ts';
+import type { ResolvedCodeRef } from '../../code-ref.ts';
 import { DEFINITION_NOT_READY_CODE } from '../../definition-not-ready.ts';
 import { isFilterRefersToNonexistentTypeError } from '../../definition-lookup.ts';
-import type { DefinitionKind } from '../../definitions.ts';
+import type { DefinitionKind, FieldDefinition } from '../../definitions.ts';
+import type { RealmResourceIdentifier } from '../../realm-identifiers.ts';
 import type { ModuleDefinitionResult } from '../../index.ts';
 import {
   isOperationFailure,
@@ -48,21 +50,18 @@ import type { Refusal, RefusalReason } from '../refusal.ts';
 import { runStagedMessage } from './indexing-errors.ts';
 
 export interface ReadDefinitionInput {
-  // The type: its module, in the realm running the procedure, and the name
-  // the module exports it under.
+  // The type: its module, in the realm running the procedure, in URL or
+  // prefix form, and the name the module exports it under. Either is empty
+  // when the request named none.
   codeRef: ResolvedCodeRef;
 }
 
-// One field of a type, as its definition records it.
-export interface DefinitionFieldSummary {
-  name: string;
-  // `contains`, `containsMany`, `linksTo` or `linksToMany`.
-  type: string;
-  // The field's own type, or for a link the card type it links to.
-  fieldOrCard: CodeRef;
-  isPrimitive: boolean;
-  isComputed: boolean;
-}
+// One field of a type, as its definition records it: its kind of field, and
+// its own type, or for a link the card type it links to (`fieldOrCard`).
+export type DefinitionFieldSummary = { name: string } & Pick<
+  FieldDefinition,
+  'type' | 'fieldOrCard' | 'isPrimitive' | 'isComputed'
+>;
 
 // One operation the type declares. Only declared operations are recorded:
 // the base operations every card has are not.
@@ -76,7 +75,7 @@ export interface DefinitionOperationSummary {
 
 // The answer for a type the cache holds a definition of.
 export interface TypeDefinitionSummary {
-  module: string;
+  module: RealmResourceIdentifier;
   name: string;
   kind: DefinitionKind;
   displayName: string | null;
@@ -124,6 +123,13 @@ async function read(
   host: Reads,
   limits: WorkLimits,
 ): Promise<DefinitionRead | Refusal> {
+  if (!codeRef.module || !codeRef.name) {
+    return refusal(
+      clearance,
+      { code: 'invalid-input' },
+      'a definition read names a module and the name it exports the type under',
+    );
+  }
   if (!host.paths.inRealm(codeRef.module)) {
     return refusal(
       clearance,
@@ -142,7 +148,7 @@ async function read(
 
   let cached = await host.cachedDefinitionEntry(codeRef);
   if (cached.status === 'found') {
-    return answer(codeRef, cached.entry);
+    return summaryOf(codeRef, cached.entry);
   }
   if (cached.status === 'missing-export') {
     return undefined;
@@ -154,7 +160,7 @@ async function read(
     return limited;
   }
   try {
-    return answer(codeRef, await host.definitionEntry(codeRef));
+    return summaryOf(codeRef, await host.definitionEntry(codeRef));
   } catch (e: unknown) {
     if (isOperationFailure(e) && e.error.code === DEFINITION_NOT_READY_CODE) {
       let retryAfterSeconds = e.error.meta?.retryAfterSeconds;
@@ -184,7 +190,7 @@ async function read(
   }
 }
 
-function answer(
+function summaryOf(
   codeRef: ResolvedCodeRef,
   { definition }: ModuleDefinitionResult,
 ): DefinitionRead {
@@ -216,6 +222,18 @@ function answer(
           ...(operation.params ? { params: operation.params } : {}),
         }),
       ),
+    },
+  };
+}
+
+// The JSON:API document both the route and `/mcp` answer a definition with.
+// Its id names the type as the request named it: its module and its name.
+export function definitionDocument(definition: TypeDefinitionSummary) {
+  return {
+    data: {
+      type: 'definition' as const,
+      id: `${definition.module}/${definition.name}`,
+      attributes: { ...definition },
     },
   };
 }

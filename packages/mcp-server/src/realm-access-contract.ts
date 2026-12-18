@@ -814,14 +814,14 @@ export function realmAccessContract<C extends McpCaller>(
   // named by its absolute URL, so a name that is no URL is invalid and one no
   // workspace here holds is not found, before any permission is asked.
   if (served.has('readDefinition')) {
-    let define = (caller: C, module: string, name: string) =>
+    let readType = (caller: C, module: string, name: string) =>
       harness.access().readDefinition({ module, name }, caller);
     tests['readDefinition: a module that is not a URL is invalid input'] =
       async (assert) => {
         let { reader } = await readWorkspace();
         await refusedAs(
           assert,
-          define(reader, READ_WORKSPACE.typeModule, READ_WORKSPACE.typeName),
+          readType(reader, READ_WORKSPACE.typeModule, READ_WORKSPACE.typeName),
           'invalid-input',
         );
       };
@@ -830,7 +830,7 @@ export function realmAccessContract<C extends McpCaller>(
         let { reader } = await readWorkspace();
         await refusedAs(
           assert,
-          define(
+          readType(
             reader,
             `${unique()}nowhere/${READ_WORKSPACE.typeModule}`,
             READ_WORKSPACE.typeName,
@@ -844,7 +844,7 @@ export function realmAccessContract<C extends McpCaller>(
       let { url, stranger } = await readWorkspace();
       await refusedAs(
         assert,
-        define(
+        readType(
           stranger,
           `${url}${READ_WORKSPACE.typeModule}`,
           READ_WORKSPACE.typeName,
@@ -857,7 +857,7 @@ export function realmAccessContract<C extends McpCaller>(
     ] = async (assert) => {
       let { url, reader } = await readWorkspace();
       let module = `${url}${READ_WORKSPACE.typeModule}`;
-      let outcome = await define(reader, module, READ_WORKSPACE.typeName);
+      let outcome = await readType(reader, module, READ_WORKSPACE.typeName);
       assert.ok(!isRealmRefusal(outcome), JSON.stringify(outcome));
       let { data } = outcome as {
         data: {
@@ -884,7 +884,7 @@ export function realmAccessContract<C extends McpCaller>(
         let { url, reader } = await readWorkspace();
         await refusedAs(
           assert,
-          define(reader, `${url}${READ_WORKSPACE.typeModule}`, 'NoSuchType'),
+          readType(reader, `${url}${READ_WORKSPACE.typeModule}`, 'NoSuchType'),
           'not-found',
         );
       };
