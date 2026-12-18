@@ -24,6 +24,10 @@ export interface Limits {
   // list (`boundedResult`); a result still over it is refused
   // `result-too-large`.
   resultBytes: number;
+  // The largest images a result may carry, as the characters of their
+  // base64 data, all its image items together. They aren't counted in
+  // `resultBytes`; a result over this is refused `result-too-large` too.
+  imageBytes: number;
   // How long a tool call may run before the handler answers it: with what
   // the tool knows (`McpTool.timedOut`), or as `timed-out`.
   callTimeoutMs: number;

@@ -53,6 +53,12 @@ implementation to. ADR 057 has the rules a tool and an implementation follow.
   each with its URL, its title, whether it is a card or a file (`kind`), and a
   link that opens it in the Boxel app, as ChatGPT's `search`/`fetch`
   convention names them.
+- `boxel_view` (`boxel:read`): one card, or one file, drawn by the prerender
+  pool and answered as an image, in the `isolated` (default), `embedded` or
+  `fitted` format. `viewport` is the window it is drawn in (800x600 by
+  default), or for `fitted` the box it is fitted into (250x170 by default).
+  Each view takes from the connection's `capture` rate bucket as well as
+  `call`.
 
 ## Connect locally
 

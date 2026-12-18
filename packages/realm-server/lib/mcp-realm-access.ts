@@ -38,6 +38,7 @@ import {
   isRealmRefusal,
   realmAccessWith,
   type Capabilities,
+  type CaptureInput,
   type CaptureResult,
   type JsonApiDocument,
   type RealmAccess,
@@ -306,7 +307,10 @@ export function inProcessRealmAccess(
     // realm the input names is the call's target, read as the route reads
     // it, and the rest of the input, which mirrors the route's attributes, is
     // decoded only once Clear admits the caller, with `format` defaulting to
-    // `isolated` where the call names none. The capture's bytes are the
+    // `isolated` where the call names none. A call that names no realm is
+    // about the realm this server serves that holds its card or file, found
+    // as `runInRealm` finds one, with the card or file named as that realm
+    // names it. The capture's bytes are the
     // answer. A render that failed is `not-found` where the index holds no
     // card or file by the name the call gave, and `render-failed` otherwise,
     // in the words the route gives that caller. One still running when the
@@ -316,17 +320,11 @@ export function inProcessRealmAccess(
     // indexed), the model is told a retry draws it again from the start.
     async capture(input, caller) {
       try {
-        let target = await registeredRealm(host.dbAdapter, input.realm);
-        if ('refused' in target) {
-          return {
-            refused:
-              target.refused.code === 'not-found'
-                ? 'not-found'
-                : 'invalid-input',
-            message: target.message,
-          };
+        let found = await captureTarget(host, input);
+        if (isRealmRefusal(found)) {
+          return found;
         }
-        let { realm: _realm, ...attributes } = input;
+        let { target, attributes } = found;
         let named = undefined as CaptureCallInput | undefined;
         let outcome = await runOnServer(
           host,
@@ -812,6 +810,55 @@ async function realmsToSearch(
     return { refused: 'not-found', message: realmsNotFound(unknown) };
   }
   return realms;
+}
+
+// The realm a capture is about, and the rest of its input as the route's
+// attributes: the realm the call names, read as the route reads it; or, where
+// it names none, the realm this server serves that holds the card or file it
+// names, which is then named as that realm names it. A call naming neither a
+// realm nor a card or file is about no realm, so it is invalid input.
+async function captureTarget(
+  host: InProcessRealmAccessHost,
+  { realm, ...attributes }: CaptureInput,
+): Promise<
+  | {
+      target: Extract<Target, { kind: 'realm' }>;
+      attributes: Omit<CaptureInput, 'realm'>;
+    }
+  | RealmRefusal
+> {
+  if (realm !== undefined) {
+    let target = await registeredRealm(host.dbAdapter, realm);
+    if ('refused' in target) {
+      return {
+        refused:
+          target.refused.code === 'not-found' ? 'not-found' : 'invalid-input',
+        message: target.message,
+      };
+    }
+    return { target, attributes };
+  }
+  let field: 'fileURL' | 'cardId' =
+    attributes.fileURL != null ? 'fileURL' : 'cardId';
+  let named = attributes[field];
+  if (typeof named !== 'string' || !named) {
+    return {
+      refused: 'invalid-input',
+      message: 'a capture names a card (cardId) or a file (fileURL)',
+    };
+  }
+  let holding = await realmHolding(host, named);
+  if ('refused' in holding) {
+    return holding;
+  }
+  let target = await registeredRealmTarget(host.dbAdapter, holding.realm.url);
+  if (!target) {
+    return {
+      refused: 'not-found',
+      message: `no workspace on this server holds ${named}`,
+    };
+  }
+  return { target, attributes: { ...attributes, [field]: holding.url.href } };
 }
 
 const CAPTURE_FAILURE = {

@@ -339,17 +339,23 @@ export interface CreateWorkspaceInput {
 
 // `/_capture`: a card, or a file, rendered to an image or a document, by the
 // route's `data.attributes` (`realm` is its `realmURL`), with `format`
-// `isolated` where the call names none. The result is the capture's bytes: a
-// batch's first, as the route's top-level `base64` is. A capture of a card or
-// file that isn't there is `not-found`.
+// `isolated` where the call names none. A call that names no `realm` is
+// about the workspace on this server that holds the card or file it names:
+// a name that is no URL is `invalid-input`, and one no workspace here holds
+// is `not-found`. The result is the capture's bytes: a batch's first, as the
+// route's top-level `base64` is. A capture of a card or file that isn't
+// there is `not-found`.
 export interface CaptureInput {
-  realm: string;
+  realm?: string;
   cardId?: string;
   fileURL?: string;
   format?: string;
   includeBase64?: boolean;
   captureSpec?: {
     viewport?: { width: number; height: number };
+    // The box a `fitted` capture is laid out in, which it requires and no
+    // other format takes; the capture's viewport is this box.
+    envelope?: { width: number; height: number };
     deviceScaleFactor?: number;
     fullPage?: boolean;
     clip?: { x: number; y: number; width: number; height: number };
