@@ -180,7 +180,14 @@ function memoryRealmAccess(
     // A pair reads where the user may read the workspace, and writes where
     // they may write it and the connection may write; every other operation
     // is a write. The workspace holds no policy, so that is the whole answer.
-    async checkCapabilities({ realm, checks = [], grantedPaths = [] }, caller) {
+    async checkCapabilities(input, caller) {
+      let { realm, checks = [], grantedPaths = [] } = input;
+      if (input.checks === undefined && input.grantedPaths === undefined) {
+        return {
+          refused: 'invalid-input',
+          message: 'a capability check carries its pairs as "checks"',
+        };
+      }
       let malformed = checks.find(
         ({ target, operation }) =>
           !operation ||
