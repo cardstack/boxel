@@ -37,7 +37,7 @@ export const searchCardsTool: McpTool = {
       "- `incomplete` is true when a realm could not be searched. The other realms' cards still come.",
       '- `policyScopedRealms` lists realms you see only as much of as their policy shows you, which may be nothing.',
       '- Each card has its URL (`id`), its path in its realm, its card type, and its `attributes` and `relationships`.',
-      "- `truncated` is true when the page was cut short to fit the result's size limit, and `cut` lists the URLs of the cards left out: ask for a smaller page. A card cut from a page of one is too large for a search to answer.",
+      "- `truncated` is true when the page was cut short to fit the result's size limit, and `cut` lists the URLs of the cards left out: read one with `boxel_read_card`, or ask for a smaller page. A card cut from a page of one is too large for a search to answer.",
       '- A card written moments ago may be missing until its workspace has indexed it.',
     ].join('\n'),
     inputSchema: {
