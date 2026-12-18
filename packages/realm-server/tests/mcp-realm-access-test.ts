@@ -626,6 +626,7 @@ module(basename(import.meta.filename), function (hooks) {
       'form-body-too-large': 'invalid-input',
       forbidden: 'forbidden',
       'not-a-direct-writer': 'forbidden',
+      'run-write-not-staged': 'forbidden',
       'route-not-mapped': 'forbidden',
       'insufficient-scope': 'forbidden',
       'assume-user': 'forbidden',
@@ -636,6 +637,7 @@ module(basename(import.meta.filename), function (hooks) {
       conflict: 'version-conflict',
       unprocessable: 'invalid-input',
       'too-early': 'unavailable',
+      'card-write-refused': 'version-conflict',
       'run-staged': 'invalid-input',
       'index-unavailable': 'unavailable',
       'rate-limited': 'rate-limited',
@@ -656,9 +658,18 @@ module(basename(import.meta.filename), function (hooks) {
             : code === 'operation-refused' ||
                 code === 'invalid-capability-check'
               ? { code, error: operationError(404, 'unknown-operation') }
-              : code === 'run-staged'
-                ? { code, id: 'http://127.0.0.1:4444/realm/_indexing-errors' }
-                : { code }
+              : code === 'card-write-refused'
+                ? {
+                    code,
+                    error: {
+                      status: 412,
+                      title: 'Precondition Failed',
+                      detail: 'the card moved',
+                    },
+                  }
+                : code === 'run-staged'
+                  ? { code, id: 'http://127.0.0.1:4444/realm/_indexing-errors' }
+                  : { code }
       ) as RefusalReason;
       assert.strictEqual(
         connectorRefusal(refusalWith(reason)).refused,

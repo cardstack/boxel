@@ -63,9 +63,11 @@ run-write gate; the capture-URL token or the realm ACL, whose decision is
 recorded; the archived seal for a caller the ACL allowed; policy and anonymous
 admission for a caller the ACL declined, then the seal for one they admit; a
 non-reader's `HEAD`; the index being available; the read question for a
-`HEAD` its route answers with a read's headers; the anonymous budget; and the
-write lane of a route that asks about writes under a call judged as a read. A
-new check MUST be added inside Clear, at its place in that order, and MUST NOT
+`HEAD` its route answers with a read's headers; the anonymous budget; for a
+route that stages a run's write, the run acting as a direct writer (a run
+whose person the ACL declined is refused) or, for a removal, the run being one
+that may write; and the write lane of a route that asks about writes under a
+call judged as a read. A new check MUST be added inside Clear, at its place in that order, and MUST NOT
 be added to a route or an entry point. Two refusals carry out a decision Clear
 made at a point only the route knows, and are not admission checks: the seal
 Clear defers to a route (`Clearance.seal`), and the anonymous budget counted

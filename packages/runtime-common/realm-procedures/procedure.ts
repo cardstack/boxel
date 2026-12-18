@@ -37,7 +37,22 @@ import type {
   StaleRenderingRow,
 } from './procedures/indexing-errors.ts';
 import type { SourceReader } from './procedures/read-file.ts';
+import type { StagedRendering } from './procedures/staged-rendering.ts';
+import type { RealmMetaValue } from '../index-structure.ts';
+import type {
+  EntrySingleDocument,
+  SingleFileMetaDocument,
+} from '../document-types.ts';
+import type { PrerenderedHtmlFormat } from '../prerendered-html-format.ts';
+import type { HtmlQuery } from '../resource-types.ts';
+import type { SearchEntryFieldset } from '../search-entry.ts';
 import type { Refusal } from './refusal.ts';
+import type { RequestTimings } from '../request-timings.ts';
+import type {
+  CardCreateDocument,
+  CardWritten,
+  WriteCall,
+} from './procedures/card-write.ts';
 
 // What a realm procedure declares about itself, beside its code: its name,
 // the level it needs, and its posture, which is how it wants clearance's
@@ -209,6 +224,109 @@ export interface RealmProcedureHost {
     caller: AnonymousCaller,
     cost: number,
   ): Promise<AnonymousCount>;
+  // The URL an href names, resolving a registered prefix (`@cardstack/…`) to
+  // the URL it is served at. Throws for one that doesn't parse.
+  toURL(href: string): URL;
+  // What a run's read of what indexing made for `paths` meets of what the run
+  // staged (see `StagedRendering`), or undefined where it depends on nothing
+  // the run staged.
+  stagedRendering(
+    run: AutomationRunCall,
+    paths: LocalPath[],
+  ): Promise<StagedRendering | undefined>;
+  // Every type the realm's index holds, with how many of each.
+  cardTypeSummary(): Promise<RealmMetaValue>;
+  // The live index rows for a resource, by its URL or the file it aliases,
+  // of the given types, and only those that failed for `errorsOnly`.
+  dependencyRows(query: {
+    url: string;
+    types: string[];
+    errorsOnly: boolean;
+  }): Promise<DependencyRow[]>;
+  // The modules a card's instance depends on. Throws where the index holds no
+  // instance for the URL.
+  cardDependencies(url: URL): Promise<string[]>;
+  // The prerendered formats a read rooted at the card serves data-only, as
+  // its type's `read` declares them.
+  unshareableFormatsOf(url: URL): Promise<PrerenderedHtmlFormat[]>;
+  // One entry of the index as `_search` would answer it, with its links read
+  // as `crossRealmReader` may read them, or undefined where the index holds
+  // no entry of the kind at the URL.
+  searchEntry(
+    url: URL,
+    query: {
+      htmlQuery: HtmlQuery;
+      fieldset: SearchEntryFieldset;
+      kind: 'instance' | 'file';
+    },
+    read: {
+      crossRealmReader: CrossRealmReader | undefined;
+      duringPrerender: boolean;
+      resolveLinksOnly: boolean;
+      unshareableFormats: PrerenderedHtmlFormat[];
+    },
+  ): Promise<EntrySingleDocument | undefined>;
+  // The hash of the realm info the realm last read, which a validator over
+  // documents carrying it folds in.
+  realmInfoHash(): string | undefined;
+  // What a card's instance row says of its markdown, or undefined where the
+  // index has no instance row for the URL.
+  instanceMarkdown(url: URL): Promise<
+    | {
+        indexError: boolean;
+        renderError: boolean;
+        markdown: string | null;
+      }
+    | undefined
+  >;
+  // A file row's markdown, or undefined where the index has no file row.
+  fileMarkdown(url: URL): Promise<{ markdown: string | null } | undefined>;
+  // Whether the path holds bytes that are no card's document.
+  nonJsonFileExists(path: LocalPath): Promise<boolean>;
+  // The metadata document of a file a run staged, from its staged bytes.
+  stagedFileMeta(
+    path: LocalPath,
+    bytes: Uint8Array,
+  ): Promise<SingleFileMetaDocument>;
+  // A file's metadata document as the index holds it, or as its bytes on
+  // disk say where the index has no row for it; undefined for no file.
+  fileMeta(path: LocalPath): Promise<SingleFileMetaDocument | undefined>;
+  // A card+json create of `write.document` under the directory `write.url`
+  // names, as the call the clearance was granted to, with what the write
+  // reads of that call (`write.call`): resolved, judged by the policy gate
+  // where the caller needs it, sealed where the realm is archived, and
+  // committed (staged in its overlay for a run). A refusal is returned; a
+  // failure (a 5xx) is thrown as a `ProcedureFailure`.
+  createCard(
+    clearance: Clearance,
+    write: {
+      url: string;
+      document: CardCreateDocument;
+      call: WriteCall;
+      timings: RequestTimings;
+    },
+  ): Promise<CardWritten | Refusal>;
+  // A card+json update of the card `write.url` names with the document
+  // `write.body` holds, as the call the clearance was granted to, which the
+  // gate admits before the document is read. As `createCard` otherwise.
+  updateCard(
+    clearance: Clearance,
+    write: {
+      url: string;
+      body: string;
+      call: WriteCall;
+      timings: RequestTimings;
+    },
+  ): Promise<CardWritten | Refusal>;
+}
+
+// An index row as a dependency report reads it.
+export interface DependencyRow {
+  url: string;
+  realmURL: string;
+  type: string;
+  hasError: boolean;
+  deps: string[];
 }
 
 // What the wait before a report on the realm's index is scoped by: `user` is
@@ -260,6 +378,15 @@ export interface RealmCodec<I, O> {
   // Called once for every request the route is handed, however it ends: a
   // result encoded, a refusal, or a throw. It runs before the answer is
   // charged or a throw is answered, for what the route does at the end of each
-  // request whatever its answer (a card read's serve-time line).
-  finish?(request: Request): void;
+  // request whatever its answer (a card read's serve-time line, a card
+  // write's timing line).
+  finish?(request: Request, ended: CodecEnding): void;
 }
+
+// How a served request ended, as `RealmCodec.finish` is told: with a
+// response, which answers a result, a redirect or a refusal (`refusal`
+// names it); or with a throw from the decode, the work or the encode, which
+// is answered after `finish` returns.
+export type CodecEnding =
+  | { response: Response; refusal?: Refusal }
+  | { thrown: unknown };
