@@ -10,6 +10,7 @@ import window from 'ember-window-mock';
 
 import { SessionLocalStorageKey } from './local-storage-keys';
 import {
+  areSharedSessionsHeld,
   realmSessionsAreInMemory,
   sessionsForWorkerRequests,
 } from './realm-sessions';
@@ -137,6 +138,7 @@ export function syncTokenToServiceWorker(
   // still tells it to forget a session it drops.
   if (
     !isServiceWorkerSupported() ||
+    areSharedSessionsHeld() ||
     (token !== undefined && realmSessionsAreInMemory())
   ) {
     return;
@@ -166,7 +168,11 @@ export function syncTokenToServiceWorker(
 export function syncAllTokensToServiceWorker(
   tokens: Record<string, string>,
 ): void {
-  if (!isServiceWorkerSupported() || realmSessionsAreInMemory()) {
+  if (
+    !isServiceWorkerSupported() ||
+    areSharedSessionsHeld() ||
+    realmSessionsAreInMemory()
+  ) {
     return;
   }
 
@@ -182,7 +188,7 @@ export function syncAllTokensToServiceWorker(
 }
 
 export function clearServiceWorkerTokens(): void {
-  if (!isServiceWorkerSupported()) {
+  if (!isServiceWorkerSupported() || areSharedSessionsHeld()) {
     return;
   }
 

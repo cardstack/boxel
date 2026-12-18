@@ -114,6 +114,10 @@ import {
   SessionLocalStorageKey,
 } from '@cardstack/host/utils/local-storage-keys';
 import type { LoginHandoff } from '@cardstack/host/utils/login-token';
+import {
+  holdSharedSessions,
+  releaseSharedSessions,
+} from '@cardstack/host/utils/realm-sessions';
 
 // The login type an account switch signs in with (ADR 061).
 const HANDOFF_LOGIN_TYPE = 'ai.boxel.login.handoff';
@@ -380,17 +384,20 @@ export default class MatrixService extends Service {
     registerDestructor(this, () => this.teardownClient());
     if (ENV.featureFlags?.ACCOUNT_SWITCHER) {
       window.addEventListener('storage', this.onStoredAuthChange);
-      registerDestructor(this, () =>
-        window.removeEventListener('storage', this.onStoredAuthChange),
-      );
+      registerDestructor(this, () => {
+        window.removeEventListener('storage', this.onStoredAuthChange);
+        releaseSharedSessions();
+      });
     }
   }
 
   // Another tab switched accounts: the session stored in this browser is now
   // another account's, and the device this tab acts with has been signed out.
-  // This tab stops its Matrix client, so it makes no further request as the
-  // old account, and blocks its UI with a notice that offers to reload (ADR
-  // 060 §1.3). It never reloads on its own, so nothing typed is lost unseen.
+  // This tab stops its Matrix client and refuses every request that carries
+  // the old account's realm sessions, which it also stops writing over the
+  // new account's (`holdSharedSessions`), so it makes no further request as
+  // the old account. Its UI shows a notice that offers to reload (ADR 060
+  // §1.3). It never reloads on its own, so nothing typed is lost unseen.
   private onStoredAuthChange = (event: StorageEvent) => {
     if (event.key !== 'auth' || !event.newValue || !this.userId) {
       return;
@@ -404,6 +411,7 @@ export default class MatrixService extends Service {
     if (typeof user !== 'string' || user === this.userId) {
       return;
     }
+    holdSharedSessions();
     this.otherTabAccount = user;
     this.teardownClient();
   };
@@ -1007,7 +1015,10 @@ export default class MatrixService extends Service {
   }
 
   private async leaveForSecureOrigin(url: string) {
-    if (framing.isFramed()) {
+    // A tab another tab switched away from only reloads: its unsaved edits
+    // can't be sent as the old account, and the account list's frame is a
+    // page of its own that the alert can't hold still.
+    if (framing.isFramed() || this.otherTabAccount) {
       return;
     }
     if (this.store.hasUnsavedEdits) {

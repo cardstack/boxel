@@ -38,6 +38,7 @@ import {
   ScrollPositions,
   SessionLocalStorageKey,
 } from '@cardstack/host/utils/local-storage-keys';
+import { releaseSharedSessions } from '@cardstack/host/utils/realm-sessions';
 
 import {
   withCachedRealmSetup,
@@ -1902,6 +1903,27 @@ module('Acceptance | operator mode tests', function (hooks) {
         );
         button.remove();
         input.remove();
+
+        await assert.rejects(
+          getService('network').fetch(`${testRealmURL}Person/fadhlan`, {
+            headers: { Authorization: 'Bearer old-account-session' },
+          }),
+          /another tab switched accounts/,
+          'no request goes out with the old account’s session',
+        );
+
+        let newAccountSessions = JSON.stringify({
+          [testRealmURL]: 'new-account-session',
+        });
+        window.localStorage.setItem(SessionLocalStorageKey, newAccountSessions);
+        getService('realm').removeRealm(testRealmURL);
+        assert.strictEqual(
+          window.localStorage.getItem(SessionLocalStorageKey),
+          newAccountSessions,
+          'dropping a session here leaves the new account’s stored ones',
+        );
+        // The module's teardown makes requests of its own.
+        releaseSharedSessions();
       });
     });
   });
