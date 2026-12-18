@@ -107,7 +107,10 @@ versions may change syntax behavior until `1.0.0`.
   argument name" on any card with a Subtotal field, and a PascalCase
   parameter such as `Severity` did the same without a schema. A label that
   isn't a parameter, including a multi-word label that starts with one
-  (`Discount Percent` beside `discount`), still reads the field. A
+  (`Discount Percent` beside `discount`), still reads the field. One program
+  that compiled before changes value: a parameter named like a field of a
+  nested item (`def f(price): [Items[] | price]` with an Items field that has
+  a Price) used to read that item field and now reads the argument. A
   zero-arity helper's name takes precedence the same way, from its own body
   to the end of the enclosing expression, so `def qty: 5; qty + 1` calls the
   helper on a card with a Qty field instead of failing to compile. A helper
