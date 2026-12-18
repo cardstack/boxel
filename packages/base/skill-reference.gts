@@ -128,20 +128,11 @@ export class SkillReference extends FieldDef {
 
       <style scoped>
         .skill-reference-card {
-          --skillref-background: var(--card, var(--boxel-light));
-          --skillref-foreground: var(--card-foreground, var(--boxel-dark));
-          --skillref-border: var(--border, var(--boxel-border-color));
-          --skillref-muted: var(--muted, var(--boxel-100));
-          --skillref-muted-foreground: var(
-            --muted-foreground,
-            var(--boxel-700)
-          );
-
           padding: var(--boxel-sp);
-          border: 1px solid var(--skillref-border);
+          border: 1px solid var(--border);
           border-radius: var(--boxel-border-radius-lg);
-          background-color: var(--skillref-background);
-          color: var(--skillref-foreground);
+          background-color: var(--card);
+          color: var(--card-foreground);
           box-shadow: var(--shadow-sm);
         }
         .skill-ref-header {
@@ -161,24 +152,24 @@ export class SkillReference extends FieldDef {
         }
         .skill-ref-mode {
           text-transform: uppercase;
-          letter-spacing: var(--boxel-lsp-xl);
+          letter-spacing: var(--boxel-eyebrow-letter-spacing);
           flex-shrink: 0;
         }
         .content-summary {
           margin-top: var(--boxel-sp-sm);
           padding-top: var(--boxel-sp-sm);
-          border-top: 1px solid var(--skillref-border);
+          border-top: 1px solid var(--border);
         }
         .content-summary p {
           font-size: var(--boxel-font-size-xs);
-          color: var(--skillref-muted-foreground);
-          background-color: var(--skillref-muted);
+          color: var(--muted-foreground);
+          background-color: var(--muted);
           padding: var(--boxel-sp-xs);
-          border: 1px solid var(--skillref-border);
-          border-left: 2px solid var(--primary, var(--boxel-highlight));
+          border: 1px solid var(--border);
+          border-left: 2px solid var(--primary);
         }
         .content-summary strong {
-          color: var(--foreground, var(--boxel-dark));
+          color: var(--foreground);
           font-weight: 700;
         }
       </style>

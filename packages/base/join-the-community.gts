@@ -9,7 +9,6 @@ import {
 import StringField from './string';
 import { eq } from '@cardstack/boxel-ui/helpers';
 import { Button } from '@cardstack/pretui/components/button';
-import { on } from '@ember/modifier';
 
 export class SocialMediaLink extends FieldDef {
   static displayName = 'Social Media Link';
@@ -32,19 +31,30 @@ export class SocialMediaLink extends FieldDef {
   });
 
   static embedded = class Embedded extends Component<typeof this> {
-    openLink = () => {
-      if (this.args.model.url) {
-        window.open(this.args.model.url, '_blank');
+    // The card links to its URL only when that is a web address, so a stored
+    // value can never become a script or file destination.
+    get href() {
+      let url = this.args.model.url;
+      if (!url) {
+        return undefined;
       }
-    };
+      try {
+        let { protocol } = new URL(url);
+        return protocol === 'https:' || protocol === 'http:' ? url : undefined;
+      } catch {
+        return undefined;
+      }
+    }
 
     <template>
       <Button
         @tone='neutral'
         @appearance='outlined'
+        @href={{this.href}}
+        target='_blank'
+        rel='noopener noreferrer'
         class='community-card'
         data-test-community-card={{@model.platform}}
-        {{on 'click' this.openLink}}
       >
         <div class='community-card-body'>
           <div
@@ -106,20 +116,18 @@ export class SocialMediaLink extends FieldDef {
       </Button>
 
       <style scoped>
-        /* The card is one Button. As a grid that stretches its one column,
-           its label box spans the card's width, so the row below lays out
-           across the whole card. */
+        /* The card is one link Button. As a grid that stretches its one
+           column, its label box spans the card's width, so the row below lays
+           out across the whole card. Button has no knob for its block padding,
+           which a card of text needs. */
         .community-card {
+          --pretui-button-px: var(--boxel-sp);
           display: grid;
           justify-content: stretch;
           width: 100%;
-          padding: var(--boxel-sp);
+          padding-block: var(--boxel-sp);
           text-align: start;
           white-space: normal;
-        }
-
-        .community-card:hover {
-          box-shadow: 0 2px 8px rgba(0, 0, 0, 0.15);
         }
 
         .community-card-body {
@@ -128,15 +136,16 @@ export class SocialMediaLink extends FieldDef {
           gap: var(--boxel-sp);
         }
 
+        /* the platforms' own brand colors, which no theme sets */
         .community-icon {
           display: flex;
           align-items: center;
           justify-content: center;
-          width: 40px;
-          height: 40px;
+          width: 2.5rem;
+          height: 2.5rem;
           border-radius: var(--boxel-border-radius);
           flex-shrink: 0;
-          color: white;
+          color: var(--boxel-light);
         }
 
         .Discord-icon {
@@ -157,37 +166,37 @@ export class SocialMediaLink extends FieldDef {
 
         .community-content {
           flex: 1;
+          min-width: 0;
           display: flex;
           flex-direction: column;
           gap: var(--boxel-sp-xs);
         }
 
         .community-title {
-          margin: 0;
-          font: 600 var(--boxel-font);
-          color: var(--boxel-dark);
+          font-size: var(--boxel-font-size);
+          font-weight: 600;
+          line-height: var(--boxel-line-height);
         }
 
         .community-description {
-          margin: 0;
-          font: normal var(--boxel-font-sm);
-          color: var(--boxel-dark-300);
+          font-size: var(--boxel-font-size-sm);
+          font-weight: 400;
+          line-height: var(--boxel-line-height-sm);
+          color: var(--muted-foreground);
         }
 
         .community-link {
           display: inline-block;
           padding: var(--boxel-sp-xs) var(--boxel-sp-sm);
-          background: var(--boxel-light-200);
-          color: var(--boxel-blue);
+          background-color: var(--muted);
+          color: var(--primary-ink);
           border-radius: var(--boxel-border-radius-sm);
-          font: 500 var(--boxel-font-sm);
+          font-size: var(--boxel-font-size-sm);
+          font-weight: 500;
+          line-height: var(--boxel-line-height-sm);
           text-align: center;
           width: 100%;
-          transition: background-color 0.2s ease;
-        }
-
-        .community-link:hover {
-          background: var(--boxel-light-300);
+          overflow-wrap: break-word;
         }
       </style>
     </template>

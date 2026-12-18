@@ -57,14 +57,13 @@ import {
   Pill,
 } from '@cardstack/boxel-ui/components';
 import { eq, not } from '@cardstack/boxel-ui/helpers';
-import {
-  IconMinusCircle,
-  IconPlus,
-  IconTrash,
-} from '@cardstack/boxel-ui/icons';
+import { IconMinusCircle } from '@cardstack/boxel-ui/icons';
+import PlusIcon from '@cardstack/boxel-icons/plus';
+import TrashIcon from '@cardstack/boxel-icons/trash-2';
 import { Button } from '@cardstack/pretui/components/button';
 import { IconButton } from '@cardstack/pretui/components/icon-button';
 import { Input } from '@cardstack/pretui/components/input';
+import { VisuallyHidden } from '@cardstack/pretui/components/visually-hidden';
 import { ignoredByPasswordManagers } from './components/password-managers';
 import AlertTriangleIcon from '@cardstack/boxel-icons/alert-triangle';
 import CircleCheckIcon from '@cardstack/boxel-icons/circle-check';
@@ -130,7 +129,7 @@ class RoutingRuleAtom extends Component<typeof RoutingRuleField> {
       }
       .path,
       .redirect-target {
-        font-family: var(--boxel-font-family-mono, monospace);
+        font-family: var(--font-mono);
       }
       .arrow,
       .children {
@@ -488,7 +487,7 @@ class RealmSettingsEdit extends Component<typeof RealmSettingsField> {
               <th scope='col'>Setting</th>
               <th scope='col'>Value</th>
               {{#if @canEdit}}
-                <th scope='col'><span class='visually-hidden'>Remove</span></th>
+                <th scope='col'><VisuallyHidden>Remove</VisuallyHidden></th>
               {{/if}}
             </tr>
           </thead>
@@ -533,7 +532,7 @@ class RealmSettingsEdit extends Component<typeof RealmSettingsField> {
                   <td class='remove-cell'>
                     <IconButton
                       @label='Remove setting'
-                      @icon={{IconTrash}}
+                      @icon={{TrashIcon}}
                       @appearance='plain'
                       class='remove-setting'
                       {{on 'click' (fn this.remove row.index)}}
@@ -575,8 +574,7 @@ class RealmSettingsEdit extends Component<typeof RealmSettingsField> {
           @tone='neutral'
           @appearance='outlined'
           @size='s'
-          @icon={{IconPlus}}
-          class='add-setting'
+          @icon={{PlusIcon}}
           {{on 'click' this.add}}
           data-test-add-setting
         >
@@ -593,28 +591,24 @@ class RealmSettingsEdit extends Component<typeof RealmSettingsField> {
         --pretui-field-h: var(--boxel-form-control-height);
         --pretui-field-font-size: var(--boxel-font-size-sm);
       }
-      /* IconPlus draws in --icon-color, not in currentColor */
-      .add-setting {
-        --icon-color: currentColor;
-      }
       .settings {
         width: 100%;
         border-collapse: collapse;
         table-layout: fixed;
       }
       th {
-        text-align: left;
+        text-align: start;
         font-weight: 600;
         font-size: var(--boxel-font-size-xs);
         line-height: var(--boxel-line-height-xs);
         letter-spacing: 0.06em;
         text-transform: uppercase;
         color: var(--muted-foreground);
-        padding-bottom: var(--boxel-sp-xxs);
+        padding-bottom: var(--boxel-sp-2xs);
       }
       td {
         vertical-align: top;
-        padding: var(--boxel-sp-xxs) var(--boxel-sp-xxs) var(--boxel-sp-xxs) 0;
+        padding: var(--boxel-sp-2xs) var(--boxel-sp-2xs) var(--boxel-sp-2xs) 0;
       }
       .key-cell {
         width: 34%;
@@ -630,12 +624,12 @@ class RealmSettingsEdit extends Component<typeof RealmSettingsField> {
       /* Input sets its font to inherit, so the cell carries the mono face */
       .key-cell,
       .value-input {
-        font-family: var(--boxel-font-family-mono, monospace);
+        font-family: var(--font-mono);
       }
       .type-note {
         display: block;
         padding-top: var(--boxel-sp-5xs);
-        padding-left: var(--boxel-sp-xxs);
+        padding-left: var(--boxel-sp-2xs);
         font-size: var(--boxel-font-size-xs);
         line-height: var(--boxel-line-height-xs);
         color: var(--muted-foreground);
@@ -643,20 +637,11 @@ class RealmSettingsEdit extends Component<typeof RealmSettingsField> {
       .settings-warning {
         font-size: var(--boxel-font-size-xs);
         line-height: var(--boxel-line-height-xs);
-        color: var(--boxel-warning-foreground, var(--muted-foreground));
-        padding-left: var(--boxel-sp-xxs);
+        color: var(--warning-ink);
+        padding-left: var(--boxel-sp-2xs);
       }
       .empty {
-        margin: 0;
         color: var(--muted-foreground);
-      }
-      .visually-hidden {
-        position: absolute;
-        width: 0.0625rem;
-        height: 0.0625rem;
-        overflow: hidden;
-        clip-path: inset(50%);
-        white-space: nowrap;
       }
     </style>
   </template>
@@ -720,7 +705,7 @@ class RealmSettingsEmbedded extends Component<typeof RealmSettingsField> {
         font-weight: 600;
       }
       .value {
-        font-family: var(--boxel-font-family-mono, monospace);
+        font-family: var(--font-mono);
       }
       .empty {
         margin: 0;
@@ -1121,7 +1106,7 @@ class PolicyStanding extends GlimmerComponent<PolicyStandingSignature> {
         color: var(--foreground, var(--boxel-dark));
       }
       .issues code {
-        font-family: var(--boxel-font-family-mono, monospace);
+        font-family: var(--font-mono);
         background: var(--background, var(--boxel-light));
         padding: 0 var(--boxel-sp-5xs);
         border-radius: var(--boxel-border-radius-xs);
@@ -1295,7 +1280,7 @@ class PolicyCard extends GlimmerComponent<PolicyCardSignature> {
         display: contents;
       }
       .pointer {
-        font-family: var(--boxel-font-family-mono, monospace);
+        font-family: var(--font-mono);
         font-size: var(--boxel-font-size-2xs);
         color: var(--muted-foreground, var(--boxel-450));
         opacity: 0.75;
@@ -1885,7 +1870,7 @@ class RealmConfigIsolated extends Component<typeof RealmConfig> {
         gap: var(--boxel-sp-xxs);
       }
       .rule {
-        font-family: var(--boxel-font-family-mono, monospace);
+        font-family: var(--font-mono);
         font-size: var(--boxel-font-size-sm);
       }
       .empty {

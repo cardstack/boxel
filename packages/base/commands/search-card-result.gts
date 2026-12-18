@@ -109,24 +109,24 @@ class SearchCardsResultIsolatedView extends Component<
         margin-top: var(--boxel-sp-lg);
       }
       h3 {
-        margin: 0;
-        font: 600 var(--boxel-font-lg);
+        font-size: var(--boxel-font-size-lg);
+        font-weight: 600;
+        line-height: var(--boxel-line-height-lg);
       }
       pre {
         margin: 0;
         white-space: pre-wrap;
       }
       .result-count {
-        margin: 0;
         font-weight: 500;
-        color: var(--boxel-450);
+        color: var(--subtle-foreground);
       }
       .fields {
         /* the values are text, so each label sits on their first line */
         --pretui-field-label-offset: 0;
       }
       .fields > * + * {
-        margin-top: var(--boxel-sp-xxs);
+        margin-top: var(--boxel-sp-2xs);
       }
       .results {
         margin-top: var(--boxel-sp);

@@ -4,16 +4,19 @@ import CurrencyField from './currency';
 import { action } from '@ember/object';
 import { on } from '@ember/modifier';
 import { tracked } from '@glimmer/tracking';
+import { startCase } from 'lodash-es';
 import { not } from '@cardstack/boxel-ui/helpers';
 import { Field } from '@cardstack/pretui/components/field';
 import { NumberInput } from '@cardstack/pretui/components/number-input';
+import { VisuallyHidden } from '@cardstack/pretui/components/visually-hidden';
 import { ignoredByPasswordManagers } from './components/password-managers';
 
 // The range NumberField accepts: beyond it a double no longer holds every
 // whole number, so an amount there would not keep the value that was typed.
 const MIN_AMOUNT = Number.MIN_SAFE_INTEGER;
 const MAX_AMOUNT = Number.MAX_SAFE_INTEGER;
-const RANGE_MESSAGE = `Enter a number between ${MIN_AMOUNT} and ${MAX_AMOUNT}.`;
+const formatBound = (n: number) => new Intl.NumberFormat().format(n);
+const RANGE_MESSAGE = `Enter a number between ${formatBound(MIN_AMOUNT)} and ${formatBound(MAX_AMOUNT)}.`;
 const INVALID_MESSAGE = 'Enter a valid number.';
 
 class View extends Component<typeof AmountWithCurrency> {
@@ -37,6 +40,12 @@ class Edit extends Component<typeof AmountWithCurrency> {
   // empty value, the same as a cleared one. Only its validity tells them
   // apart, so it is read as the input event passes on its way to the input.
   private badInput = false;
+
+  // The card shows its field's label in a container that isn't a <label>, so
+  // the input gets a hidden label of its own in the same words.
+  get inputLabel() {
+    return this.args.fieldName ? startCase(this.args.fieldName) : 'Amount';
+  }
 
   @action
   noteValidity(event: Event) {
@@ -87,6 +96,9 @@ class Edit extends Component<typeof AmountWithCurrency> {
         {{! One row of its own rather than Field's cue slots: the input's error
             line makes it taller, and the symbol and picker stay level with the
             box instead of centering on box and message together. }}
+        <VisuallyHidden>
+          <label for={{controlId}}>{{this.inputLabel}}</label>
+        </VisuallyHidden>
         <div class='amount-row'>
           <span class='currency-symbol'>{{@model.currency.symbol}}</span>
           <div class='amount-input'>
@@ -121,8 +133,11 @@ class Edit extends Component<typeof AmountWithCurrency> {
         gap: var(--boxel-sp-xs);
         min-width: 0;
       }
+      /* level with the input box, whatever the error line below it adds */
       .currency-symbol {
-        line-height: var(--boxel-form-control-height);
+        display: flex;
+        align-items: center;
+        min-height: var(--boxel-form-control-height);
       }
       .amount-input {
         flex: 1;

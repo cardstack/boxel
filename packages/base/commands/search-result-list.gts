@@ -3,7 +3,8 @@ import { tracked } from '@glimmer/tracking';
 import { on } from '@ember/modifier';
 import { action } from '@ember/object';
 import { eq } from '@cardstack/boxel-ui/helpers';
-import { IconMinusCircle, IconPlus } from '@cardstack/boxel-ui/icons';
+import CircleMinusIcon from '@cardstack/boxel-icons/circle-minus';
+import PlusIcon from '@cardstack/boxel-icons/plus';
 import { Button } from '@cardstack/pretui/components/button';
 import type { BaseDef } from '../card-api';
 import type { CardContext, Format } from '../card-api';
@@ -83,8 +84,7 @@ export class SearchResultList<T> extends GlimmerComponent<
             @tone='neutral'
             @appearance='outlined'
             @size='s'
-            @icon={{if this.showAll IconMinusCircle IconPlus}}
-            class='toggle-show'
+            @icon={{if this.showAll CircleMinusIcon PlusIcon}}
             {{on 'click' this.toggle}}
             data-test-toggle-show-button
           >
@@ -95,21 +95,14 @@ export class SearchResultList<T> extends GlimmerComponent<
     </div>
     <style scoped>
       .tool-call-result {
-        --left-padding: var(--boxel-sp-xs);
         display: flex;
         flex-direction: column;
         font-weight: 600;
-        padding: var(--boxel-sp-sm) var(--boxel-sp-sm) var(--boxel-sp-xxs);
+        padding: var(--boxel-sp-sm) var(--boxel-sp-sm) var(--boxel-sp-2xs);
       }
       .footer {
         color: var(--boxel-header-text-color);
         text-overflow: ellipsis;
-      }
-      .toggle-show {
-        /* the boxel-ui icons draw in these, not in currentColor */
-        --icon-color: currentColor;
-        --icon-border: currentColor;
-        --icon-stroke-width: 2.5;
       }
     </style>
   </template>

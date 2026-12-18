@@ -88,12 +88,17 @@ class Edit extends Component<typeof AddressField> {
     this.args.model[key] = value;
   }
 
+  // The group takes the field's own name, as the card's label shows it.
+  get legend() {
+    return this.args.fieldName ? startCase(this.args.fieldName) : 'Address';
+  }
+
   isOwnField = (key: string) => OWN_FIELDS.has(key);
   labelFor = (key: string) => startCase(key);
 
   <template>
     <Fieldset
-      @legend='Address'
+      @legend={{this.legend}}
       @hideLegend={{true}}
       @disabled={{not @canEdit}}
       class='address-edit'
