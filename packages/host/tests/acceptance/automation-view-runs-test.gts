@@ -356,7 +356,7 @@ module('Acceptance | automation view | runs', function (hooks) {
     );
     assert.ok(
       runText('balance').includes(
-        'Boxel didn’t start the run because the payer’s credit balance was too low.',
+        'Boxel didn’t start the run because the payer’s free credits were below the run’s minimum balance.',
       ),
     );
     assert.ok(

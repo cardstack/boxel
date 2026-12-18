@@ -175,6 +175,45 @@ export function buildAdmitPayerSpending({
     });
 }
 
+// Whether an automation's payer could pay for its next scheduled run now: the
+// balance step of `buildAdmitSpending`, at the cost ceiling the caps snapshot
+// prices, with no credit caps and nothing held. Undefined when the snapshot
+// predates a cap the ceiling is priced from, since only the card's own caps
+// would say what the run's ceiling is.
+export function buildCreditsCoverRun({
+  dbAdapter,
+  pricing = currentPricing,
+  now = () => Math.floor(Date.now() / 1000),
+}: AutomationSpendingOptions): NonNullable<
+  AutomationAdmissionChecks['creditsCoverRun']
+> {
+  return async (automation) => {
+    let { seconds, responseBytes, aiCredits, batchedAI } =
+      automation.capsSnapshot;
+    if (
+      typeof seconds !== 'number' ||
+      typeof responseBytes !== 'number' ||
+      typeof aiCredits !== 'number'
+    ) {
+      return undefined;
+    }
+    let refusal = await spendingRefusal(dbAdapter, {
+      prices: pricing(),
+      now: now(),
+      actsAs: automation.payer,
+      who: { name: automation.payer, possessive: `${automation.payer}'s` },
+      ceilingCaps: {
+        seconds,
+        responseBytes,
+        aiCredits,
+        batchedAI: batchedAI === true,
+      },
+      creditCaps: undefined,
+    });
+    return refusal === undefined;
+  };
+}
+
 // The check both share, under `actsAs`'s cost lock: the balance, then the
 // credit caps when `creditCaps` names them, then `hold`, which is given the
 // run's ceiling once both pass. `run`, when there is one, is left out of

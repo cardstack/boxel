@@ -1450,7 +1450,9 @@ export async function takeWebhookDelivery(
 // Moves an active automation to *waiting for credits* (`waiting: true`), or a
 // waiting one back to active (`waiting: false`), when `payer` is still its
 // payer. A run's admission makes both moves: a run of the payer's that the
-// balance check refuses, and the next one it admits. An automation that is
+// balance check refuses, and the next one it admits. The tick makes the move
+// back too, once the payer's credits cover a run (`endCoveredCreditWaits`).
+// An automation that is
 // paused or *done*, or whose payer a resume changed, is left alone, so neither
 // move can undo a pause or a schedule that has ended. It is one conditional
 // UPDATE, so a pause or a *done* that commits first wins, and the move then
@@ -1486,6 +1488,43 @@ export async function setAutomationWaitingForCredits(
     realm: automation.realm,
   });
   return automation;
+}
+
+// Moves each automation *waiting for credits* back to active once
+// `creditsCover` says its payer's free credits cover one of its runs again.
+// Credits come back in many ways the automation never hears of: a purchase,
+// a grant, another run's hold ending or a batch settling. Without this the
+// wait would stand, and the automation would read as waiting, until its next
+// scheduled run's admission found the balance enough. `creditsCover` answers
+// undefined when it can't tell, which leaves the row waiting. The move is
+// `setAutomationWaitingForCredits`'s, so a pause or a change of payer that
+// commits first wins. Returns the rows that moved.
+export async function endCoveredCreditWaits(
+  dbAdapter: DBAdapter,
+  creditsCover: (automation: AutomationRow) => Promise<boolean | undefined>,
+  reporters: AutomationReporters = {},
+): Promise<AutomationRow[]> {
+  let rows = await query(dbAdapter, [
+    'SELECT * FROM automations WHERE state =',
+    param('waiting-for-credits'),
+  ]);
+  let moved: AutomationRow[] = [];
+  for (let row of rows) {
+    let automation = automationFromRow(row);
+    if ((await creditsCover(automation)) !== true) {
+      continue;
+    }
+    let active = await setAutomationWaitingForCredits(
+      dbAdapter,
+      automation.automationId,
+      { payer: automation.payer, waiting: false },
+      reporters,
+    );
+    if (active) {
+      moved.push(active);
+    }
+  }
+  return moved;
 }
 
 // The states an approval that stops matching moves to *waiting for key

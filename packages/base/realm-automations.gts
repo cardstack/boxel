@@ -470,8 +470,8 @@ export function automationNoticeText(
       };
     case 'waiting-for-credits':
       return {
-        happened: `Boxel has paused every run of ${name} because the payer has no credits left.`,
-        fix: 'The payer should add credits, and then Boxel runs the automation at the next scheduled time.',
+        happened: `A run of ${name} didn’t start because the payer’s free credits were below one run’s minimum balance. The payer’s other automation runs in flight and unsettled batched AI hold credits until they finish.`,
+        fix: 'Boxel checks the payer’s credits again each minute, and the next scheduled run tries again. The payer can add credits, or wait for the other runs and batches to finish.',
       };
     case 'credential-rejected':
       return {
@@ -567,7 +567,7 @@ function glanceText(automation: Automation): string | undefined {
     case 'paused':
       return pausedBecause(automation);
     case 'waiting-for-credits':
-      return 'The payer has no credits left, so Boxel has paused every run';
+      return 'A run didn’t start because the payer’s free credits were below its minimum balance; the next run tries again';
     case 'waiting-for-key-approval':
       return 'Boxel has paused every run until someone approves the automation’s use of each key';
     case 'done':

@@ -144,6 +144,14 @@ export interface AutomationAdmissionChecks {
     caps: AutomationCaps;
     kind: AdmittedRunKind;
   }): Promise<AdmissionRefusal | undefined>;
+  // Whether the payer's balance, less what their runs in flight and
+  // unsettled batches hold, covers one run of `automation` under the caps
+  // they agreed to: the balance step of `admitSpending` for the
+  // automation's next scheduled run, holding nothing. The tick asks it of
+  // each automation waiting for credits (`endCoveredCreditWaits`).
+  // Undefined when it can't tell; an absent check leaves each wait to the
+  // next run's admission.
+  creditsCoverRun?(automation: AutomationRow): Promise<boolean | undefined>;
 }
 
 export interface AdmissionRefusal {

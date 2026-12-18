@@ -84,6 +84,7 @@ import {
 import { versionKeyOf } from '@cardstack/runtime-common/automation-key-approval';
 import { automationCreditsSince } from '@cardstack/runtime-common/automation-spend';
 import {
+  endCoveredCreditWaits,
   getAutomation,
   pauseAutomation,
   readAutomationFailures,
@@ -107,7 +108,10 @@ import {
 } from './helpers/index.ts';
 import { setupCatalogTestSubset } from './helpers/catalog-test-subset.ts';
 import { runCostCeiling } from '../lib/automation-estimate.ts';
-import { buildAdmitSpending } from '../lib/automation-spending.ts';
+import {
+  buildAdmitSpending,
+  buildCreditsCoverRun,
+} from '../lib/automation-spending.ts';
 import { meteredChargesFor } from '../lib/metered-charge.ts';
 import { buildMintRunToken, mintRunToken } from '../lib/run-token.ts';
 
@@ -3406,6 +3410,80 @@ module(basename(import.meta.filename), function (hooks) {
         (await getAutomation(dbAdapter, automationId(SPENDING)))?.state,
         'active',
         'the first run admitted once the balance recovers makes it active',
+      );
+    });
+
+    test('a wait for credits ends at the next check once the payer’s free credits cover a run, without waiting for the automation’s next run', async function (assert) {
+      let id = automationId(SPENDING);
+      await switchOn(SPENDING);
+      // Exactly one run's minimum balance, so another run's hold leaves the
+      // payer short.
+      let minimum = testPricing().values.minimumBalanceFloorCredits;
+      await fund(OWNER, minimum);
+      let other = await newRun(SPENDING);
+      await query(dbAdapter, [
+        "UPDATE automation_runs SET state = 'running', attempt = 7 WHERE id =",
+        param(other.id),
+      ]);
+      await holdAutomationRunCredits(dbAdapter, other.id, 7, 505);
+      await setAutomationWaitingForCredits(dbAdapter, id, {
+        payer: OWNER,
+        waiting: true,
+      });
+      let reports: string[] = [];
+      let check = () =>
+        endCoveredCreditWaits(
+          dbAdapter,
+          buildCreditsCoverRun({ dbAdapter, pricing: testPricing }),
+          {
+            reportAutomationChange: async ({ automationId: reported }) => {
+              reports.push(reported);
+            },
+          },
+        );
+
+      assert.deepEqual(
+        await check(),
+        [],
+        'the other run’s hold leaves less than the minimum free',
+      );
+      assert.strictEqual(
+        (await getAutomation(dbAdapter, id))?.state,
+        'waiting-for-credits',
+      );
+      assert.deepEqual(reports, [], 'a wait that stands reports nothing');
+
+      // The other run ends and its charge releases the hold. Nothing is
+      // added to the balance.
+      await query(dbAdapter, [
+        "UPDATE automation_runs SET state = 'canceled', finished_at = now() WHERE id =",
+        param(other.id),
+      ]);
+      await chargeAutomationRun({
+        dbAdapter,
+        meteredCharges: meteredChargesFor(dbAdapter, testPricing),
+        runId: other.id,
+        log,
+      });
+      assert.deepEqual(
+        (await check()).map((automation) => automation.automationId),
+        [id],
+      );
+      assert.strictEqual((await getAutomation(dbAdapter, id))?.state, 'active');
+      assert.deepEqual(reports, [id], 'the move is reported once');
+
+      // A spending check that can't tell leaves a wait as it is.
+      await setAutomationWaitingForCredits(dbAdapter, id, {
+        payer: OWNER,
+        waiting: true,
+      });
+      assert.deepEqual(
+        await endCoveredCreditWaits(dbAdapter, async () => undefined),
+        [],
+      );
+      assert.strictEqual(
+        (await getAutomation(dbAdapter, id))?.state,
+        'waiting-for-credits',
       );
     });
 

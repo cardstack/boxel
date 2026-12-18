@@ -1346,7 +1346,7 @@ module('Acceptance | automation view', function (hooks) {
       [
         { state: 'waiting-for-credits', pauseReason: null },
         'Waiting for credits',
-        'The payer has no credits left, so Boxel has paused every run. Boxel runs the automation again once the payer adds credits.',
+        'A run didn’t start because the payer’s free credits were below one run’s minimum balance. Boxel checks the payer’s credits again each minute, and the next scheduled run tries again.',
       ],
       [
         {
