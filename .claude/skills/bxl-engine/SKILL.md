@@ -308,7 +308,12 @@ tag itself, `` bxl`…` ``. The tag is detected by its `TemplateStringsArray`
 through the call form with no options, so it compiles exactly as
 ``bxl(fx`…`)``. Its interpolations are typed `never[]`, and a value that
 reaches it at runtime throws rather than being stringified into the formula,
-so the literal text alone determines the tag's formula. `expression` and `expr`
+so the literal text alone determines the tag's formula. The refusal is the
+tag's own: the tag only builds a `computeVia`, which sits in a card's schema,
+where a formula must be fixed text. `fx` and `jq` also build formulas outside
+the schema, where a `${…}` is legitimate, so they keep stringifying it, and a
+`${…}` inside ``bxl(fx`…`)`` in a `computeVia` is not refused at runtime.
+`expression` and `expr`
 are the same function but are typed as the call form only. Anything that
 inspects a `computeVia` sees the same `.bxl` metadata whichever form built it.
 
