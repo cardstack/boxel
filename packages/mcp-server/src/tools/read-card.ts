@@ -67,7 +67,7 @@ export const readCardTool: McpTool = {
           type: 'string',
           minLength: 1,
           description:
-            'The writeId of a write this connection made, to read the card ' +
+            "The writeId a write to the card's workspace answered with, to read the card " +
             'once that write has indexed.',
         },
       },
@@ -105,7 +105,7 @@ export const readCardTool: McpTool = {
     let check =
       afterWrite === undefined
         ? undefined
-        : await checkOf(afterWrite, caller, context);
+        : await checkOf(url, afterWrite, caller, context);
     return await readCard(url, caller, report, context, check);
   },
 };
@@ -171,29 +171,26 @@ async function readCard<C extends McpCaller>(
 // answers it, or, where it couldn't be checked, only what to do next.
 type AfterWriteCheck = WriteCheck | { next: string };
 
-// The check of the write `writeId` names, within the read's budget. A writeId
-// the connection's log doesn't hold, and a check the realm refuses, still
-// leave the read to answer: the check says only why it is missing.
+// The check of the write `writeId` names, within the read's budget. The write
+// is looked for in the workspace that holds the card, which the realm finds
+// from the card's URL, so the connector keeps nothing between calls (ADR 057
+// §1.7). A check the realm refuses still leaves the read to answer: the check
+// says only why it is missing.
 async function checkOf<C extends McpCaller>(
+  url: string,
   writeId: string,
   caller: C,
-  { realmAccess, writes }: ToolContext<C>,
+  { realmAccess }: ToolContext<C>,
 ): Promise<AfterWriteCheck> {
-  let written = writes.find(caller, [writeId]).get(writeId);
-  if (!written) {
-    return {
-      next: `${writeId} isn't a write this connection made in the last 24 hours, so it wasn't checked.`,
-    };
-  }
   let check = await checkWrites(
     realmAccess,
     caller,
-    { workspace: written.workspace, writeIds: [writeId] },
+    { workspace: url, writeIds: [writeId] },
     { budgetMs: AFTER_WRITE_BUDGET_MS },
   );
   if (isRealmRefusal(check)) {
     return {
-      next: `The write couldn't be checked (${check.message}). Call \`boxel_check\` with this writeId to try again.`,
+      next: `The write couldn't be checked (${check.message}). Call \`boxel_check\` with the card's workspace and this writeId to try again.`,
     };
   }
   return check;
@@ -224,7 +221,7 @@ function boundedCardAnswer(
       check: {
         ...rest,
         truncated: true,
-        next: `${rest.next} The errors didn't fit beside the card: call \`boxel_check\` with this writeId to list them.`,
+        next: `${rest.next} The errors didn't fit beside the card: call \`boxel_check\` with the card's workspace and this writeId to list them.`,
       },
     });
   }

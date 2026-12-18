@@ -54,11 +54,6 @@ import { listWorkspacesTool } from '@cardstack/mcp-server/src/tools/list-workspa
 import { readCardTool } from '@cardstack/mcp-server/src/tools/read-card';
 import { fetchTool } from '@cardstack/mcp-server/src/tools/fetch';
 import type { McpTool } from '@cardstack/mcp-server/src/types';
-import {
-  inMemoryWriteLog,
-  noWrites,
-  type WriteLog,
-} from '@cardstack/mcp-server/src/write-log';
 import { computeContentHash } from '@cardstack/runtime-common/content-hash';
 import {
   connectorRefusal,
@@ -558,7 +553,6 @@ module(basename(import.meta.filename), function (hooks) {
     tool: McpTool<RealmServerMcpCaller>,
     args: Record<string, unknown>,
     caller: RealmServerMcpCaller,
-    writes: WriteLog<RealmServerMcpCaller> = noWrites(),
   ) {
     let result = await tool.call(
       args,
@@ -566,7 +560,6 @@ module(basename(import.meta.filename), function (hooks) {
       {},
       {
         realmAccess: inProcessRealmAccess(mcpHost(db, readRealm)),
-        writes,
         limits: DEFAULT_LIMITS,
       },
     );
@@ -660,16 +653,11 @@ module(basename(import.meta.filename), function (hooks) {
         },
       });
     assert.strictEqual(write.status, 200, write.text);
-    let writes = inMemoryWriteLog<RealmServerMcpCaller>({
-      connectionOf: () => 'grant',
-    });
-    writes.record(writer, writeId, { workspace: READ_REALM });
 
     let read = await callTool(
       readCardTool,
       { url: card, afterWrite: writeId },
       writer,
-      writes,
     );
     assert.notOk(read.isError, JSON.stringify(read.structuredContent));
     let value = read.structuredContent;
