@@ -559,6 +559,22 @@ for (const [bxl, expected, label] of [
     201,
     'a $ parameter binds only the variable',
   ],
+  [
+    'def abs(x): 42; abs(-1)',
+    42,
+    'a helper named like an Excel function runs the helper, not ABS',
+  ],
+  [
+    'def round(x): x * 100; round(1.234)',
+    123.4,
+    'a helper named like ROUND runs the helper',
+  ],
+  ['def qty: 5; qty + 1', 6, "a zero-arity helper's name shadows a label"],
+  [
+    '(def qty: 5; qty) + Qty',
+    8,
+    "a zero-arity helper's name goes out of scope with its expression",
+  ],
 ] as const) {
   deepStrictEqual(
     evaluateBxl(bxl, invoice, { schema: invoiceSchema }).outputs,

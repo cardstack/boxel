@@ -2567,6 +2567,19 @@ class Compiler {
       return null;
     }
 
+    // A helper with parameters is spelled the way the function dispatch spells
+    // a call of the same shape (`abs(x)` becomes `ABS`), so the definition and
+    // its calls name the same filter. A zero-arity helper is called as a bare
+    // name, which is bound like a parameter: in its own body, for recursion,
+    // and in the rest of the enclosing expression, where it would otherwise
+    // read a field spelled like it.
+    const name = params.length
+      ? analyzeReadableFunctionCall(this.tokens, this.index + 1)!.dispatch.name
+      : nameToken.value;
+    if (!params.length) {
+      this.bindings.set(name, name);
+    }
+
     const bindings = new Map(this.bindings);
     for (const param of params) {
       // A `$x` parameter binds only the variable `$x` in BXL's evaluator,
@@ -2583,9 +2596,7 @@ class Compiler {
     ).compile(scope);
     this.index = bodyEnd + 1;
 
-    const head = params.length
-      ? `${nameToken.value}(${params.join('; ')})`
-      : nameToken.value;
+    const head = params.length ? `${name}(${params.join('; ')})` : name;
     return {
       source: `def ${head}: ${body.source};`,
       changed: body.changed,

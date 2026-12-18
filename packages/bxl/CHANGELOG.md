@@ -107,7 +107,10 @@ versions may change syntax behavior until `1.0.0`.
   argument name" on any card with a Subtotal field, and a PascalCase
   parameter such as `Severity` did the same without a schema. A label that
   isn't a parameter, including a multi-word label that starts with one
-  (`Discount Percent` beside `discount`), still reads the field.
+  (`Discount Percent` beside `discount`), still reads the field. A
+  zero-arity helper's name takes precedence the same way, from its own body
+  to the end of the enclosing expression, so `def qty: 5; qty + 1` calls the
+  helper on a card with a Qty field instead of failing to compile.
 - A slice keeps the type of what it slices, as in jq. The readable compiler
   used to iterate every slice as an array, so `.s[0:3]`, `.s | .[:3]` and
   `Name[#1..#4]` failed on text with "string … is not iterable". A

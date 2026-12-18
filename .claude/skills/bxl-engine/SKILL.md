@@ -298,7 +298,15 @@ collides with a label in that position.
 `def` parameters are found by `tryCompileDef` and go out of scope at the `;`
 that closes the definition, matched by `findDefEnd` past any nested `def`. A
 `$x` parameter adds no binding: BXL's evaluator binds only the variable `$x`,
-not jq's companion filter `x`, so a bare `x` there is still a field.
+not jq's companion filter `x`, so a bare `x` there is still a field. A
+zero-arity helper's name is bound too, in its own body and for the rest of the
+enclosing `Compiler`, since it's called as a bare name.
+
+The head of a helper with parameters is spelled through
+`analyzeReadableFunctionCall`, the dispatch its calls go through, never as
+written: calls uppercase an Excel name (`abs(x)` becomes `ABS(x)`), so a head
+spelled `abs` would leave every call running Excel's `ABS` instead of the
+helper, with no error.
 
 ### Vendored divergence is recorded, and the record is prose
 
