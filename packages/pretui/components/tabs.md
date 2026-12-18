@@ -9,10 +9,55 @@ A horizontal strip of labels that switches which panel of content is showing. Us
 @value?, @defaultValue?, @onValueChange?(value: string)
 @label?: string                (the tab list's accessible name)
 @overflow?: 'scroll'           (scroll sideways instead of overflowing)
+@panelId?: string              (the id of a panel you render yourself)
 <:default as |value|>          (optional — the panel)
+
+tabIdFor(panelId, value)       (exported — the id of the tab for value)
 ```
 
 Hybrid controlled/uncontrolled, the kit-wide idiom: `@value ?? @internal`, defaulting to `@defaultValue ?? options[0].value`. The block is optional — you can use Tabs purely as a control and render panels elsewhere.
+
+**A panel you render yourself.** When the tabs sit in a header and switch a content area somewhere else on the page, render that area as the tab panel and link the two: pass its id as `@panelId`, and Tabs points every tab's `aria-controls` at it. Label the panel from the active tab with `tabIdFor`, which returns the id Tabs gave that tab. The id must be unique on the page, so derive it from the component, not a fixed string:
+
+```gts
+import Component from '@glimmer/component';
+import { tracked } from '@glimmer/tracking';
+import { guidFor } from '@ember/object/internals';
+import { Tabs, tabIdFor } from '@cardstack/pretui/components/tabs';
+
+const OPTIONS = [
+  { value: 'overview', label: 'Overview' },
+  { value: 'activity', label: 'Activity' },
+];
+
+class Dashboard extends Component {
+  @tracked active = 'overview';
+  panelId = `${guidFor(this)}-panel`;
+  select = (value: string) => (this.active = value);
+  <template>
+    <header>
+      <Tabs
+        @options={{OPTIONS}}
+        @value={{this.active}}
+        @onValueChange={{this.select}}
+        @panelId={{this.panelId}}
+      />
+    </header>
+    <section
+      role='tabpanel'
+      id={{this.panelId}}
+      aria-labelledby={{tabIdFor this.panelId this.active}}
+      tabindex='0'
+    >
+      …
+    </section>
+  </template>
+}
+```
+
+Keep the panel next after the tab list in focus order, with nothing focusable between them, so Tab from the active tab lands in it. Label it only while the value is one of `@options`; otherwise leave `aria-labelledby` off, since no tab has that id. Give each tab list its own `@panelId`: two lists controlling one panel would give tabs with the same value the same id. Tab ids come from the option values, so the values must be unique.
+
+With a block, `@panelId` names the panel Tabs renders instead.
 
 **Overflow.** With `@overflow='scroll'` a list that doesn't fit scrolls sideways. Touch screens get no scrollbar; where a mouse is present a thin one stays, because a plain vertical wheel can't scroll the strip sideways. Each edge that hides tabs fades out (`data-fade-left` / `data-fade-right`, set from the scroll position, so a list at rest shows its first tab crisp), and the selected tab is scrolled into view whenever the value changes or the list or a tab resizes. Unset, the tabs shrink to fit and long labels wrap.
 
@@ -35,7 +80,7 @@ Governing pattern: APG **Tabs**, with automatic activation.
 - `role="tablist"` on the strip, `role="tab"` on each trigger with `aria-selected` set explicitly to `'true'` or `'false'`, and `role="tabpanel"` on the panel.
 - **One tab stop.** The active tab is in the tab sequence and the rest are `tabindex="-1"` (the kit's `rovingTabindex`), so Tab moves from the active tab into the panel. When `@value` matches no option, the first tab holds the stop.
 - **Arrow keys, Home and End.** Left and Right move to the previous and next tab, wrapping at the ends, and swap under `dir="rtl"`; Home and End jump to the first and last. Moving selects as well as focuses, which APG recommends when panels render without a fetch, as the single yielded panel does here. A key held with Alt, Ctrl, Meta or Shift is left alone, so Alt+Left still goes Back. When a controlled `@value` refuses the change, focus stays on the selected tab. Enter and Space select through the native `<button>`, as does a plain DOM `click()`.
-- **Tab-to-panel wiring.** When there is a panel, every tab has `aria-controls` pointing at it, and the panel is `aria-labelledby` the active tab. With no block there is no panel, so the tabs carry no `aria-controls`.
+- **Tab-to-panel wiring.** When there is a panel, every tab has `aria-controls` pointing at it, and the panel is `aria-labelledby` the active tab. A panel you render yourself gets the same wiring from `@panelId` and `tabIdFor`; giving it `role="tabpanel"`, the label and `tabindex="0"` is then yours to do. With neither a block nor `@panelId` there is no panel, so the tabs carry no `aria-controls`.
 - **The panel is always focusable** (`tabindex="0"`, as Radix sets it), so a panel of plain text can be reached and scrolled from the keyboard. A panel that starts with its own control costs one extra Tab stop; APG drops the panel's stop in that case, and React Aria tracks it with `useHasTabbableChild`.
 - **Visible focus.** A focused tab shows a 2px `--ring` outline inset by 2px, so it neither shifts the layout nor gets clipped by a scrolling list (WCAG 2.4.7). Its color is `--ring`, or the host's `--boxel-header-text-color` where that is set, so its contrast against the surface is the theme's choice (WCAG 1.4.11). The focused tab sits under the sliding underline, so the selection stays visible through the ring. Inside the host app, the unlayered button focus rule reads the offset from `--host-outline-offset`, which the tab sets to the same −2px.
 - **Hover only where it exists.** The hover ink sits inside `@media (hover: hover)`, so a tap on a touch screen doesn't leave a tab looking hovered.
