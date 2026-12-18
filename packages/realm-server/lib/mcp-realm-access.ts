@@ -503,12 +503,34 @@ async function realmHolding(
     url.protocol = new URL(realm.url).protocol;
   }
   if (!realm || !realm.paths.inRealm(url)) {
-    return {
-      refused: 'not-found',
-      message: `no workspace on this server holds ${named}`,
-    };
+    return { refused: 'not-found', message: notHeldHere(named) };
   }
   return { realm, url };
+}
+
+// A URL no realm here holds, in the words every lookup by URL answers it with.
+function notHeldHere(named: string): string {
+  return `no workspace on this server holds ${named}`;
+}
+
+// The registered realm that holds a URL the call named, as the target a
+// realm-server procedure runs against, and the URL as that realm spells it:
+// what a call that names a card, a file or a module and no realm runs on.
+async function serverTargetHolding(
+  host: InProcessRealmAccessHost,
+  named: string,
+): Promise<
+  { target: Extract<Target, { kind: 'realm' }>; url: URL } | RealmRefusal
+> {
+  let holding = await realmHolding(host, named);
+  if ('refused' in holding) {
+    return holding;
+  }
+  let target = await registeredRealmTarget(host.dbAdapter, holding.realm.url);
+  if (!target) {
+    return { refused: 'not-found', message: notHeldHere(named) };
+  }
+  return { target, url: holding.url };
 }
 
 // Runs a realm-server procedure for a call: the realm server's counterpart of
@@ -593,14 +615,9 @@ async function runModuleCheck(
   named: string,
   caller: RealmServerMcpCaller,
 ): Promise<JsonApiDocument | RealmRefusal> {
-  let holding: Awaited<ReturnType<typeof realmHolding>>;
-  let target: Target | undefined;
+  let held: Awaited<ReturnType<typeof serverTargetHolding>>;
   try {
-    holding = await realmHolding(host, named);
-    if ('refused' in holding) {
-      return holding;
-    }
-    target = await registeredRealmTarget(host.dbAdapter, holding.realm.url);
+    held = await serverTargetHolding(host, named);
   } catch (e: unknown) {
     reportFailure(
       log,
@@ -609,17 +626,17 @@ async function runModuleCheck(
     );
     return { refused: 'unavailable', message: PRERENDER_MODULE_FAILURE.answer };
   }
-  let notHere = `no workspace on this server holds ${named}`;
-  if (!target) {
-    return { refused: 'not-found', message: notHere };
+  if (isRealmRefusal(held)) {
+    return held;
   }
-  let url = holding.url.href;
+  let { target } = held;
+  let url = held.url.href;
   let checked = await runOnServer(
     host,
     prerenderModule,
     caller,
     { target, input: async () => ({ url }) },
-    { notFound: notHere, failure: PRERENDER_MODULE_FAILURE },
+    { notFound: notHeldHere(named), failure: PRERENDER_MODULE_FAILURE },
   );
   if (isRealmRefusal(checked)) {
     return checked.refused === 'render-credential-unavailable'
@@ -847,18 +864,14 @@ async function captureTarget(
       message: 'a capture names a card (cardId) or a file (fileURL)',
     };
   }
-  let holding = await realmHolding(host, named);
-  if ('refused' in holding) {
-    return holding;
+  let held = await serverTargetHolding(host, named);
+  if (isRealmRefusal(held)) {
+    return held;
   }
-  let target = await registeredRealmTarget(host.dbAdapter, holding.realm.url);
-  if (!target) {
-    return {
-      refused: 'not-found',
-      message: `no workspace on this server holds ${named}`,
-    };
-  }
-  return { target, attributes: { ...attributes, [field]: holding.url.href } };
+  return {
+    target: held.target,
+    attributes: { ...attributes, [field]: held.url.href },
+  };
 }
 
 const CAPTURE_FAILURE = {
