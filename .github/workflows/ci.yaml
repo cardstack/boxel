@@ -127,6 +127,9 @@ jobs:
               - 'packages/realm-server/**'
               - 'packages/secure-origin/**'
               - 'packages/test-realm-cards/**'
+              # The realm server's post-deployment hook reads these, so a
+              # request added on its own still deploys to staging.
+              - 'reindex-requests/**'
             ai-bot:
               - *shared
               - '.github/workflows/pr-ai-bot.yml'
