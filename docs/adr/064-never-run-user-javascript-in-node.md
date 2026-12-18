@@ -14,6 +14,8 @@ scope:
   - packages/runtime-common/tasks/indexer.ts
   - packages/runtime-common/tasks/full-reindex.ts
   - packages/runtime-common/tasks/lint*.ts
+  - packages/runtime-common/eslint.config.mjs
+  - eslint/shared.mjs
 ---
 
 # 064. Never run user JavaScript in Node
