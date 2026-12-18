@@ -2074,11 +2074,14 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function (hooks) {
             let route: unknown;
             if (response.status === 200) {
               // The document, with the validator the route sends as its
-              // `ETag`.
-              let etag = response.headers.get('ETag');
+              // `ETag`, without the part naming its reader, which a
+              // conditional write takes off again.
+              let etag = response.headers
+                .get('ETag')
+                ?.replace(/~r[0-9a-f]{16}"$/, '"');
               route = {
                 document: JSON.parse(await response.text()),
-                ...(etag !== null ? { etag } : {}),
+                ...(etag !== undefined ? { etag } : {}),
               };
             } else if (response.status === 404) {
               // The inverse never reads a 404, which the route words alike

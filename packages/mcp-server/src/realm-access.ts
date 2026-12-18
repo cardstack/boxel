@@ -140,7 +140,8 @@ export interface ReadCardInput {
 
 // What card `GET` answers: the card's document, as its body carries it, and
 // the validator its `ETag` header carries, which a later card write names in
-// `ifMatch`. The route sends none where a validator would be unsafe (the card
+// `ifMatch`. The route folds a digest of its reader into the header, which a
+// conditional write takes off again; the validator here is the card's alone. The route sends none where a validator would be unsafe (the card
 // reads another realm, say), and none for a path that holds a file rather than
 // a card, which is answered with the file's metadata document. The document's
 // `data.meta.version` is the content hash of the stored file, which an

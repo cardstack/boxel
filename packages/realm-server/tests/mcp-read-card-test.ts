@@ -2,7 +2,6 @@ import QUnit from 'qunit';
 const { module, test } = QUnit;
 import { basename } from 'path';
 import { readFileSync } from 'fs';
-import supertest from 'supertest';
 import type { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import type { PgAdapter } from '@cardstack/postgres';
 import {
@@ -33,9 +32,10 @@ import type { RealmHttpServer as Server } from '../server.ts';
 
 // ============================================================================
 // `boxel_read_card` and `fetch` end to end: a realm server with the provider
-// on, serving the `simple` fixture (a `Person` card whose `cardTitle` is
-// computed, its module, a Markdown file) and an image, and an MCP client
-// with a token for `/mcp`.
+// on, serving the `simple` fixture (a `Person` card, its module) and an
+// image, and an MCP client with a token for `/mcp`. The realm is at port 0,
+// which the stack's renderer can't reach, so its card never indexes: a card
+// the realm indexed is read through the tools in `mcp-realm-access-test.ts`.
 // ============================================================================
 
 const SERVER = OAUTH_TEST_SERVER_URL.href;
@@ -142,52 +142,6 @@ module(basename(import.meta.filename), function (hooks) {
     }
   });
 
-  test("reads a card with its computed fields, the route's validator, its stored file's version, and what the token may do", async function (assert) {
-    let owner = '@mcp-read-owner:localhost';
-    await permit({ [owner]: ['read', 'write', 'realm-owner'] });
-    let reader = await clientFor(owner, 'boxel:read');
-    let read = await callTool(reader, READ_CARD_TOOL_NAME, { url: CARD });
-    assert.notOk(read.isError, JSON.stringify(read.structuredContent));
-    let card = read.structuredContent!;
-    assert.strictEqual(card.id, CARD);
-    assert.strictEqual(card.path, 'person-1');
-    assert.deepEqual(card.type, { module: MODULE, name: 'Person' });
-    let attributes = card.attributes as Record<string, unknown>;
-    assert.strictEqual(attributes.firstName, 'Mango');
-    assert.strictEqual(attributes.cardTitle, 'Mango', 'a computed field');
-    assert.strictEqual(
-      card.contentVersion,
-      computeContentHash(
-        readFileSync(new URL('person-1.json', FIXTURE), 'utf8'),
-      ),
-      'the version of the bytes on disk',
-    );
-    await permit({ [owner]: ['read', 'write', 'realm-owner'], '*': ['read'] });
-    let route = await supertest(server!)
-      .get('/person-1')
-      .set('Host', OAUTH_TEST_SERVER_URL.host)
-      .set('Accept', 'application/vnd.card+json');
-    assert.strictEqual(route.status, 200, route.text);
-    assert.strictEqual(
-      card.etag,
-      route.headers['etag'],
-      "the validator is the route's ETag",
-    );
-    assert.deepEqual(
-      card.can,
-      [],
-      'a read token may do nothing to the card, whatever its user may',
-    );
-
-    let writer = await clientFor(owner, 'boxel:read boxel:write');
-    let asWriter = await callTool(writer, READ_CARD_TOOL_NAME, { url: CARD });
-    assert.deepEqual(
-      asWriter.structuredContent!.can,
-      ['update', 'delete'],
-      'a write token may update and delete where its user may',
-    );
-  });
-
   test('a card whose index row records an error is answered with the error', async function (assert) {
     let owner = '@mcp-read-errored:localhost';
     await permit({ [owner]: ['read'] });
@@ -226,7 +180,7 @@ module(basename(import.meta.filename), function (hooks) {
     assert.ok(metadata.error, 'with the error');
   });
 
-  test('fetches a module as its text, a card as its JSON, and an image as its metadata alone', async function (assert) {
+  test('fetches a module as its text, and an image as its metadata alone', async function (assert) {
     let user = '@mcp-read-fetcher:localhost';
     await permit({ [user]: ['read'] });
     let client = await clientFor(user, 'boxel:read');
@@ -250,15 +204,6 @@ module(basename(import.meta.filename), function (hooks) {
         etag: computeContentHash(source),
       },
     );
-
-    let card = await callTool(client, FETCH_TOOL_NAME, { id: CARD });
-    assert.notOk(card.isError, JSON.stringify(card.structuredContent));
-    assert.strictEqual(card.structuredContent!.title, 'Mango');
-    let json = JSON.parse(card.structuredContent!.text as string);
-    assert.strictEqual(json.attributes.firstName, 'Mango');
-    let metadata = card.structuredContent!.metadata as Record<string, unknown>;
-    assert.strictEqual(typeof metadata.etag, 'string');
-    assert.strictEqual(typeof metadata.contentVersion, 'string');
 
     let image = await callTool(client, FETCH_TOOL_NAME, { id: IMAGE });
     assert.notOk(image.isError, JSON.stringify(image.structuredContent));
