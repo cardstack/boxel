@@ -12,6 +12,8 @@ import * as PhoneSerializer from './phone.ts';
 import * as PathSpecifierSerializer from './path-specifier.ts';
 import * as PolicyPredicateSerializer from './policy-predicate.ts';
 import * as StringToContentSerializer from './string-to-content.ts';
+import * as JsonSerializer from './json.ts';
+import * as RouteJsonSerializer from './route-json.ts';
 
 import type { CardDocument, RealmResourceIdentifier } from '../index.ts';
 import type {
@@ -39,6 +41,8 @@ export {
   PathSpecifierSerializer,
   PolicyPredicateSerializer,
   StringToContentSerializer,
+  JsonSerializer,
+  RouteJsonSerializer,
 };
 
 export type { SerializedPathSpecifier } from './path-specifier.ts';
@@ -63,6 +67,9 @@ interface Serializer {
   ): Promise<BaseInstanceType<T>>;
   queryableValue(value: any, stack?: BaseDef[]): any;
   formatQuery?(value: any): any;
+  // Set when `queryableValue` returns a JSON value kept whole rather than a
+  // scalar. card-api's scalar check lets such a value through.
+  wholeJsonQueryableValue?: true;
 }
 
 const serializerMapping: { [name: string]: Serializer } = {
@@ -80,6 +87,8 @@ const serializerMapping: { [name: string]: Serializer } = {
   'path-specifier': PathSpecifierSerializer,
   'policy-predicate': PolicyPredicateSerializer,
   'string-to-content': StringToContentSerializer,
+  json: JsonSerializer,
+  'route-json': RouteJsonSerializer,
 };
 
 export type SerializerName =
@@ -96,7 +105,9 @@ export type SerializerName =
   | 'phone'
   | 'path-specifier'
   | 'policy-predicate'
-  | 'string-to-content';
+  | 'string-to-content'
+  | 'json'
+  | 'route-json';
 
 export function getSerializer(name: SerializerName): Serializer {
   assertIsSerializerName(name);

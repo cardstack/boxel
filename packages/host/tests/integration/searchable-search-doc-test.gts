@@ -10,13 +10,17 @@ import {
   createFromSerialized,
   getDataBucket,
 } from '@cardstack/base/card-api';
+import { JsonField } from '@cardstack/base/json-field';
 import NumberField from '@cardstack/base/number';
+import { RouteJsonField } from '@cardstack/base/realm-config';
 import { searchDocFromFields } from '@cardstack/base/searchable';
 import StringField from '@cardstack/base/string';
 import { getService } from '@universal-ember/test-support';
 import { module, test } from 'qunit';
 
 import {
+  getFieldDefinitions,
+  getImmediateFieldDef,
   rri,
   type Realm,
   type IndexedInstance,
@@ -223,6 +227,12 @@ module('Integration | searchable search doc', function (hooks) {
       @field title = contains(StringField);
       @field labels = containsMany(StringField);
     }
+    class JsonBlobs extends CardDef {
+      static displayName = 'JsonBlobs';
+      @field title = contains(StringField);
+      @field blob = contains(JsonField);
+      @field where = contains(RouteJsonField);
+    }
 
     // ---- linksToMany -------------------------------------------------------
     // Plural self-link to Author: members expand, but each member.agent stays
@@ -386,6 +396,7 @@ module('Integration | searchable search doc', function (hooks) {
           'profile.gts': { Profile, FancyProfile, ArticleProfile },
           'article-query.gts': { ArticleQuery },
           'boom.gts': { Boom },
+          'json-blobs.gts': { JsonBlobs },
 
           // --- leaves + chain ---
           'Agent/a1.json': card('Agent Smith', 'agent', 'Agent'),
@@ -576,6 +587,18 @@ module('Integration | searchable search doc', function (hooks) {
               id: `${testRealmURL}ArticleLabels/l1`,
               attributes: { title: 'Labels', labels: ['red', 'blue'] },
               meta: adoptsFrom('crew', 'ArticleLabels'),
+            },
+          },
+          'JsonBlobs/j1.json': {
+            data: {
+              type: 'card',
+              id: `${testRealmURL}JsonBlobs/j1`,
+              attributes: {
+                title: 'Blobs',
+                blob: { a: { b: [1, 'two', null] } },
+                where: { eq: { slug: 'x' }, any: [{ eq: { n: 1 } }] },
+              },
+              meta: adoptsFrom('json-blobs', 'JsonBlobs'),
             },
           },
           'ArticleLabels/empty1.json': {
@@ -1085,6 +1108,61 @@ module('Integration | searchable search doc', function (hooks) {
   test('an empty containsMany is null', async function (assert) {
     let doc = await loadAndGenerate(`${testRealmURL}ArticleLabels/empty1`);
     assert.strictEqual(doc.labels, null, 'empty containsMany is null');
+  });
+
+  test('a JSON field stays out of the search doc, a route JSON field goes in whole, and both are stored as written', async function (assert) {
+    let id = `${testRealmURL}JsonBlobs/j1`;
+    let indexed = await indexedSearchDoc(id);
+    assert.strictEqual(indexed?.blob, null, 'the JSON field indexes nothing');
+    assert.deepEqual(
+      indexed?.where,
+      { eq: { slug: 'x' }, any: [{ eq: { n: 1 } }] },
+      'the route JSON field indexes its whole value',
+    );
+
+    let entry = await realm.realmIndexQueryEngine.instance(new URL(id));
+    let attributes =
+      entry && entry.type !== 'instance-error'
+        ? (entry as IndexedInstance).instance?.attributes
+        : undefined;
+    assert.deepEqual(
+      [attributes?.blob, attributes?.where],
+      [
+        { a: { b: [1, 'two', null] } },
+        { eq: { slug: 'x' }, any: [{ eq: { n: 1 } }] },
+      ],
+      'both values are serialized as written',
+    );
+
+    let api = await loader.import<typeof import('@cardstack/base/card-api')>(
+      '@cardstack/base/card-api',
+    );
+    let jsonBlobs = (
+      await loader.import<Record<string, typeof CardDef>>(
+        `${testRealmURL}json-blobs`,
+      )
+    ).JsonBlobs!;
+    let definition = getFieldDefinitions(api, jsonBlobs);
+    assert.deepEqual(
+      [
+        getImmediateFieldDef(definition, 'blob')?.serializerName,
+        getImmediateFieldDef(definition, 'where')?.serializerName,
+      ],
+      ['json', 'route-json'],
+      'the definition records the serializer each field names',
+    );
+
+    // The path a client-side filter takes, which checks that a primitive's
+    // search value is a scalar.
+    let { blob, where } = api.getFields(jsonBlobs);
+    assert.deepEqual(
+      [
+        api.getQueryableValue(blob!, { a: 1 }),
+        api.getQueryableValue(where!, { eq: { slug: 'x' } }),
+      ],
+      [null, { eq: { slug: 'x' } }],
+      'a filter reads the route JSON field as its whole value',
+    );
   });
 
   test('contained scalar fields are always present regardless of searchable', async function (assert) {

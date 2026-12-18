@@ -1,5 +1,7 @@
 import {
+  fieldSerializer,
   getField,
+  getSerializer,
   isBaseInstance,
   isCardInstance,
   isFieldInstance,
@@ -1253,6 +1255,12 @@ export function assertScalar(
   scalar: any,
   fieldCard: typeof BaseDef,
 ): asserts scalar is Scalar {
+  if (
+    fieldSerializer in fieldCard &&
+    getSerializer((fieldCard as any)[fieldSerializer]).wholeJsonQueryableValue
+  ) {
+    return;
+  }
   if (Array.isArray(scalar)) {
     if (
       scalar.find(
