@@ -93,11 +93,16 @@ class Edit extends Component<typeof AddressField> {
     this.args.model[key as Exclude<Part, 'country'>] = value;
   }
 
-  // A part that is still a string gets a text input. The country, and a part
-  // a subclass redeclares as another field type, use their own edit component.
+  // A part that is still a stored string gets a text input. The country, and
+  // a part a subclass redeclares as another field type or as a computed, use
+  // their own component, which shows a computed read-only.
   isText = (key: Part) => {
     let model = this.args.model;
-    return !model || getField(model, key)?.card === StringField;
+    if (!model) {
+      return true;
+    }
+    let part = getField(model, key);
+    return part?.card === StringField && !part.computeVia;
   };
 
   // The group takes the field's own name, as the card's label shows it.
