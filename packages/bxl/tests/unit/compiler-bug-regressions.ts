@@ -512,4 +512,76 @@ deepStrictEqual(
   '#10 a slice after [] slices each item on its own',
 );
 
+// ─────────────────────────────────────────────────────────────────────────
+// Bug #11 — a `def` parameter that matched a field label compiled as that
+// field's path, in the parameter list and in the body, so
+// `def netOf(subtotal; discount)` failed to parse on a card with a Subtotal
+// field. Inside a helper, its parameters take precedence over labels; a
+// label that isn't a parameter is still a field.
+// ─────────────────────────────────────────────────────────────────────────
+
+const invoiceSchema: ReadableSchema = {
+  fields: [
+    { key: 'subtotal', label: 'Subtotal' },
+    { key: 'discount', label: 'Discount' },
+    { key: 'discountPercent', label: 'Discount Percent' },
+    { key: 'qty', label: 'Qty' },
+  ],
+};
+// Each field differs from the arguments the formulas pass, so a parameter
+// read as a field gives a different number.
+const invoice = { subtotal: 200, discount: 99, discountPercent: 10, qty: 3 };
+
+for (const [bxl, expected, label] of [
+  [
+    'def netOf(subtotal; discount): subtotal - subtotal * discount / 100; netOf(Subtotal; "Discount Percent")',
+    180,
+    'parameters named like single-word labels',
+  ],
+  [
+    'def netOf(amount; discountPercent): amount - amount * discountPercent / 100; netOf(Subtotal; Discount)',
+    2,
+    'a parameter named like a multi-word label',
+  ],
+  ['def f(x): x * Qty; f(Subtotal)', 600, 'a label that is not a parameter'],
+  [
+    'def f(discount): discount + Discount Percent; f(1)',
+    11,
+    'a multi-word label that starts with a parameter',
+  ],
+  [
+    'def f(qty): def g(subtotal): subtotal + qty; g(10); f(Qty)',
+    13,
+    'a nested helper sees its own and the outer parameters',
+  ],
+  [
+    'def f($subtotal): $subtotal + subtotal; f(1)',
+    201,
+    'a $ parameter binds only the variable',
+  ],
+] as const) {
+  deepStrictEqual(
+    evaluateBxl(bxl, invoice, { schema: invoiceSchema }).outputs,
+    [expected],
+    `#11 ${label}: ${bxl}`,
+  );
+}
+
+strictEqual(
+  compileReadableSyntax(
+    'def netOf(subtotal; discount): subtotal - subtotal * discount / 100; netOf(Subtotal; "Discount Percent")',
+    { schema: invoiceSchema },
+  ).source,
+  'def netOf(subtotal; discount):subtotal - subtotal * discount / 100; netOf(.subtotal; .discountPercent)',
+  '#11 the head and body keep the parameter names; the call arguments are fields',
+);
+
+deepStrictEqual(
+  evaluateBxl('def f(qty): qty; [f(5), Qty]', invoice, {
+    schema: invoiceSchema,
+  }).value,
+  [5, 3],
+  '#11 a parameter goes out of scope where its definition ends',
+);
+
 console.log('BXL compiler bug regressions: all checks passed');

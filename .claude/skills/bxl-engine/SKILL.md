@@ -276,6 +276,30 @@ where a volatile call means a computed field that changes on every index.
 Classification is by base name, case-folded and without arity, so jq's `now`
 and Excel's `NOW` are one entry.
 
+### Bound names reach every nested compile, or they read as fields
+
+The readable compiler resolves a bare name against the schema's field labels,
+or, with no schema, camelCases a PascalCase name into a field path. A name
+bound in the expression is exempt: a `LET` name compiles to `$name`, and a
+`def` parameter stays the bare filter `name` inside its body, so a helper reads
+the same on every card whatever that card's labels. Both live in the
+`Compiler`'s `bindings` map, which `tryCompilePath` consults before it resolves
+a label. Only a longer multi-word label that starts with the bound name
+(`Discount Percent` beside a parameter `discount`) still wins.
+
+A sub-expression — a call argument, a parenthesized group, a predicate, a `LET`
+value or body, a `def` body — is compiled by a new `Compiler`, and the map
+reaches it only if that construction passes `bindings`. A site that drops it
+breaks nothing for a name no field shares, so most tests stay green; on a card
+that has the label, the parameter quietly becomes a read of the card's field.
+Thread `bindings` through every new nested compile, and test a bound name that
+collides with a label in that position.
+
+`def` parameters are found by `tryCompileDef` and go out of scope at the `;`
+that closes the definition, matched by `findDefEnd` past any nested `def`. A
+`$x` parameter adds no binding: BXL's evaluator binds only the variable `$x`,
+not jq's companion filter `x`, so a bare `x` there is still a field.
+
 ### Vendored divergence is recorded, and the record is prose
 
 `src/jqtools/UPSTREAM-DIFFS.md` and `src/formulajs/UPSTREAM-DIFFS.md` audit,

@@ -100,6 +100,14 @@ versions may change syntax behavior until `1.0.0`.
 
 ### Fixed
 
+- Inside a `def`, a parameter takes precedence over a field label of the
+  same name. The readable compiler used to compile such a parameter as the
+  field's path, in the parameter list and in the body, so
+  `def netOf(subtotal; discount): …` failed to parse with "Expecting
+  argument name" on any card with a Subtotal field, and a PascalCase
+  parameter such as `Severity` did the same without a schema. A label that
+  isn't a parameter, including a multi-word label that starts with one
+  (`Discount Percent` beside `discount`), still reads the field.
 - A slice keeps the type of what it slices, as in jq. The readable compiler
   used to iterate every slice as an array, so `.s[0:3]`, `.s | .[:3]` and
   `Name[#1..#4]` failed on text with "string … is not iterable". A
