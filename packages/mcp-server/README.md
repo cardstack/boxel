@@ -53,6 +53,14 @@ implementation to. ADR 057 has the rules a tool and an implementation follow.
   each with its URL, its title, whether it is a card or a file (`kind`), and a
   link that opens it in the Boxel app, as ChatGPT's `search`/`fetch`
   convention names them.
+- `boxel_check` (`boxel:read`): whether writes to one workspace indexed
+  cleanly, by the workspace and the writeIds the writes answered with, within
+  30 seconds: `ok`, `errors` (listed, the cards that use what was written
+  included), `pending`, `index-failed` or `unavailable`, overall and for each
+  write, with what to do `next`. Each write is asked about through
+  `indexingErrors` with its writeId as `touchedBy` (`checkWrites`,
+  `src/write-check.ts`), so any replica answers and nothing is kept between
+  calls (ADR 057 §1.7). A refusal, `forbidden` included, is passed on.
 
 ## Connect locally
 

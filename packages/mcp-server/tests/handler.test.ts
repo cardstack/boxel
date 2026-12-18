@@ -30,6 +30,7 @@ import { realmAccessWith, type RealmRefusal } from '../src/realm-access.ts';
 import { LIST_WORKSPACES_TOOL_NAME } from '../src/tools/list-workspaces.ts';
 import { SEARCH_CARDS_TOOL_NAME } from '../src/tools/search-cards.ts';
 import { SEARCH_TOOL_NAME } from '../src/tools/search.ts';
+import { CHECK_TOOL_NAME } from '../src/tools/check.ts';
 
 const READER: McpCaller = { scopes: ['boxel:read'] };
 const WRITER: McpCaller = { scopes: ['boxel:read', 'boxel:write'] };
@@ -171,6 +172,7 @@ test("tools/list lists the server's own tools", async () => {
     LIST_WORKSPACES_TOOL_NAME,
     SEARCH_CARDS_TOOL_NAME,
     SEARCH_TOOL_NAME,
+    CHECK_TOOL_NAME,
   ]);
 });
 
