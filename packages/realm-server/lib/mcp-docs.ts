@@ -8,7 +8,6 @@
 // server without the release serves only the connector's own skill, and
 // says so in the topic index.
 
-import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { logger } from '@cardstack/runtime-common';
 import { loadDocs, type Docs } from '@cardstack/mcp-server/src/docs';
@@ -20,10 +19,6 @@ import {
 } from '../../boxel-cli/scripts/boxel-skills.mts';
 
 const log = logger(MCP_CHANNEL);
-
-const MCP_SERVER_PACKAGE = dirname(
-  fileURLToPath(import.meta.resolve('@cardstack/mcp-server/package.json')),
-);
 
 let loaded: Docs | undefined;
 
@@ -45,7 +40,12 @@ function readMcpDocs(): Docs {
     );
   }
   return loadDocs({
-    ownSkillsDir: join(MCP_SERVER_PACKAGE, 'plugin', 'skills'),
+    // The MCP package beside this one in the monorepo, as the image holds it
+    // too. Found from this file's URL, not with `import.meta.resolve`, which
+    // the boxel-cli suites that start this server under Vitest lack.
+    ownSkillsDir: fileURLToPath(
+      new URL('../../mcp-server/plugin/skills/', import.meta.url),
+    ),
     boxelSkills: { dir: boxelSkillsDir(), source },
   });
 }
