@@ -134,7 +134,12 @@ async function fetchFile<C extends McpCaller>(
 ): Promise<CallToolResult> {
   let attributes = found.meta?.attributes ?? {};
   let metaType = attributes.contentType;
-  let size = attributes.contentSize;
+  // A size of 0 is left out: a file's indexed metadata can read 0 for a file
+  // that holds bytes, so 0 says nothing the model can rely on.
+  let size =
+    typeof attributes.contentSize === 'number' && attributes.contentSize > 0
+      ? attributes.contentSize
+      : undefined;
   let url = typeof found.meta?.id === 'string' ? found.meta.id : id;
   let title = titleOf(found.meta, url);
   let error = found.error ? { error: found.error.cardError } : {};
