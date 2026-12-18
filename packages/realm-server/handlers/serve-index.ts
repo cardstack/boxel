@@ -69,7 +69,8 @@ import {
   noteFixedHostRoute,
   withHostRouteTelemetry,
 } from '../lib/host-route-telemetry.ts';
-import { requestHostURL } from '../lib/realm-host-urls.ts';
+import { hostKey, requestHostURL } from '../lib/realm-host-urls.ts';
+import type { HostURLDomains } from '../lib/realm-host-urls-domains.ts';
 import { anonymousStatus } from '../lib/anonymous-home-page.ts';
 import {
   prefixRealmURLsOf,
@@ -215,6 +216,8 @@ export type ServeIndexDeps = {
    * `/_prefix-realms` carries the same map to every other client.
    */
   virtualNetwork: PrefixRealmSource;
+  // The domains a host URL can be on, as the host URL resolver reads them.
+  hostURLDomains: HostURLDomains;
   cardSizeLimitBytes: number;
   fileSizeLimitBytes: number;
   audioSizeLimitBytes: number;
@@ -355,6 +358,7 @@ export function createServeIndex(deps: ServeIndexDeps): ServeIndexHandlers {
     matrixClient,
     getIndexHTML,
     virtualNetwork,
+    hostURLDomains,
     cardSizeLimitBytes,
     fileSizeLimitBytes,
     audioSizeLimitBytes,
@@ -851,6 +855,15 @@ export function createServeIndex(deps: ServeIndexDeps): ServeIndexHandlers {
         indexHTML,
         `<title>Boxel</title>\n${defaultIconLinks().join('\n')}`,
       );
+      // A host that a host URL could be on, but that names no host URL and
+      // no realm, is no site: a site name that was unmounted or never
+      // claimed. Its page answers 404 (ADR 033 §1.3), which the app shows
+      // as its not-found page. It isn't stored, so a site mounted there
+      // later is served at once.
+      if (!routedRealm && hostURLDomains.mayHaveHostURLs(hostKey(requestURL))) {
+        ctxt.status = 404;
+        ctxt.set('Cache-Control', 'no-store');
+      }
       return;
     }
 

@@ -7,6 +7,7 @@ import {
   prefixRealmURLsOf,
 } from '@cardstack/runtime-common/prefix-realm-network';
 import { createServeIndex } from '../handlers/serve-index.ts';
+import { HostURLDomains } from '../lib/realm-host-urls-domains.ts';
 
 module(basename(import.meta.filename), function () {
   test("names the realm server's configured Matrix server in host config, not the homeserver hostname", async function (assert) {
@@ -31,6 +32,7 @@ module(basename(import.meta.filename), function () {
           }),
         )}"></head><body></body></html>`,
       virtualNetwork: new PrefixRealmNetwork(),
+      hostURLDomains: new HostURLDomains({}),
       cardSizeLimitBytes: 0,
       fileSizeLimitBytes: 0,
       audioSizeLimitBytes: 0,
@@ -81,6 +83,7 @@ module(basename(import.meta.filename), function () {
           }),
         )}"></head><body></body></html>`,
       virtualNetwork: network,
+      hostURLDomains: new HostURLDomains({}),
       cardSizeLimitBytes: 0,
       fileSizeLimitBytes: 0,
       audioSizeLimitBytes: 0,
