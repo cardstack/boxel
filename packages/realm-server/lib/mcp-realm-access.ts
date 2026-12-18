@@ -746,7 +746,7 @@ async function runSearch<I>(
     host,
     procedure,
     caller,
-    { target: { kind: 'realms', realms }, input },
+    { target: { kind: 'realms', realms }, input: async () => input },
     {
       failure: SEARCH_FAILURE,
       answer: async (prepared, limits) => {
@@ -783,7 +783,7 @@ async function realmsToSearch(
       host,
       listWorkspaces,
       caller,
-      { target: { kind: 'caller' }, input: {} },
+      { target: { kind: 'caller' }, input: async () => ({}) },
       {
         notFound: 'this server keeps no workspace list for you',
         failure: LIST_WORKSPACES_FAILURE,
