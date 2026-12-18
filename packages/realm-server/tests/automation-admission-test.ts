@@ -110,8 +110,9 @@ import { setupCatalogTestSubset } from './helpers/catalog-test-subset.ts';
 import { runCostCeiling } from '../lib/automation-estimate.ts';
 import {
   buildAdmitSpending,
-  buildCreditsCoverRun,
+  buildEndCreditWaits,
 } from '../lib/automation-spending.ts';
+import { automationTick } from '@cardstack/runtime-common/tasks/automation-tick';
 import { meteredChargesFor } from '../lib/metered-charge.ts';
 import { buildMintRunToken, mintRunToken } from '../lib/run-token.ts';
 
@@ -3413,45 +3414,75 @@ module(basename(import.meta.filename), function (hooks) {
       );
     });
 
-    test('a wait for credits ends at the next check once the payer’s free credits cover a run, without waiting for the automation’s next run', async function (assert) {
-      let id = automationId(SPENDING);
+    test('the tick ends waits for credits, oldest first, only while the payer’s available credits cover each one’s minimum balance on top of the others', async function (assert) {
+      let older = automationId(SPENDING);
+      let newer = automationId(DAILY);
       await switchOn(SPENDING);
-      // Exactly one run's minimum balance, so another run's hold leaves the
-      // payer short.
-      let minimum = testPricing().values.minimumBalanceFloorCredits;
-      await fund(OWNER, minimum);
+      await switchOn(DAILY);
+      // Nothing is due, so the tick only checks the waits.
+      await query(dbAdapter, [
+        'UPDATE automations SET next_run = NULL WHERE automation_id IN (',
+        param(older),
+        ',',
+        param(newer),
+        ')',
+      ]);
+      let minimumOf = async (id: typeof older) => {
+        let { seconds, responseBytes, aiCredits, batchedAI } =
+          (await getAutomation(dbAdapter, id))!.capsSnapshot;
+        return Math.max(
+          Math.ceil(
+            runCostCeiling(
+              { seconds, responseBytes, aiCredits, batchedAI },
+              testPricing(),
+            ).totalCredits,
+          ),
+          testPricing().values.minimumBalanceFloorCredits,
+        );
+      };
+      let olderMinimum = await minimumOf(older);
+      let newerMinimum = await minimumOf(newer);
+      // Enough for either minimum alone, but not both.
+      await fund(OWNER, olderMinimum + newerMinimum - 1);
+      // Another run holds credits, leaving too few for either.
       let other = await newRun(SPENDING);
       await query(dbAdapter, [
         "UPDATE automation_runs SET state = 'running', attempt = 7 WHERE id =",
         param(other.id),
       ]);
-      await holdAutomationRunCredits(dbAdapter, other.id, 7, 505);
-      await setAutomationWaitingForCredits(dbAdapter, id, {
-        payer: OWNER,
-        waiting: true,
-      });
-      let reports: string[] = [];
-      let check = () =>
-        endCoveredCreditWaits(
+      await holdAutomationRunCredits(dbAdapter, other.id, 7, newerMinimum);
+      for (let id of [older, newer]) {
+        await setAutomationWaitingForCredits(dbAdapter, id, {
+          payer: OWNER,
+          waiting: true,
+        });
+      }
+      await query(dbAdapter, [
+        "UPDATE automations SET updated_at = updated_at + interval '1 second' WHERE automation_id =",
+        param(newer),
+      ]);
+      let tick = async () =>
+        await automationTick({
           dbAdapter,
-          buildCreditsCoverRun({ dbAdapter, pricing: testPricing }),
-          {
-            reportAutomationChange: async ({ automationId: reported }) => {
-              reports.push(reported);
-            },
+          queuePublisher: { publish: async () => ({}) },
+          virtualNetwork,
+          definitionLookup: {},
+          log,
+          reportStatus: () => {},
+          reportRealmEvent: () => {},
+          automationAdmissionChecks: {
+            endCreditWaits: buildEndCreditWaits({
+              dbAdapter,
+              pricing: testPricing,
+            }),
           },
-        );
+        } as any)({ jobInfo: { jobId: 1, reservationId: 1 } } as any);
+      let state = async (id: typeof older) =>
+        (await getAutomation(dbAdapter, id))?.state;
 
-      assert.deepEqual(
-        await check(),
-        [],
-        'the other run’s hold leaves less than the minimum free',
-      );
-      assert.strictEqual(
-        (await getAutomation(dbAdapter, id))?.state,
-        'waiting-for-credits',
-      );
-      assert.deepEqual(reports, [], 'a wait that stands reports nothing');
+      assert.strictEqual((await tick()).creditWaitsEnded, 0);
+      assert.strictEqual(await state(older), 'waiting-for-credits');
+      assert.strictEqual(await state(newer), 'waiting-for-credits');
 
       // The other run ends and its charge releases the hold. Nothing is
       // added to the balance.
@@ -3465,21 +3496,40 @@ module(basename(import.meta.filename), function (hooks) {
         runId: other.id,
         log,
       });
-      assert.deepEqual(
-        (await check()).map((automation) => automation.automationId),
-        [id],
+      assert.strictEqual(
+        (await tick()).creditWaitsEnded,
+        1,
+        'one run’s worth of credits ends one wait',
       );
-      assert.strictEqual((await getAutomation(dbAdapter, id))?.state, 'active');
-      assert.deepEqual(reports, [id], 'the move is reported once');
+      assert.strictEqual(await state(older), 'active', 'the older wait ends');
+      assert.strictEqual(
+        await state(newer),
+        'waiting-for-credits',
+        'the newer wait stands, since the older one’s minimum is spoken for',
+      );
 
-      // A spending check that can't tell leaves a wait as it is.
+      await fund(OWNER, 1);
+      assert.strictEqual((await tick()).creditWaitsEnded, 1);
+      assert.strictEqual(await state(newer), 'active');
+    });
+
+    test('a payer whose credit check throws leaves the payer’s waits standing and is reported, rather than throwing', async function (assert) {
+      let id = automationId(SPENDING);
+      await switchOn(SPENDING);
       await setAutomationWaitingForCredits(dbAdapter, id, {
         payer: OWNER,
         waiting: true,
       });
+      let { ended, failed } = await endCoveredCreditWaits(
+        dbAdapter,
+        async () => {
+          throw new Error('boom');
+        },
+      );
+      assert.deepEqual(ended, []);
       assert.deepEqual(
-        await endCoveredCreditWaits(dbAdapter, async () => undefined),
-        [],
+        failed.map(({ payer }) => payer),
+        [OWNER],
       );
       assert.strictEqual(
         (await getAutomation(dbAdapter, id))?.state,

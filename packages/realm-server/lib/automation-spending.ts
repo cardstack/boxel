@@ -175,42 +175,70 @@ export function buildAdmitPayerSpending({
     });
 }
 
-// Whether an automation's payer could pay for its next scheduled run now: the
-// balance step of `buildAdmitSpending`, at the cost ceiling the caps snapshot
-// prices, with no credit caps and nothing held. Undefined when the snapshot
-// predates a cap the ceiling is priced from, since only the card's own caps
-// would say what the run's ceiling is.
-export function buildCreditsCoverRun({
+// Ends the waits for credits of one payer's automations that the payer's
+// available credits now cover (see `AutomationAdmissionChecks.endCreditWaits`).
+// It is the balance step of `buildAdmitSpending`, made once for the payer
+// under their cost lock: their balance, less what their runs in flight and
+// unsettled batches hold, is spent down by each automation's minimum balance,
+// priced from its caps snapshot, in the order given, and `end` is called for
+// each that fits. It stops at the first that doesn't, so a later wait never
+// ends ahead of an earlier one. An automation whose snapshot predates a cap
+// the minimum is priced from is skipped and left to its next run's admission.
+// Credit caps aren't checked: admission ends a wait on a cap's refusal too,
+// since that refusal means the balance was enough.
+export function buildEndCreditWaits({
   dbAdapter,
   pricing = currentPricing,
-  now = () => Math.floor(Date.now() / 1000),
 }: AutomationSpendingOptions): NonNullable<
-  AutomationAdmissionChecks['creditsCoverRun']
+  AutomationAdmissionChecks['endCreditWaits']
 > {
-  return async (automation) => {
-    let { seconds, responseBytes, aiCredits, batchedAI } =
-      automation.capsSnapshot;
-    if (
-      typeof seconds !== 'number' ||
-      typeof responseBytes !== 'number' ||
-      typeof aiCredits !== 'number'
-    ) {
-      return undefined;
+  return async (payer, automations, end) => {
+    let prices = pricing();
+    let user = await getUserByMatrixUserId(dbAdapter, payer);
+    if (!prices || !user) {
+      return;
     }
-    let refusal = await spendingRefusal(dbAdapter, {
-      prices: pricing(),
-      now: now(),
-      actsAs: automation.payer,
-      who: { name: automation.payer, possessive: `${automation.payer}'s` },
-      ceilingCaps: {
-        seconds,
-        responseBytes,
-        aiCredits,
-        batchedAI: batchedAI === true,
-      },
-      creditCaps: undefined,
+    let querier = dbAdapterQuerier(dbAdapter);
+    await dbAdapter.withUserCostLock(payer, async () => {
+      let available =
+        (await sumUpAvailableCredits(dbAdapter, user.id)) -
+        (await creditsHeldByRunsInFlight(querier, { actsAs: payer })) -
+        (await creditsHeldByUnsettledAIBatches(querier, { actsAs: payer }));
+      for (let automation of automations) {
+        let { seconds, responseBytes, aiCredits, batchedAI } =
+          automation.capsSnapshot;
+        if (
+          typeof seconds !== 'number' ||
+          typeof responseBytes !== 'number' ||
+          typeof aiCredits !== 'number'
+        ) {
+          continue;
+        }
+        let { minimum } = minimumBalance(
+          { seconds, responseBytes, aiCredits, batchedAI: batchedAI === true },
+          prices,
+        );
+        if (available < minimum) {
+          return;
+        }
+        if (await end(automation)) {
+          available -= minimum;
+        }
+      }
     });
-    return refusal === undefined;
+  };
+}
+
+// One run's cost ceiling under `caps`, and the minimum balance it needs: the
+// ceiling, never below the configured floor.
+function minimumBalance(
+  caps: RunCostCaps,
+  prices: Pricing,
+): { ceiling: number; minimum: number } {
+  let ceiling = Math.ceil(runCostCeiling(caps, prices).totalCredits);
+  return {
+    ceiling,
+    minimum: Math.max(ceiling, prices.values.minimumBalanceFloorCredits),
   };
 }
 
@@ -246,8 +274,7 @@ async function spendingRefusal(
       'This server has no prices, so it admits no automation run',
     );
   }
-  let ceiling = Math.ceil(runCostCeiling(ceilingCaps, prices).totalCredits);
-  let minimum = Math.max(ceiling, prices.values.minimumBalanceFloorCredits);
+  let { ceiling, minimum } = minimumBalance(ceilingCaps, prices);
   let user = await getUserByMatrixUserId(dbAdapter, actsAs);
   let querier = dbAdapterQuerier(dbAdapter);
 

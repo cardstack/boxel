@@ -464,7 +464,7 @@ module('Acceptance | realm config | Automations', function (hooks) {
           `[data-test-realm-automations-notices] [data-test-automation-notice="${NIGHTLY}"]`,
         )
         .containsText(
-          'A run of Nightly import didn’t start because the payer’s free credits were below one run’s minimum balance.',
+          'A run of Nightly import didn’t start because the payer’s available credits were below one run’s minimum balance.',
         );
       assert
         .dom(
@@ -678,7 +678,7 @@ module('Acceptance | realm config | Automations', function (hooks) {
           `[data-test-realm-config-automation-notices] [data-test-automation-notice="${NIGHTLY}"]`,
         )
         .containsText(
-          'A run of Nightly import didn’t start because the payer’s free credits were below one run’s minimum balance.',
+          'A run of Nightly import didn’t start because the payer’s available credits were below one run’s minimum balance.',
         );
       assert
         .dom(

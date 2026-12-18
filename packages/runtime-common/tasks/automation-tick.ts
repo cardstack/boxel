@@ -216,23 +216,31 @@ const automationTick: Task<AutomationTickArgs, AutomationTickResult> = ({
             break;
         }
       }
-      // An automation waiting for credits reads as waiting until something
-      // checks its payer's balance again, and credits come back in ways it
-      // never hears of, so each tick checks every wait.
-      let creditsCoverRun = automationAdmissionChecks?.creditsCoverRun;
-      if (creditsCoverRun) {
+      // A wait for credits ends once the payer's available credits cover a
+      // run, and credits come back in ways the automation never hears of, so
+      // each tick checks every wait.
+      let endCreditWaits = automationAdmissionChecks?.endCreditWaits;
+      if (endCreditWaits) {
         try {
-          let ended = await endCoveredCreditWaits(dbAdapter, creditsCoverRun, {
-            reportAutomationChange,
-          });
+          let { ended, failed } = await endCoveredCreditWaits(
+            dbAdapter,
+            endCreditWaits,
+            { reportAutomationChange },
+          );
           result.creditWaitsEnded = ended.length;
           for (let automation of ended) {
             log.info(
-              `${tag}: automation ${automation.automationId} is active again: its payer's credits cover a run`,
+              `${tag}: automation ${automation.automationId} is active again: its payer's available credits cover a run`,
+            );
+          }
+          for (let { payer, error } of failed) {
+            log.error(
+              `${tag}: checking the waits for credits of ${payer}'s automations failed:`,
+              error,
             );
           }
         } catch (error) {
-          log.error(`${tag}: checking waits for credits failed:`, error);
+          log.error(`${tag}: reading waits for credits failed:`, error);
         }
       }
       // A batch's requests are kept until its run ends.
