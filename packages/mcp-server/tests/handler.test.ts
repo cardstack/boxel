@@ -1056,7 +1056,7 @@ test('a result whose images are over the image limit is refused result-too-large
   assert.equal(large.result.isError, true);
   assert.equal(large.result.structuredContent.refused, 'result-too-large');
   assert.match(large.result.structuredContent.message, /100 bytes of base64/);
-  assert.match(large.result.structuredContent.next, /smaller viewport/);
+  assert.match(large.result.structuredContent.next, /smaller image/);
   assert.ok(
     !JSON.stringify(large).includes('A'.repeat(104)),
     'the image is not answered',

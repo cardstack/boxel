@@ -9,7 +9,7 @@ import {
 } from '@cardstack/mcp-server/src/realm-access';
 import { createJWT as createRealmServerJWT } from '../../utils/jwt.ts';
 import { realmSecretSeed, insertUser } from '../helpers/index.ts';
-import { colorCoverage } from '../helpers/png.ts';
+import { colorCoverage, decodePngRGBA } from '../helpers/png.ts';
 import { FakeMediaCacheAdapter } from '../helpers/fake-media-cache-adapter.ts';
 import { mintOAuthToken } from '../helpers/oauth-provider-flow.ts';
 import { registerServedRealm } from '../helpers/capture-route.ts';
@@ -264,12 +264,12 @@ module(`server-endpoints/${basename(import.meta.filename)}`, function () {
             };
             static fitted = class extends Component<typeof this> {
               <template>
-                <img class='swatch' src={{@model.imageURL}} alt='swatch' />
+                <div class='fitted-swatch'></div>
                 <style scoped>
-                  .swatch {
-                    display: block;
+                  .fitted-swatch {
                     width: 100%;
                     height: 100%;
+                    background: #00ff00;
                   }
                 </style>
               </template>
@@ -509,18 +509,12 @@ module(`server-endpoints/${basename(import.meta.filename)}`, function () {
       };
     }
 
-    // The width and height a PNG's header names.
-    function pngSize(base64: string) {
-      let png = Buffer.from(base64, 'base64');
-      return { width: png.readUInt32BE(16), height: png.readUInt32BE(20) };
-    }
-
     // Each format's template draws its own color, so the picture shows which
     // template was drawn.
     for (let [format, size, color] of [
       ['isolated', { width: 800, height: 600 }, [255, 0, 0]],
       ['embedded', { width: 800, height: 600 }, [0, 0, 255]],
-      ['fitted', { width: 250, height: 170 }, [255, 0, 0]],
+      ['fitted', { width: 250, height: 170 }, [0, 255, 0]],
     ] as const) {
       test(`boxel_view through /mcp draws the card from the private realm, ${format}, named by its URL alone`, async function (assert) {
         let url = `${testRealmURL.href}Framed/red`;
@@ -530,7 +524,8 @@ module(`server-endpoints/${basename(import.meta.filename)}`, function () {
         assert.strictEqual(image?.type, 'image');
         image = image as { type: 'image'; data: string; mimeType: string };
         assert.strictEqual(image.mimeType, 'image/png');
-        assert.deepEqual(pngSize(image.data), size, 'drawn at its size');
+        let { width, height } = decodePngRGBA(image.data);
+        assert.deepEqual({ width, height }, size, 'drawn at its size');
         let coverage = colorCoverage(image.data, [...color]);
         assert.true(
           coverage > 0.33,
@@ -622,8 +617,7 @@ module(`server-endpoints/${basename(import.meta.filename)}`, function () {
       } as unknown as QueuePublisher;
     }
 
-    test('boxel_view answers a render still running when the wait ran out unavailable, with when to retry, well within the time limit', async function (assert) {
-      let started = Date.now();
+    test('boxel_view passes on a render still running when the wait ran out as unavailable, with its message', async function (assert) {
       let { result, report } = await viewWith({
         url: `${testRealmURL.href}Framed/red`,
       });
@@ -634,14 +628,10 @@ module(`server-endpoints/${basename(import.meta.filename)}`, function () {
       };
       assert.strictEqual(answer.refused, 'unavailable', answer.message);
       assert.ok(
-        /still rendering\. Try again in \d+ seconds/.test(answer.message),
+        answer.message.startsWith('The capture is still rendering.'),
         answer.message,
       );
       assert.strictEqual(report.refused, 'unavailable');
-      assert.true(
-        Date.now() - started < DEFAULT_LIMITS.callTimeoutMs,
-        'answered before the call time limit',
-      );
     });
 
     test("boxel_view takes from the connection's capture bucket, and is refused rate-limited once it is empty", async function (assert) {

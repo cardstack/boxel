@@ -14,9 +14,10 @@
 // Each tool call is held to the handler's `limits` (`limits.ts`): a tool still
 // running at the time limit is answered for, with what it knows
 // (`McpTool.timedOut`) or as `timed-out`, and a result over the size limit of
-// its text, or of its images, is refused `result-too-large`. Each call first takes its connection's token
-// from the `call` rate bucket through `takeCall`, which whoever mounts the
-// handler passes, since it counts the buckets; a call it refuses is answered
+// its text, or of its images, is refused `result-too-large`. Each call first
+// takes its connection's token from the `call` rate bucket through
+// `takeCall`, which whoever mounts the handler passes, since it counts the
+// buckets; a call it refuses is answered
 // with the refusal and its tool never runs. The buckets a procedure takes
 // (the prerender pool's) are taken where the procedure runs.
 //

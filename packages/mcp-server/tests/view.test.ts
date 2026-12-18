@@ -87,8 +87,12 @@ test('views a card in isolated format at the default viewport, named by its URL 
   let { result, seen } = await view({ url: CARD });
   assert.deepEqual(
     seen.input,
-    { cardId: CARD, format: 'isolated' },
-    'no realm, and no capture spec at the default viewport',
+    {
+      cardId: CARD,
+      format: 'isolated',
+      captureSpec: { viewport: { width: 800, height: 600 } },
+    },
+    'no realm',
   );
   assert.strictEqual(seen.caller, READER, 'the caller is passed on as it is');
   assert.equal(result.isError, undefined);
@@ -153,7 +157,26 @@ test('views a card in fitted format in the box its viewport names', async () => 
 test('views a file by its URL', async () => {
   let file = 'https://boxel.example/u/notes/photo.png';
   let { seen } = await view({ url: file, kind: 'file' });
-  assert.deepEqual(seen.input, { fileURL: file, format: 'isolated' });
+  assert.deepEqual(seen.input, {
+    fileURL: file,
+    format: 'isolated',
+    captureSpec: { viewport: { width: 800, height: 600 } },
+  });
+});
+
+test('reads a null optional argument as absent', async () => {
+  let { result, seen } = await view({
+    url: CARD,
+    kind: null,
+    format: null,
+    viewport: null,
+  });
+  assert.equal(result.isError, undefined);
+  assert.deepEqual(seen.input, {
+    cardId: CARD,
+    format: 'isolated',
+    captureSpec: { viewport: { width: 800, height: 600 } },
+  });
 });
 
 test('passes each refusal on with its code, message and when to retry', async () => {

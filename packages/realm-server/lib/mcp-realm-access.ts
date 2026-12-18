@@ -310,14 +310,14 @@ export function inProcessRealmAccess(
     // `isolated` where the call names none. A call that names no realm is
     // about the realm this server serves that holds its card or file, found
     // as `runInRealm` finds one, with the card or file named as that realm
-    // names it. The capture's bytes are the
-    // answer. A render that failed is `not-found` where the index holds no
-    // card or file by the name the call gave, and `render-failed` otherwise,
-    // in the words the route gives that caller. One still running when the
-    // wait ran out is `unavailable`: where the job keeps its capture, a retry
-    // answers from the store, and the model is told when to try again; where
-    // it doesn't (a batch, a crop, a `fitted` capture, a source not yet
-    // indexed), the model is told a retry draws it again from the start.
+    // names it. The capture's bytes are the answer. A render that failed is
+    // `not-found` where the index holds no card or file by the name the call
+    // gave, and `render-failed` otherwise, in the words the route gives that
+    // caller. One still running when the wait ran out is `unavailable`: where
+    // the job keeps its capture, a retry answers from the store, and the
+    // model is told when to try again; where it doesn't (a batch, a crop, a
+    // `fitted` capture, a source not yet indexed), the model is told a retry
+    // draws it again from the start.
     async capture(input, caller) {
       try {
         let found = await captureTarget(host, input);

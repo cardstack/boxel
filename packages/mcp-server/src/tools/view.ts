@@ -25,8 +25,7 @@ type Size = { width: number; height: number };
 export const VIEW_MAX_SIDE = 1600;
 
 // The window an `isolated` or `embedded` view is drawn in where the call
-// names none: the size every stored capture is drawn at, so such a view
-// reuses one.
+// names none: the size a capture is drawn at by default.
 export const VIEW_DEFAULT_VIEWPORT: Size = { width: 800, height: 600 };
 
 // The box a `fitted` view is drawn in where the call names none: the
@@ -148,7 +147,11 @@ function viewOf(args: Record<string, unknown>): View | { invalid: string } {
       invalid: `${VIEW_TOOL_NAME} takes no argument ${unknown.map((key) => `\`${key}\``).join(', ')}`,
     };
   }
-  let { url, kind = 'card', format = 'isolated', viewport } = args;
+  // A `null` reads as absent, as the capture route reads one.
+  let { url } = args;
+  let kind = args.kind ?? 'card';
+  let format = args.format ?? 'isolated';
+  let viewport = args.viewport ?? undefined;
   if (typeof url !== 'string' || url === '') {
     return { invalid: '`url` is required: the URL of a card or a file' };
   }
@@ -177,17 +180,12 @@ function viewOf(args: Record<string, unknown>): View | { invalid: string } {
 // The capture a view asks for, named by its URL alone, so the realm server
 // finds the workspace that holds it. A fitted view's size is its box (the
 // capture's `envelope`, which is its viewport too); any other's is its
-// window, left out at the default so the view reuses the stored capture.
+// window.
 function captureOf({ url, kind, format, viewport }: View): CaptureInput {
   let source = kind === 'file' ? { fileURL: url } : { cardId: url };
   let captureSpec: CaptureInput['captureSpec'] =
-    format === 'fitted'
-      ? { envelope: viewport }
-      : viewport.width === VIEW_DEFAULT_VIEWPORT.width &&
-          viewport.height === VIEW_DEFAULT_VIEWPORT.height
-        ? undefined
-        : { viewport };
-  return { ...source, format, ...(captureSpec ? { captureSpec } : {}) };
+    format === 'fitted' ? { envelope: viewport } : { viewport };
+  return { ...source, format, captureSpec };
 }
 
 // The view's answer: the picture, as an MCP image, and what it is a picture

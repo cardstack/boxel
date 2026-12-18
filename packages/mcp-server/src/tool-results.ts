@@ -71,7 +71,7 @@ export function limitResult(
         ? {
             refused,
             message: `The result's images were larger than the connector's limit of ${limit} bytes of base64.`,
-            next: 'Ask for a smaller image: a smaller viewport.',
+            next: 'Ask for a smaller image.',
           }
         : {
             refused,

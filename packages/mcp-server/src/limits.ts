@@ -13,7 +13,7 @@
 // the answer to reach the client. A result's images are held apart from its
 // text: Claude's API refuses an image over 5 MB, and a client sending one
 // breaks the model's turn, so images are kept to 5,000,000 base64 characters,
-// about 3.7 MB of image.
+// about 3.75 MB of image.
 
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 import { toolResult } from './tool-results.ts';

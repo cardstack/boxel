@@ -128,8 +128,8 @@ took from a bucket for the prerender pool.
 The handler holds every tool call to its `limits` (`src/limits.ts`, whose
 `DEFAULT_LIMITS` the realm server passes). A result over `resultBytes` is
 refused `result-too-large`; a tool that answers a list cuts it first with
-`boundedResult` and says so with `truncated: true`. A result's images aren't
-counted in `resultBytes`: their base64 data is held to `imageBytes`
+`boundedResult` and says so with `truncated: true`. A result's images don't
+count toward that limit: their base64 data is held to `imageBytes`
 (5,000,000 characters), under Claude's 5 MB limit for one image, and a result
 over it is refused `result-too-large` too. A call still running after
 `callTimeoutMs` is answered `timed-out`, or by the tool's own `timedOut`, and
