@@ -12,6 +12,96 @@ import {
 
 let serverIndexUrl = new URL(appURL).origin;
 
+// Longer than the report's own wait for indexing (10 s), so a slow pass gets
+// several reports to settle in, and well inside the test's budget.
+const PUBLISHABILITY_SETTLE_TIMEOUT_MS = 60_000;
+
+interface PublishabilitySummary {
+  status: number;
+  warningTypes: string[];
+  violationKinds: string[];
+}
+
+function describePublishability(summary: PublishabilitySummary) {
+  return (
+    `status=${summary.status}` +
+    ` warningTypes=${summary.warningTypes.join(',') || 'none'}` +
+    ` violations=${summary.violationKinds.join(',') || 'none'}`
+  );
+}
+
+// The `_publishability` report waits for the caller's indexing only up to its
+// read budget. Past it the report answers with the `index-pending` warning,
+// and without the violations the pending pass would add. This asks until a
+// report no longer says `index-pending`, and logs each answer, so a slow
+// workspace shows up as a count of reports and the time they took.
+async function waitForPublishabilityToSettle(page: Page, realmURL: string) {
+  let startedAt = Date.now();
+  for (let attempt = 1; ; attempt++) {
+    let summary = await page.evaluate(
+      async (realmURL): Promise<PublishabilitySummary> => {
+        let token = JSON.parse(localStorage['boxel-session'])[realmURL];
+        let response = await fetch(`${realmURL}_publishability`, {
+          headers: {
+            accept: 'application/vnd.api+json',
+            authorization: token,
+          },
+        });
+        let body = await response.json().catch(() => null);
+        let attributes = body?.data?.attributes;
+        return {
+          status: response.status,
+          warningTypes: attributes?.warningTypes ?? [],
+          violationKinds: (attributes?.violations ?? []).map(
+            (violation: { kind: string }) => violation.kind,
+          ),
+        };
+      },
+      realmURL,
+    );
+    let elapsedMs = Date.now() - startedAt;
+    console.log(
+      `[publishability-settle] attempt=${attempt} elapsedMs=${elapsedMs} ${describePublishability(summary)}`,
+    );
+    if (
+      summary.status === 200 &&
+      !summary.warningTypes.includes('index-pending')
+    ) {
+      return;
+    }
+    if (elapsedMs >= PUBLISHABILITY_SETTLE_TIMEOUT_MS) {
+      throw new Error(
+        `${realmURL} was still indexing after ${elapsedMs} ms; the last publishability report had ${describePublishability(summary)}`,
+      );
+    }
+    await page.waitForTimeout(1_000);
+  }
+}
+
+// Logs every publishability report the page receives, with the time since the
+// call, so a failure shows what the dialog was answered and when.
+function logPublishabilityResponses(page: Page) {
+  let startedAt = Date.now();
+  page.on('response', async (response) => {
+    if (!new URL(response.url()).pathname.endsWith('/_publishability')) {
+      return;
+    }
+    let body = await response.json().catch(() => null);
+    let attributes = body?.data?.attributes;
+    console.log(
+      `[publishability-dialog] sinceMs=${Date.now() - startedAt} ${describePublishability(
+        {
+          status: response.status(),
+          warningTypes: attributes?.warningTypes ?? [],
+          violationKinds: (attributes?.violations ?? []).map(
+            (violation: { kind: string }) => violation.kind,
+          ),
+        },
+      )}`,
+    );
+  });
+}
+
 test.describe('Publish realm', () => {
   let user: { username: string; password: string; credentials: any };
 
@@ -268,6 +358,11 @@ test.describe('Publish realm', () => {
       ),
     );
     let dependentCardURL = `${defaultRealmURL}index.json`;
+
+    // The dialog shows the report it is given, and a report answered while the
+    // writes above are still indexing lists no violation for them.
+    await waitForPublishabilityToSettle(page, defaultRealmURL);
+    logPublishabilityResponses(page);
 
     await enterWorkspace(page, '1New Workspace');
     await page.locator('[data-test-submode-switcher] button').click();
