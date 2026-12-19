@@ -1760,6 +1760,12 @@ export class IndexRunner {
     return this.#realmURL;
   }
 
+  // When the pass's commit published its rows (see `Batch.committedAt`), or
+  // undefined before it commits.
+  get committedAt(): number | undefined {
+    return this.#batch?.committedAt;
+  }
+
   private async getModuleCacheContext() {
     if (this.#moduleCacheContext) {
       return this.#moduleCacheContext;

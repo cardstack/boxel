@@ -1176,7 +1176,10 @@ export interface IndexVisitReadTimings {
 // between server renders. The once-per-job phases (discovery, dependency
 // ordering, module pre-warm, the final swap) and the aggregate row-write time
 // are not attributable to a single row and live on the job result's
-// `phaseTimings` (`jobs.result.phaseTimings`) instead.
+// `phaseTimings` (`jobs.result.phaseTimings`) instead. `indexVisit` is the one
+// bucket that includes the server render: it is the whole index visit as the
+// pass waits on it, so it overlaps `renderRpc` and `totalElapsedMs` rather
+// than adding to them.
 export interface IndexVisitClientTimings {
   // Wall on the pass's critical path before the render request: from the loop
   // asking for the visit's read (the file bytes and the file-metadata
@@ -1184,6 +1187,13 @@ export interface IndexVisitClientTimings {
   // read still in flight plus building the render options.
   // `indexVisitReadMs` says how much of the read itself ran ahead.
   read?: number;
+  // The index visit's round trip as the pass waits on it: from sending the
+  // request to the prerender server to its response, the wait for a tab and
+  // the server's render included. This is the browser indexer's per-card cost.
+  // It covers the index visit alone: in a pass that also renders the HTML
+  // with the index visit (the SQLite index), the prerender-html visit that
+  // follows is not part of it.
+  indexVisit?: number;
   // Render round-trip transport: the client-observed wall of the prerender
   // visit(s) minus the server-observed `totalElapsedMs` — the request/response
   // plumbing between the indexer and the prerender server (serialization,

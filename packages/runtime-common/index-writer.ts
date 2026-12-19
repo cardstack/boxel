@@ -919,6 +919,12 @@ export class Batch {
   // `#committedGeneration` is set only once one of them has committed.
   #commitGenerationInTransaction: number | undefined;
   #committedGeneration: number | undefined;
+  // Epoch milliseconds of the commit that published this batch's rows; see
+  // `committedAt`.
+  #committedAt: number | undefined;
+  // Set by each attempt of an index batch's transaction as it records its
+  // ledger row; becomes `#committedAt` once that attempt commits.
+  #committedAtInTransaction: number | undefined;
   // Identifies this pass on its `realm_index_commits` ledger row, and on the
   // `diagnostics` of every row it writes.
   #passId = uuidv4();
@@ -1002,6 +1008,14 @@ export class Batch {
       );
     }
     return this.#committedGeneration;
+  }
+
+  // When this batch's commit published its rows, in epoch milliseconds:
+  // for an index batch the `committed_at` its `realm_index_commits` row
+  // carries, and for a `prerenderHtmlOnly` batch the moment its swap's
+  // transaction committed. Undefined until `done()` commits.
+  get committedAt(): number | undefined {
+    return this.#committedAt;
   }
 
   // The committed `current_generation` this batch was set up against.
@@ -2770,6 +2784,7 @@ export class Batch {
         });
       });
       this.#committedGeneration = this.#provisionalGeneration;
+      this.#committedAt = Date.now();
       return {
         totalIndexEntries: this.#invalidations.size,
         ...commit,
@@ -2830,6 +2845,7 @@ export class Batch {
       }
     }
     this.#committedGeneration = this.commitGeneration;
+    this.#committedAt = this.#committedAtInTransaction;
     let cleanup = await this.clearPendingRows();
 
     let totalIndexEntries = await this.numberOfIndexEntries();
@@ -4310,6 +4326,7 @@ export class Batch {
   // window are pruned from the realm's own ledger on the way.
   private async recordCommit(): Promise<void> {
     let now = Date.now();
+    this.#committedAtInTransaction = now;
     let listed =
       !this.#fullRealm &&
       this.#invalidations.size + this.#renderOnlyInvalidations.size <=
