@@ -7,6 +7,8 @@ import Plus from '@cardstack/boxel-icons/plus';
 import Trash from '@cardstack/boxel-icons/trash-2';
 import XIcon from '@cardstack/boxel-icons/x';
 
+import { IconButton } from '@cardstack/pretui/components/icon-button';
+
 import { cn } from '@cardstack/boxel-ui/helpers';
 import { IconPencil, ThreeDotsHorizontal } from '@cardstack/boxel-ui/icons';
 import type { Icon } from '@cardstack/boxel-ui/icons';
@@ -89,26 +91,31 @@ const getVariant = (variant: ContextButtonVariant = 'highlight') =>
 const getIconSize = (size: ContextButtonSize) =>
   size === 'extra-small' ? '16px' : '20px';
 
-// One <button> that carries the classes and attributes of boxel-ui's Button,
-// IconButton, and ContextButton, so selectors written for them match it.
+const pressedState = (isToggle?: boolean, isActive?: boolean) =>
+  isToggle ? Boolean(isActive) : undefined;
+
+// Pret UI's IconButton with host chrome's look, set through IconButton's
+// public --pretui-button-* knobs on this component's own classes. Each
+// variant defines its hover and open-menu (aria-expanded) fills here, so
+// callers pick a @size and @variant and don't restyle the button.
 const ContextButton: TemplateOnlyComponent<Signature> = <template>
   {{#let
     (getVariant @variant) (getIcon @icon) (if @size @size 'base')
     as |variant IconComponent size|
   }}
-    <button
+    <IconButton
+      @label={{@label}}
+      @appearance='outlined'
+      @disabled={{@disabled}}
+      @pressed={{pressedState @isToggle @isActive}}
+      @pressedTint={{false}}
       class={{cn
-        'boxel-button size-auto kind-default boxel-icon-button'
-        (concat 'boxel-icon-button--' size)
         'boxel-context-button'
         (concat 'boxel-context-button--' variant)
+        (concat 'boxel-context-button-size--' size)
         loading=@loading
         boxel-context-button--active=@isActive
       }}
-      aria-disabled={{if @disabled 'true'}}
-      disabled={{@disabled}}
-      aria-label={{@label}}
-      aria-pressed={{if @isToggle (if @isActive 'true' 'false')}}
       data-active={{if @isActive 'true' 'false'}}
       data-test-boxel-button
       ...attributes
@@ -126,75 +133,115 @@ const ContextButton: TemplateOnlyComponent<Signature> = <template>
           class='svg-icon'
         />
       {{/if}}
-    </button>
+    </IconButton>
   {{/let}}
-  {{! Each rule sits in the layer its role belongs to: base button (L1), icon
-      button (L2), context button (L3), so layered styles from other
-      components rank against it as they do against boxel-ui's buttons. }}
   <style scoped>
-    @layer boxelComponentL1 {
-      .boxel-button {
-        display: inline-flex;
-        justify-content: center;
-        align-items: center;
-        font: var(--boxel-button-font, 700 var(--boxel-font-sm));
-        font-family: inherit;
-        min-height: var(--boxel-button-min-height);
-        min-width: var(--boxel-button-min-width);
-        letter-spacing: var(--boxel-button-letter-spacing, var(--boxel-lsp));
-        box-shadow: var(--boxel-button-box-shadow);
-      }
-      .boxel-button:focus-visible {
-        outline-color: var(--ring);
-        outline-offset: 2px;
-      }
-      .boxel-button:disabled:not(.loading) {
-        box-shadow: none;
-        opacity: var(--boxel-button-disabled-opacity, 0.5);
-        cursor: default;
-      }
-      .loading {
-        pointer-events: none;
-      }
-    }
-
-    @layer boxelComponentL2 {
-      .boxel-icon-button {
+    /* layered, so a caller's unlayered placement styles win */
+    @layer boxelComponentL3 {
+      .boxel-context-button {
         --icon-color: var(--boxel-icon-button-color, currentColor);
-        width: var(--boxel-icon-button-width, var(--boxel-icon-lg));
-        height: var(--boxel-icon-button-height, var(--boxel-icon-lg));
+        --pretui-button-secondary-bg: transparent;
+        --pretui-button-fg: currentColor;
+        --pretui-button-edge: transparent;
+        --pretui-button-edge-hover: transparent;
+        --pretui-button-bg-hover: transparent;
+        --pretui-button-fg-hover: currentColor;
+        --_cb-open-bg: transparent;
+        --_cb-open-fg: currentColor;
+        /* @size sets the height, not a row height a container passes down */
+        --pretui-row-h: initial;
         flex-shrink: 0;
-        padding: var(--boxel-icon-button-padding, 0);
-        background: var(--boxel-icon-button-background, none);
-        border: none;
-        border-radius: var(--boxel-border-radius);
-        z-index: 0;
-        overflow: hidden;
+        /* fixed, so an icon as tall as the button doesn't grow it past
+           square by the border */
+        height: var(--pretui-row-h, var(--pretui-button-h));
       }
-      .boxel-icon-button--extra-small {
-        width: var(--boxel-button-mini);
-        height: var(--boxel-button-mini);
-        border-radius: var(--boxel-border-radius-xs);
+
+      .boxel-context-button-size--auto {
+        --pretui-button-h: var(--boxel-icon-lg);
+        --pretui-button-radius: var(--boxel-border-radius);
       }
-      .boxel-icon-button--small {
-        width: var(--boxel-button-xs);
-        height: var(--boxel-button-xs);
-        border-radius: var(--boxel-border-radius-xs);
+      .boxel-context-button-size--extra-small {
+        --pretui-button-h: var(--boxel-button-mini);
+        --pretui-button-radius: var(--boxel-border-radius-xs);
       }
-      .boxel-icon-button--base {
-        width: var(--boxel-button-sm);
-        height: var(--boxel-button-sm);
-        border-radius: var(--boxel-border-radius-sm);
+      .boxel-context-button-size--small {
+        --pretui-button-h: var(--boxel-button-xs);
+        --pretui-button-radius: var(--boxel-border-radius-xs);
       }
-      .boxel-icon-button--tall {
-        padding: var(--boxel-sp-xxs);
-        width: var(--boxel-button-tall);
-        height: var(--boxel-button-tall);
+      .boxel-context-button-size--base {
+        --pretui-button-h: var(--boxel-button-sm);
+        --pretui-button-radius: var(--boxel-border-radius-sm);
       }
-      .boxel-icon-button--touch {
-        padding: var(--boxel-sp-xs);
-        width: var(--boxel-button-touch);
-        height: var(--boxel-button-touch);
+      .boxel-context-button-size--tall {
+        --pretui-button-h: var(--boxel-button-tall);
+        --pretui-button-radius: var(--boxel-border-radius);
+      }
+      .boxel-context-button-size--touch {
+        --pretui-button-h: var(--boxel-button-touch);
+        --pretui-button-radius: var(--boxel-border-radius);
+      }
+
+      .boxel-context-button--highlight,
+      .boxel-context-button--highlight-icon {
+        --pretui-button-bg-hover: var(--primary);
+        --pretui-button-fg-hover: var(--primary-foreground);
+        --_cb-open-bg: color-mix(
+          in oklab,
+          var(--primary),
+          var(--primary-foreground) 15%
+        );
+        --_cb-open-fg: var(--primary-foreground);
+      }
+      .boxel-context-button--highlight-icon {
+        --pretui-button-fg: var(--primary);
+      }
+
+      .boxel-context-button--ghost {
+        --pretui-button-bg-hover: color-mix(
+          in oklab,
+          currentColor 10%,
+          transparent
+        );
+        --_cb-open-bg: color-mix(in oklab, currentColor 25%, transparent);
+      }
+
+      .boxel-context-button--destructive,
+      .boxel-context-button--destructive-icon {
+        --pretui-button-bg-hover: var(--destructive);
+        --pretui-button-fg-hover: var(--destructive-foreground);
+      }
+      .boxel-context-button--destructive-icon {
+        --pretui-button-fg: var(--destructive-ink);
+        --_cb-open-fg: var(--destructive-ink);
+      }
+
+      /* an active button keeps its variant's hover fill */
+      .boxel-context-button--active {
+        --pretui-button-secondary-bg: var(--pretui-button-bg-hover);
+        --pretui-button-fg: var(--pretui-button-fg-hover);
+      }
+
+      .boxel-context-button--primary-dark {
+        --pretui-button-secondary-bg: var(--primary-foreground);
+        --pretui-button-fg: var(--primary);
+        --pretui-button-edge: var(--boxel-light-hover-35);
+        --pretui-button-edge-hover: var(--pretui-button-edge);
+        --_cb-open-bg: var(--primary-foreground);
+        --_cb-open-fg: var(--primary);
+        --pretui-button-bg-hover: var(--primary-foreground);
+        --pretui-button-fg-hover: var(--primary);
+      }
+
+      /* a trigger whose menu is open keeps its open fill, hovered or not */
+      .boxel-context-button[aria-expanded='true']:not(:disabled) {
+        --pretui-button-secondary-bg: var(--_cb-open-bg);
+        --pretui-button-fg: var(--_cb-open-fg);
+        --pretui-button-bg-hover: var(--_cb-open-bg);
+        --pretui-button-fg-hover: var(--_cb-open-fg);
+      }
+
+      .boxel-context-button.loading {
+        pointer-events: none;
       }
 
       @media (prefers-reduced-motion: no-preference) {
@@ -204,71 +251,12 @@ const ContextButton: TemplateOnlyComponent<Signature> = <template>
       }
     }
 
-    @layer boxelComponentL3 {
-      .boxel-context-button {
-        color: inherit;
-        background-color: transparent;
-        transition: none;
-      }
-      .boxel-context-button--highlight-icon {
-        color: var(--primary);
-      }
-      .boxel-context-button--highlight:hover,
-      .boxel-context-button--highlight.boxel-context-button--active,
-      .boxel-context-button--highlight-icon:hover {
-        color: var(--primary-foreground);
-        background-color: var(--primary);
-      }
-      .boxel-context-button--highlight-icon.boxel-context-button--active {
-        color: var(--primary-foreground);
-        background-color: var(--primary);
-      }
-      .boxel-context-button--highlight[aria-expanded='true'],
-      .boxel-context-button--highlight-icon[aria-expanded='true'] {
-        color: var(--primary-foreground);
-        background-color: color-mix(
-          in oklab,
-          var(--primary),
-          var(--primary-foreground) 15%
-        );
-      }
-
-      .boxel-context-button--ghost:hover {
-        background-color: color-mix(in oklab, currentColor 10%, transparent);
-      }
-      .boxel-context-button--ghost.boxel-context-button--active {
-        background-color: color-mix(in oklab, currentColor 10%, transparent);
-      }
-      .boxel-context-button--ghost[aria-expanded='true'] {
-        background-color: color-mix(in oklab, currentColor 25%, transparent);
-      }
-
-      .boxel-context-button--destructive-icon {
-        color: var(--destructive-ink);
-      }
-      .boxel-context-button--destructive:hover,
-      .boxel-context-button--destructive.boxel-context-button--active,
-      .boxel-context-button--destructive-icon:hover {
-        color: var(--destructive-foreground);
-        background-color: var(--destructive);
-      }
-      .boxel-context-button--destructive-icon.boxel-context-button--active {
-        color: var(--destructive-foreground);
-        background-color: var(--destructive);
-      }
-
-      .boxel-context-button--primary-dark {
-        color: var(--primary);
-        background-color: var(--primary-foreground);
-        border: 1px solid var(--boxel-light-hover-35);
-      }
-
-      .boxel-context-button:disabled,
-      .boxel-context-button[disabled] {
-        color: var(--boxel-400);
-        pointer-events: none;
-        cursor: initial;
-      }
+    /* Unlayered, to win over the operator-mode container's global button
+       focus color. A caller whose edge clips an outer ring sets
+       --host-outline-offset: -2px to draw it inside the button. */
+    .boxel-context-button:focus-visible {
+      outline: 2px solid var(--ring);
+      outline-offset: var(--host-outline-offset, 2px);
     }
   </style>
 </template>;

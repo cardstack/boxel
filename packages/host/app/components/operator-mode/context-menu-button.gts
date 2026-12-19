@@ -25,7 +25,7 @@ const ContextMenuButton: TemplateOnlyComponent<Signature> = <template>
         class='context-menu-trigger'
         @icon='context-menu-vertical'
         @size='small'
-        @label='field options'
+        @label='Field options'
         {{bindings}}
         ...attributes
       />
