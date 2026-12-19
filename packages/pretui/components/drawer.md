@@ -30,11 +30,12 @@ Pretui does _not_ attempt Vaul's drag-to-dismiss. That is the visible feature ga
 
 ## Accessibility
 
-Governing pattern: APG **Dialog (Modal)** — a drawer is a dialog with geometry, and there is no separate pattern for it. Focus trap, Escape, `::backdrop`, inert background and stacking all come from `showModal()`.
+Governing pattern: APG **Dialog (Modal)** — a drawer is a dialog with geometry, and there is no separate pattern for it. Focus trap, Escape, `::backdrop`, inert background and stacking all come from `showModal()`. The accessible name comes from `@label` or, without it, from the `<:title>` block through `aria-labelledby`.
 
 Gaps, the same ones Dialog has and worth repeating rather than cross-referencing:
 
-- **`@label` is the only labelling route.** A heading in `<:title>` is not wired via `aria-labelledby`; pass `@label` as well or the drawer is announced unlabelled.
+- **Name with `@label`, not an `aria-label` attribute**: with a `<:title>`, the title's `aria-labelledby` outranks the attribute.
+- **A drawer with neither `@label` nor `<:title>` is unnamed**, and nothing warns.
 - **No `aria-describedby`** for the body.
 - **No initial-focus control** — the browser takes the first focusable descendant, which in a filter drawer is often a close button rather than the first control.
 - **No `aria-modal` is set explicitly**; it is implied by `showModal()`, which is correct in current browsers but means the semantics disappear if a caller ever renders `<dialog open>` without `showModal()`.
