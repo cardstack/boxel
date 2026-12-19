@@ -7,7 +7,7 @@
 
 import { module, test } from 'qunit';
 import { on } from '@ember/modifier';
-import { render, click } from '@ember/test-helpers';
+import { render, click, triggerKeyEvent, waitUntil } from '@ember/test-helpers';
 import { setupCardTest } from '@cardstack/host/tests/helpers';
 import { tracked } from '@glimmer/tracking';
 import { Dialog } from './components/dialog';
@@ -189,5 +189,148 @@ module('Pretui | React-dialect aliases — overlay', function (hooks) {
       q('[data-test-pretui-popover] .pretui-popover-panel'),
       'but the panel stays open until the parent says otherwise',
     );
+  });
+});
+
+module('Pretui | overlay naming and focus', function (hooks) {
+  setupCardTest(hooks);
+
+  test('Dialog and Drawer are named by their title unless @label names them', async function (assert) {
+    await render(
+      <template>
+        <Dialog @open={{true}} @onClose={{noop}}>
+          <:title>Delete project</:title>
+          <:default>Body</:default>
+        </Dialog>
+        <Drawer @open={{true}} @onClose={{noop}} @label='Filters'>
+          <:title>Refine results</:title>
+          <:default>Panel</:default>
+        </Drawer>
+      </template>,
+    );
+    let dialog = q('[data-test-pretui-dialog]') as HTMLDialogElement;
+    let titleId = dialog.getAttribute('aria-labelledby');
+    assert.ok(titleId, 'the dialog points at a title');
+    assert.strictEqual(
+      document.getElementById(titleId!)?.textContent?.trim(),
+      'Delete project',
+      '…whose text is the <:title> block',
+    );
+    let drawer = q('[data-test-pretui-drawer]') as HTMLDialogElement;
+    assert.strictEqual(drawer.getAttribute('aria-label'), 'Filters');
+    assert.false(
+      drawer.hasAttribute('aria-labelledby'),
+      '@label wins: aria-labelledby would outrank aria-label in the name',
+    );
+  });
+
+  test('Popover moves focus into the panel when its trigger opens it', async function (assert) {
+    await render(
+      <template>
+        <Popover @label='Share'>
+          <:trigger as |open toggle|>
+            <button type='button' data-test-pop3-trigger {{on 'click' toggle}}>
+              {{if open 'Close' 'Open'}}
+            </button>
+          </:trigger>
+          <:default>
+            <button type='button' tabindex='-1'>Skipped</button>
+            <button type='button' data-test-pop3-first>Copy link</button>
+          </:default>
+        </Popover>
+        <Popover @defaultOpen={{true}} @label='Already open'>
+          <:trigger>
+            <button type='button'>Trigger</button>
+          </:trigger>
+          <:default>
+            <button type='button' data-test-pop4-first>Inside</button>
+          </:default>
+        </Popover>
+      </template>,
+    );
+    await new Promise((resolve) => requestAnimationFrame(resolve));
+    assert
+      .dom('[data-test-pop4-first]')
+      .isNotFocused('a panel rendered open does not take focus');
+
+    await click('[data-test-pop3-trigger]');
+    await waitUntil(
+      () => document.activeElement === q('[data-test-pop3-first]'),
+    );
+    assert
+      .dom('[data-test-pop3-first]')
+      .isFocused('the first control the keyboard can reach takes focus');
+
+    await triggerKeyEvent('[data-test-pop3-first]', 'keydown', 'Escape');
+    assert
+      .dom('[data-test-pop3-trigger]')
+      .isFocused('Escape hands focus back to the trigger');
+  });
+
+  test('Popover focus: a panel with no control takes it, a declined open does not', async function (assert) {
+    class Parent {
+      @tracked open = false;
+      decline = () => {};
+      openLater = () => (this.open = true);
+    }
+    let parent = new Parent();
+    let frame = () => new Promise((resolve) => requestAnimationFrame(resolve));
+    await render(
+      <template>
+        <Popover @label='Note'>
+          <:trigger as |open toggle|>
+            <button type='button' data-test-pop5-trigger {{on 'click' toggle}}>
+              {{if open 'Close' 'Open'}}
+            </button>
+          </:trigger>
+          <:default>Plain text only</:default>
+        </Popover>
+        <Popover
+          @open={{parent.open}}
+          @onOpenChange={{parent.decline}}
+          @label='Controlled'
+        >
+          <:trigger as |_open toggle|>
+            <button type='button' data-test-pop6-trigger {{on 'click' toggle}}>
+              Ask
+            </button>
+          </:trigger>
+          <:default>
+            <button type='button' data-test-pop6-inside>Inside</button>
+          </:default>
+        </Popover>
+        <button
+          type='button'
+          data-test-pop6-elsewhere
+          {{on 'click' parent.openLater}}
+        >Open from elsewhere</button>
+      </template>,
+    );
+
+    await click('[data-test-pop5-trigger]');
+    let panel = q(
+      '[data-test-pretui-popover] .pretui-popover-panel',
+    ) as HTMLElement;
+    await waitUntil(() => document.activeElement === panel);
+    assert.strictEqual(
+      document.activeElement,
+      panel,
+      'the panel itself takes focus when it holds no control',
+    );
+    await triggerKeyEvent(panel, 'keydown', 'Escape');
+
+    await click('[data-test-pop6-trigger]');
+    assert
+      .dom('[data-test-pop6-inside]')
+      .doesNotExist('the parent declined the open');
+    await frame();
+    await frame();
+    await click('[data-test-pop6-elsewhere]');
+    await frame();
+    await frame();
+    assert
+      .dom('[data-test-pop6-inside]')
+      .isNotFocused('an open the parent starts later leaves focus where it is');
+    assert.dom('[data-test-pop6-elsewhere]').isFocused();
   });
 });
