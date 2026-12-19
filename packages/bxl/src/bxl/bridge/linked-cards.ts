@@ -21,6 +21,12 @@
 //   formula runs again. Only an attempt that queued nothing produces a
 //   result, so every value comes from real data, and a program that maps
 //   over many links reads all of them in one round of reads.
+// - A computed whose run queued anything stays pending. When the only thing
+//   its run queued came from one pending computed it reached, it waits on
+//   that computed, which the next round resumes on its own, and runs again
+//   once that computed has a kept result. Otherwise it runs again from its
+//   start next round. So a chain of computeds through `d` links runs each
+//   formula a few times, not once per round, and costs O(d) formula runs.
 // - A target that is missing or broken reads as `null`. An evaluation error
 //   makes the field it happened in `null`, so a bad formula on a linked card
 //   blanks that card's field instead of failing the card that reads it.
@@ -193,9 +199,34 @@ type ProgramSlot =
   | { state: 'ready'; program: PreparedNativeJq }
   | { state: 'failed'; error: string };
 
+// A computed whose last run queued a read or a preparation, so it has no
+// kept result yet. Its children hold the one pending computed it waits on,
+// or nothing when it runs again from its start.
+interface Pending {
+  node: RecordNode;
+  field: string;
+  computed: LinkedComputed;
+  // How many queuings its last run made, its pending children's included.
+  queuings: number;
+  parent?: Pending;
+  children: Pending[];
+  // Set when an ancestor runs again from the start, which makes this entry's
+  // place in the tree stale.
+  dropped?: boolean;
+}
+
+type Resumed =
+  | { kind: 'done'; evaluated: Evaluated }
+  | { kind: 'blocked'; children: Pending[] }
+  | { kind: 'rerun'; from: Pending };
+
 interface Frame {
   node: RecordNode;
   field: string;
+  // Set on the frames standing in for a resumed computed's pending
+  // ancestors, which aren't running. They are on the stack only so a run that
+  // reaches one of them is seen as the cycle it would be in a full run.
+  resumes?: Pending;
   cyclic: boolean;
   // The stack index of the outermost frame a cycle through this frame
   // re-entered. This frame's `computed-cycle` verdict holds only if that
@@ -205,6 +236,8 @@ interface Frame {
   // Verdicts of nested cyclic frames anchored at this frame, kept only if
   // this frame's run is kept.
   deferred: { node: RecordNode; field: string; evaluated: Evaluated }[];
+  // Pending computeds this frame's run reached.
+  blocked: Pending[];
   cardsRead: Set<string>;
 }
 
@@ -243,6 +276,12 @@ class Pass implements LinkedEvaluationPass {
   // anything even when the key was already queued by an earlier read.
   #queuings = 0;
   #frames: Frame[] = [];
+  // Where a pending computed goes when no running frame is above it: the
+  // computed a round resumed, when its own run queued anything.
+  #detached: Pending[] = [];
+  // The outermost pending ancestor that a resumed computed's run re-entered,
+  // with its stack index.
+  #rerunFrom: { pending: Pending; index: number } | undefined;
   // A runtime abort raised during the current attempt. The formula reading
   // the aborted field may catch the rethrow with `?`, so the abort is kept
   // here too: while it is set nothing is memoized, and the attempt rejects.
@@ -275,29 +314,124 @@ class Pass implements LinkedEvaluationPass {
         `evaluateField: '${fieldName}' is not a computed field of ${card.id}`,
       );
     }
+    let root: Pending = {
+      node,
+      field: fieldName,
+      computed: definition.computed,
+      queuings: 0,
+      children: [],
+    };
+    let ready = [root];
     for (;;) {
-      // The attempt is synchronous, so a concurrent evaluation on the same
-      // pass can't interleave with it and see its queue.
+      // A round is synchronous, so a concurrent evaluation on the same pass
+      // can't interleave with it and see its queue.
       this.#queued = new Map();
       this.#abort = undefined;
-      let evaluated = this.#computeField(node, fieldName, definition.computed);
-      let abort = this.#abort;
-      if (abort) {
-        this.#abort = undefined;
-        throw abort;
+      let blocked: Pending[] = [];
+      // Leaves run in the order a run from the root reaches them, and a parent
+      // runs as soon as its last pending child has a kept result, so a cycle
+      // is entered where a run from the root would enter it, which decides
+      // the `cardsRead` its verdicts keep.
+      let runnable = ready.reverse();
+      while (runnable.length > 0) {
+        let pending = runnable.pop()!;
+        if (pending.dropped) {
+          continue;
+        }
+        let resumed = this.#resume(pending);
+        let abort = this.#abort;
+        if (abort) {
+          this.#abort = undefined;
+          throw abort;
+        }
+        switch (resumed.kind) {
+          case 'done': {
+            let { parent } = pending;
+            if (!parent) {
+              let { evaluated } = resumed;
+              let cardsRead = [...evaluated.cardsRead].filter(
+                (id) => id !== card.id,
+              );
+              return {
+                value: this.#toJSON(evaluated.value),
+                ...(evaluated.reason ? { reason: evaluated.reason } : {}),
+                ...(evaluated.error !== undefined
+                  ? { error: evaluated.error }
+                  : {}),
+                cardsRead,
+              };
+            }
+            parent.children.splice(parent.children.indexOf(pending), 1);
+            // The parent's run can use every kept result below it now, so it
+            // runs in this round.
+            if (parent.children.length === 0) {
+              runnable.push(parent);
+            }
+            break;
+          }
+          case 'blocked':
+            pending.children = resumed.children;
+            for (let child of resumed.children) {
+              child.parent = pending;
+            }
+            blocked.push(...leaves(pending));
+            break;
+          case 'rerun':
+            for (let child of resumed.from.children) {
+              drop(child);
+            }
+            resumed.from.children = [];
+            runnable.push(resumed.from);
+            break;
+        }
       }
-      let work = [...this.#queued.values()];
-      if (work.length === 0) {
-        let cardsRead = [...evaluated.cardsRead].filter((id) => id !== card.id);
-        return {
-          value: this.#toJSON(evaluated.value),
-          ...(evaluated.reason ? { reason: evaluated.reason } : {}),
-          ...(evaluated.error !== undefined ? { error: evaluated.error } : {}),
-          cardsRead,
-        };
-      }
-      await Promise.all(work.map((run) => run()));
+      await Promise.all([...this.#queued.values()].map((run) => run()));
+      ready = blocked;
     }
+  }
+
+  // Runs a pending computed on its own, with its pending ancestors standing
+  // on the stack below it, so that reaching one of them is a cycle as it
+  // would be in a run from the root. A run that reaches one can't keep the
+  // verdict, because the cycle's frames above it aren't running: the pass
+  // runs that ancestor again from the start instead, which is what a run
+  // from the root would have done.
+  #resume(pending: Pending): Resumed {
+    let ancestors: Frame[] = [];
+    for (let above = pending.parent; above; above = above.parent) {
+      ancestors.unshift({
+        node: above.node,
+        field: above.field,
+        resumes: above,
+        cyclic: false,
+        deferred: [],
+        blocked: [],
+        cardsRead: new Set(),
+      });
+    }
+    this.#frames = ancestors;
+    this.#detached = [];
+    let queuingsBefore = this.#queuings;
+    let evaluated: Evaluated;
+    let rerunFrom: Pending | undefined;
+    try {
+      evaluated = this.#computeField(
+        pending.node,
+        pending.field,
+        pending.computed,
+      );
+    } finally {
+      this.#frames = [];
+      rerunFrom = this.#rerunFrom?.pending;
+      this.#rerunFrom = undefined;
+    }
+    if (rerunFrom) {
+      return { kind: 'rerun', from: rerunFrom };
+    }
+    if (this.#queuings !== queuingsBefore) {
+      return { kind: 'blocked', children: this.#detached[0]?.children ?? [] };
+    }
+    return { kind: 'done', evaluated };
   }
 
   #rootNode(card: LinkedCard): RecordNode {
@@ -464,6 +598,10 @@ class Pass implements LinkedEvaluationPass {
       (frame) => frame.node === node && frame.field === name,
     );
     if (reentered !== -1) {
+      let resumes = this.#frames[reentered].resumes;
+      if (resumes && (!this.#rerunFrom || reentered < this.#rerunFrom.index)) {
+        this.#rerunFrom = { pending: resumes, index: reentered };
+      }
       for (let frame of this.#frames.slice(reentered)) {
         frame.cyclic = true;
         frame.cycleAnchor = Math.min(frame.cycleAnchor ?? reentered, reentered);
@@ -473,6 +611,13 @@ class Pass implements LinkedEvaluationPass {
 
     let program = this.#program(computed);
     if (!program) {
+      this.#attach({
+        node,
+        field: name,
+        computed,
+        queuings: 1,
+        children: [],
+      });
       return { value: null, cardsRead: new Set() };
     }
 
@@ -481,6 +626,7 @@ class Pass implements LinkedEvaluationPass {
       field: name,
       cyclic: false,
       deferred: [],
+      blocked: [],
       cardsRead: new Set(),
     };
     let index = this.#frames.length;
@@ -533,6 +679,32 @@ class Pass implements LinkedEvaluationPass {
     // A run that queued a read or a preparation saw a placeholder `null`,
     // so its result is not the field's value and must not be kept.
     if (this.#queuings !== queuingsBefore || this.#abort) {
+      // The computed waits on its pending child only when that child is the
+      // one thing its run queued. Then every later round of a run from the
+      // root would reach the child the same way, since the run's reads before
+      // the child are all resolved, so resuming the child on its own does
+      // what that run would. Anything else its run queued may have come from
+      // a branch taken on the child's placeholder `null`, so the computed
+      // runs again from its start instead, as a run from the root would. So
+      // does the outermost frame of a cycle, whose pending children would
+      // only re-enter it.
+      let queuings = this.#queuings - queuingsBefore;
+      let [child] = frame.blocked;
+      let waits =
+        frame.blocked.length === 1 &&
+        child.queuings === queuings &&
+        frame.cycleAnchor !== index;
+      let entry: Pending = {
+        node,
+        field: name,
+        computed,
+        queuings,
+        children: waits ? [child] : [],
+      };
+      if (waits) {
+        child.parent = entry;
+      }
+      this.#attach(entry);
       return evaluated;
     }
     let verdicts = [{ node, field: name, evaluated }, ...frame.deferred];
@@ -545,6 +717,16 @@ class Pass implements LinkedEvaluationPass {
       }
     }
     return evaluated;
+  }
+
+  // Places a pending computed under the running frame that reached it.
+  #attach(entry: Pending) {
+    let parent = this.#frames[this.#frames.length - 1];
+    if (parent && !parent.resumes) {
+      parent.blocked.push(entry);
+    } else {
+      this.#detached.push(entry);
+    }
   }
 
   #recordRead(id: string) {
@@ -631,5 +813,18 @@ class Pass implements LinkedEvaluationPass {
       );
     }
     return value;
+  }
+}
+
+function leaves(pending: Pending): Pending[] {
+  return pending.children.length === 0
+    ? [pending]
+    : pending.children.flatMap(leaves);
+}
+
+function drop(pending: Pending) {
+  pending.dropped = true;
+  for (let child of pending.children) {
+    drop(child);
   }
 }
