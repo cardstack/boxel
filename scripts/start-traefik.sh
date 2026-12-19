@@ -40,11 +40,16 @@ else
   set -- -f "$REPO_ROOT/docker-compose.traefik.yml"
   # GitHub-hosted runners can already hold one address of port 443, which
   # blocks a wildcard bind of it; see docker-compose.traefik.github-actions.yml.
-  # Docker resolves `host-gateway` to the default bridge's gateway.
+  # Docker resolves `host-gateway` to the default bridge's IPv4 gateway unless
+  # the daemon sets `host-gateway-ip`; with that set, Synapse would dial an
+  # address Traefik doesn't listen on and its invite check would be refused.
   if [ "$GITHUB_ACTIONS" = "true" ]; then
     BOXEL_TRAEFIK_HOST_GATEWAY_IP="$(docker network inspect bridge --format '{{(index .IPAM.Config 0).Gateway}}')"
     export BOXEL_TRAEFIK_HOST_GATEWAY_IP
     set -- "$@" -f "$REPO_ROOT/docker-compose.traefik.github-actions.yml"
+    if ip -6 addr show dev lo 2>/dev/null | grep -q 'inet6 ::1/'; then
+      set -- "$@" -f "$REPO_ROOT/docker-compose.traefik.github-actions-ipv6.yml"
+    fi
   fi
   docker compose "$@" up -d
   echo "Traefik started. Dashboard at http://localhost:4230"

@@ -1,0 +1,8 @@
+# Adds Traefik's IPv6 loopback listener on GitHub Actions, next to the ports
+# in docker-compose.traefik.github-actions.yml. scripts/start-traefik.sh
+# applies it only when the runner's loopback has ::1: a bind to an address the
+# host lacks fails the whole `docker compose up`.
+services:
+  traefik:
+    ports:
+      - "[::1]:443:443"
