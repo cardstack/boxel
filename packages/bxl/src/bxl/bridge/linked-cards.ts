@@ -21,12 +21,12 @@
 //   formula runs again. Only an attempt that queued nothing produces a
 //   result, so every value comes from real data, and a program that maps
 //   over many links reads all of them in one round of reads.
-// - A computed whose run queued anything stays pending, with the pending
-//   computeds its run reached below it. The next round resumes the deepest
-//   pending computeds on their own, and runs a computed above them again
-//   only once every pending computed below it has a kept result. So a chain
-//   of computeds through `d` links runs each formula a few times, not once
-//   per round, and costs O(d) formula runs rather than O(d²).
+// - A computed whose run queued anything stays pending. When the only thing
+//   its run queued came from one pending computed it reached, it waits on
+//   that computed, which the next round resumes on its own, and runs again
+//   once that computed has a kept result. Otherwise it runs again from its
+//   start next round. So a chain of computeds through `d` links runs each
+//   formula a few times, not once per round, and costs O(d) formula runs.
 // - A target that is missing or broken reads as `null`. An evaluation error
 //   makes the field it happened in `null`, so a bad formula on a linked card
 //   blanks that card's field instead of failing the card that reads it.
@@ -200,11 +200,14 @@ type ProgramSlot =
   | { state: 'failed'; error: string };
 
 // A computed whose last run queued a read or a preparation, so it has no
-// kept result yet. Its children are the pending computeds that run reached.
+// kept result yet. Its children hold the one pending computed it waits on,
+// or nothing when it runs again from its start.
 interface Pending {
   node: RecordNode;
   field: string;
   computed: LinkedComputed;
+  // How many queuings its last run made, its pending children's included.
+  queuings: number;
   parent?: Pending;
   children: Pending[];
   // Set when an ancestor runs again from the start, which makes this entry's
@@ -315,6 +318,7 @@ class Pass implements LinkedEvaluationPass {
       node,
       field: fieldName,
       computed: definition.computed,
+      queuings: 0,
       children: [],
     };
     let ready = [root];
@@ -607,7 +611,13 @@ class Pass implements LinkedEvaluationPass {
 
     let program = this.#program(computed);
     if (!program) {
-      this.#attach({ node, field: name, computed, children: [] });
+      this.#attach({
+        node,
+        field: name,
+        computed,
+        queuings: 1,
+        children: [],
+      });
       return { value: null, cardsRead: new Set() };
     }
 
@@ -669,16 +679,29 @@ class Pass implements LinkedEvaluationPass {
     // A run that queued a read or a preparation saw a placeholder `null`,
     // so its result is not the field's value and must not be kept.
     if (this.#queuings !== queuingsBefore || this.#abort) {
-      // A pending computed below the outermost frame of a cycle would re-enter
-      // a pending ancestor when resumed on its own, so the cycle's outermost
-      // frame resumes from its start instead.
+      // The computed waits on its pending child only when that child is the
+      // one thing its run queued. Then every later round of a run from the
+      // root would reach the child the same way, since the run's reads before
+      // the child are all resolved, so resuming the child on its own does
+      // what that run would. Anything else its run queued may have come from
+      // a branch taken on the child's placeholder `null`, so the computed
+      // runs again from its start instead, as a run from the root would. So
+      // does the outermost frame of a cycle, whose pending children would
+      // only re-enter it.
+      let queuings = this.#queuings - queuingsBefore;
+      let [child] = frame.blocked;
+      let waits =
+        frame.blocked.length === 1 &&
+        child.queuings === queuings &&
+        frame.cycleAnchor !== index;
       let entry: Pending = {
         node,
         field: name,
         computed,
-        children: frame.cycleAnchor === index ? [] : frame.blocked,
+        queuings,
+        children: waits ? [child] : [],
       };
-      for (let child of frame.blocked) {
+      if (waits) {
         child.parent = entry;
       }
       this.#attach(entry);
