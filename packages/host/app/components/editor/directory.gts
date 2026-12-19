@@ -146,6 +146,8 @@ export default class Directory extends Component<Args> {
       }
 
       .file-row.selected {
+        /* the teal ring cannot be seen on this teal row */
+        --ring: var(--boxel-dark);
         color: var(--boxel-dark);
         background-color: var(--boxel-highlight);
       }

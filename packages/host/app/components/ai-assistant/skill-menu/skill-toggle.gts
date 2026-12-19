@@ -241,10 +241,6 @@ export default class SkillToggle extends Component<SkillToggleSignature> {
         height: var(--pill-height, 1.875rem);
         overflow: hidden;
       }
-      .skill-dropdown__trigger {
-        --boxel-icon-button-height: 26px;
-        --boxel-icon-button-width: 26px;
-      }
       .skill-toggle--unavailable {
         grid-template-columns: 1fr;
         border-style: dashed;
