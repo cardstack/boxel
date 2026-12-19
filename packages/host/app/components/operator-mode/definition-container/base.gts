@@ -45,6 +45,10 @@ const BaseContainerHeader: TemplateOnlyComponent<BaseContainerHeaderSignature> =
         --boxel-header-padding: var(--boxel-sp-5xs) var(--boxel-sp-xs);
         --boxel-header-background-color: var(--boxel-300);
         --boxel-header-text-color: var(--boxel-dark);
+        /* the teal ring cannot be seen on this gray header, and the
+           container clips a ring drawn outside a button in it */
+        --ring: var(--boxel-dark);
+        --host-outline-offset: -2px;
         font: 500 var(--boxel-font-xs);
         letter-spacing: var(--boxel-lsp-xl);
         text-transform: uppercase;

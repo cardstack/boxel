@@ -74,11 +74,12 @@ export default class NewSessionButton extends Component<Signature> {
             class='button new-session-button'
             @disabled={{@disabled}}
             @icon='add'
-            @size='extra-small'
+            @size='base'
             @width='18'
             @height='18'
             @variant='ghost'
             @label='Create new session (Shift+Click for options)'
+            title=''
             aria-expanded='{{this.showMenu}}'
             {{on 'click' this.handleCreateNewSession}}
             data-test-create-room-btn
@@ -112,25 +113,9 @@ export default class NewSessionButton extends Component<Signature> {
       }
       .new-session-menu-wrapper {
         position: absolute;
-        top: calc(1.75rem + var(--boxel-sp-4xs));
+        top: calc(var(--boxel-button-sm) + var(--boxel-sp-4xs));
         right: 0;
         z-index: 1000;
-      }
-      .button {
-        --host-outline-offset: 2px;
-        width: 1.75rem;
-        height: 1.75rem;
-        border-radius: 0.5rem;
-        color: inherit;
-      }
-      .button:hover:not(:disabled),
-      .button[aria-expanded='true'] {
-        color: var(--boxel-light);
-        background-color: color-mix(
-          in oklch,
-          var(--boxel-light) 10%,
-          transparent
-        );
       }
       .button :deep(svg) {
         stroke-width: 2;
