@@ -37,7 +37,16 @@ elif docker ps -a --format '{{.Names}}' | grep -q '^boxel-traefik$'; then
   echo "Traefik started. Dashboard at http://localhost:4230"
 else
   echo "Starting Traefik..."
-  docker compose -f "$REPO_ROOT/docker-compose.traefik.yml" up -d
+  set -- -f "$REPO_ROOT/docker-compose.traefik.yml"
+  # GitHub-hosted runners can already hold one address of port 443, which
+  # blocks a wildcard bind of it; see docker-compose.traefik.github-actions.yml.
+  # Docker resolves `host-gateway` to the default bridge's gateway.
+  if [ "$GITHUB_ACTIONS" = "true" ]; then
+    BOXEL_TRAEFIK_HOST_GATEWAY_IP="$(docker network inspect bridge --format '{{(index .IPAM.Config 0).Gateway}}')"
+    export BOXEL_TRAEFIK_HOST_GATEWAY_IP
+    set -- "$@" -f "$REPO_ROOT/docker-compose.traefik.github-actions.yml"
+  fi
+  docker compose "$@" up -d
   echo "Traefik started. Dashboard at http://localhost:4230"
 fi
 
