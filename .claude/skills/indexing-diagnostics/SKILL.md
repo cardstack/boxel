@@ -2237,13 +2237,13 @@ Each `*_unexplained` should be a few milliseconds. One that isn't names the span
 
 ## Mode S — the browser indexer's per-card cost and indexing outcomes
 
-**When to use this mode.** Someone asks what a card costs to index, how long a write takes to become searchable, how long a full reindex takes, or whether HTML is falling behind the index. These are the browser side of the Indexing Speed Up comparison: the Node indexer's per-card cost is measured against `indexVisit`, and the outcomes say whether the end-to-end experience moved. This mode describes the shadow stage, where the browser indexer writes every row; nothing yet records which indexer wrote a row.
+**When to use this mode.** Someone asks what a card costs to index, how long a write takes to become searchable, how long a full reindex takes, or whether HTML is falling behind the index. `indexVisit` is the browser indexer's per-card cost, the side a Node indexer's per-card cost compares against, and the outcomes measure the end-to-end experience. The browser (prerender) indexer writes these rows; no field records which indexer wrote a row.
 
 ### Where the numbers live
 
 - **`boxel_index.diagnostics.indexVisitClientMs.indexVisit`**: the index visit's round trip as the pass waited on it, from sending the request to the prerender server to its response, the wait for a tab and the server's render included. One number per visit, shared by a card's `instance` and `file` rows. It covers the index visit alone, so on the split pipeline (Postgres) it equals `totalElapsedMs + indexVisitClientMs.renderRpc` whenever the client saw at least the server's time, and on the fused pipeline (the SQLite index) it leaves out the prerender-html visit that follows. A visit that threw records no row diagnostics, so it has none.
-- **`jobs.result.phaseTimings.enqueueToCommitMs`** on `incremental-index` and `from-scratch-index` jobs: from the job's enqueue to the commit that made its rows queryable. It is `queueClaim.queueWaitMs` (database clock, enqueue to the claim of the attempt that ran) plus the task's run from its start to the commit (worker clock), so a retried job counts its failed attempts too. On an incremental a write published, it is the write's write-to-queryable latency; on a from-scratch it is the realm's full-reindex time. Unlike `totalMs` it counts the queue wait and stops at the commit, before the pending-row cleanup.
-- **`jobs.result.phaseTimings.indexCommitToHtmlMs`** on `prerender_html` jobs: from the latest `realm_index_commits.committed_at` among the job's spawning passes to the job's own commit of its HTML rows. The job is enqueued before its spawning pass commits, so this spans whatever ran after that commit: the rest of the queue wait, the rest of the pre-warm, the renders and the swap.
+- **`jobs.result.phaseTimings.enqueueToCommitMs`** on `incremental-index` and `from-scratch-index` jobs: from the job's enqueue to the commit that made its rows queryable. It is `queueClaim.queueWaitMs` (database clock, enqueue to the claim of the attempt that ran) plus the task's run from its start to the commit (worker clock), so a retried job counts its failed attempts too. It ends when the commit's transaction completed, on the worker's clock. On an incremental a write published, it is the write's write-to-queryable latency; on a from-scratch it is the realm's full-reindex time, which ends when the realm is searchable on the new index; its HTML follows `indexCommitToHtmlMs` later on the spawned `prerender_html` job. Unlike `totalMs` it counts the queue wait and stops at the commit, before the pending-row cleanup.
+- **`jobs.result.phaseTimings.indexCommitToHtmlMs`** on `prerender_html` jobs: from the latest `realm_index_commits.committed_at` among the job's spawning passes to the job's own commit of its HTML rows. The job is enqueued before its spawning pass commits, so this spans whatever ran after that commit: the rest of the queue wait, the rest of the pre-warm, the renders and the swap. The ledger stamps `committed_at` inside the index pass's transaction, before its generation update, so a wait on the realm's `realm_generations` row lands here rather than in the index job's `enqueueToCommitMs`. The two ends come from two workers' clocks, so clock skew shifts it, and a negative difference reads as 0.
 
 Telemetry here carries URLs, type keys, counts and timings, never field values.
 
@@ -2306,7 +2306,7 @@ When the queue wait is most of it, Mode P says who held the pass. Otherwise the 
 
 ### Step 3: full-reindex time
 
-Each realm's from-scratch pass records its own full-reindex time. A fleet reindex (a deploy's or `_full-reindex`) is the span from its first enqueue to its last commit:
+Each realm's from-scratch pass records its own full-reindex time, up to the moment the realm is searchable on the new index. To include the realm's HTML, add the `indexCommitToHtmlMs` of the `prerender_html` job whose `result->'spawningIndexJobIds'` names the from-scratch job. A fleet reindex (a deploy's or `_full-reindex`) is the span from its first enqueue to its last commit:
 
 ```sql
 SELECT count(*) AS realms,

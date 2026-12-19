@@ -707,6 +707,13 @@ module(basename(import.meta.filename), function () {
         `SELECT committed_at FROM realm_index_commits WHERE pass_id = $1`,
         { bind: [prerenderArgs.spawningIndexPasses[0].passId] },
       )) as { committed_at: string | number }[];
+      // `finished_at` holds no time zone, so its epoch is read in SQL rather
+      // than parsed in the test's own time zone.
+      let [{ finished_ms: prerenderFinishedMs }] = (await testDbAdapter.execute(
+        `SELECT (extract(epoch FROM finished_at AT TIME ZONE current_setting('TimeZone')) * 1000)::bigint AS finished_ms
+           FROM jobs WHERE id = $1`,
+        { bind: [prerenderJob.id] },
+      )) as { finished_ms: string | number }[];
       let [{ render_ms: htmlRenderMs }] = (await testDbAdapter.execute(
         `SELECT coalesce(sum((diagnostics->>'totalElapsedMs')::numeric), 0) AS render_ms
            FROM prerendered_html WHERE realm_url = $1 AND type = 'file'`,
@@ -718,9 +725,7 @@ module(basename(import.meta.filename), function () {
       );
       assert.true(
         indexCommitToHtmlMs <=
-          new Date(prerenderJob.finished_at as string).getTime() -
-            Number(indexCommittedAt) +
-            50,
+          Number(prerenderFinishedMs) - Number(indexCommittedAt) + 50,
         `indexCommitToHtmlMs (${indexCommitToHtmlMs}) ends before the prerender job finished`,
       );
     });
@@ -971,9 +976,9 @@ module(basename(import.meta.filename), function () {
         );
       }
       // The browser indexer's per-card cost: the index visit's whole round
-      // trip as the pass waited on it, the server's render included. It holds
-      // the transport time, and on this split pipeline the index visit is the
-      // only visit, so it is the server's render plus that transport.
+      // trip as the pass waited on it, so it holds the server's own time for
+      // the visit; and on this split pipeline the index visit is the only
+      // visit, so it is the server's time plus the transport at most.
       let indexVisit = (
         diagRow?.diagnostics as {
           indexVisitClientMs?: { indexVisit?: number };
@@ -987,8 +992,8 @@ module(basename(import.meta.filename), function () {
         `indexVisitClientMs.indexVisit is measured, got: ${indexVisit}`,
       );
       assert.true(
-        indexVisit >= renderRpc,
-        `indexVisitClientMs.indexVisit (${indexVisit}) holds the transport time (${renderRpc})`,
+        indexVisit >= serverMs,
+        `indexVisitClientMs.indexVisit (${indexVisit}) holds the server's time for the visit (${serverMs})`,
       );
       assert.true(
         indexVisit <= serverMs + renderRpc,

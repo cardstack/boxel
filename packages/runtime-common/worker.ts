@@ -66,8 +66,10 @@ export interface IndexPhaseTimings {
   // write-to-queryable latency. A pending job absorbs the writes that arrive
   // while it waits, and it measures from its own enqueue, so it reports the
   // earliest of them. On a `from-scratch-index` job it is the realm's
-  // full-reindex time. Absent when no queue claimed the job, and on a pass
-  // that handed its work on without committing.
+  // full-reindex time: the realm is searchable on the new index from the
+  // commit, and its HTML follows on the spawned `prerender_html` job (see
+  // its `indexCommitToHtmlMs`). Absent when no queue claimed the job, and on
+  // a pass that handed its work on without committing.
   enqueueToCommitMs?: number;
   // Batch setup before any phase below: `IndexWriter.createBatch` (generation
   // read + resumable pending-row scan). Non-trivial on a retry job or under DB

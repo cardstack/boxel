@@ -922,9 +922,6 @@ export class Batch {
   // Epoch milliseconds of the commit that published this batch's rows; see
   // `committedAt`.
   #committedAt: number | undefined;
-  // Set by each attempt of an index batch's transaction as it records its
-  // ledger row; becomes `#committedAt` once that attempt commits.
-  #committedAtInTransaction: number | undefined;
   // Identifies this pass on its `realm_index_commits` ledger row, and on the
   // `diagnostics` of every row it writes.
   #passId = uuidv4();
@@ -1010,10 +1007,11 @@ export class Batch {
     return this.#committedGeneration;
   }
 
-  // When this batch's commit published its rows, in epoch milliseconds:
-  // for an index batch the `committed_at` its `realm_index_commits` row
-  // carries, and for a `prerenderHtmlOnly` batch the moment its swap's
-  // transaction committed. Undefined until `done()` commits.
+  // When this batch's commit made its rows visible to readers: the moment its
+  // swap's transaction committed, in epoch milliseconds on this process's
+  // clock. An index batch's ledger `committed_at` is stamped earlier, inside
+  // the transaction, before the generation update that may wait on the
+  // realm's `realm_generations` row. Undefined until `done()` commits.
   get committedAt(): number | undefined {
     return this.#committedAt;
   }
@@ -2845,7 +2843,7 @@ export class Batch {
       }
     }
     this.#committedGeneration = this.commitGeneration;
-    this.#committedAt = this.#committedAtInTransaction;
+    this.#committedAt = Date.now();
     let cleanup = await this.clearPendingRows();
 
     let totalIndexEntries = await this.numberOfIndexEntries();
@@ -4326,7 +4324,6 @@ export class Batch {
   // window are pruned from the realm's own ledger on the way.
   private async recordCommit(): Promise<void> {
     let now = Date.now();
-    this.#committedAtInTransaction = now;
     let listed =
       !this.#fullRealm &&
       this.#invalidations.size + this.#renderOnlyInvalidations.size <=

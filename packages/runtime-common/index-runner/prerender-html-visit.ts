@@ -150,8 +150,12 @@ export interface PrerenderHtmlPassResult {
   // this pass rendered for it: the latest ledger `committed_at` among the
   // spawning passes, to this pass's own swap. Spans the queue wait, pre-warm
   // and renders that ran after that commit, so the HTML channel's lag behind
-  // the index is read from the job row alone. Absent for a job with no
-  // spawning passes, or none that committed.
+  // the index is read from the job row alone. The ledger stamps
+  // `committed_at` inside the index pass's transaction, before its generation
+  // update, so a wait on the realm's `realm_generations` row counts here
+  // rather than on the index job. The two ends come from two workers' clocks,
+  // so skew between them shifts the number; a negative difference reads as 0.
+  // Absent for a job with no spawning passes, or none that committed.
   indexCommitToHtmlMs?: number;
   // The pre-warm sweep's wall-clock, present only when it ran (a from-scratch-
   // spawned pass outside the browser). Surfaces on the job result so
