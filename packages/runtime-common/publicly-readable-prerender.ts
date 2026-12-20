@@ -36,8 +36,29 @@ export type PubliclyReadablePrerenderStatus =
   // Such a visitor may not load the card's own code (its class, or a class
   // it descends from), so it has no copy, and a page of it answers not found.
   | 'unloadable-code'
+  // The card's type declares a `read` with an `output`, so such a visitor's
+  // read of it is projected, and a render of its stored source would show
+  // what the projection leaves out. It has no copy, and a page of it renders
+  // in the browser from the projected document.
+  | 'projected'
   // The render failed for another reason, so it has no copy.
   | 'error';
+
+// The cache directive a card+json response carries when a declared `output`
+// projected its body. The visitor's read the publicly readable prerender makes
+// learns from it that the card gets no copy.
+//
+// `no-store` rather than the ordinary `max-age=0, must-revalidate`, and for a
+// reason that holds whether or not the projection reads `actor()`: the
+// validator is built from the index row, and a row does not move when a type
+// gains, changes or loses an `output`, so a stored copy of the unprojected
+// body would keep answering as fresh. `private` says the rest — a projection
+// may be per-caller, so no shared cache may hold one either.
+//
+// The `ETag` is still emitted alongside it. It identifies the card's state for
+// a conditional *write*, which is what `If-Match` asks about, and that question
+// is about the card rather than about the representation it was read in.
+export const PROJECTED_CARD_JSON_CACHE_CONTROL = 'private, no-store';
 
 export interface PubliclyReadablePrerender {
   status: PubliclyReadablePrerenderStatus;

@@ -1,4 +1,5 @@
 import { isStagedFile, type StagedFile } from './staged-file.ts';
+import { PROJECTED_CARD_JSON_CACHE_CONTROL } from './publicly-readable-prerender.ts';
 import { Deferred } from './deferred.ts';
 import {
   DEFAULT_ANONYMOUS_RATE_LIMIT,
@@ -91,20 +92,6 @@ const LINK_SHAPE_VARY = [X_BOXEL_LINK_SHAPE_HEADER];
 // routes, or to read a route type again, it may start another one.
 const HOST_ROUTES_INDEX_INTERVAL_MS = 60_000;
 
-// The cache directive a card+json response carries when a declared `output`
-// projected its body.
-//
-// `no-store` rather than the ordinary `max-age=0, must-revalidate`, and for a
-// reason that holds whether or not the projection reads `actor()`: the
-// validator is built from the index row, and a row does not move when a type
-// gains, changes or loses an `output`, so a stored copy of the unprojected
-// body would keep answering as fresh. `private` says the rest — a projection
-// may be per-caller, so no shared cache may hold one either.
-//
-// The `ETag` is still emitted alongside it. It identifies the card's state for
-// a conditional *write*, which is what `If-Match` asks about, and that question
-// is about the card rather than about the representation it was read in.
-const PROJECTED_CARD_JSON_CACHE_CONTROL = 'private, no-store';
 // How a module compiled for a caller the policy gate admitted is cached:
 // by that caller alone, revalidated on every use like a reader's module.
 const GRANTED_MODULE_CACHE_CONTROL = 'private, max-age=0';

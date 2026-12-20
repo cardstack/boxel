@@ -65,6 +65,7 @@ import { resolveFileDefCodeRef } from '../file-def-code-ref.ts';
 import { canonicalURL } from './dependency-url.ts';
 import {
   bumpPubliclyReadablePrerenderEpoch,
+  PROJECTED_CARD_JSON_CACHE_CONTROL,
   type PubliclyReadablePrerender,
 } from '../publicly-readable-prerender.ts';
 import { SupportedMimeType } from '../supported-mime-type.ts';
@@ -1618,7 +1619,9 @@ async function handleVisitFailure({
 // The card+json read a visitor who isn't signed in sends for the card, which
 // says whether such a visitor may read it, and what they are served: the card
 // with the links they may not read or load left out. A refusal makes the card
-// unreadable to them; any other answer that isn't 200 leaves it unknown.
+// unreadable to them; any other answer that isn't 200 leaves it unknown. A
+// body its type's `read` projected is not the card's stored source with links
+// left out, so the card gets no copy (ADR 062 §1.4).
 async function readAsAnonymousVisitor(
   url: URL,
   virtualNetwork: VirtualNetwork,
@@ -1639,6 +1642,14 @@ async function readAsAnonymousVisitor(
       },
     });
     readStatus = response.status;
+    if (
+      readStatus === 200 &&
+      response.headers.get('cache-control') ===
+        PROJECTED_CARD_JSON_CACHE_CONTROL
+    ) {
+      await response.body?.cancel();
+      return { status: 'projected' };
+    }
     if (readStatus === 200) {
       served = await response.json();
     } else {
@@ -1861,7 +1872,10 @@ async function renderPubliclyReadablePrerender({
 // The stored source of each card in this realm the visitor's card+json read
 // side-loaded, which is each linked card they may read and load, so the
 // render builds them as the realm's own render does rather than reading their
-// stored bytes with no session. A linked card in another realm is read from
+// stored bytes with no session. Each source leaves out the links its resource
+// in the read leaves out (`sourceWithLinksAsServed`), so a linked card shows
+// an empty field where the read withheld what it links to, as the card does.
+// A linked card in another realm is read from
 // that realm, which decides whether such a visitor may have its bytes.
 // Served ids are in RRI form, so each is resolved through the virtual network
 // (ADR 002 §1.2), and the sources are keyed by the URL it resolves to, which
@@ -1874,7 +1888,7 @@ async function linkedCardSources(
 ): Promise<Record<string, string>> {
   let included = (served as { included?: { type?: unknown; id?: unknown }[] })
     ?.included;
-  let hrefs = new Set<string>();
+  let servedByHref = new Map<string, unknown>();
   for (let resource of Array.isArray(included) ? included : []) {
     if (resource?.type !== 'card' || typeof resource.id !== 'string') {
       continue;
@@ -1886,15 +1900,15 @@ async function linkedCardSources(
       continue;
     }
     if (realmPaths.inRealm(cardURL)) {
-      hrefs.add(cardURL.href);
+      servedByHref.set(cardURL.href, resource);
     }
   }
   let linked: Record<string, string> = {};
   await Promise.all(
-    [...hrefs].map(async (href) => {
+    [...servedByHref].map(async ([href, resource]) => {
       let file = await reader.readFile(new URL(`${href}.json`));
       if (file && file.content.length <= MAX_STASHED_CARD_SOURCE_LENGTH) {
-        linked[href] = file.content;
+        linked[href] = sourceWithLinksAsServed(file.content, resource);
       }
     }),
   );
@@ -1910,27 +1924,42 @@ function withLinksAsServed(
   cardSource: NonNullable<ReturnType<typeof cardSourceForVisit>>,
   served: unknown,
 ): NonNullable<ReturnType<typeof cardSourceForVisit>> {
+  return {
+    ...cardSource,
+    source: sourceWithLinksAsServed(
+      cardSource.source,
+      (served as { data?: unknown } | undefined)?.data,
+    ),
+  };
+}
+
+// A card's stored source with each relationship left out that `resource`, the
+// card as such a visitor's read serves it, leaves out. A linked card's source
+// is trimmed by its resource in the read's `included` the same way the card's
+// own is, so the render doesn't follow a link of a linked card the read left
+// out.
+function sourceWithLinksAsServed(source: string, resource: unknown): string {
   let servedRelationships = (
-    served as { data?: { relationships?: Record<string, unknown> } } | undefined
-  )?.data?.relationships;
+    resource as { relationships?: Record<string, unknown> } | undefined
+  )?.relationships;
   let doc: { data?: { relationships?: Record<string, unknown> } };
   try {
-    doc = JSON.parse(cardSource.source);
+    doc = JSON.parse(source);
   } catch {
-    return cardSource;
+    return source;
   }
   let relationships = doc?.data?.relationships;
   if (!relationships || typeof relationships !== 'object') {
-    return cardSource;
+    return source;
   }
   let dropped = Object.keys(relationships).filter(
     (field) => !servedRelationships || !(field in servedRelationships),
   );
   if (dropped.length === 0) {
-    return cardSource;
+    return source;
   }
   for (let field of dropped) {
     delete relationships[field];
   }
-  return { ...cardSource, source: JSON.stringify(doc, null, 2) };
+  return JSON.stringify(doc, null, 2);
 }

@@ -51,14 +51,16 @@ Each publicly readable prerender MUST record the realm's epoch
 (`realm_publicly_readable_prerender_epoch.epoch`) and MUST be served only
 while the realm's epoch still equals it. The epoch MUST move when the realm's
 public permission changes, when its `realm.json` or the policy card it names
-is indexed with different content, wherever that card is stored, and when a
-card that could be read without signing in no longer can. The reconcile sweep
+is indexed with different content, wherever that card is stored, when a card
+that could be read without signing in no longer can, and when the realm gets a
+host URL, since nothing moves it while the realm has none. The reconcile sweep
 MUST render a stale set again.
 
 ### 1.4. The rendering reads what a caller who isn't signed in reads
 
 The publicly readable prerender MUST render from the same card document such
-a caller's card+json read returns (§1.5). The realm's `_info` and
+a caller's card+json read returns (§1.5). A card whose type's `read` projects
+that document MUST get no publicly readable prerender. The realm's `_info` and
 `_host-routes` MUST answer a caller who isn't signed in wherever the realm's
 policy opens `read` or `query` to one. `_host-routes` MUST NOT send that
 caller its validation warnings.

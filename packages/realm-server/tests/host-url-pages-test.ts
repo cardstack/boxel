@@ -143,6 +143,28 @@ const SHELF_MODULE = `
   }
 `;
 
+// A Home whose type's `read` projects its salary out of the document a
+// visitor's read returns.
+const REPORT_MODULE = `
+  import { contains, field, Component } from "@cardstack/base/card-api";
+  import StringField from "@cardstack/base/string";
+  import { operation, bxl } from "@cardstack/base/operations";
+  import { Home } from "./home";
+  export class Report extends Home {
+    @field salary = contains(StringField);
+    @operation static read = {
+      base: 'read',
+      output: bxl\`{data: {type: "card", id: .data.id, attributes: {headline: .data.attributes.headline}, meta: .data.meta}}\`,
+    };
+    static isolated = class Isolated extends Component<typeof this> {
+      <template>
+        <h1 data-headline><@fields.headline /></h1>
+        <p data-salary><@fields.salary /></p>
+      </template>
+    };
+  }
+`;
+
 // A card whose data is read without a failure, and whose template throws
 // when it renders.
 const THROWER_MODULE = `
@@ -235,7 +257,13 @@ const GOVERNED_POLICY_CARD = JSON.stringify({
             {
               operation: 'readSource',
               where: 'actor() == "anonymous"',
-              paths: ['home.gts', 'front.gts', 'secret.gts', 'shelf.gts'],
+              paths: [
+                'home.gts',
+                'front.gts',
+                'secret.gts',
+                'shelf.gts',
+                'report.gts',
+              ],
             },
           ],
         },
@@ -359,6 +387,21 @@ module(basename(import.meta.filename), function (hooks) {
             }),
             'shelf.gts': SHELF_MODULE,
             'shelf.json': card('./shelf', 'Shelf', { headline: 'Shelf' }),
+            // A Front that links to the Front page, which links to a card
+            // whose code visitors may not load.
+            'outer.json': JSON.stringify({
+              data: {
+                type: 'card',
+                attributes: { headline: 'Outer page' },
+                relationships: { kept: { links: { self: './front' } } },
+                meta: { adoptsFrom: { module: './front', name: 'Front' } },
+              },
+            }),
+            'report.gts': REPORT_MODULE,
+            'report.json': card('./report', 'Report', {
+              headline: 'Quarterly report',
+              salary: 'Salary is 9000',
+            }),
           },
           permissions: { ...ownerOnly },
         },
@@ -784,6 +827,54 @@ module(basename(import.meta.filename), function (hooks) {
     assert.false(again.text.includes('Top secret'));
   });
 
+  test('a page whose card links to a card that links to one visitors may not load is server-rendered without that link', async function (assert) {
+    let response = await page('/outer', GOVERNED_HOST);
+
+    assert.strictEqual(response.status, 200, response.text.slice(0, 300));
+    assert.true(
+      /<h1 data-headline[^>]*>[\s\S]*Outer page/.test(response.text),
+      "the card's markup rendered as a visitor is served",
+    );
+    assert.true(
+      response.text.includes('Front page'),
+      'the linked card is drawn',
+    );
+    assert.false(
+      response.text.includes('Vault content'),
+      "the linked card's link to code visitors may not load is left out",
+    );
+  });
+
+  test("a page whose card's type projects a visitor's read gets no markup rendered for visitors", async function (assert) {
+    let response = await page('/report', GOVERNED_HOST);
+
+    assert.strictEqual(response.status, 200, response.text.slice(0, 300));
+    assert.false(
+      response.text.includes('Quarterly report'),
+      'the page renders in the browser, from the projected document',
+    );
+    assert.false(
+      response.text.includes('Salary is 9000'),
+      'what the projection leaves out is not served',
+    );
+  });
+
+  test('a realm getting a host URL stops the markup rendered for visitors being served', async function (assert) {
+    let before = await page('/front', GOVERNED_HOST);
+    assert.true(before.text.includes('Front page'), 'served before');
+
+    // Nothing moves the epoch while a realm has no host URL, so a copy made
+    // before it last had none may be stale.
+    await addHostURL(GOVERNED, 'governed-again.localhost', '/', false);
+
+    let after = await page('/front', GOVERNED_HOST);
+    assert.strictEqual(after.status, 200);
+    assert.false(
+      after.text.includes('Front page'),
+      'the page renders in the browser until its markup is rendered again',
+    );
+  });
+
   test("a page whose card's own code the realm's policy stops visitors loading answers as not found once its markup is rendered again", async function (assert) {
     let org = realms.find((realm) => realm.url === ORG)!;
     let writePolicy = async (paths: string[]) => {
@@ -796,13 +887,13 @@ module(basename(import.meta.filename), function (hooks) {
 
     // Rendered again while visitors may load the card's module, so the tab
     // that renders as them has loaded it.
-    await writePolicy(['front.gts', 'home.gts', 'secret.gts']);
+    await writePolicy(['front.gts', 'home.gts', 'secret.gts', 'shelf.gts']);
     let before = await pageOnceRendered('/front', GOVERNED_HOST, (text) =>
       text.includes('Front page'),
     );
     assert.true(before.text.includes('Front page'), 'served before');
 
-    await writePolicy(['home.gts', 'secret.gts']);
+    await writePolicy(['home.gts', 'secret.gts', 'shelf.gts']);
     let after = await pageOnceRendered(
       '/front',
       GOVERNED_HOST,
