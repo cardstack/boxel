@@ -2,6 +2,7 @@ import {
   visit,
   currentURL,
   click,
+  triggerKeyEvent,
   waitFor,
   fillIn,
   waitUntil,
@@ -57,6 +58,7 @@ import {
   setupRealmServerEndpoints,
   realmConfigCardJSON,
 } from '../helpers';
+import { setupFeatureFlag } from '../helpers/feature-flags';
 import { setupMockMatrix } from '../helpers/mock-matrix';
 import {
   getPlaygroundSelections,
@@ -1789,6 +1791,72 @@ module('Acceptance | operator mode tests', function (hooks) {
       );
 
       assert.dom('[data-test-secure-sign-in-landing]').exists();
+    });
+
+    module('with the account switcher on', function (hooks) {
+      setupFeatureFlag(hooks, 'ACCOUNT_SWITCHER');
+
+      test('the profile button opens the account menu', async function (assert) {
+        await visitOperatorMode({
+          submode: 'interact',
+          codePath: `${testRealmURL}employee.gts`,
+        });
+        await click('[data-test-profile-icon-button]');
+
+        assert.dom('[data-test-account-menu]').exists();
+        assert.dom('[data-test-account-box-id]').hasText('@testuser:localhost');
+        assert.dom('[data-test-subscription-data="plan"]').hasText('Starter');
+        assert.dom('[data-test-monthly-credit-meter]').exists();
+        assert.dom('[data-test-settings-button]').exists();
+        assert.dom('[data-test-signout-button]').hasText('Sign out');
+
+        await click('[data-test-upgrade-plan-button]');
+        assert.dom('[data-test-account-menu]').doesNotExist();
+        assert.dom('[data-test-choose-subscription-plan-modal]').exists();
+      });
+
+      test('a refused card opens the account menu from its Switch account', async function (assert) {
+        let realm = getService('realm');
+        let original = realm.admitsOnlyThroughPolicy;
+        // The realm judges the account by its policy, so its 404 for a card
+        // is a refusal.
+        realm.admitsOnlyThroughPolicy = (url) => url === testRealmURL;
+        try {
+          await visitOperatorMode({
+            stacks: [
+              [{ id: `${testRealmURL}Person/not-there`, format: 'isolated' }],
+            ],
+          });
+          await waitFor('[data-test-refused-card-switch-account]');
+          assert
+            .dom('[data-test-profile-icon-button]')
+            .hasAttribute('aria-expanded', 'false');
+
+          await click('[data-test-refused-card-switch-account]');
+          assert.dom('[data-test-account-menu]').exists();
+          assert
+            .dom('[data-test-account-menu] button:focus')
+            .exists('focus moves into the menu');
+          assert
+            .dom('[data-test-profile-icon-button]')
+            .hasAttribute('aria-expanded', 'true');
+
+          await click('[data-test-refused-card-switch-account]');
+          assert
+            .dom('[data-test-account-menu]')
+            .exists('clicking Switch account again leaves the menu open');
+
+          await triggerKeyEvent(
+            '[data-test-settings-button]',
+            'keydown',
+            'Escape',
+          );
+          assert.dom('[data-test-account-menu]').doesNotExist();
+          assert.dom('[data-test-refused-card-switch-account]').isFocused();
+        } finally {
+          realm.admitsOnlyThroughPolicy = original;
+        }
+      });
     });
   });
 

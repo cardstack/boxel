@@ -30,8 +30,10 @@ import AiAssistantButton from '@cardstack/host/components/ai-assistant/button';
 
 import AiAssistantPanel from '@cardstack/host/components/ai-assistant/panel';
 import AiAssistantToast from '@cardstack/host/components/ai-assistant/toast';
+import AccountMenu from '@cardstack/host/components/operator-mode/account-menu/account-menu';
 import ProfileSettingsModal from '@cardstack/host/components/operator-mode/profile/profile-settings-modal';
 import ProfileInfoPopover from '@cardstack/host/components/operator-mode/profile-info-popover';
+import ENV from '@cardstack/host/config/environment';
 
 import type IndexController from '@cardstack/host/controllers';
 import { catalogRealmURL } from '@cardstack/host/lib/utils';
@@ -58,6 +60,7 @@ import DashboardSections from './dashboard/sections';
 import NewFileButton, { type NewFileOptions } from './new-file-button';
 import { focusTopCardIfFocusLost } from './stack-focus';
 
+import type AccountMenuService from '../../services/account-menu';
 import type AiAssistantPanelService from '../../services/ai-assistant-panel-service';
 import type AssistantQuickLookService from '../../services/assistant-quick-look';
 import type KeyNoticesService from '../../services/key-notices';
@@ -134,7 +137,7 @@ function readSavedAiPanelWidth(): number | undefined {
 
 export default class SubmodeLayout extends Component<Signature> {
   @tracked private searchSheetMode: SearchSheetMode = SearchSheetModes.Closed;
-  @tracked private profileSummaryOpened = false;
+  @service declare private accountMenu: AccountMenuService;
   @tracked private currentWindowWidth = 0;
   // The layout's width in layout px, which a scaled ancestor doesn't change.
   // The assistant's width is set in these, and its resize handle reports in
@@ -142,6 +145,12 @@ export default class SubmodeLayout extends Component<Signature> {
   @tracked private layoutWidth = 0;
   @tracked private savedAiPanelWidth = readSavedAiPanelWidth();
   private aiPanelId = `ai-assistant-panel-${guidFor(this)}`;
+
+  // The redesigned account menu, which lists the other accounts this browser
+  // keeps, replaces the profile popover while the account switcher is on.
+  private get accountSwitcherOn(): boolean {
+    return Boolean(ENV.featureFlags?.ACCOUNT_SWITCHER);
+  }
 
   private get topBarButtonsCollapsed(): boolean {
     let rootFontSize = Number.parseFloat(
@@ -518,18 +527,18 @@ export default class SubmodeLayout extends Component<Signature> {
   @action private toggleProfileSettings() {
     this.operatorModeStateService.toggleProfileSettings();
 
-    this.profileSummaryOpened = false;
+    this.accountMenu.close();
   }
 
   @action private toggleSubscriptionPlans() {
     this.isChooseSubscriptionPlanModalOpen =
       !this.isChooseSubscriptionPlanModalOpen;
 
-    this.profileSummaryOpened = false;
+    this.accountMenu.close();
   }
 
   @action private toggleProfileSummary() {
-    this.profileSummaryOpened = !this.profileSummaryOpened;
+    this.accountMenu.toggle();
   }
 
   @action
@@ -647,7 +656,12 @@ export default class SubmodeLayout extends Component<Signature> {
           >
             <button
               class='profile-icon-button'
+              aria-expanded={{if
+                this.accountSwitcherOn
+                (if this.accountMenu.isOpen 'true' 'false')
+              }}
               {{on 'click' this.toggleProfileSummary}}
+              data-account-menu-button
               data-test-profile-icon-button
             >
               <Avatar
@@ -717,15 +731,26 @@ export default class SubmodeLayout extends Component<Signature> {
             }}
           />
         {{/unless}}
-        {{#if this.profileSummaryOpened}}
-          <ProfileInfoPopover
-            {{onClickOutside
-              this.toggleProfileSummary
-              exceptSelector='.profile-icon-button'
-            }}
-            @toggleProfileSettings={{this.toggleProfileSettings}}
-            @toggleSubscriptionPlans={{this.toggleSubscriptionPlans}}
-          />
+        {{#if this.accountMenu.isOpen}}
+          {{#if this.accountSwitcherOn}}
+            <AccountMenu
+              {{onClickOutside
+                this.toggleProfileSummary
+                exceptSelector='.profile-icon-button, [data-account-menu-opener]'
+              }}
+              @toggleProfileSettings={{this.toggleProfileSettings}}
+              @toggleSubscriptionPlans={{this.toggleSubscriptionPlans}}
+            />
+          {{else}}
+            <ProfileInfoPopover
+              {{onClickOutside
+                this.toggleProfileSummary
+                exceptSelector='.profile-icon-button'
+              }}
+              @toggleProfileSettings={{this.toggleProfileSettings}}
+              @toggleSubscriptionPlans={{this.toggleSubscriptionPlans}}
+            />
+          {{/if}}
         {{/if}}
       </div>
       {{#if this.aiAssistantPanelService.isOpen}}
