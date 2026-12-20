@@ -127,6 +127,9 @@ jobs:
               - 'packages/realm-server/**'
               - 'packages/secure-origin/**'
               - 'packages/test-realm-cards/**'
+              # The realm server's post-deployment hook reads these, so a
+              # request added on its own still deploys to staging.
+              - 'reindex-requests/**'
             ai-bot:
               - *shared
               - '.github/workflows/pr-ai-bot.yml'
@@ -1951,7 +1954,7 @@ jobs:
         # Both waits can expire in the same run, so the bound is their sum
         # plus the work around them:
         #   READINESS_TIMEOUT_MS       40m  (realm readiness)
-        # + TEST_READINESS_TIMEOUT_MS  10m  (test-realm readiness)
+        # + TEST_READINESS_TIMEOUT_MS  10m  (test-realm readiness, HTML of the realms whose stylesheets are checked)
         # + service startup             2m
         # + dump, verify, gzip          4m
         # = 56m, so 60 leaves a small margin. Raising either budget in

@@ -13,7 +13,9 @@ import {
   stopTestRealmServer,
   createTestHome,
   setupTestProfile,
+  getTestDbAdapter,
   TEST_REALM_SERVER_URL,
+  TEST_USERNAME,
 } from '../helpers/integration.ts';
 import { runBoxel } from '../helpers/run-boxel.ts';
 import { TINY_PNG_BYTES } from '../helpers/binary-fixtures.ts';
@@ -92,6 +94,13 @@ beforeAll(async () => {
   });
   realmUrl = `${TEST_REALM_SERVER_URL}/test/`;
   cardUrl = `${realmUrl}capture-target`;
+  // `POST /_capture` finds the realm it names through the registry, which a
+  // fixture realm isn't written to.
+  await getTestDbAdapter()!.execute(
+    `INSERT INTO realm_registry (url, kind, disk_id, owner_username)
+       VALUES ($1, 'source', 'test', $2) ON CONFLICT (url) DO NOTHING`,
+    { bind: [realmUrl, TEST_USERNAME] },
+  );
 
   let testHome = createTestHome();
   home = testHome.home;

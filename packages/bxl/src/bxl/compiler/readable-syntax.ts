@@ -1753,7 +1753,7 @@ interface PredicateCompileContext {
   itemScope?: ReadableSchema;
   rootScope?: ReadableSchema;
   rootPathPrefix?: string;
-  bindings?: Iterable<string>;
+  bindings?: Iterable<[string, string]>;
 }
 
 function compileValue(
@@ -2044,7 +2044,7 @@ class Compiler {
       schema?: ReadableSchema;
       rootPathPrefix?: string;
       itemScope?: ReadableSchema;
-      bindings?: Iterable<string>;
+      bindings?: Iterable<[string, string]>;
     },
     start = 0,
     end = tokens.length,
@@ -2055,7 +2055,7 @@ class Compiler {
     this.schema = options.schema;
     this.rootPathPrefix = options.rootPathPrefix;
     this.constructorItemScope = options.itemScope;
-    this.bindings = new Set(options.bindings ?? []);
+    this.bindings = new Map(options.bindings ?? []);
   }
 
   private readonly rootPathPrefix?: string;
@@ -2063,7 +2063,10 @@ class Compiler {
   // (which is the root for bare-ident lookup). Gets mutated during a
   // pipeline: after `|`, `.` points at the prior stream's element scope.
   private readonly constructorItemScope?: ReadableSchema;
-  private readonly bindings: Set<string>;
+  // Names in scope that shadow field labels, mapped to the jq they compile
+  // to: a LET name becomes the variable `$name`, and a `def` parameter
+  // stays the bare filter `name`.
+  private readonly bindings: Map<string, string>;
 
   compile(scope = this.schema): CompileChunk {
     const parts: string[] = [];
@@ -2092,6 +2095,17 @@ class Compiler {
           streamItemScope = undefined;
         }
         continue;
+      }
+
+      if (token.type === 'ident' && token.value === 'def') {
+        const def = this.tryCompileDef(scope, readableRootPrefix, itemScope);
+        if (def) {
+          appendPart(parts, def.source);
+          warnings.push(...def.warnings);
+          changed = changed || def.changed;
+          needsRootBinding = needsRootBinding || Boolean(def.needsRootBinding);
+          continue;
+        }
       }
 
       if (isIdent(token, 'not')) {
@@ -2447,7 +2461,7 @@ class Compiler {
     }
 
     const warnings: ReadableSyntaxWarning[] = [];
-    const nextBindings = new Set(this.bindings);
+    const nextBindings = new Map(this.bindings);
     const compiledBindings: { name: string; value: CompileChunk }[] = [];
     let needsRootBinding = false;
 
@@ -2468,7 +2482,7 @@ class Compiler {
       compiledBindings.push({ name, value });
       warnings.push(...value.warnings);
       needsRootBinding = needsRootBinding || Boolean(value.needsRootBinding);
-      nextBindings.add(name);
+      nextBindings.set(name, `$${name}`);
     }
 
     const bodyRange = ranges[ranges.length - 1];
@@ -2503,6 +2517,131 @@ class Compiler {
       streamItemScope: body.streamItemScope,
       needsRootBinding,
     };
+  }
+
+  // `def name(a; $b): body;` — the head is emitted as written, never as
+  // field paths, and the body is compiled with the parameters bound, so a
+  // parameter shadows a field label of the same name. A helper can't know
+  // the labels of every card that calls it. The parameters go out of scope
+  // at the `;` that ends the definition. Returns null, leaving the tokens to
+  // the ordinary path, when the head isn't a well-formed definition.
+  private tryCompileDef(
+    scope: ReadableSchema | undefined,
+    rootPathPrefix?: string,
+    itemScope?: ReadableSchema,
+  ): CompileChunk | null {
+    const nameToken = this.tokens[this.index + 1];
+    if (nameToken?.type !== 'ident') {
+      return null;
+    }
+    let cursor = this.index + 2;
+    const params: string[] = [];
+    if (this.tokens[cursor]?.value === '(') {
+      const close = findMatching(this.tokens, cursor);
+      if (close >= this.end) {
+        return null;
+      }
+      for (const [start, end] of splitCallArguments(
+        this.tokens,
+        cursor + 1,
+        close,
+        ';',
+      )) {
+        const param = this.tokens[start];
+        if (
+          end - start !== 1 ||
+          (param.type !== 'ident' && param.type !== 'var')
+        ) {
+          return null;
+        }
+        params.push(param.value);
+      }
+      cursor = close + 1;
+    }
+    if (this.tokens[cursor]?.value !== ':') {
+      return null;
+    }
+    const bodyStart = cursor + 1;
+    const bodyEnd = this.findDefEnd(bodyStart);
+    if (bodyEnd === undefined) {
+      return null;
+    }
+
+    // A helper with parameters is spelled the way the function dispatch spells
+    // a call of the same shape (`abs(x)` becomes `ABS`), so the definition and
+    // its calls name the same filter. A zero-arity helper is called as a bare
+    // name, which is bound like a parameter: in its own body, for recursion,
+    // and in the rest of the enclosing expression, where it would otherwise
+    // read a field spelled like it.
+    const name = params.length
+      ? analyzeReadableFunctionCall(this.tokens, this.index + 1)!.dispatch.name
+      : nameToken.value;
+    if (!params.length) {
+      this.bindings.set(name, name);
+    } else if (
+      formatFunctionCallSource(
+        name,
+        params.map((source) => ({ source, changed: false, warnings: [] })),
+      ) !== `${name}(${params.join('; ')})`
+    ) {
+      // Calls to a variadic builtin pack their arguments into one array
+      // (`sum(a; b)` becomes `SUM([a, b])`), so they would reach the builtin
+      // instead of a helper defined with separate parameters.
+      throw new ReadableSyntaxError(
+        `def ${nameToken.value} with ${params.length} parameters would be shadowed by the builtin ${name}, whose calls pack their arguments into one array. Rename the helper.`,
+      );
+    }
+
+    const bindings = new Map(this.bindings);
+    for (const param of params) {
+      // A `$x` parameter binds only the variable `$x` in BXL's evaluator,
+      // which can't collide with a label; a bare `x` is still a field there.
+      if (!param.startsWith('$')) {
+        bindings.set(param, param);
+      }
+    }
+    const body = new Compiler(
+      this.tokens,
+      { schema: this.schema, rootPathPrefix, itemScope, bindings },
+      bodyStart,
+      bodyEnd,
+    ).compile(scope);
+    this.index = bodyEnd + 1;
+
+    const head = params.length ? `${name}(${params.join('; ')})` : name;
+    return {
+      source: `def ${head}: ${body.source};`,
+      changed: body.changed,
+      warnings: body.warnings,
+      needsRootBinding: body.needsRootBinding,
+    };
+  }
+
+  // The `;` that closes a definition whose body starts at `start`: the first
+  // top-level `;` once every `def` nested in the body has taken its own.
+  private findDefEnd(start: number): number | undefined {
+    let depth = 0;
+    let openDefs = 1;
+    for (let index = start; index < this.end; index++) {
+      const token = this.tokens[index];
+      if (token.type === 'punc' && '([{'.includes(token.value)) {
+        depth++;
+      } else if (token.type === 'punc' && ')]}'.includes(token.value)) {
+        depth--;
+      } else if (
+        depth === 0 &&
+        token.type === 'ident' &&
+        token.value === 'def'
+      ) {
+        openDefs++;
+      } else if (depth === 0 && token.type === 'punc' && token.value === ';') {
+        openDefs--;
+        if (openDefs === 0) {
+          return index;
+        }
+      }
+    }
+    return undefined;
   }
 
   private letBindingName(range: [number, number]): string {
@@ -2593,10 +2732,20 @@ class Compiler {
       arrayItemScope = resolved?.arrayItemScope;
       pendingImplicitArray = Boolean(resolved?.field.kind === 'array');
       changed = true;
-    } else if (first?.type === 'ident' && this.bindings.has(first.value)) {
-      out = `$${first.value}`;
+    } else if (
+      first?.type === 'ident' &&
+      this.bindings.has(first.value) &&
+      // A bound name shadows a field label of the same spelling, but a
+      // multi-word label that merely starts with it (`Discount Percent`
+      // beside a parameter `discount`) is still the field.
+      !this.readsMultiWordLabel(
+        itemScope && itemScope !== scope ? itemScope : scope,
+        scope,
+      )
+    ) {
+      out = this.bindings.get(first.value)!;
       this.index++;
-      changed = true;
+      changed = out !== first.value;
     } else {
       // Once `.` has moved to a nested item (a predicate, map/select
       // argument, or the RHS of a stream-producing pipe), readable bare
@@ -2742,6 +2891,17 @@ class Compiler {
         needsRootBinding ||
         Boolean(rootPathPrefix && out.includes(rootPathPrefix)),
     };
+  }
+
+  private readsMultiWordLabel(
+    scope: ReadableSchema | undefined,
+    fallbackScope?: ReadableSchema,
+  ): boolean {
+    const start = this.index;
+    this.readLabelToken(scope, fallbackScope);
+    const multiWord = this.index - start > 1;
+    this.index = start;
+    return multiWord;
   }
 
   private readLabelToken(

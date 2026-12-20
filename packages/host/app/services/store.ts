@@ -4738,10 +4738,18 @@ export default class StoreService extends Service implements StoreInterface {
   // realm's policy grants an `update` on it: the answer that decides whether
   // the host offers an edit form for it (`canEditCard`). The realm judges
   // each save against the grant. An edit made before the realm has answered
-  // stays in memory, as in any realm the user may not write.
+  // stays in memory, as in any realm the user may not write. A card the realm
+  // builds from its own records, such as an automation run, is never saved,
+  // whatever the user may write, since the realm refuses every write to it.
   private useEphemeralState(instance: CardDef | undefined): boolean {
     if (!instance) {
       return false;
+    }
+    if (
+      instance.id &&
+      this.operatorModeStateService.isServedByRealm(instance.id)
+    ) {
+      return true;
     }
     let realmURL = instance[realmURLSymbol];
     if (!realmURL) {

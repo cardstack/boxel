@@ -451,6 +451,8 @@ module(basename(import.meta.filename), function (hooks) {
         clientId: 'boxel-cli',
         scopes: ['boxel:read'],
         resourceScopes: requester.oauth.resourceScopes,
+        // The grant a capture's tab tokens are bound to.
+        grant: { id: reader.grantId, userId: reader.userId },
       },
       limits: { ceiling: 'read' },
     });

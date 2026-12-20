@@ -30,6 +30,7 @@ import {
 import { serve } from './realm-procedures/http.ts';
 import type { RealmServerDeps } from './realm-procedures/server.ts';
 import { listWorkspaces } from './realm-procedures/procedures/list-workspaces.ts';
+import { capture } from './realm-procedures/procedures/capture.ts';
 import { connectStatus } from './realm-procedures/procedures/connect-status.ts';
 import { connectPreview } from './realm-procedures/procedures/connect-preview.ts';
 import { connectCode } from './realm-procedures/procedures/connect-code.ts';
@@ -179,7 +180,7 @@ import {
 } from './handlers/handle-webhook-commands.ts';
 import handleWebhookReceiverRequest from './handlers/handle-webhook-receiver.ts';
 import handleRunCommand from './handlers/handle-run-command.ts';
-import handleCapture from './handlers/handle-capture.ts';
+import { captureCodec } from './handlers/handle-capture.ts';
 import { buildCreatePrerenderAuth } from './prerender/auth.ts';
 import { buildCreateOAuthTabAuth } from './lib/oauth-tab-token.ts';
 import type { RealmRegistryReconciler } from './lib/realm-registry-reconciler.ts';
@@ -485,6 +486,7 @@ export function createRoutes(args: CreateRoutesArgs) {
     }),
     oauthResource: boxelApi
       ? {
+          id: boxelApi.resource.id,
           scopes: boxelApi.resource.scopes,
           challenge: (options) =>
             bearerChallenge(boxelApi.issuer, boxelApi.resource, options),
@@ -1051,8 +1053,8 @@ export function createRoutes(args: CreateRoutesArgs) {
       createPrerenderAuth,
     }),
   );
-  // Captures a card or a file in a realm (see handle-capture). The
-  // endpoint's former names answer through the same handler: `boxel-cli` is
+  // Captures a card or a file in a realm (the `capture` procedure). The
+  // endpoint's former names answer through the same procedure: `boxel-cli` is
   // installed and pinned independently of this server, and a host tab can run
   // an older build than the server it talks to, so released clients post
   // there for as long as those versions are in use.
@@ -1060,7 +1062,7 @@ export function createRoutes(args: CreateRoutesArgs) {
     router.post(
       path,
       jwtMiddleware(args.realmSecretSeed, args.dbAdapter),
-      handleCapture({ ...args, boxelApi }),
+      serve(capture, server, captureCodec),
     );
   }
   router.post(

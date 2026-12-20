@@ -226,6 +226,7 @@ Prefer the headless `vite build --mode development && pnpm exec ember test --pat
 ## PR Instructions
 
 - Always run `pnpm lint` in modified packages before committing
+- A change that would leave the prerendered HTML or indexed data of cards indexed before its deploy wrong or broken for users (usually a change to base templates, the Pret UI that host bundles, or what the indexer records) adds a reindex request, and so does a revert of one. A cosmetic change doesn't (ADR 063 §1.5). [reindex-requests/README.md](reindex-requests/README.md) says when and how.
 - Every follow-up a PR defers needs a Linear ticket before the PR merges, linked from the PR description. That covers a "Not in this PR" item, a sentence like "a follow-up will…" or "a separate PR then…", and an open decision left for later. A deferral that exists only in a merged PR's description is lost: nothing tracks it, and no rule that fires on a later change will fire for work that never started.
 
 ### Pre-commit autofix hook

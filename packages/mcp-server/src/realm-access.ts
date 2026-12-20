@@ -20,9 +20,12 @@ import type { McpCaller } from './types.ts';
 // would run code the caller chose in a render, which nothing the connection's
 // grant could limit exists for yet); `rate-limit-unavailable` is for a call
 // whose connection's rate could not be counted, so it was not made;
+// `render-failed` is a capture whose source was found and may be read but
+// could not be drawn (its template threw, say, or the render could not read
+// what it shows), which trying again won't change until the source does;
 // `not-implemented` is this contract's own, for a call the implementation
 // does not serve; `unavailable` is for a call the implementation could not
-// make at all.
+// make at all, or not yet, which trying again later may.
 export const REALM_REFUSAL_CODES = [
   'authentication-required',
   'forbidden',
@@ -35,6 +38,7 @@ export const REALM_REFUSAL_CODES = [
   'invalid-input',
   'render-credential-unavailable',
   'rate-limit-unavailable',
+  'render-failed',
   'not-implemented',
   'unavailable',
 ] as const;
@@ -333,8 +337,11 @@ export interface CreateWorkspaceInput {
   iconURL?: string;
 }
 
-// `/_capture`: a card rendered to an image or a document, by the capture
-// URL's parts.
+// `/_capture`: a card, or a file, rendered to an image or a document, by the
+// route's `data.attributes` (`realm` is its `realmURL`), with `format`
+// `isolated` where the call names none. The result is the capture's bytes: a
+// batch's first, as the route's top-level `base64` is. A capture of a card or
+// file that isn't there is `not-found`.
 export interface CaptureInput {
   realm: string;
   cardId?: string;

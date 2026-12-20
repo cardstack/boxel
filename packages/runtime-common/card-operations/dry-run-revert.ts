@@ -1,8 +1,8 @@
 import { createTwoFilesPatch } from 'diff';
 import { computeContentHash } from '../content-hash.ts';
 import {
-  isCaptureServingPath,
   isPartialWritePath,
+  reservedPathReason,
   type LocalPath,
 } from '../paths.ts';
 import { StagedFile } from '../staged-file.ts';
@@ -239,7 +239,7 @@ export async function buildRevertPlan(
     // Every other way into the realm refuses to write here, so a revert
     // doesn't either. Removing such a file stays allowed, as it does
     // everywhere.
-    if (isCaptureServingPath(path as LocalPath)) {
+    if (reservedPathReason(path as LocalPath)) {
       notRestorable.push({ path, size: then.size, reason: 'reserved' });
       return;
     }

@@ -108,12 +108,18 @@ import {
   PERSONAL_REALM_ENDPOINT,
 } from '@cardstack/host/lib/utils';
 import { getMatrixProfile } from '@cardstack/host/resources/matrix-profile';
+import { stopWorkerAuthorizingThisTab } from '@cardstack/host/utils/auth-service-worker-registration';
 import {
   clearLocalStorage,
   RealmServerSessionLocalStorageKey,
   SessionLocalStorageKey,
 } from '@cardstack/host/utils/local-storage-keys';
 import type { LoginHandoff } from '@cardstack/host/utils/login-token';
+import {
+  areSharedSessionsHeld,
+  holdSharedSessions,
+  releaseSharedSessions,
+} from '@cardstack/host/utils/realm-sessions';
 
 // The login type an account switch signs in with (ADR 061).
 const HANDOFF_LOGIN_TYPE = 'ai.boxel.login.handoff';
@@ -125,7 +131,9 @@ import {
   appRootURL,
   clearRedirectGuard,
   framing,
+  secureAddAccountURL,
   secureSignOutURL,
+  secureSwitchAccountURL,
 } from '../lib/secure-sign-in';
 import { getSkillSourceTools, loadSkillSource } from '../lib/skill-tools';
 import { getUniqueValidToolDefinitions } from '../lib/tool-definitions';
@@ -264,6 +272,9 @@ export default class MatrixService extends Service {
   // origin, so the signed-out page says so rather than sending them to sign
   // in.
   @tracked isSigningOutToSecureOrigin = false;
+  // The account another tab switched this browser to, once this tab has seen
+  // it (ADR 060 §1.3). This tab then acts as nobody, and its UI says so.
+  @tracked otherTabAccount: string | undefined;
   // "Post-login boot completed" now lives on SessionService as the single
   // tracked authority (`session.isAuthenticated`). MatrixService is its only
   // writer (via setPostLoginCompleted); everyone else reads it.
@@ -373,7 +384,53 @@ export default class MatrixService extends Service {
     this.setAgentId();
     this.#ready = this.loadState.perform();
     registerDestructor(this, () => this.teardownClient());
+    if (ENV.featureFlags?.ACCOUNT_SWITCHER) {
+      window.addEventListener('storage', this.onStoredAuthChange);
+      registerDestructor(this, () => {
+        window.removeEventListener('storage', this.onStoredAuthChange);
+        releaseSharedSessions();
+      });
+    }
   }
+
+  // Another tab switched accounts: the session stored in this browser is now
+  // another account's, and the device this tab acts with has been signed out.
+  // This tab stops its Matrix client and refuses every request that carries
+  // the old account's realm sessions, which it also stops writing over the
+  // new account's (`holdSharedSessions`), and the auth service worker stops
+  // authorizing its requests, so it makes no further request as the old
+  // account. Its UI shows a notice that offers to reload (ADR 060
+  // §1.3). It never reloads on its own, so nothing typed is lost unseen.
+  private onStoredAuthChange = (event: StorageEvent) => {
+    if (event.key !== 'auth' || !event.newValue) {
+      return;
+    }
+    let user: unknown;
+    try {
+      user = JSON.parse(event.newValue)?.user_id;
+    } catch {
+      return;
+    }
+    if (typeof user !== 'string') {
+      return;
+    }
+    // Already held: the alert names whichever account the browser is on now,
+    // this tab's own included, since its device was signed out at the first
+    // switch and it still has to reload.
+    if (this.otherTabAccount) {
+      this.otherTabAccount = user;
+      return;
+    }
+    // Before the Matrix SDK has loaded there is no account to compare with.
+    let current = this.loadedUserId;
+    if (!current || user === current) {
+      return;
+    }
+    holdSharedSessions();
+    stopWorkerAuthorizingThisTab();
+    this.otherTabAccount = user;
+    this.teardownClient();
+  };
 
   setMessageToSend(roomId: string, message: string | undefined) {
     this.ensureMessageDraftRestored(roomId);
@@ -494,7 +551,13 @@ export default class MatrixService extends Service {
     return this.storage;
   }
 
+  // A tab another tab switched away from writes no `auth` over the new
+  // account's (`holdSharedSessions`), as when the switch lands while this tab
+  // is booting.
   private saveAuth(auth: LoginResponse) {
+    if (areSharedSessionsHeld()) {
+      return;
+    }
     this.storage?.setItem('auth', JSON.stringify(auth));
   }
 
@@ -880,7 +943,11 @@ export default class MatrixService extends Service {
       // Logout is the explicit boundary where we forget persisted workspace UI
       // state for the signed-in user. Generic reset paths must stay in-memory
       // only so tests and app reloads do not accidentally wipe durable state.
-      clearLocalStorage(window.localStorage);
+      // A held tab's logout leaves the shared state, which is the new
+      // account's now.
+      if (!areSharedSessionsHeld()) {
+        clearLocalStorage(window.localStorage);
+      }
       this.session.notifySessionEnded();
       this.loaderService.resetSessionBoundary('logout');
       this.unbindEventListeners();
@@ -943,7 +1010,11 @@ export default class MatrixService extends Service {
   // A framed app is never navigated (the secure origin refuses to be framed):
   // it signs out of its own session only, and its signed-out page offers
   // sign-in in a tab of its own.
-  async signOut() {
+  //
+  // `allAccounts` also signs out of every other account this browser keeps;
+  // without it they stay, for the secure origin's sign-in to offer (ADR 005
+  // §1.6).
+  async signOut({ allAccounts = false }: { allAccounts?: boolean } = {}) {
     if (framing.isFramed()) {
       await this.logout();
       return;
@@ -951,7 +1022,36 @@ export default class MatrixService extends Service {
     this.isSigningOutToSecureOrigin = true;
     clearRedirectGuard();
     await this.logout();
-    window.location.replace(secureSignOutURL(appRootURL()));
+    window.location.replace(secureSignOutURL(appRootURL(), { allAccounts }));
+  }
+
+  // Sends the user to the secure origin to switch to `user`, one of the
+  // accounts this browser keeps, which hands it back to this page in a new
+  // page load (ADR 060). Unsaved card edits are sent first, within the time
+  // signing out allows. A framed app is never navigated, so it offers no
+  // switch.
+  async switchToAccount(user: string) {
+    await this.leaveForSecureOrigin(secureSwitchAccountURL(user));
+  }
+
+  // Sends the user to the secure origin to add another account, which keeps
+  // this one there to switch back to.
+  async addAccount() {
+    await this.leaveForSecureOrigin(secureAddAccountURL());
+  }
+
+  private async leaveForSecureOrigin(url: string) {
+    // A tab another tab switched away from only reloads: its unsaved edits
+    // can't be sent as the old account, and the account list's frame is a
+    // page of its own that the alert can't hold still.
+    if (framing.isFramed() || this.otherTabAccount) {
+      return;
+    }
+    if (this.store.hasUnsavedEdits) {
+      await this.store.flushSaves({ timeoutMs: LOGOUT_SAVE_FLUSH_TIMEOUT_MS });
+    }
+    clearRedirectGuard();
+    window.location.replace(url);
   }
 
   // A loginToken next to a session stored in this browser means "switch to the
@@ -3703,7 +3803,9 @@ export default class MatrixService extends Service {
   }
 
   private clearAuth() {
-    this.storage?.removeItem('auth');
+    if (!areSharedSessionsHeld()) {
+      this.storage?.removeItem('auth');
+    }
     this.localPersistenceService.setCurrentRoomId(undefined);
   }
 
@@ -3714,6 +3816,9 @@ export default class MatrixService extends Service {
   // that one, which it is not invited to and cannot join. Forget them whenever
   // the persisted account changes.
   private forgetRealmSessionTokens() {
+    if (areSharedSessionsHeld()) {
+      return;
+    }
     window.localStorage.removeItem(RealmServerSessionLocalStorageKey);
     window.localStorage.removeItem(SessionLocalStorageKey);
   }

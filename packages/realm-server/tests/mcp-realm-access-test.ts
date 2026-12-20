@@ -11,6 +11,8 @@ import {
   query,
   type RateLimitStore,
 } from '@cardstack/runtime-common';
+import { createAutomationRun } from '@cardstack/runtime-common/automation-runs';
+import { ri, rri } from '@cardstack/runtime-common/realm-identifiers';
 import { MatrixClient } from '@cardstack/runtime-common/matrix-client';
 import {
   REFUSAL_REASON_CODES,
@@ -84,6 +86,7 @@ import {
   registerListUser,
   setWorkspaceListOf,
 } from './helpers/workspace-list.ts';
+import { registerServedRealm } from './helpers/capture-route.ts';
 
 // ============================================================================
 // The realm server's in-process `RealmAccess` (`lib/mcp-realm-access.ts`),
@@ -231,6 +234,10 @@ module(basename(import.meta.filename), function (hooks) {
     },
   });
 
+  hooks.beforeEach(async function () {
+    await registerServedRealm(db, READ_REALM);
+  });
+
   let harness: RealmAccessHarness<RealmServerMcpCaller> = {
     access: () => inProcessRealmAccess(mcpHost(db, readRealm)),
     served: [
@@ -242,6 +249,7 @@ module(basename(import.meta.filename), function (hooks) {
       'readFile',
       'checkCapabilities',
       'prerenderModule',
+      'capture',
     ],
     async readWorkspace() {
       await registerReadRealm(db);
@@ -508,6 +516,38 @@ module(basename(import.meta.filename), function (hooks) {
       outcome.message,
       'requires read, scopes allow nothing',
       "the procedure's wording",
+    );
+  });
+
+  test("an automation run's card is read by its URL in either scheme, as the realm lookup matches a realm whatever the scheme", async function (assert) {
+    await getOrCreateUser(db, READ_REALM_WRITER);
+    let run = await createAutomationRun(db, {
+      automationId: rri(`${READ_REALM}automations/nightly`),
+      realm: ri(READ_REALM),
+      trigger: 'nightly',
+      slot: '2030-01-01T08:30:00.000Z',
+      actsAs: READ_REALM_WRITER,
+    });
+    let access = inProcessRealmAccess(
+      inProcessHostFor(db, SERVER, async (url) => {
+        let named = new URL(String(url));
+        named.protocol = new URL(readRealm.url).protocol;
+        return named.href.startsWith(readRealm.url) ? readRealm : undefined;
+      }),
+    );
+    let caller = callerOf(READ_REALM_WRITER, ['boxel:read']);
+    let cardURL = `${READ_REALM}_automation-runs/${run.id}`;
+    let ids = [];
+    for (let url of [cardURL, cardURL.replace(/^http:/, 'https:')]) {
+      let outcome = (await access.readCard({ url }, caller)) as {
+        data?: { id?: string };
+      };
+      ids.push(outcome.data?.id);
+    }
+    assert.deepEqual(
+      ids,
+      [cardURL, cardURL],
+      'both spellings read the run as its card, named as the realm names it',
     );
   });
 
@@ -928,6 +968,35 @@ module(basename(import.meta.filename), function (hooks) {
         })),
         [{ event: 'rate-limited', bucket: 'call', unavailable: true }],
       );
+    });
+
+    // A capture names no card here, so it is refused once Clear admits it
+    // and before anything renders: the token is taken between the two.
+    test('a capture takes from its connection’s capture bucket once Clear admits it', async function (assert) {
+      let limits = limitsWith({ capture: ONE_CALL });
+      let access = inProcessRealmAccess(mcpHost(db, readRealm, limits));
+      let pool = (lines: { message: string }[]) =>
+        events(lines)
+          .filter(({ bucket }) => bucket === 'capture')
+          .map(({ event }) => event);
+
+      let stranger = await logLinesDuring([MCP_CHANNEL], async () => {
+        let outcome = await access.capture(
+          { realm: READ_REALM },
+          callerOf(READ_REALM_STRANGER, ['boxel:read']),
+        );
+        assert.strictEqual(refusalIn(outcome).refused, 'forbidden');
+      });
+      assert.deepEqual(pool(stranger), [], 'a refused caller takes nothing');
+
+      let reader = callerOf(READ_REALM_READER, ['boxel:read']);
+      let first = await logLinesDuring([MCP_CHANNEL], async () => {
+        let outcome = await access.capture({ realm: READ_REALM }, reader);
+        assert.strictEqual(refusalIn(outcome).refused, 'invalid-input');
+      });
+      assert.deepEqual(pool(first), ['prerender-pool-use']);
+      let second = await access.capture({ realm: READ_REALM }, reader);
+      assert.strictEqual(refusalIn(second).refused, 'rate-limited');
     });
 
     test('a bucket for the prerender pool is counted apart from calls, and its use is logged', async function (assert) {

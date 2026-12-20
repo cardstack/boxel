@@ -275,27 +275,40 @@ export function realmTarget(
   extract: (ctxt: Koa.Context) => unknown | Promise<unknown>,
 ): (ctxt: Koa.Context, deps: ClearHost) => Promise<Target | Refusal> {
   return async (ctxt, { dbAdapter }) => {
-    let named = await extract(ctxt);
-    let realmURL =
-      typeof named === 'string' ? normalizeRealmURL(named) : undefined;
-    if (!realmURL) {
-      return targetRefusal(
-        ctxt,
-        { code: 'invalid-input' },
-        `Invalid realm URL supplied: ${String(named)}`,
-      );
+    let found = await registeredRealm(dbAdapter, await extract(ctxt));
+    if ('refused' in found) {
+      return targetRefusal(ctxt, found.refused, found.message);
     }
-    let realm = realmURL.href;
-    let target = await registeredRealmTarget(dbAdapter, realm);
-    if (!target) {
-      return targetRefusal(
-        ctxt,
-        { code: 'not-found', id: realm },
-        `Realm not found: ${realm}`,
-      );
-    }
-    return target;
+    return found;
   };
+}
+
+// The realm a call names, as `realm_registry` records it, or why it names
+// none: a value that is no realm URL, or a realm the registry doesn't list.
+// The one lookup a one-realm target named by its caller is read with, over
+// HTTP (`realmTarget`) and from `/mcp` alike.
+export async function registeredRealm(
+  dbAdapter: ClearHost['dbAdapter'],
+  named: unknown,
+): Promise<
+  | Extract<Target, { kind: 'realm' }>
+  | { refused: RefusalReason; message: string }
+> {
+  let realmURL =
+    typeof named === 'string' ? normalizeRealmURL(named) : undefined;
+  if (!realmURL) {
+    return {
+      refused: { code: 'invalid-input' },
+      message: `Invalid realm URL supplied: ${String(named)}`,
+    };
+  }
+  let realm = realmURL.href;
+  return (
+    (await registeredRealmTarget(dbAdapter, realm)) ?? {
+      refused: { code: 'not-found', id: realm },
+      message: `Realm not found: ${realm}`,
+    }
+  );
 }
 
 // The target of a call about `realm`, a realm URL in its registered form, as
@@ -318,7 +331,8 @@ export async function registeredRealmTarget(
   };
 }
 
-// A target's refusal, naming the caller the request identified.
+// A refusal of the call's target, or of its input, read from the request,
+// naming the caller the request identified.
 export function targetRefusal(
   ctxt: Koa.Context,
   reason: RefusalReason,
