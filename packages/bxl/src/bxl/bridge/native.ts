@@ -85,8 +85,12 @@ export interface ParsedNativeProgram {
 export class NativeJqDialectError extends Error {
   readonly phase: 'tokenize' | 'parse' | 'evaluate';
 
-  constructor(phase: 'tokenize' | 'parse' | 'evaluate', message: string) {
-    super(message);
+  constructor(
+    phase: 'tokenize' | 'parse' | 'evaluate',
+    message: string,
+    options?: { cause?: unknown },
+  ) {
+    super(message, options);
     this.phase = phase;
     this.name = 'NativeJqDialectError';
   }
@@ -105,7 +109,9 @@ function wrapPhaseError(
       ? String((error as { message: unknown }).message)
       : String(error);
 
-  return new NativeJqDialectError(phase, message);
+  // The original error rides along as `cause`, so a caller can tell a
+  // runtime-limit abort from an error the program raised.
+  return new NativeJqDialectError(phase, message, { cause: error });
 }
 
 function compileProgram(program: string, options: NativeDialectOptions = {}) {

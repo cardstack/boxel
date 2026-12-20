@@ -12,6 +12,10 @@ import {
   type RenderVisitResponse,
 } from '@cardstack/runtime-common';
 import { IndexRunner } from '@cardstack/runtime-common/index-runner';
+import type {
+  CreateIndexVisitProducer,
+  IndexVisitInput,
+} from '@cardstack/runtime-common/index-runner/index-visit-producer';
 import type { PgAdapter } from '@cardstack/postgres';
 import {
   closeTestPgAdapter,
@@ -161,6 +165,7 @@ module(basename(import.meta.filename), function (hooks) {
       visitReadAhead?: number;
       visitReadAheadChars?: number;
       writtenFileRereadDelaysMs?: readonly number[];
+      createIndexVisitProducer?: CreateIndexVisitProducer;
     } = {},
   ) {
     return new IndexRunner({
@@ -202,13 +207,14 @@ module(basename(import.meta.filename), function (hooks) {
 
   async function fileRow(name: string) {
     let [row] = (await adapter.execute(
-      `SELECT is_deleted, has_error, last_modified, diagnostics FROM boxel_index WHERE url = $1 AND type = 'file'`,
+      `SELECT is_deleted, has_error, last_modified, diagnostics, search_doc FROM boxel_index WHERE url = $1 AND type = 'file'`,
       { bind: [url(name)] },
     )) as {
       is_deleted: boolean | null;
       has_error: boolean | null;
       last_modified: string | null;
       diagnostics: Record<string, any> | null;
+      search_doc: Record<string, any> | null;
     }[];
     return row;
   }
@@ -577,6 +583,69 @@ module(basename(import.meta.filename), function (hooks) {
       await fileRow('b.txt'),
       undefined,
       'b.txt, still missing once its visit spent the budget, is not indexed',
+    );
+  });
+
+  test('a pass visits every file with the producer it was made with, and writes what that producer returns', async function (assert) {
+    let names = ['a.txt', 'b.txt'];
+    await realmRecords(...names);
+    let files = realm({ 'a.txt': { version: 7 }, 'b.txt': { version: 9 } });
+    // A prerenderer the pass must never reach: every visit goes through the
+    // producer below.
+    let { prerenderer, visits } = recordingPrerenderer(async ({ name }) => {
+      throw new Error(`the prerender server was asked to visit ${name}`);
+    });
+    let inputs: IndexVisitInput[] = [];
+    let createIndexVisitProducer: CreateIndexVisitProducer = (pass) => ({
+      kind: 'node',
+      version: 'test-producer',
+      async produce(input) {
+        inputs.push(input);
+        assert.ok(pass.batch(), 'the producer can read the pass batch');
+        return {
+          card: undefined,
+          fileExtract: {
+            id: input.url.href,
+            nonce: 'nonce',
+            status: 'ready',
+            searchDoc: { producedFrom: input.fileRead.lastModified },
+            resource: null,
+            deps: [],
+            types: ['https://cardstack.com/base/file-api/FileDef'],
+          },
+          fileRender: undefined,
+          pageUnusableError: undefined,
+          diagnostics: undefined,
+        };
+      },
+    });
+
+    await incremental(
+      runner(files.reader, prerenderer, { createIndexVisitProducer }),
+      names.map((name) => ({ name })),
+    );
+
+    assert.deepEqual(visits, [], 'no visit reached the prerender server');
+    assert.deepEqual(
+      inputs.map(({ url: visited, fileRead }) => [
+        nameOf(visited.href),
+        fileRead.lastModified,
+      ]),
+      [
+        ['a.txt', 7],
+        ['b.txt', 9],
+      ],
+      'the producer visited each file, handed the bytes the pass read',
+    );
+    assert.strictEqual(
+      (await fileRow('a.txt'))?.search_doc?.producedFrom,
+      7,
+      'a.txt row holds what the producer returned',
+    );
+    assert.strictEqual(
+      (await fileRow('b.txt'))?.search_doc?.producedFrom,
+      9,
+      'b.txt row holds what the producer returned',
     );
   });
 });

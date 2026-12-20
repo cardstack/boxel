@@ -296,8 +296,16 @@ module(basename(import.meta.filename), function () {
     test('an invalid ?format= is a 400 invalid-render, not a 500', async function (assert) {
       let response = await cardHtml('/john?format=nonsense');
       assert.strictEqual(response.status, 400);
+      assert.strictEqual(
+        response.get('content-type'),
+        'application/vnd.card+html',
+        "answered in the route's own media type",
+      );
+      let [error] = JSON.parse(response.text).errors;
+      assert.strictEqual(error.status, '400');
+      assert.strictEqual(error.title, 'Invalid Query');
       assert.ok(
-        String(response.body?.errors?.[0] ?? response.text).length > 0,
+        String(error.message ?? '').length > 0,
         'the response carries an error message',
       );
     });
