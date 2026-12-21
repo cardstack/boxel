@@ -78,7 +78,8 @@ response, or throw a refusal. A refusal the policy gate throws while the
 procedure works MUST be caught at the procedure's boundary and returned as a
 `Refusal`. A refusal the work returns MUST name what it refuses by a reason of
 its own (`RefusalReason`, `realm-procedures/refusal-value.ts`): what the call
-asked conflicts with what is there (`conflict`), can't be done as asked
+asked conflicts with what is there (`conflict`), would create what is
+already there (`already-exists`), can't be done as asked
 (`unprocessable`), isn't ready yet (`too-early`), or is a card write the
 write refused at a status of its choosing (`card-write-refused`), beside the
 reasons Clear gives. What fails rather than refuses, because the server or an upstream

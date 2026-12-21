@@ -17,6 +17,7 @@ import {
   type RealmAccess,
   type Capabilities,
   type CheckCapabilitiesInput,
+  type CreateWorkspaceInput,
   type RealmAccessCall,
   type SourceFile,
   type Workspace,
@@ -57,6 +58,10 @@ export interface RealmAccessHarness<C extends McpCaller> {
   // implementation serves `readCard`, `readFile`, `listDirectory`,
   // `prerenderModule`, `capture` or `readDefinition`, it supplies one.
   readWorkspace?(): Promise<ReadWorkspace<C>>;
+  // Where an implementation serves `createWorkspace` and can make a
+  // workspace in the test (it has somewhere to put one), it says so, and the
+  // suite makes one and retries it.
+  createsWorkspaces?: boolean;
 }
 
 // What the read workspace holds, which the harness seeds however its
@@ -743,6 +748,81 @@ export function realmAccessContract<C extends McpCaller>(
         'one answer per pair, in the order asked',
       );
     };
+  }
+
+  // Making a workspace, where the implementation serves it. The connection
+  // must be able to write, and the input must name a workspace the route
+  // could make; a workspace made is on the caller's list, and a second call
+  // for its endpoint is refused as existing, so a retry whose first attempt
+  // landed makes no second workspace.
+  if (served.has('createWorkspace')) {
+    let create = (caller: C, input: Record<string, unknown>) =>
+      harness
+        .access()
+        .createWorkspace(input as unknown as CreateWorkspaceInput, caller);
+    tests['createWorkspace: a connection that may only read is refused'] =
+      async (assert) => {
+        let caller = await harness.userWith([], { readOnly: true });
+        await refusedAs(
+          assert,
+          create(caller, { endpoint: 'notes', name: 'Notes' }),
+          'ceiling-exceeded',
+        );
+      };
+    tests['createWorkspace: an endpoint a URL cannot hold is invalid input'] =
+      async (assert) => {
+        let caller = await harness.userWith([]);
+        await refusedAs(
+          assert,
+          create(caller, { endpoint: 'Not An Endpoint!', name: 'Notes' }),
+          'invalid-input',
+        );
+      };
+    tests['createWorkspace: a call that names no name is invalid input'] =
+      async (assert) => {
+        let caller = await harness.userWith([]);
+        await refusedAs(
+          assert,
+          create(caller, { endpoint: 'notes' }),
+          'invalid-input',
+        );
+      };
+    if (harness.createsWorkspaces) {
+      tests[
+        'createWorkspace: makes a workspace on the caller’s list, and a retry is refused as existing'
+      ] = async (assert) => {
+        let caller = await harness.userWith([]);
+        let endpoint = `w${Math.random().toString(36).slice(2, 10)}`;
+        let made = await create(caller, { endpoint, name: 'Notes' });
+        if (isRealmRefusal(made)) {
+          throw new Error(`refused: ${made.refused}: ${made.message}`);
+        }
+        let resource = made.data as {
+          type: string;
+          id: string;
+          attributes: Record<string, unknown>;
+        };
+        assert.strictEqual(resource.type, 'realm');
+        assert.ok(
+          resource.id.endsWith(`/${endpoint}/`),
+          `${resource.id} is at the endpoint`,
+        );
+        assert.strictEqual(resource.attributes.name, 'Notes');
+        assert.deepEqual(await listed(caller), [
+          { url: resource.id, archived: false, permission: 'write' },
+        ]);
+        await refusedAs(
+          assert,
+          create(caller, { endpoint, name: 'Notes' }),
+          'already-exists',
+        );
+        assert.deepEqual(
+          (await listed(caller)).map(({ url }) => url),
+          [resource.id],
+          'the retry makes no second workspace',
+        );
+      };
+    }
   }
 
   // The module check, where the implementation serves it. The connector's

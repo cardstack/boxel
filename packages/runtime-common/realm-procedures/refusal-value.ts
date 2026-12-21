@@ -83,6 +83,11 @@ export type RefusalReason =
   // has submitted all the batches it may, or whose last batch no pass has
   // read. Answered 409.
   | { code: 'conflict' }
+  // What the call asked to create is already there: a workspace at an
+  // endpoint that exists. `id` names what exists. A retry whose first
+  // attempt landed is refused so, which is what makes it safe. Answered by
+  // each server's own wording: the realm server's `400`, a realm's `409`.
+  | { code: 'already-exists'; id: string }
   // What the call asked is well formed but can't be done as asked: a batch
   // whose cost can't be estimated, a request over a run's caps. Answered
   // 422.
@@ -175,6 +180,7 @@ export const REFUSAL_REASON_CODES = [
   'invalid-input',
   'not-found',
   'conflict',
+  'already-exists',
   'unprocessable',
   'too-early',
   'card-write-refused',

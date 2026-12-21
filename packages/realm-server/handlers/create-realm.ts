@@ -1,4 +1,3 @@
-import type Koa from 'koa';
 import { resolve, join } from 'path';
 import fsExtra from 'fs-extra';
 const { ensureDirSync, writeFileSync, writeJSONSync } = fsExtra;
@@ -12,49 +11,24 @@ import type {
   VirtualNetwork,
 } from '@cardstack/runtime-common';
 import {
-  createResponse,
   DEFAULT_PERMISSIONS,
-  fetchRealmPermissions,
   insertPermissions,
   logger,
   param,
   query,
   realmEndpointPattern,
   realmURLFor,
-  SupportedMimeType,
   userInitiatedPriority,
   withChangeEvent,
 } from '@cardstack/runtime-common';
 import { getMatrixUsername } from '@cardstack/runtime-common/matrix-client';
-import { REALMS_LIST_UPDATED_EVENT_TYPE } from '@cardstack/runtime-common/matrix-constants';
 import { insertSourceRealmInRegistry } from '../lib/realm-registry-writes.ts';
 import {
   REALM_README_FILENAME,
   realmReadmeTemplate,
   shouldSeedRealmReadme,
 } from '../lib/realm-readme.ts';
-import type { SendEvent } from '@cardstack/runtime-common/send-event';
 import type { RealmRegistryReconciler } from '../lib/realm-registry-reconciler.ts';
-import {
-  fetchRequestFromContext,
-  sendResponseForBadRequest,
-  sendResponseForError,
-  sendResponseForSystemError,
-  setContextResponse,
-  requestUser,
-  isOAuthRequest,
-} from '../middleware/index.ts';
-import {
-  addToWorkspaceList,
-  removeFromWorkspaceList,
-  WorkspaceListEditError,
-  type WorkspaceListDeps,
-} from '../lib/workspace-list.ts';
-import {
-  deleteSourceRealm,
-  type SourceRealmDeletionDeps,
-} from './handle-delete-realm.ts';
-import { withDisclosure } from '@cardstack/runtime-common/realm-procedures/disclose';
 
 const log = logger('realm-server');
 
@@ -85,7 +59,7 @@ export type CreateRealmResult = {
   info: Partial<RealmInfo>;
 };
 
-interface RealmCreationJSON {
+export interface RealmCreationJSON {
   data: {
     type: 'realm';
     attributes: {
@@ -127,8 +101,7 @@ export async function createRealm(
     );
   });
   if (realmAtServerRoot) {
-    throw errorWithStatus(
-      400,
+    throw new RealmCreationRefused(
       `Cannot create a realm: a realm is already mounted at the origin of this server: ${realmAtServerRoot.url}`,
     );
   }
@@ -137,14 +110,12 @@ export async function createRealm(
     param(serverRootUrl),
   ])) as { url: string }[];
   if (serverRootRows.length > 0) {
-    throw errorWithStatus(
-      400,
+    throw new RealmCreationRefused(
       `Cannot create a realm: a realm is already mounted at the origin of this server: ${serverRootRows[0].url}`,
     );
   }
   if (!realmEndpointPattern.test(endpoint)) {
-    throw errorWithStatus(
-      400,
+    throw new RealmCreationRefused(
       `realm endpoint '${endpoint}' contains invalid characters`,
     );
   }
@@ -162,12 +133,10 @@ export async function createRealm(
     // the realm; keep both if rewording (packages/boxel-cli/src/lib/
     // personal-realm.ts, pinned by the collision test in
     // tests/server-endpoints/realm-lifecycle-test.ts).
-    let error = errorWithStatus(
-      400,
+    throw new RealmCreationRefused(
       `realm '${url}' already exists on this server`,
+      url,
     );
-    (error as AlreadyExistsError).existingRealmURL = url;
-    throw error;
   }
 
   let realmPath = resolve(join(realmsRootPath, ownerUsername, endpoint));
@@ -348,248 +317,9 @@ export async function createRealm(
   return { url, realm, info };
 }
 
-// What the request handler needs beyond `createRealm`: the caller's
-// workspace list, and deleting the new realm again when the list can't take
-// it.
-export type CreateRealmRequestDeps = WorkspaceListDeps &
-  SourceRealmDeletionDeps;
-
-export default function handleCreateRealmRequest(
-  deps: CreateRealmDeps,
-  sendEvent: SendEvent,
-  requestDeps: CreateRealmRequestDeps,
-): (ctxt: Koa.Context, next: Koa.Next) => Promise<void> {
-  return async function (ctxt: Koa.Context, _next: Koa.Next) {
-    let user = requestUser(ctxt);
-    if (!user) {
-      await sendResponseForSystemError(
-        ctxt,
-        'token is required to create realm',
-      );
-      return;
-    }
-
-    let ownerUserId = user;
-    let request = await fetchRequestFromContext(ctxt);
-    let body = await request.text();
-    let json: Record<string, any>;
-    try {
-      json = JSON.parse(body);
-    } catch (e) {
-      await sendResponseForBadRequest(
-        ctxt,
-        'Request body is not valid JSON-API - invalid JSON',
-      );
-      return;
-    }
-    try {
-      assertIsRealmCreationJSON(json);
-    } catch (e: any) {
-      await sendResponseForBadRequest(
-        ctxt,
-        `Request body is not valid JSON-API - ${e.message}`,
-      );
-      return;
-    }
-
-    let url: string | undefined;
-    let realm: Realm | undefined;
-    let info: Partial<RealmInfo> | undefined;
-    let start = Date.now();
-    try {
-      let result = await createRealm(deps, {
-        ownerUserId,
-        ...json.data.attributes,
-      });
-      url = result.url;
-      realm = result.realm;
-      info = result.info;
-      log.debug(`created new realm ${url} in ${Date.now() - start} ms`);
-    } catch (e: any) {
-      if ('status' in e && e.status === 400) {
-        if (isOAuthRequest(ctxt) && typeof e.existingRealmURL === 'string') {
-          await addOwnRealmToList(requestDeps, ownerUserId, e.existingRealmURL);
-        }
-        await sendResponseForBadRequest(ctxt, e.message);
-      } else {
-        log.error(
-          `Error creating realm '${json.data.attributes.name}' for user ${ownerUserId}`,
-          e,
-        );
-        await sendResponseForSystemError(
-          ctxt,
-          `${e.message}: at ${e.stack}`,
-          e,
-        );
-      }
-      return;
-    } finally {
-      let creationTimeMs = Date.now() - start;
-      if (creationTimeMs > 30_000) {
-        let msg = `it took a long time, ${creationTimeMs} ms, to create realm for ${ownerUserId}, ${JSON.stringify(
-          json.data.attributes,
-        )}`;
-        console.error(msg);
-        Sentry.captureMessage(msg);
-      }
-    }
-
-    // For a caller with an OAuth token the new realm joins its owner's
-    // workspace list here, before the response, so that the realm and the
-    // list edit succeed or fail together: a realm the list can't take is
-    // deleted again. A caller with a session token edits the list itself
-    // after the response, as the app and every boxel-cli signed in to Matrix
-    // do.
-    if (isOAuthRequest(ctxt)) {
-      try {
-        await addToWorkspaceList(requestDeps, ownerUserId, url!);
-      } catch (e: any) {
-        log.error(
-          `could not add ${url} to ${ownerUserId}'s workspace list, so it is deleted again: ${e?.message ?? e}`,
-        );
-        Sentry.captureException(e);
-        let deleted = await deleteUnlistedRealm(requestDeps, url!, ownerUserId);
-        // The add may have reached the list before Matrix stopped answering,
-        // and the realm is gone, so it comes off the list again.
-        if (
-          deleted &&
-          e instanceof WorkspaceListEditError &&
-          e.mayHaveChanged
-        ) {
-          try {
-            await removeFromWorkspaceList(requestDeps, ownerUserId, url!);
-          } catch (removeError: any) {
-            log.error(
-              `${url} was deleted, and could not be taken off ${ownerUserId}'s workspace list: ${removeError?.message ?? removeError}`,
-            );
-            Sentry.captureException(removeError);
-          }
-        }
-        await sendResponseForError(
-          ctxt,
-          503,
-          'Service Unavailable',
-          deleted
-            ? 'The workspace was not created, because your workspace list could not be updated. Try again.'
-            : `The workspace was created, but your workspace list could not be updated. Create it again to add it to your list: ${url}`,
-        );
-        return;
-      }
-    }
-
-    // Phase 3 PR 2: createRealm wrote the realm directory + the
-    // realm_registry row, then mounted + started the realm via the
-    // reconciler so it's fully indexed on this instance. The 202 +
-    // status:'pending' is for sibling instances — they pick up the
-    // realm via NOTIFY realm_registry and lazy-mount on first
-    // request. Clients should poll /<url>/_readiness-check before
-    // treating the realm as ready globally.
-    let response = createResponse({
-      body: JSON.stringify(
-        {
-          data: {
-            type: 'realm',
-            id: url,
-            attributes: {
-              ...json.data.attributes,
-              ...info,
-              status: 'pending',
-            },
-          },
-        },
-        null,
-        2,
-      ),
-      init: {
-        status: 202,
-        headers: {
-          'content-type': SupportedMimeType.JSONAPI,
-        },
-      },
-      requestContext: withDisclosure({
-        realm,
-        permissions: {
-          [ownerUserId]: DEFAULT_PERMISSIONS,
-        },
-      }),
-    });
-    await setContextResponse(ctxt, response);
-
-    // Tell the owner's other sessions their realm list changed so a session
-    // viewing the workspace chooser refreshes without a reload. Best-effort:
-    // the realm is already created and the response sent, so a failed notify
-    // must not turn a successful creation into an error.
-    try {
-      await sendEvent(ownerUserId, REALMS_LIST_UPDATED_EVENT_TYPE);
-    } catch (e: any) {
-      log.error(
-        `Failed to send ${REALMS_LIST_UPDATED_EVENT_TYPE} event after creating realm ${url} for ${ownerUserId}`,
-        e,
-      );
-    }
-    return;
-  };
-}
-
-type AlreadyExistsError = Error & { status: number; existingRealmURL: string };
-
-// An OAuth create that finds the caller's own realm already there may be one
-// an earlier create left off the list (its list edit failed, and deleting it
-// again failed too), so the list gets it now. The request still answers that
-// the realm exists. Best-effort: the answer is the same either way.
-async function addOwnRealmToList(
-  deps: CreateRealmRequestDeps,
-  user: string,
-  realmURL: string,
-) {
-  try {
-    let permissions = await fetchRealmPermissions(
-      deps.dbAdapter,
-      new URL(realmURL),
-    );
-    if (!permissions[user]?.includes('realm-owner')) {
-      return;
-    }
-    await addToWorkspaceList(deps, user, realmURL);
-  } catch (e: any) {
-    log.warn(
-      `could not add the existing ${realmURL} to ${user}'s workspace list: ${e?.message ?? e}`,
-    );
-  }
-}
-
-// Deletes a realm this request created but couldn't add to its owner's list,
-// and says whether it is gone. A deletion that fails leaves the realm off the
-// list; a later create at the same endpoint adds it (`addOwnRealmToList`).
-async function deleteUnlistedRealm(
-  deps: CreateRealmRequestDeps,
-  url: string,
-  ownerUserId: string,
-): Promise<boolean> {
-  try {
-    let [row] = (await query(deps.dbAdapter, [
-      `SELECT id, disk_id FROM realm_registry WHERE url =`,
-      param(url),
-    ])) as { id: string; disk_id: string }[];
-    if (row) {
-      await deleteSourceRealm(deps, {
-        realmURL: url,
-        registryId: row.id,
-        diskId: row.disk_id,
-        deletedBy: ownerUserId,
-      });
-    }
-    return true;
-  } catch (e: any) {
-    log.error(
-      `could not delete ${url} after its workspace list edit failed, so it exists off its owner's list: ${e?.message ?? e}`,
-    );
-    Sentry.captureException(e);
-    return false;
-  }
-}
-
-function assertIsRealmCreationJSON(
+// Asserts a `/_create-realm` body is a realm's JSON:API document, naming
+// what is wrong with it otherwise.
+export function assertIsRealmCreationJSON(
   json: any,
 ): asserts json is RealmCreationJSON {
   if (typeof json !== 'object') {
@@ -627,11 +357,16 @@ function assertIsRealmCreationJSON(
   }
 }
 
-function errorWithStatus(
-  status: number,
-  message: string,
-): Error & { status: number } {
-  let error = new Error(message);
-  (error as Error & { status: number }).status = status;
-  return error as Error & { status: number };
+// Why `createRealm` made no realm, for a reason of the call's rather than
+// the server's: a realm already at this server's origin, an endpoint with
+// characters a realm URL can't hold, or a realm already at the endpoint,
+// whose URL `existingRealmURL` names. Its `status` is the route's 400.
+export class RealmCreationRefused extends Error {
+  readonly status = 400;
+  readonly existingRealmURL?: string;
+  constructor(message: string, existingRealmURL?: string) {
+    super(message);
+    this.name = 'RealmCreationRefused';
+    this.existingRealmURL = existingRealmURL;
+  }
 }

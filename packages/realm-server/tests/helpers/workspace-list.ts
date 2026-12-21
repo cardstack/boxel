@@ -185,6 +185,27 @@ export function noCaptureQueue(): CaptureHost {
   };
 }
 
+// What `InProcessRealmAccessHost` reads to make a workspace beyond what a
+// search reads: what tells the owner's other sessions, and what deleting a
+// workspace again takes.
+export type CreateHost = Pick<
+  InProcessRealmAccessHost,
+  'sendEvent' | 'hostURLResolver' | 'changeJournal'
+>;
+
+// A create host for a test that makes no workspace on disk: a call that gets
+// as far as deleting one fails the test.
+export function noWorkspaceDeletion(): CreateHost {
+  return {
+    sendEvent: async () => {},
+    hostURLResolver: new Proxy({} as RealmServerDeps['hostURLResolver'], {
+      get() {
+        throw new Error('this test deletes no workspace');
+      },
+    }),
+  };
+}
+
 // What `InProcessRealmAccessHost` reads for a search: the realms this server
 // has mounted, and where it finds and mounts the rest.
 export type SearchHost = Omit<
@@ -207,6 +228,7 @@ export function inProcessHostFor(
     store: new DBRateLimitStore(dbAdapter),
   },
   capture: CaptureHost = noCaptureQueue(),
+  create: CreateHost = noWorkspaceDeletion(),
 ): InProcessRealmAccessHost {
   let mcp = buildRegistry(issuer).find(
     (resource) => resourcePath(resource) === MCP_RESOURCE_PATH,
@@ -218,8 +240,12 @@ export function inProcessHostFor(
     ...listWorkspacesHost(dbAdapter),
     ...clearedDepsFor(dbAdapter, issuer),
     virtualNetwork: search.virtualNetwork,
+    realms: search.realms,
+    reconciler: search.reconciler,
+    realmsRootPath: search.realmsRootPath,
     federatedRealms: federatedRealms({ ...search, dbAdapter }),
     ...capture,
+    ...create,
     oauthResource: {
       id: mcp.id,
       scopes: mcp.scopes,

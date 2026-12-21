@@ -306,6 +306,7 @@ module(basename(import.meta.filename), function (hooks) {
       'prerenderModule',
       'capture',
       'readDefinition',
+      'createWorkspace',
     ],
     async readWorkspace() {
       await registerReadRealm(db);
@@ -730,6 +731,7 @@ module(basename(import.meta.filename), function (hooks) {
       'invalid-input': 'invalid-input',
       'not-found': 'not-found',
       conflict: 'version-conflict',
+      'already-exists': 'already-exists',
       unprocessable: 'invalid-input',
       'too-early': 'unavailable',
       'card-write-refused': 'version-conflict',
@@ -764,7 +766,9 @@ module(basename(import.meta.filename), function (hooks) {
                   }
                 : code === 'run-staged'
                   ? { code, id: 'http://127.0.0.1:4444/realm/_indexing-errors' }
-                  : { code }
+                  : code === 'already-exists'
+                    ? { code, id: 'http://127.0.0.1:4444/mango/notes/' }
+                    : { code }
       ) as RefusalReason;
       assert.strictEqual(
         connectorRefusal(refusalWith(reason)).refused,

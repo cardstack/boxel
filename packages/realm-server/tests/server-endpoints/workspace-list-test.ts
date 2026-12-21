@@ -38,7 +38,9 @@ import {
   registerListUser,
   setWorkspaceListOf,
   clearedDepsFor,
+  inProcessHostFor,
   testMatrixClient,
+  type SearchHost,
   workspaceListOf,
 } from '../helpers/workspace-list.ts';
 import { createJWT as createRealmServerJWT } from '../../utils/jwt.ts';
@@ -47,9 +49,16 @@ import { readWorkspaceList } from '../../lib/workspace-list.ts';
 import {
   boxelApiResource,
   buildRegistry,
+  MCP_RESOURCE_PATH,
   oauthIssuer,
 } from '../../lib/oauth-provider/registry.ts';
 import { requesterFromOAuthCaller } from '../../realm-procedures/requester.ts';
+import { resourcePath } from '../../lib/oauth-provider/resource.ts';
+import { inProcessRealmAccess } from '../../lib/mcp-realm-access.ts';
+import {
+  isRealmRefusal,
+  type RealmRefusal,
+} from '@cardstack/mcp-server/src/realm-access';
 import { setRequester } from '../../middleware/index.ts';
 import { workspaceListCodec } from '../../handlers/handle-workspace-list.ts';
 import { bearerChallenge } from '../../lib/oauth-provider/resource.ts';
@@ -143,6 +152,8 @@ function setupServer(
     server: Server;
     dbAdapter: PgAdapter;
     realmsRootPath: string;
+    // What `/mcp`'s in-process access makes a workspace with on this server.
+    search: SearchHost;
   };
 
   async function start({
@@ -158,22 +169,27 @@ function setupServer(
     let testRealmDir = join(realmsRootPath, 'test');
     ensureDirSync(testRealmDir);
     copySync(fixtureDir('blank'), testRealmDir);
-    let { testRealmHttpServer } = await runTestRealmServer({
-      virtualNetwork: createVirtualNetwork(),
-      testRealmDir,
+    let { testRealmHttpServer, realms, reconciler, virtualNetwork } =
+      await runTestRealmServer({
+        virtualNetwork: createVirtualNetwork(),
+        testRealmDir,
+        realmsRootPath,
+        realmURL: testRealmURL,
+        permissions: { '*': ['read'] },
+        dbAdapter,
+        publisher,
+        runner,
+        matrixURL,
+        secureOriginURL: testOAuthSecureOriginURL,
+        clientAddress: { trustedProxyHops: 0, infraAddresses: [] },
+        oauthProvider: testOAuthProviderConfig(),
+        ...(matrixAdmin ? { matrixAdmin } : {}),
+      });
+    return {
+      server: testRealmHttpServer,
       realmsRootPath,
-      realmURL: testRealmURL,
-      permissions: { '*': ['read'] },
-      dbAdapter,
-      publisher,
-      runner,
-      matrixURL,
-      secureOriginURL: testOAuthSecureOriginURL,
-      clientAddress: { trustedProxyHops: 0, infraAddresses: [] },
-      oauthProvider: testOAuthProviderConfig(),
-      ...(matrixAdmin ? { matrixAdmin } : {}),
-    });
-    return { server: testRealmHttpServer, realmsRootPath };
+      search: { realms, reconciler, realmsRootPath, virtualNetwork },
+    };
   }
 
   let templateDatabase = setupTestDatabaseTemplate(hooks, {
@@ -189,6 +205,7 @@ function setupServer(
       let started = await start({ dbAdapter, publisher, runner });
       context.server = started.server;
       context.realmsRootPath = started.realmsRootPath;
+      context.search = started.search;
       context.dbAdapter = dbAdapter;
     },
     afterEach: async () => {
@@ -233,6 +250,92 @@ module(`server-endpoints/${basename(import.meta.filename)}`, function () {
         await workspaceListOf(owner),
         [OTHER_WORKSPACE],
         'the deleted workspace is off the list, and the rest stays',
+      );
+    });
+
+    test('a connector caller makes a workspace in process: on its list, its retry refused as existing, and a read-only one refused by the ceiling', async function (assert) {
+      let owner = await registerListUser('list-mcp');
+      await setWorkspaceListOf(owner, [OTHER_WORKSPACE]);
+      let issuer = testRealmURL.origin;
+      let mcp = buildRegistry(issuer).find(
+        (resource) => resourcePath(resource) === MCP_RESOURCE_PATH,
+      )!;
+      let callerWith = (scopes: string[]) => {
+        let oauthCaller = {
+          user: owner.userId,
+          userId: uuidv4(),
+          grantId: uuidv4(),
+          clientId: 'test-client',
+          scopes,
+          grantCreatedAt: Math.floor(Date.now() / 1000),
+        };
+        return {
+          scopes,
+          oauthCaller,
+          requester: requesterFromOAuthCaller(oauthCaller, mcp),
+        };
+      };
+      let access = inProcessRealmAccess(
+        inProcessHostFor(
+          context.dbAdapter,
+          issuer,
+          async () => undefined,
+          context.search,
+        ),
+      );
+      let endpoint = `mcp-${uuidv4()}`;
+      let realmURL = realmURLFor(new URL(issuer), owner.userId, endpoint);
+
+      let readOnly = await access.createWorkspace(
+        { endpoint, name: 'Notes' },
+        callerWith(['boxel:read']),
+      );
+      assert.true(isRealmRefusal(readOnly), JSON.stringify(readOnly));
+      assert.strictEqual(
+        (readOnly as RealmRefusal).refused,
+        'ceiling-exceeded',
+        'refused by the ceiling',
+      );
+
+      let writer = callerWith(['boxel:read', 'boxel:write']);
+      let created = await access.createWorkspace(
+        { endpoint, name: 'Notes' },
+        writer,
+      );
+      assert.deepEqual(
+        created,
+        {
+          data: {
+            type: 'realm',
+            id: realmURL,
+            attributes: {
+              endpoint,
+              name: 'Notes',
+              publishable: true,
+              status: 'pending',
+            },
+          },
+        },
+        'answered with the route’s document',
+      );
+      assert.deepEqual(
+        await workspaceListOf(owner),
+        [OTHER_WORKSPACE, realmURL],
+        'the new workspace is on its owner’s list',
+      );
+
+      let again = await access.createWorkspace(
+        { endpoint, name: 'Notes' },
+        writer,
+      );
+      assert.deepEqual(again, {
+        refused: 'already-exists',
+        message: `realm '${realmURL}' already exists on this server`,
+      });
+      assert.deepEqual(
+        await workspaceListOf(owner),
+        [OTHER_WORKSPACE, realmURL],
+        'the retry made no second workspace',
       );
     });
 

@@ -117,6 +117,12 @@ import {
   type CaptureOutcome,
 } from '../realm-procedures/procedures/capture.ts';
 import {
+  CREATE_WORKSPACE_FAILURE,
+  createdWorkspaceDocument,
+  createWorkspace,
+} from '../realm-procedures/procedures/create-workspace.ts';
+import { assertIsRealmCreationJSON } from '../handlers/create-realm.ts';
+import {
   PRERENDER_MODULE_FAILURE,
   prerenderModule,
   prerenderModuleDocument,
@@ -158,7 +164,8 @@ export type InProcessRealmAccessHost = ClearHost &
   ProcedureHost<typeof listWorkspaces> &
   ProcedureHost<typeof searchEntries> &
   ProcedureHost<typeof prerenderModule> &
-  ProcedureHost<typeof captureProcedure> & {
+  ProcedureHost<typeof captureProcedure> &
+  ProcedureHost<typeof createWorkspace> & {
     realmFor(url: URL): Promise<Realm | undefined>;
     // The rate buckets every call is held to, and where they are counted.
     mcpLimits: McpLimits;
@@ -259,6 +266,41 @@ export function inProcessRealmAccess(
     // refused `render-credential-unavailable` until the route has a tab-token
     // path (ADR 021 §1.5).
     prerenderModule: (input, caller) => runModuleCheck(host, input.url, caller),
+    // Through the realm server's `execute`, as `/_create-realm` is served.
+    // The input mirrors the route's attributes, and is checked as the route
+    // checks them once Clear admits the caller, worded for the model without
+    // the body's path. The answer is the route's document. An endpoint that
+    // exists is `already-exists`, so a retry whose first attempt landed makes
+    // no second workspace.
+    createWorkspace: (input, caller) =>
+      runOnServer(
+        host,
+        createWorkspace,
+        caller,
+        {
+          target: { kind: 'caller' },
+          input: async () => {
+            try {
+              assertIsRealmCreationJSON({
+                data: { type: 'realm', attributes: input },
+              });
+            } catch (e: any) {
+              return invalidInput(
+                caller,
+                String(e?.message ?? e).replace(
+                  /^json\.data\.attributes\./,
+                  '',
+                ),
+              );
+            }
+            return input;
+          },
+        },
+        {
+          failure: CREATE_WORKSPACE_FAILURE,
+          answer: async (created) => createdWorkspaceDocument(created),
+        },
+      ),
     // Through the realm's own `execute`, as the indexing errors route is
     // served, waiting on indexing as a request that doesn't ask to skip the
     // wait does. `touchedBy` and `waitMs` reach the procedure as the route's
@@ -1192,6 +1234,9 @@ function codeOf({ reason }: Refusal): RealmRefusalCode {
     // Named as the connector names the statuses they are answered with.
     case 'conflict':
       return 'version-conflict';
+    // A retry whose first attempt landed is refused so.
+    case 'already-exists':
+      return 'already-exists';
     case 'unprocessable':
       return 'invalid-input';
     case 'too-early':

@@ -182,6 +182,7 @@ export function httpResponseFor(
         requestContext,
       );
     case 'conflict':
+    case 'already-exists':
       return responseWithError(
         new CardError(message, { status: 409 }),
         requestContext,

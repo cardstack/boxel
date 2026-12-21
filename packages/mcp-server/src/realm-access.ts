@@ -15,11 +15,13 @@
 import type { McpCaller } from './types.ts';
 
 // Why a call was refused, as a code a tool passes on to the model (ADR 057
-// §1.2). The first ten are the refusals a realm or the realm server makes,
-// named as the connector names them (`render-credential-unavailable`: the call
-// would run code the caller chose in a render, which nothing the connection's
-// grant could limit exists for yet); `rate-limit-unavailable` is for a call
-// whose connection's rate could not be counted, so it was not made;
+// §1.2). The first eleven are the refusals a realm or the realm server makes,
+// named as the connector names them (`already-exists`: what a create would
+// make is there already, as it is for a retry whose first attempt landed;
+// `render-credential-unavailable`: the call would run code the caller chose
+// in a render, which nothing the connection's grant could limit exists for
+// yet); `rate-limit-unavailable` is for a call whose connection's rate could
+// not be counted, so it was not made;
 // `render-failed` is a capture whose source was found and may be read but
 // could not be drawn (its template threw, say, or the render could not read
 // what it shows), which trying again won't change until the source does;
@@ -35,6 +37,7 @@ export const REALM_REFUSAL_CODES = [
   'archived',
   'rate-limited',
   'version-conflict',
+  'already-exists',
   'invalid-input',
   'render-credential-unavailable',
   'rate-limit-unavailable',
