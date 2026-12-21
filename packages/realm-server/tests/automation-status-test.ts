@@ -83,6 +83,7 @@ import {
   realmSecretSeed,
   setupPermissionedRealmCached,
   setupSecretsKeyring,
+  testCreatePrerenderAuth,
   testPricing,
 } from './helpers/index.ts';
 import { setupCatalogTestSubset } from './helpers/catalog-test-subset.ts';
@@ -2305,6 +2306,195 @@ module(basename(import.meta.filename), function (hooks) {
           )
           .set('Accept', SupportedMimeType.JSON);
         assert.strictEqual(anonymous.status, 401);
+      });
+
+      test("each run is served as a read-only AutomationRun card to the realm's direct writers alone", async function (assert) {
+        await writeAutomation();
+        let run = await made('manual', randomUUID(), 10, { dryRun: true });
+        let other = await createAutomationRun(dbAdapter, {
+          automationId: rri(`${ELSEWHERE}automations/nightly`),
+          realm: ri(ELSEWHERE),
+          trigger: 'manual',
+          slot: randomUUID(),
+          actsAs: ADMIN,
+        });
+        let card = (
+          runId: string,
+          user: string,
+          permissions: ('read' | 'write')[],
+        ) =>
+          request
+            .get(`/_automation-runs/${runId}`)
+            .set('Accept', SupportedMimeType.CardJson)
+            .set(
+              'Authorization',
+              `Bearer ${createJWT(testRealm, user, permissions)}`,
+            );
+
+        let response = await card(run.id, ADMIN, ['read', 'write']);
+        assert.strictEqual(response.status, 200, 'HTTP 200');
+        assert.strictEqual(response.headers['cache-control'], 'no-store');
+        let previewName = response.body.data?.attributes?.cardInfo?.name;
+        assert.ok(
+          /^Preview run, \d{4}-\d{2}-\d{2} \d{2}:\d{2} UTC$/.test(previewName),
+          `a Preview is named for when it began, in UTC: ${previewName}`,
+        );
+        assert.deepEqual(response.body, {
+          data: {
+            type: 'card',
+            id: `${testRealm.url}_automation-runs/${run.id}`,
+            attributes: {
+              runId: run.id,
+              cardInfo: { name: previewName },
+            },
+            relationships: {
+              automation: { links: { self: automationURL() } },
+            },
+            meta: {
+              adoptsFrom: {
+                module: '@cardstack/catalog/automation/automation',
+                name: 'AutomationRun',
+              },
+              realmURL: testRealm.url,
+            },
+          },
+        });
+
+        await switchOn();
+        let scheduled = await made('nightly', '2030-01-01T08:30:00.000Z', 5);
+        let followUp = await made('batch', '2030-01-02T09:15:00.000Z', 5);
+        let nameOf = async (runId: string) =>
+          (await card(runId, ADMIN, ['read', 'write'])).body.data.attributes
+            .cardInfo.name;
+        assert.deepEqual(
+          [await nameOf(scheduled.id), await nameOf(followUp.id)],
+          [
+            'nightly run, 2030-01-01 08:30 UTC',
+            'Batched AI follow-up run, 2030-01-02 09:15 UTC',
+          ],
+          "a trigger's run is named for its trigger and the slot it fired for, and a run for a label the automation has no trigger of is a follow-up, as the run list names them",
+        );
+        await query(dbAdapter, [
+          `UPDATE automations SET trigger_runs = trigger_runs || jsonb_build_object('batch', jsonb_build_object('runs', 0, 'live', true, 'declared', true)) WHERE automation_id =`,
+          param(automationURL()),
+        ]);
+        assert.strictEqual(
+          await nameOf(followUp.id),
+          'batch run, 2030-01-02 09:15 UTC',
+          'a card trigger that takes the follow-up label names its own runs',
+        );
+
+        assert.deepEqual(
+          [
+            (await card(run.id, READER, ['read'])).status,
+            (await card(other.id, ADMIN, ['read', 'write'])).status,
+            (await card(randomUUID(), ADMIN, ['read', 'write'])).status,
+            (await card('not-a-run', ADMIN, ['read', 'write'])).status,
+          ],
+          [404, 404, 404, 404],
+          "a reader, another realm's run, a missing run and a malformed id are each no such card",
+        );
+
+        let patch = await request
+          .patch(`/_automation-runs/${run.id}`)
+          .set('Accept', SupportedMimeType.CardJson)
+          .set(
+            'Authorization',
+            `Bearer ${createJWT(testRealm, ADMIN, ['read', 'write'])}`,
+          )
+          .send({ data: { type: 'card', attributes: { runId: 'x' } } });
+        let stored = await request
+          .post(`/_automation-runs/${run.id}.json`)
+          .set('Accept', SupportedMimeType.CardSource)
+          .set(
+            'Authorization',
+            `Bearer ${createJWT(testRealm, ADMIN, ['read', 'write'])}`,
+          )
+          .send('{}');
+        let appended = await request
+          .post('/_operations')
+          .set('Accept', SupportedMimeType.BoxelOperations)
+          .set('Content-Type', SupportedMimeType.BoxelOperations)
+          .set(
+            'Authorization',
+            `Bearer ${createJWT(testRealm, ADMIN, ['read', 'write'])}`,
+          )
+          .send(
+            JSON.stringify({
+              'boxel:operations': [
+                {
+                  op: 'invoke',
+                  'boxel:name': 'appendLine',
+                  href: `${testRealm.url}_automation-runs/${run.id}.jsonl`,
+                  data: { line: 'x' },
+                },
+              ],
+            }),
+          );
+        assert.deepEqual(
+          [patch.status, stored.status, appended.status],
+          [400, 400, 422],
+          'nothing may be written where the realm serves runs, by a card write, a file write or a batch',
+        );
+
+        // Sessions of a direct writer that may not read a run. The run card's
+        // procedure finds no viewer in a delegated or render session, and the
+        // realm refuses a revoked session before the procedure runs. The
+        // delegated and render sessions are sent before the revocation,
+        // which counts only sessions minted in an earlier second.
+        let asSession = (token: string) =>
+          request
+            .get(`/_automation-runs/${run.id}`)
+            .set('Accept', SupportedMimeType.CardJson)
+            .set('Authorization', `Bearer ${token}`);
+        let iat = Math.floor(Date.now() / 1000) - 60;
+        let backdated = jsonwebtoken.sign(
+          {
+            user: ADMIN,
+            realm: testRealm.url,
+            permissions: ['read', 'write'],
+            sessionRoom: `test-session-room-for-${ADMIN}`,
+            realmServerURL: testRealm.realmServerURL,
+            iat,
+            exp: iat + 900,
+          },
+          realmSecretSeed,
+        );
+        let delegated = jsonwebtoken.sign(
+          {
+            user: ADMIN,
+            realm: testRealm.url,
+            permissions: ['read'],
+            realmServerURL: testRealm.realmServerURL,
+            delegated: true,
+          },
+          realmSecretSeed,
+          { expiresIn: '30m' },
+        );
+        let render = (
+          JSON.parse(
+            testCreatePrerenderAuth(
+              ADMIN,
+              { [testRealm.url]: ['read', 'write'] },
+              { realmAuthority: true },
+            ),
+          ) as Record<string, string>
+        )[testRealm.url];
+        assert.deepEqual(
+          [
+            (await asSession(backdated)).status,
+            (await asSession(delegated)).status,
+            (await asSession(render)).status,
+          ],
+          [200, 404, 404],
+          "a direct writer's own session reads the run, and its delegated session and render session read no run",
+        );
+        await revokeUserSessions(dbAdapter, ADMIN);
+        assert.strictEqual(
+          (await asSession(backdated)).status,
+          401,
+          "a direct writer's revoked session is refused",
+        );
       });
     });
 
