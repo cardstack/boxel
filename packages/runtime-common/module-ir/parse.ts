@@ -7,10 +7,16 @@ import {
   contentTagPreprocessor,
   loadContentTag,
 } from '../content-tag-loader.ts';
+import { baseRealmAliasURL } from '../realm-prefixes.ts';
+import { readHelperLiteral, type HelperLiteral } from './formula.ts';
+import { readClassMembers } from './members.ts';
 import { PlatformNames } from './platform-names.ts';
+import { findNonStaticPlatformNames } from './static-names.ts';
+import { keyName, spanOf, unwrap, type ReaderContext } from './syntax.ts';
 import type {
   ClassIR,
   ExportEntry,
+  HelperIR,
   ImportBinding,
   ModuleIR,
   Ref,
@@ -29,10 +35,11 @@ import type {
 // order, every object is built with its keys in a fixed order, and nothing
 // outside `moduleURL` and `source` is read.
 //
-// This reads the module level: imports, exports and each class's header
-// (`extends` and `static displayName`), and exports built by `enumField`.
-// Class members, field options, formulas, helpers and icons are not read yet,
-// so `fields`, `operations`, `overrides`, `helpers` and `icons` stay empty.
+// It reads imports, exports, each class's header and members (fields with
+// their options and formulas, operations, primitives and serializer names,
+// serialization hook overrides), bindings built by `enumField`, and exported
+// BXL helpers. Icons are not lifted yet: `icons` stays empty, and a class's
+// `icon` is set only when it is a `non-literal-icon` marker.
 export async function parseModuleIR(
   moduleURL: string,
   source: string,
@@ -44,14 +51,14 @@ export async function parseModuleIR(
   if (hasTemplates) {
     await loadContentTag();
   }
-  let program: t.Program;
+  let file: t.File;
   let templateStarts = new Set<number>();
   try {
     let js = hasTemplates ? blankTemplates(source, templateStarts) : source;
-    program = babelParse(js, {
+    file = babelParse(js, {
       ...getBabelOptions(),
       tokens: false,
-    }).program;
+    });
   } catch (error) {
     let parseError = parseErrorOf(error, source);
     if (!parseError) {
@@ -71,14 +78,18 @@ export async function parseModuleIR(
       parseError,
     };
   }
-  let reader = new ModuleReader(program, templateStarts);
+  let reader = new ModuleReader(
+    file,
+    templateStarts,
+    isBaseRealmModule(moduleURL),
+  );
   return {
     moduleURL,
     contentHash,
     imports: reader.imports,
     exports: reader.exports,
     classes: reader.classes,
-    helpers: [],
+    helpers: reader.helpers,
     icons: {},
     unread: reader.unread.sort(
       (a, b) => a.span.start - b.span.start || a.span.end - b.span.end,
@@ -170,32 +181,25 @@ function offsetOf(source: string, line: number, column: number): number {
   return Math.min(offset + Math.max(column - 1, 0), source.length);
 }
 
-function spanOf(node: t.Node): Span {
-  return { start: node.start!, end: node.end! };
-}
-
-// Type-only wrappers say nothing about the value.
-function unwrap(node: t.Node): t.Node {
-  while (
-    node.type === 'TSAsExpression' ||
-    node.type === 'TSSatisfiesExpression' ||
-    node.type === 'TSNonNullExpression' ||
-    node.type === 'TSTypeAssertion' ||
-    node.type === 'ParenthesizedExpression'
-  ) {
-    node = node.expression;
-  }
-  return node;
-}
-
 function nameOf(node: t.Identifier | t.StringLiteral): string {
   return node.type === 'Identifier' ? node.name : node.value;
+}
+
+// The base realm may override the serialization hooks (ADR 065), so its
+// modules get no `serializer-override` marker. It is known by either of its
+// spellings.
+function isBaseRealmModule(moduleURL: string): boolean {
+  return (
+    moduleURL.startsWith(baseRealmAliasURL) ||
+    moduleURL.startsWith('@cardstack/base/')
+  );
 }
 
 class ModuleReader {
   imports: ImportBinding[] = [];
   exports: ExportEntry[] = [];
   classes: ClassIR[] = [];
+  helpers: HelperIR[] = [];
   unread: Unread[] = [];
   #importsByLocal = new Map<string, ImportBinding>();
   // Top-level names bound to a class in the module: the only names an
@@ -203,8 +207,16 @@ class ModuleReader {
   #classBound = new Set<string>();
   #platform: PlatformNames;
   #templateStarts: Set<number>;
+  #ctx: ReaderContext;
+  // Module-level `fx` and `jq` literals, by binding; each is a helper under
+  // every name the module exports it as.
+  #helperLiterals = new Map<string, HelperLiteral>();
+  // Spans already reported as `platform-name-not-static`, so a use read in
+  // place isn't reported again by the module-wide search.
+  #nonStatic = new Set<string>();
 
-  constructor(program: t.Program, templateStarts: Set<number>) {
+  constructor(file: t.File, templateStarts: Set<number>, inBaseRealm: boolean) {
+    let program = file.program;
     this.#templateStarts = templateStarts;
     // Imports are hoisted, so a class can extend a binding imported below
     // it: read every import before anything that refers to one.
@@ -220,8 +232,42 @@ class ModuleReader {
     for (let statement of program.body) {
       this.#collectClassBound(statement);
     }
+    this.#ctx = {
+      platform: this.#platform,
+      refOf: (node) => this.#refOf(node),
+      marker: (reason, node) => this.#marker(reason, node),
+      consts: moduleConsts(program),
+      inBaseRealm,
+    };
     for (let statement of program.body) {
       this.#readStatement(statement);
+    }
+    this.#readHelpers();
+    findNonStaticPlatformNames(file, this.#platform, (node) => {
+      this.#marker('platform-name-not-static', node);
+    });
+  }
+
+  // A helper is an `fx` or `jq` literal holding a `def`, under each name the
+  // module exports it as, in the order the literals appear.
+  #readHelpers() {
+    for (let [local, literal] of this.#helperLiterals) {
+      for (let entry of this.exports) {
+        if (!('local' in entry) || entry.local !== local) {
+          continue;
+        }
+        if (literal.interpolated) {
+          this.#marker('bxl-interpolation', literal.node);
+          break;
+        }
+        this.helpers.push({
+          exported: entry.exported,
+          defName: literal.defName,
+          mode: literal.mode,
+          source: literal.source,
+          span: spanOf(literal.node),
+        });
+      }
     }
   }
 
@@ -409,6 +455,10 @@ class ModuleReader {
           return;
         }
         let expression = unwrap(declaration);
+        let helper = readHelperLiteral(expression, this.#ctx);
+        if (helper) {
+          this.#helperLiterals.set('default', helper);
+        }
         if (expression.type === 'Identifier') {
           this.exports.push({ exported: 'default', local: expression.name });
           return;
@@ -426,6 +476,10 @@ class ModuleReader {
     }
     for (let declarator of node.declarations) {
       if (declarator.id.type === 'Identifier' && declarator.init) {
+        let helper = readHelperLiteral(declarator.init, this.#ctx);
+        if (helper) {
+          this.#helperLiterals.set(declarator.id.name, helper);
+        }
         this.#readBuilt(
           unwrap(declarator.init),
           declarator.id.name,
@@ -571,14 +625,19 @@ class ModuleReader {
         }
       }
     }
+    let { icon, fields, operations, primitive, serializerName, overrides } =
+      readClassMembers(node.body, this.#ctx);
     this.classes.push({
       local,
       form: 'class',
       extends: extendsRef,
       ...(displayName !== undefined ? { displayName } : {}),
-      fields: [],
-      operations: [],
-      overrides: [],
+      ...(icon ? { icon } : {}),
+      fields,
+      operations,
+      ...(primitive ? { primitive } : {}),
+      ...(serializerName !== undefined ? { serializerName } : {}),
+      overrides,
       span: spanOf(node),
     });
   }
@@ -638,19 +697,40 @@ class ModuleReader {
 
   #marker(reason: UnreadReason, node: t.Node): Unread {
     let marker: Unread = { kind: 'unread', reason, span: spanOf(node) };
+    if (reason === 'platform-name-not-static') {
+      let key = `${marker.span.start}:${marker.span.end}`;
+      if (this.#nonStatic.has(key)) {
+        return marker;
+      }
+      this.#nonStatic.add(key);
+    }
     this.unread.push(marker);
     return marker;
   }
 }
 
-function keyName(key: t.Node): string | undefined {
-  if (key.type === 'Identifier') {
-    return key.name;
+// The initializer of each module-level `const` with a single name, exported
+// or not.
+function moduleConsts(program: t.Program): Map<string, t.Expression> {
+  let consts = new Map<string, t.Expression>();
+  for (let statement of program.body) {
+    let declaration =
+      statement.type === 'ExportNamedDeclaration'
+        ? statement.declaration
+        : statement;
+    if (
+      declaration?.type !== 'VariableDeclaration' ||
+      declaration.kind !== 'const'
+    ) {
+      continue;
+    }
+    for (let declarator of declaration.declarations) {
+      if (declarator.id.type === 'Identifier' && declarator.init) {
+        consts.set(declarator.id.name, declarator.init);
+      }
+    }
   }
-  if (key.type === 'StringLiteral') {
-    return key.value;
-  }
-  return undefined;
+  return consts;
 }
 
 // The names a declaration binds, destructuring included, in source order.

@@ -1,0 +1,404 @@
+import type * as t from '@babel/types';
+
+import { readComputeVia } from './formula.ts';
+import { readOperationDeclaration } from './operation-declaration.ts';
+import {
+  memberName,
+  spanOf,
+  stringValue,
+  unwrap,
+  type ReaderContext,
+} from './syntax.ts';
+import type {
+  ClassIR,
+  FieldIR,
+  JsonLike,
+  OperationIR,
+  Ref,
+  Unread,
+} from './types.ts';
+
+type Members = Pick<
+  ClassIR,
+  | 'icon'
+  | 'fields'
+  | 'operations'
+  | 'primitive'
+  | 'serializerName'
+  | 'overrides'
+>;
+
+const FIELD_CALLS = [
+  'contains',
+  'containsMany',
+  'linksTo',
+  'linksToMany',
+] as const;
+type FieldCall = (typeof FIELD_CALLS)[number];
+
+const OVERRIDES = [
+  'serialize',
+  'deserialize',
+  'queryableValue',
+  'formatQuery',
+] as const;
+type Override = (typeof OVERRIDES)[number];
+
+// A class body's members, as far as the index row depends on them: `@field`
+// and `@operation` members, `static [primitive]`, `static [fieldSerializer]`,
+// overrides of the serialization hooks, and a `static icon` that isn't a
+// reference. `static displayName` is read with the class header. Templates,
+// methods, getters and other statics are ignored.
+export function readClassMembers(
+  body: t.ClassBody,
+  ctx: ReaderContext,
+): Members {
+  let fields: FieldIR[] = [];
+  let operations: OperationIR[] = [];
+  let overrides: Override[] = [];
+  let icon: Unread | undefined;
+  let primitive = false;
+  let serializerName: string | Unread | undefined;
+
+  for (let member of body.body) {
+    if (
+      member.type !== 'ClassProperty' &&
+      member.type !== 'ClassMethod' &&
+      member.type !== 'ClassAccessorProperty'
+    ) {
+      continue;
+    }
+    if ('declare' in member && member.declare) {
+      continue;
+    }
+    let decorators = member.decorators ?? [];
+    if (
+      decorators.some((d) => ctx.platform.is(d.expression, 'card-api', 'field'))
+    ) {
+      let field = readField(member, ctx);
+      if (field) {
+        fields.push(field);
+      }
+      continue;
+    }
+    if (
+      decorators.some((d) =>
+        ctx.platform.is(d.expression, 'operations', 'operation'),
+      )
+    ) {
+      let operation = readOperation(member, ctx);
+      if (operation) {
+        operations.push(operation);
+      }
+      continue;
+    }
+    if (!member.static) {
+      continue;
+    }
+    if (member.computed) {
+      let symbol = ctx.platform.symbolOf(member.key);
+      if (symbol === 'primitive') {
+        primitive = true;
+      } else if (symbol === 'fieldSerializer') {
+        let value =
+          member.type === 'ClassProperty' && member.value
+            ? unwrap(member.value)
+            : undefined;
+        serializerName =
+          (value?.type === 'StringLiteral' ? value.value : undefined) ??
+          ctx.marker('non-literal-serializer', member);
+      } else if (symbol && (OVERRIDES as readonly string[]).includes(symbol)) {
+        if (!overrides.includes(symbol as Override)) {
+          overrides.push(symbol as Override);
+        }
+        if (!ctx.inBaseRealm) {
+          ctx.marker('serializer-override', member);
+        }
+      }
+      continue;
+    }
+    if (memberName(member) === 'icon') {
+      // A reference is lifted with the module's icons, or resolved later;
+      // anything else can't be.
+      let value =
+        member.type === 'ClassProperty' && member.value
+          ? unwrap(member.value)
+          : undefined;
+      icon =
+        value && ctx.refOf(value)
+          ? undefined
+          : ctx.marker('non-literal-icon', member);
+    }
+  }
+
+  return {
+    ...(icon ? { icon } : {}),
+    fields,
+    operations,
+    ...(primitive ? { primitive: true as const } : {}),
+    ...(serializerName !== undefined ? { serializerName } : {}),
+    overrides,
+  };
+}
+
+// `@field name = contains(Type, options?)`, and the same for `containsMany`,
+// `linksTo` and `linksToMany`, called directly or through a namespace import.
+// Any other initializer is a `field-initializer` marker, and the field is left
+// out: the marker sits inside the class's span.
+function readField(
+  member: t.ClassProperty | t.ClassMethod | t.ClassAccessorProperty,
+  ctx: ReaderContext,
+): FieldIR | undefined {
+  let name = memberName(member);
+  let value =
+    member.type !== 'ClassMethod' && member.value
+      ? unwrap(member.value)
+      : undefined;
+  let call: FieldCall | undefined;
+  if (value?.type === 'CallExpression') {
+    let callee = ctx.platform.of(value.callee);
+    if (
+      callee?.module === 'card-api' &&
+      (FIELD_CALLS as readonly string[]).includes(callee.name)
+    ) {
+      call = callee.name as FieldCall;
+    }
+  }
+  if (name === undefined || !call || value?.type !== 'CallExpression') {
+    ctx.marker('field-initializer', value ?? member);
+    return undefined;
+  }
+
+  let [typeArg, optionsArg] = value.arguments;
+  let thunk = false;
+  let type: Ref | Unread;
+  let typeNode = typeArg ? unwrap(typeArg) : undefined;
+  if (
+    typeNode?.type === 'ArrowFunctionExpression' &&
+    (call === 'linksTo' || call === 'linksToMany') &&
+    typeNode.params.length === 0 &&
+    typeNode.body.type !== 'BlockStatement'
+  ) {
+    thunk = true;
+    typeNode = unwrap(typeNode.body);
+  }
+  type =
+    (typeNode &&
+    (typeNode.type === 'Identifier' || typeNode.type === 'MemberExpression')
+      ? ctx.refOf(typeNode)
+      : undefined) ?? ctx.marker('non-reference-type', typeArg ?? value);
+
+  let { options, unknownOptions } = optionsArg
+    ? readOptions(optionsArg, ctx)
+    : { options: {}, unknownOptions: [] };
+
+  return {
+    name,
+    call,
+    type,
+    thunk,
+    options,
+    unknownOptions,
+    span: spanOf(member),
+  };
+}
+
+type Options = FieldIR['options'];
+
+// The field options: an object literal with no spread. Keys outside the
+// supported options become `unknown-option` markers; `configuration` is not
+// recorded, since it shapes editing and rendering rather than the row. A
+// supported key holding a value the format doesn't take is a
+// `non-literal-option` marker, and the option is left out.
+function readOptions(
+  arg: t.Node,
+  ctx: ReaderContext,
+): { options: Options; unknownOptions: Unread[] } {
+  let object = unwrap(arg);
+  if (
+    object.type !== 'ObjectExpression' ||
+    object.properties.some((p) => p.type === 'SpreadElement')
+  ) {
+    ctx.marker('options-not-literal', arg);
+    return { options: {}, unknownOptions: [] };
+  }
+  let read: Partial<Record<keyof Options, Options[keyof Options] | null>> = {};
+  let unknownOptions: Unread[] = [];
+  for (let property of object.properties) {
+    if (property.type === 'SpreadElement') {
+      continue;
+    }
+    let key = memberName(property);
+    let value: t.Node =
+      property.type === 'ObjectMethod' ? property : property.value;
+    switch (key) {
+      case 'configuration':
+        break;
+      case 'computeVia':
+        read.computeVia = readComputeVia(value, ctx);
+        break;
+      case 'searchable':
+        read.searchable = literalOption(searchableOf(value), property, ctx);
+        break;
+      case 'query': {
+        let query = unwrap(value);
+        read.query = literalOption(
+          query.type === 'ObjectExpression' ? jsonLikeOf(query) : undefined,
+          property,
+          ctx,
+        );
+        break;
+      }
+      case 'description':
+        read.description = literalOption(stringValue(value), property, ctx);
+        break;
+      case 'eager': {
+        let eager = unwrap(value);
+        read.eager = literalOption(
+          eager.type === 'BooleanLiteral' ? eager.value : undefined,
+          property,
+          ctx,
+        );
+        break;
+      }
+      default:
+        unknownOptions.push(ctx.marker('unknown-option', property));
+    }
+  }
+  // A fixed key order, whatever the source's, so the IR is byte for byte.
+  let options: Options = {};
+  for (let key of [
+    'computeVia',
+    'searchable',
+    'query',
+    'description',
+    'eager',
+  ] as const) {
+    if (read[key] !== undefined && read[key] !== null) {
+      (options as Record<string, unknown>)[key] = read[key];
+    }
+  }
+  return { options, unknownOptions };
+}
+
+// The value, or null with a `non-literal-option` marker when there is none.
+// A later duplicate key replaces an earlier one, as in JavaScript.
+function literalOption<T>(
+  value: T | undefined,
+  property: t.Node,
+  ctx: ReaderContext,
+): T | null {
+  if (value === undefined) {
+    ctx.marker('non-literal-option', property);
+    return null;
+  }
+  return value;
+}
+
+// `true`, a string literal (stored as a one-item array), or an array of
+// string literals.
+function searchableOf(node: t.Node): true | string[] | undefined {
+  let value = unwrap(node);
+  if (value.type === 'BooleanLiteral') {
+    return value.value ? true : undefined;
+  }
+  let single = stringValue(value);
+  if (single !== undefined) {
+    return [single];
+  }
+  if (value.type !== 'ArrayExpression') {
+    return undefined;
+  }
+  let items: string[] = [];
+  for (let element of value.elements) {
+    let item = element ? stringValue(element) : undefined;
+    if (item === undefined) {
+      return undefined;
+    }
+    items.push(item);
+  }
+  return items;
+}
+
+// A JSON-like literal. `$this.<path>` interpolations are plain strings, and
+// kept as they are; any other expression makes the whole value unreadable.
+function jsonLikeOf(node: t.Node): JsonLike | undefined {
+  let value = unwrap(node);
+  switch (value.type) {
+    case 'NullLiteral':
+      return null;
+    case 'BooleanLiteral':
+    case 'NumericLiteral':
+      return value.value;
+    case 'UnaryExpression':
+      return value.operator === '-' && value.argument.type === 'NumericLiteral'
+        ? -value.argument.value
+        : undefined;
+    case 'StringLiteral':
+    case 'TemplateLiteral':
+      return stringValue(value);
+    case 'ArrayExpression': {
+      let items: JsonLike[] = [];
+      for (let element of value.elements) {
+        let item =
+          element && element.type !== 'SpreadElement'
+            ? jsonLikeOf(element)
+            : undefined;
+        if (item === undefined) {
+          return undefined;
+        }
+        items.push(item);
+      }
+      return items;
+    }
+    case 'ObjectExpression': {
+      let object: { [key: string]: JsonLike } = {};
+      for (let property of value.properties) {
+        let key =
+          property.type === 'ObjectProperty'
+            ? property.key.type === 'NumericLiteral' && !property.computed
+              ? String(property.key.value)
+              : memberName(property)
+            : undefined;
+        let item =
+          key !== undefined && property.type === 'ObjectProperty'
+            ? jsonLikeOf(property.value)
+            : undefined;
+        if (key === undefined || item === undefined) {
+          return undefined;
+        }
+        object[key] = item;
+      }
+      return object;
+    }
+    default:
+      return undefined;
+  }
+}
+
+// `@operation static name = { … } satisfies OperationDeclaration`. A
+// declaration the parser can't read statically, or an `@operation` on
+// anything but a static property, is an `operation-form` marker in place of
+// the declaration.
+function readOperation(
+  member: t.ClassProperty | t.ClassMethod | t.ClassAccessorProperty,
+  ctx: ReaderContext,
+): OperationIR | undefined {
+  let name = memberName(member);
+  if (name === undefined) {
+    // The marker sits inside the class's span.
+    ctx.marker('operation-form', member.key);
+    return undefined;
+  }
+  let declaration: JsonLike | Unread;
+  if (member.type !== 'ClassProperty' || !member.static || !member.value) {
+    declaration = ctx.marker('operation-form', member);
+  } else {
+    let read = readOperationDeclaration(member.value, ctx);
+    declaration =
+      'value' in read
+        ? read.value
+        : ctx.marker('operation-form', read.unreadable);
+  }
+  return { name, declaration, span: spanOf(member) };
+}

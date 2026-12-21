@@ -5,13 +5,21 @@ import { baseRealmAliasURL } from '../realm-prefixes.ts';
 import type { ImportBinding } from './types.ts';
 
 // The platform modules whose exports the parser treats as platform names.
-export type PlatformModule = 'card-api' | 'enum' | 'mark-definition' | 'bxl';
+// `runtime-common` is read only for the serialization symbols.
+export type PlatformModule =
+  | 'card-api'
+  | 'enum'
+  | 'mark-definition'
+  | 'operations'
+  | 'bxl'
+  | 'runtime-common';
 
 const BASE_PREFIX = '@cardstack/base/';
 const BASE_MODULES = new Set<PlatformModule>([
   'card-api',
   'enum',
   'mark-definition',
+  'operations',
 ]);
 
 // The platform module an import specifier names, or undefined when it names
@@ -24,6 +32,9 @@ export function platformModuleOf(
 ): PlatformModule | undefined {
   if (specifier === '@cardstack/bxl') {
     return 'bxl';
+  }
+  if (specifier === '@cardstack/runtime-common') {
+    return 'runtime-common';
   }
   let path: string | undefined;
   let prefixSpelling = false;
@@ -105,4 +116,53 @@ export class PlatformNames {
     let found = this.of(node);
     return found?.module === module && found.name === name;
   }
+
+  // The platform function an expression statically spells, if any. These may
+  // appear only in static forms (ADR 066 §1.3).
+  functionOf(node: t.Node): PlatformName | undefined {
+    let found = this.of(node);
+    return found && PLATFORM_FUNCTIONS[found.module]?.includes(found.name)
+      ? found
+      : undefined;
+  }
+
+  // The serialization symbol a computed class key spells, if any. Realm and
+  // base realm code imports these from the card API and from
+  // `@cardstack/runtime-common`, so either module counts.
+  symbolOf(node: t.Node): SerializationSymbol | undefined {
+    let found = this.of(node);
+    if (
+      (found?.module === 'card-api' || found?.module === 'runtime-common') &&
+      (SERIALIZATION_SYMBOLS as readonly string[]).includes(found.name)
+    ) {
+      return found.name as SerializationSymbol;
+    }
+    return undefined;
+  }
+
+  // Whether `name` is a namespace import of a module that exports platform
+  // functions, so a computed member of it may reach one.
+  isPlatformNamespace(name: string): boolean {
+    let module = this.#namespaces.get(name);
+    return module !== undefined && module in PLATFORM_FUNCTIONS;
+  }
 }
+
+const PLATFORM_FUNCTIONS: Partial<Record<PlatformModule, string[]>> = {
+  'card-api': ['field', 'contains', 'containsMany', 'linksTo', 'linksToMany'],
+  operations: ['operation'],
+  enum: ['default'],
+  'mark-definition': ['markDefinition'],
+  bxl: ['bxl', 'expression', 'expr', 'fx', 'jq'],
+};
+
+export const SERIALIZATION_SYMBOLS = [
+  'primitive',
+  'fieldSerializer',
+  'serialize',
+  'deserialize',
+  'queryableValue',
+  'formatQuery',
+] as const;
+
+export type SerializationSymbol = (typeof SERIALIZATION_SYMBOLS)[number];
