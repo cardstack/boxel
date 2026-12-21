@@ -190,6 +190,12 @@ export async function admitRunForward(
           `${admission.message} Boxel ended the run. A realm administrator should raise the AI spending limit in this automation and then resume the automation.`,
           `run ${run.runId}: ${admission.message}`,
         );
+      case 'insufficient-credits':
+        return refuse(
+          403,
+          admission.message,
+          `run ${run.runId}: ${admission.message}`,
+        );
       case 'run-not-running':
       case 'missing-run':
         return refuse(401, 'The automation run is not running');

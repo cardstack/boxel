@@ -165,10 +165,14 @@ export interface AutomationRun extends AutomationRunCounts {
   // Milliseconds of prerender tab time the run's script took, summed over
   // the attempts that ran it (see `addAutomationRunTabTime`).
   prerenderTabMs: number;
-  // The most the run can cost, in whole credits, which its admission held
-  // against its identity's balance (see `holdAutomationRunCredits`). Null
-  // until the spending check admits it.
+  // What the run's admission held against its identity's balance, in whole
+  // credits (see `holdAutomationRunCredits`). Null until the spending check
+  // admits it.
   costCeilingCredits: number | null;
+  // The part of that hold that covers the run's AI: an estimate from its
+  // automation's past runs. Null when there was none to estimate from, and
+  // then the run's hold grows with what its AI reserves instead.
+  aiHoldCredits: number | null;
   // When that hold stopped counting (`releaseAutomationRunCreditHold`).
   creditHoldReleasedAt: string | null;
   createdAt: string;
@@ -682,9 +686,10 @@ export async function recordAutomationRunAdmitted(
   ]);
 }
 
-// Holds `credits`, the most the run can cost, against its identity's balance
-// and its automation's credit caps while it is in flight (see
-// `creditsHeldByRunsInFlight`). Refused unless the run is running and
+// Holds `credits` against the run's identity's balance and its automation's
+// credit caps while it is in flight (see `creditsHeldByRunsInFlight`): the
+// most its compute and network can cost, plus `aiHoldCredits`, the estimate
+// of its AI, when there is one. Refused unless the run is running and
 // `attempt` owns it. A retry's admission holds again, replacing what the
 // earlier attempt held.
 export async function holdAutomationRunCredits(
@@ -692,6 +697,7 @@ export async function holdAutomationRunCredits(
   id: string,
   attempt: number,
   credits: number,
+  aiHoldCredits: number | null = null,
 ): Promise<AutomationRun | undefined> {
   if (!Number.isInteger(credits) || credits < 0) {
     throw new Error(
@@ -701,6 +707,8 @@ export async function holdAutomationRunCredits(
   return await updateOwned(dbAdapter, id, attempt, [
     'cost_ceiling_credits =',
     param(credits),
+    ', ai_hold_credits =',
+    param(aiHoldCredits),
     ', credit_hold_released_at = NULL',
   ]);
 }
@@ -734,13 +742,16 @@ export const UNRELEASED_RUN_HOLD_SECONDS = 60 * 60;
 // than `excludeRunId` when one is named: those of `actsAs` (the balance check), or those of
 // `automationId`'s runs that aren't Previews or Run nows (the credit caps).
 //
-// A run holds its cost ceiling, less what the ledger has charged it for AI,
-// plain and batched (each AI request is charged as it finishes and each
-// batch once it ends, so the balance already shows them, and the run's AI
-// spending cap, which the ceiling covers, counts both). Only ledger charges
-// count: a request whose cost couldn't be learned
-// adds its reservation to `ai_credits_spent` but charges nothing, so the
-// hold keeps covering it. A run holds from its admission until its hold is
+// A run holds what its admission recorded, less what the ledger has charged
+// it for AI, plain and batched: a request is charged as it finishes and a
+// batch once it ends, and from then the balance shows it (ADR 067 §1.2).
+// What its admission recorded covers its AI with an estimate from its
+// automation's past runs (`ai_hold_credits`). A run admitted with no estimate
+// also holds what it has spent and reserved on its AI spending cap, so its
+// hold grows with each request or batch it reserves; a request whose cost
+// couldn't be learned adds its reservation to `ai_credits_spent` but charges
+// nothing, so the hold keeps covering it. A run holds from its admission
+// until its hold is
 // released (`releaseAutomationRunCreditHold`), or for at most
 // `UNRELEASED_RUN_HOLD_SECONDS` after it ends.
 export async function creditsHeldByRunsInFlight(
@@ -752,6 +763,12 @@ export async function creditsHeldByRunsInFlight(
 ): Promise<number> {
   return (await creditHoldOfRunsInFlight(querier, filter)).credits;
 }
+
+// What a run aliased `r`, joined to its ledger AI charges as `ai`, holds
+// before the floor at 0 (see `creditsHeldByRunsInFlight`).
+const RUN_HOLD = [
+  '(r.cost_ceiling_credits + CASE WHEN r.ai_hold_credits IS NULL THEN r.ai_credits_spent + r.ai_credits_reserved ELSE 0 END - COALESCE(ai.charged, 0))',
+] as Expression;
 
 // Credits held, and how many runs hold them.
 export interface CreditHold {
@@ -769,10 +786,14 @@ export async function creditHoldOfRunsInFlight(
   ) & { excludeRunId?: string },
 ): Promise<CreditHold> {
   let [row] = await querier([
-    'SELECT COALESCE(SUM(GREATEST(r.cost_ceiling_credits - COALESCE(ai.charged, 0), 0)), 0) AS held,',
-    // A run whose AI charges have reached its ceiling holds nothing, so it
-    // isn't one of the runs a refusal says hold credits.
-    'COALESCE(SUM(CASE WHEN r.cost_ceiling_credits - COALESCE(ai.charged, 0) > 0 THEN 1 ELSE 0 END), 0) AS runs',
+    'SELECT COALESCE(SUM(GREATEST(',
+    ...RUN_HOLD,
+    ', 0)), 0) AS held,',
+    // A run whose hold nets to nothing isn't one of the runs a refusal says
+    // hold credits.
+    'COALESCE(SUM(CASE WHEN',
+    ...RUN_HOLD,
+    '> 0 THEN 1 ELSE 0 END), 0) AS runs',
     'FROM automation_runs r LEFT JOIN LATERAL (',
     "SELECT -SUM(l.credit_amount) AS charged FROM credits_ledger l WHERE l.run_id = r.id AND l.charge_kind IN ('ai', 'batched_ai')",
     ') ai ON true',
@@ -2125,6 +2146,8 @@ function runFromRow(row: Record<string, PgPrimitive>): AutomationRun {
       row.cost_ceiling_credits == null
         ? null
         : Number(row.cost_ceiling_credits),
+    aiHoldCredits:
+      row.ai_hold_credits == null ? null : Number(row.ai_hold_credits),
     creditHoldReleasedAt: iso(row.credit_hold_released_at),
     createdAt: iso(row.created_at)!,
     startedAt: iso(row.started_at),

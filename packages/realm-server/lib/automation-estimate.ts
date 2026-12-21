@@ -55,18 +55,15 @@ export interface RunCostCaps {
 
 // The most one run's compute, network and AI can cost under its caps, in
 // credits, before rounding. This is the one place that ceiling is computed:
-// an automation's minimum balance (ADR 029 §1.5, "the most one of its runs
-// can cost") comes from `runCostCeiling` too (`automation-spending.ts`), so
-// the balance a run is admitted against and the estimate shown at switch-on
-// can't drift apart.
+// the estimate shown at switch-on, and an automation's minimum balance
+// (`automation-spending.ts`), which prices it with an estimate of the run's
+// AI from its automation's past runs in place of the cap (ADR 067 §1.2). So
+// the two can't drift apart.
 //
 // The AI part is the AI spending cap once, whether or not the automation
-// batches AI requests (ADR 067 §1.2). The cap already bounds the run's
-// batches and their fallbacks: each batch reserves its worst case at the
-// batch price plus its worst case at the normal price against it. Between
-// passes, the run's unsettled batches hold what they reserved
-// (`creditsHeldByUnsettledAIBatches`), and the admission of the run's next
-// pass leaves them out, since its own hold covers them again.
+// batches AI requests. The cap already bounds the run's batches and their
+// fallbacks: each batch reserves its worst case at the batch price plus its
+// worst case at the normal price against it.
 //
 // The ceiling leaves out the indexing the run's writes cause (ADR 029 §1.5).
 // That time depends on how many cards link to what the run wrote, which no

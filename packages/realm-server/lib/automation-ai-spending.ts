@@ -1,6 +1,5 @@
 import {
   CREDITS_PER_USD,
-  reserveAutomationRunAICredits,
   settleAutomationRunAICredits,
   type DBAdapter,
 } from '@cardstack/runtime-common';
@@ -14,6 +13,10 @@ import {
   boxelCreditsText,
   creditsText,
 } from '@cardstack/runtime-common/automation-spend';
+import {
+  insufficientCreditsForAIMessage,
+  reserveRunAICreditsWithinBalance,
+} from './automation-spending.ts';
 
 // A run's AI spending cap, enforced before each AI request is sent
 // (ADR 029 §1.5). The server prices the request's worst case (its input and
@@ -21,6 +24,8 @@ import {
 // and reserves it on the run row against the automation's `aiCredits` cap.
 // The reservation counts against the cap until the request's actual cost
 // replaces it, so requests in flight at once can't between them pass the cap.
+// It is also checked against the balance of the person the run acts as, and
+// adds to the run's credit hold (ADR 067 §1.2).
 // A batch reserves on the same cap when it is submitted
 // (`realm-procedures/procedures/ai-batches.ts`).
 
@@ -41,11 +46,13 @@ export type AutomationRunAIAdmission =
   | {
       kind: 'refused';
       // `over-cap`: the run's AI spending plus this request's worst case
-      // would pass the cap. An `AIRequestCostRefusal`: the request's worst
+      // would pass the cap. `insufficient-credits`: the balance of the
+      // person the run acts as doesn't cover the request's worst case. An `AIRequestCostRefusal`: the request's worst
       // case can't be priced (`aiRequestCostCeiling`). `run-not-running` and
       // `missing-run`: the run can't make requests.
       reason:
         | 'over-cap'
+        | 'insufficient-credits'
         | AIRequestCostRefusal
         | 'run-not-running'
         | 'missing-run';
@@ -78,14 +85,19 @@ export async function admitAutomationRunAIRequest(
   }
   let { ceiling } = priced;
   let credits = ceiling.credits;
-  let reservation = await reserveAutomationRunAICredits(
-    dbAdapter,
+  let reservation = await reserveRunAICreditsWithinBalance(dbAdapter, {
     runId,
     credits,
-    aiCreditsCap,
-    attempt !== undefined ? { attempt } : {},
-  );
+    cap: aiCreditsCap,
+    attempt,
+  });
   switch (reservation.kind) {
+    case 'insufficient-credits':
+      return {
+        kind: 'refused',
+        reason: 'insufficient-credits',
+        message: insufficientCreditsForAIMessage('this AI request', credits),
+      };
     case 'reserved':
       return {
         kind: 'admitted',

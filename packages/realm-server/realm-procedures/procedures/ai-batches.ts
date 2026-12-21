@@ -8,7 +8,6 @@ import {
   listAIBatchesForRun,
   recordAIBatchReadByRun,
   recordAIBatchResultsRead,
-  reserveAutomationRunAICredits,
   shrinkAutomationRunAIReservation,
   keepRunJournalAndBase,
   giveBackAIBatchRequestCalls,
@@ -34,6 +33,10 @@ import { outboundSettings } from '../../lib/outbound/client.ts';
 import { currentPricing } from '../../lib/pricing.ts';
 import { checkAutomationModel } from '../../lib/automation-models.ts';
 import { settleAutomationRunAIRequest } from '../../lib/automation-ai-spending.ts';
+import {
+  insufficientCreditsForAIMessage,
+  reserveRunAICreditsWithinBalance,
+} from '../../lib/automation-spending.ts';
 import {
   estimateAIBatch,
   openRouterModelsRealmURL,
@@ -140,10 +143,11 @@ const log = logger('ai-batches');
 // ends, so the submit records the batch (its run, the person that run acts
 // as, its request count, the most it can cost, its deadline and its status)
 // for the settle job to bill. A batch can't be canceled, so a recorded batch
-// is always billed. Before it is sent, the batch reserves twice its requests'
-// worst case at the model's listed price on the run's AI spending cap, in
-// one statement (ADR 030 §1.4), and a batch that would pass the cap is
-// refused. The reservation is released when the batch isn't submitted, and
+// is always billed. Before it is sent, the batch reserves its requests' worst
+// case at the model's batch price plus their worst case at the listed price,
+// for the requests a late batch's run sends at the normal price, on the run's
+// AI spending cap, in one statement (ADR 067 §1.1), and a batch that would
+// pass the cap is refused. The reservation is released when the batch isn't submitted, and
 // otherwise held on the batch's row for the settle job to settle.
 
 interface SubmitBody {
@@ -1003,13 +1007,20 @@ async function reserveBatch(
   },
 ): Promise<{ reservationId: string; reservedCredits: number } | Refusal> {
   let credits = batchCredits + listedCredits;
-  let reservation = await reserveAutomationRunAICredits(
-    dbAdapter,
-    run.id,
+  let reservation = await reserveRunAICreditsWithinBalance(dbAdapter, {
+    runId: run.id,
     credits,
-    aiCreditsCap,
-  );
+    cap: aiCreditsCap,
+  });
   switch (reservation.kind) {
+    case 'insufficient-credits':
+      return forbidden(
+        requester,
+        insufficientCreditsForAIMessage(
+          `this batch of ${requestCount} requests`,
+          credits,
+        ),
+      );
     case 'reserved':
       return {
         reservationId: reservation.reservationId,

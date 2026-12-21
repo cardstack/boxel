@@ -48,8 +48,9 @@ export interface AIBatch {
   // output-token limit at the model's listed batch price.
   estimatedUsd: number;
   // The reservation the batch holds on the submitting run's AI spending cap,
-  // at twice its requests' worst case at the normal price, for the settle job
-  // to settle when the batch ends.
+  // its requests' worst case at the batch price plus their worst case at the
+  // normal price (ADR 067 §1.1), for the settle job to settle when the batch
+  // ends.
   runAIReservation: string;
   // The credits that reservation holds. Null on a row recorded without them
   // (see `creditsHeldByUnsettledAIBatches` for what such a row holds).
@@ -187,17 +188,20 @@ export interface AIBatchSettlementResult {
 // until the settle job bills it, a batch holds what it reserved on its run's
 // AI spending cap: its requests' worst case at the batch price, plus their
 // worst case at the normal price for the requests the run's next pass sends
-// when it misses its deadline (ADR 067 §1.1).
+// when it misses its deadline (ADR 067 §1.1). A run's batches together hold
+// no more than the estimate of its AI its admission held
+// (`ai_hold_credits`), when it held one (ADR 067 §1.2).
 //
 // A row recorded without `reserved_credits` holds the reservation its run's
 // row still names (`ai_reservations`). A row whose reservation is gone too
 // holds twice its estimate. The estimate is the most the batch can be
 // billed, so twice it covers the batch's own bill with headroom.
 //
-// The admission of a run's next pass names that run in `excludeRunId`: the
-// run's AI spending cap counts its batches' reservations, and the minimum
-// balance the pass is admitted against covers that cap, so counting the
-// run's batches too would hold them twice.
+// The admission of a run's next pass names that run in `excludeRunId` for
+// the credit caps: its batches are part of the run that check already let
+// start (ADR 067 §1.3). For the balance it names the run when the pass will
+// hold an estimate of the run's AI, which covers its batches; a pass with no
+// estimate counts them, since its hold doesn't.
 //
 // A batch stops holding `AI_BATCH_HOLD_SECONDS` after it was submitted. By
 // then OpenRouter has deleted its results (a `410`, 30 days after submit),
@@ -207,9 +211,9 @@ export interface AIBatchSettlementResult {
 // longer keeps the payer short or takes from the automation's caps.
 //
 // While the submitting run's own credit hold counts
-// (`creditsHeldByRunsInFlight`), that hold already covers the batch: the
-// run's cost ceiling includes its AI spending cap, which the batch's
-// reservation counts against. So a batch holds only once its run's hold has
+// (`creditsHeldByRunsInFlight`), that hold already covers the batch: it
+// counts what the run has reserved on its AI spending cap, the batch's
+// reservation included. So a batch holds only once its run's hold has
 // stopped counting, or its run's row is gone.
 // 30 days until OpenRouter deletes a batch's results, and a day of slack for
 // the settle pass that bills the `410`.
@@ -241,9 +245,11 @@ export async function creditHoldOfUnsettledAIBatches(
 ): Promise<BatchCreditHold> {
   let [row] = await querier([
     'SELECT COALESCE(SUM(held), 0) AS held, COUNT(run_id) AS runs, COALESCE(MAX(held), 0) AS largest FROM (',
-    'SELECT b.run_id, SUM(COALESCE(b.reserved_credits, CAST(r.ai_reservations ->> b.run_ai_reservation AS numeric), b.estimated_usd *',
+    // LEAST ignores a null, so a run with no AI estimate holds its batches'
+    // whole reservations.
+    'SELECT b.run_id, LEAST(SUM(COALESCE(b.reserved_credits, CAST(r.ai_reservations ->> b.run_ai_reservation AS numeric), b.estimated_usd *',
     param(2 * CREDITS_PER_USD),
-    ')) AS held FROM ai_batches b LEFT JOIN automation_runs r ON r.id = b.run_id',
+    ')), MAX(r.ai_hold_credits)) AS held FROM ai_batches b LEFT JOIN automation_runs r ON r.id = b.run_id',
     'WHERE b.settled_at IS NULL',
     'AND b.submitted_at > now() - make_interval(secs =>',
     param(AI_BATCH_HOLD_SECONDS),
@@ -1120,7 +1126,7 @@ export async function recordAIBatchResultsRead(
 // A pass that may batch can still send requests at the normal price: those
 // waiting together that name different models, those past the journal's
 // size, a batch the realm server refuses at submit (such as one whose
-// reservation of twice its worst case would pass `aiCredits`), and a late
+// reservation would pass `aiCredits`), and a late
 // batch's requests. Each of those is named by a log line of its own, and
 // gives no reason here.
 export type UnbatchedAIReason =
