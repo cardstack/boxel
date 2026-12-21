@@ -20,7 +20,10 @@ import {
   CAP_LABELS,
   type AutomationCaps,
 } from './automation-declaration.ts';
-import type { AutomationVersion } from './automation-key-approval.ts';
+import {
+  capAboveCeiling,
+  type AutomationVersion,
+} from './automation-key-approval.ts';
 
 export interface RaisedCap {
   cap: keyof AutomationCaps;
@@ -80,23 +83,11 @@ export function versionChanges(
     raisedCaps: AUTOMATION_CAP_NAMES.flatMap((cap) => {
       let from = approved.caps?.[cap];
       let to = current.caps[cap];
-      return isAbove(to, from) ? [{ cap, from: from!, to }] : [];
+      return capAboveCeiling(to, from) ? [{ cap, from: from!, to }] : [];
     }),
     script: approved.scriptHash !== current.scriptHash,
     params,
   };
-}
-
-// Whether a cap is above the ceiling an approval recorded for it. A ceiling
-// the approval didn't record, or recorded as no limit, bounds nothing.
-function isAbove(
-  cap: number | null,
-  ceiling: number | null | undefined,
-): boolean {
-  if (ceiling === undefined || ceiling === null) {
-    return false;
-  }
-  return cap === null || cap > ceiling;
 }
 
 // One of an automation's caps as the approve page lists it: what the key's
@@ -131,14 +122,15 @@ export function capLimitsOf(
       ...(ceiling !== undefined
         ? { approved: { value: ceiling, text: capText(cap, ceiling) } }
         : {}),
-      raised: isAbove(value, ceiling),
+      raised: capAboveCeiling(value, ceiling),
     };
   });
 }
 
 // A cap's value in the units the automation card edits it in: data in
 // megabytes, run time in minutes when it is whole minutes, AI spending in
-// credits.
+// credits. Data keeps every digit down to the byte, so two different caps
+// never read the same.
 export function capText(
   cap: keyof AutomationCaps,
   value: number | null,
@@ -146,7 +138,8 @@ export function capText(
   if (value === null) {
     return 'no limit';
   }
-  let count = (n: number) => n.toLocaleString('en-US');
+  let count = (n: number) =>
+    n.toLocaleString('en-US', { maximumFractionDigits: 6 });
   switch (cap) {
     case 'responseBytes':
       return value >= 1_000_000

@@ -375,19 +375,27 @@ export async function versionKeyOf(
   };
 }
 
+// Whether a cap is above the ceiling an approval recorded for it. A ceiling
+// the approval didn't record, or recorded as no limit, bounds nothing; a cap
+// that is no limit, or missing, is above any ceiling.
+export function capAboveCeiling(
+  cap: number | null | undefined,
+  ceiling: number | null | undefined,
+): boolean {
+  if (ceiling === null || ceiling === undefined) {
+    return false;
+  }
+  return !(typeof cap === 'number' && cap <= ceiling);
+}
+
 // Whether every cap in `current` is at or below its ceiling in `approved`.
 export function capsWithin(
   current: AutomationCapCeilings,
   approved: AutomationCapCeilings,
 ): boolean {
-  return AUTOMATION_CAP_NAMES.every((name) => {
-    let ceiling = approved[name];
-    if (ceiling === null || ceiling === undefined) {
-      return true;
-    }
-    let cap = current[name];
-    return typeof cap === 'number' && cap <= ceiling;
-  });
+  return AUTOMATION_CAP_NAMES.every(
+    (name) => !capAboveCeiling(current[name], approved[name]),
+  );
 }
 
 // Whether an approval of `approved` matches the automation at `current`:

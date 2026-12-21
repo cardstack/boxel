@@ -509,7 +509,13 @@ class Approve extends Component<{ Args: ApproveArgs }> {
                                   data-test-approve-limits-raised
                                 >{{raisedPhrase
                                     automation.limits
-                                  }}</span></span></:trigger>
+                                  }}</span></span><VisuallyHidden>
+                                for
+                                {{if
+                                  automation.title
+                                  automation.title
+                                  automation.id
+                                }}</VisuallyHidden></:trigger>
                             <:default>
                               <table class='limits' data-test-approve-limits>
                                 <thead>

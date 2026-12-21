@@ -913,7 +913,7 @@ module('Integration | approve pages', function (hooks) {
       .dom(
         '[data-test-approve-limits-toggle] [data-test-pretui-collapsible-trigger]',
       )
-      .hasText('Limits', 'nothing was raised on a first approval')
+      .hasText('Limits for Bot 1', 'nothing was raised on a first approval')
       .hasAttribute('aria-expanded', 'false');
     assert.deepEqual(
       [...document.querySelectorAll('[data-test-approve-limits] th')].map((e) =>
@@ -959,6 +959,15 @@ module('Integration | approve pages', function (hooks) {
     assert
       .dom('[data-test-approve-limits-raised]', raisedBot)
       .hasText('· 1 raised');
+    assert.deepEqual(
+      [
+        ...document.querySelectorAll(
+          '[data-test-approve-limits-toggle] [data-test-pretui-collapsible-trigger]',
+        ),
+      ].map((e) => e.textContent?.replace(/\s+/g, ' ').trim()),
+      ['Limits · 1 raised for Bot 1', 'Limits for Bot 2'],
+      'each trigger names its automation to a screen reader',
+    );
     assert
       .dom('[data-test-approve-limits-raised]', firstBot)
       .hasNoText('an automation approved for the first time raised nothing');
