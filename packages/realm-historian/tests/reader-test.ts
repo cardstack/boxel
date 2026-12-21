@@ -1258,8 +1258,14 @@ module('reader', (hooks) => {
   });
 
   test('a read of a fresh HEAD whose objects are not visible yet waits for them, but answers an unknown revision at once', async (assert) => {
-    let first = await record([await put('Author/jane.json', '{"v":1}', 'A')]);
-    let second = await record([await put('Post/hello.json', '{"v":2}', 'A')]);
+    let first = await record([
+      await put('Author/jane.json', '{"v":1}', 'A'),
+      await put('big.log', 'a'.repeat(100), 'A'),
+    ]);
+    let second = await record([
+      await put('Post/hello.json', '{"v":2}', 'A'),
+      await grow('big.log', 'b'.repeat(2000)),
+    ]);
     let store = new ObjectStore(gitDir);
     let fresh = (
       await git(
@@ -1275,6 +1281,7 @@ module('reader', (hooks) => {
       .trim()
       .split('\n');
     let hello = await blobAt(second, 'Post/hello.json');
+    let marker = await blobAt(second, `big.log/${SIZE_ONLY_MARKER_NAME}`);
     let hiddenDir = join(root, 'hidden');
     await mkdir(hiddenDir);
     // Hides the objects, as another host's file system client can when it
@@ -1291,34 +1298,57 @@ module('reader', (hooks) => {
     let patient = reader({
       missingObjectRetryDelaysMs: Array.from({ length: 40 }, () => 50),
     });
-
-    // The commit, its trees and the new blob.
-    assert.strictEqual(fresh.length, 4, 'the new revision wrote four objects');
-    let [listing, file] = await Promise.all([
-      history({}, patient),
-      patient.readAtRevision(realm.id, second, 'Post/hello.json'),
-      hiddenFor300ms(fresh),
-    ]);
-    assert.deepEqual(ids(listing), [second, first]);
-    assert.strictEqual(listing.revisions[0].changes[0].size, 7);
-    assert.true(
-      listing.revisions[0].changes[0].diff?.includes('+{"v":2}'),
-      'the new revision has its diff',
-    );
-    assert.deepEqual(file, {
-      kind: 'file',
+    let helloFile = {
+      kind: 'file' as const,
       content: '{"v":2}',
       binary: false,
       size: 7,
-    });
+    };
 
-    // Only the blob, which `cat-file --batch-check` reports missing without
-    // failing.
-    let [again] = await Promise.all([
+    // The commit, its trees, the new blob and the size-only marker.
+    assert.strictEqual(fresh.length, 6, 'the new revision wrote six objects');
+    let [listing, file, older] = await Promise.all([
+      history({}, patient),
       patient.readAtRevision(realm.id, second, 'Post/hello.json'),
-      hiddenFor300ms([hello]),
+      // `merge-base` fails on the new HEAD.
+      patient.readAtRevision(realm.id, first, 'Author/jane.json'),
+      hiddenFor300ms(fresh),
     ]);
-    assert.strictEqual(again.kind, 'file');
+    assert.deepEqual(ids(listing), [second, first]);
+    let change = listing.revisions[0].changes.find(
+      ({ path }) => path === 'Post/hello.json',
+    );
+    assert.strictEqual(change?.size, 7);
+    assert.true(
+      change?.diff?.includes('+{"v":2}'),
+      'the new revision has its diff',
+    );
+    assert.deepEqual(file, helloFile);
+    assert.strictEqual(older.kind, 'file');
+
+    // Only blobs, which `cat-file --batch-check` reports missing without
+    // failing.
+    let [again, directory] = await Promise.all([
+      patient.readAtRevision(realm.id, second, 'Post/hello.json'),
+      patient.readAtRevision(realm.id, second, '/'),
+      hiddenFor300ms([hello, marker]),
+    ]);
+    assert.deepEqual(again, helloFile);
+    assert.deepEqual(
+      directory.kind === 'directory'
+        ? directory.entries.find(({ name }) => name === 'big.log')
+        : directory,
+      { name: 'big.log', kind: 'file' },
+      'a size-only entry is still a file',
+    );
+
+    // A commit below a HEAD that is visible.
+    await record([await put('Author/jane.json', '{"v":3}')]);
+    let [below] = await Promise.all([
+      patient.readAtRevision(realm.id, second, 'Post/hello.json'),
+      hiddenFor300ms([second]),
+    ]);
+    assert.deepEqual(below, helloFile);
 
     let began = Date.now();
     assert.deepEqual(

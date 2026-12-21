@@ -113,10 +113,14 @@ export class MissingObjectError extends Error {
 // What git prints when it can't find an object it needs: `unable to read
 // tree (<id>)` and `unable to read <id>` from `log` and `diff-tree`, `bad
 // object` from `log`, `Could not read` and `not a tree object` from
-// `ls-tree`, `bad file` from `cat-file blob`, and `Not a valid object name`
-// from `merge-base`. A corrupt object fails at once, since it won't mend.
+// `ls-tree`, `bad file` from `cat-file blob`, and `Not a valid commit name`
+// from `merge-base` (`object name` for a name that doesn't resolve). A
+// corrupt object fails at once, since it won't mend.
 const MISSING_OBJECT_STDERR =
-  /unable to read|bad object|could not read|not a tree object|bad file|not a valid object name/i;
+  /unable to read|bad object|could not read|not a tree object|bad file|not a valid (object|commit) name/i;
+// How far back `#recentCommitsReadable` reads: well past the seconds
+// another host's file system client can take to show a new object.
+const RECENT_COMMITS_WINDOW_SECONDS = 60;
 const CORRUPT_OBJECT_STDERR = /corrupt|inflate/i;
 
 function isMissingObject(error: unknown): error is Error {
@@ -302,7 +306,11 @@ export class GitRealmHistoryReader implements RealmHistoryReader {
           throw error;
         }
         log.warn(
-          `${operation} of realm ${realmId} found an object missing on attempt ${attempt + 1}; retrying in ${delayMs}ms: ${error.message.trim()}`,
+          `${operation} of realm ${realmId} found an object missing on attempt ${attempt + 1}; retrying in ${delayMs}ms: ${
+            error instanceof GitCommandError
+              ? error.stderr.trim().split('\n')[0]
+              : error.message
+          }`,
         );
         await new Promise((resolve) => setTimeout(resolve, delayMs));
         await this.#refreshObjectDirectories(
@@ -648,8 +656,8 @@ export class GitRealmHistoryReader implements RealmHistoryReader {
   // isn't in the realm's history. `rev-parse --verify --quiet` exits 1 for
   // anything that names no commit, an ambiguous abbreviation included; any
   // other failure, such as a corrupt object, is an error. It exits 1 for a
-  // commit it can't find too, so a revision is only not found when `main`'s
-  // own commit, the one written last, is there.
+  // commit it can't find too, so a revision is only not found once every
+  // recent commit on `main` can be read.
   async #resolveOnMain(
     gitDir: string,
     main: string,
@@ -664,10 +672,7 @@ export class GitRealmHistoryReader implements RealmHistoryReader {
       { okExitCodes: [1] },
     );
     if (resolved.exitCode !== 0) {
-      let [head] = await this.#describe(gitDir, [main]);
-      if (!head) {
-        throw new MissingObjectError(main);
-      }
+      await this.#recentCommitsReadable(gitDir, [main]);
       return undefined;
     }
     let id = resolved.stdout.toString('utf8').trim();
@@ -677,6 +682,46 @@ export class GitRealmHistoryReader implements RealmHistoryReader {
       { okExitCodes: [1] },
     );
     return exitCode === 0 ? id : undefined;
+  }
+
+  // Reads the commits on `main` from the last minute, which fails, and so
+  // retries the read, when one of them isn't visible on this host yet. A
+  // commit git reports missing without failing is only absent once they
+  // all read. The walk stops at the first older commit.
+  async #recentCommitsReadable(gitDir: string, tips: string[]): Promise<void> {
+    let since = Math.floor(Date.now() / 1000) - RECENT_COMMITS_WINDOW_SECONDS;
+    await this.#git.run(gitDir, ['rev-list', `--since=${since}`, ...tips]);
+  }
+
+  // The entries at `paths` under the tree `treeish` names, by path. Unlike
+  // `#describe`, it never reads the entries' own objects, so an entry is
+  // found even when its blob isn't visible yet, and a tree on the way that
+  // isn't fails the command.
+  async #entries(
+    gitDir: string,
+    treeish: string,
+    paths: string[],
+  ): Promise<Map<string, { type: string; id: string }>> {
+    let entries = new Map<string, { type: string; id: string }>();
+    if (paths.length === 0) {
+      return entries;
+    }
+    let { stdout } = await this.#git.run(gitDir, [
+      'ls-tree',
+      '-z',
+      treeish,
+      '--',
+      ...paths,
+    ]);
+    for (let record of stdout.toString('utf8').split('\0')) {
+      if (record === '') {
+        continue;
+      }
+      let tab = record.indexOf('\t');
+      let [, type, id] = record.slice(0, tab).split(' ');
+      entries.set(record.slice(tab + 1), { type, id });
+    }
+    return entries;
   }
 
   // Where a listing resumes after `before`: just below it, after the
@@ -854,21 +899,37 @@ export class GitRealmHistoryReader implements RealmHistoryReader {
     if (status === 'M') {
       return listed;
     }
-    let names: string[] = [];
-    for (let { record, changes } of listed) {
-      for (let change of changes) {
-        let at = status === 'D' ? record.id : record.parent;
-        names.push(at ? `${at}:${change.path}` : '');
-        names.push(at ? `${at}:${change.path}${MARKER_SUFFIX}` : '');
-      }
-    }
-    let objects = await this.#describe(gitDir, names);
-    let index = 0;
+    let at = ({ record }: Listed) =>
+      status === 'D' ? record.id : record.parent;
+    // Each path's entry, then the marker of each that is a tree: `ls-tree`
+    // doesn't look inside a tree a pathspec names.
+    let others = await Promise.all(
+      listed.map(async (item) => {
+        let commit = at(item);
+        if (!commit) {
+          return new Map<string, { type: string; id: string }>();
+        }
+        let entries = await this.#entries(
+          gitDir,
+          commit,
+          item.changes.map(({ path }) => path),
+        );
+        let markers = await this.#entries(
+          gitDir,
+          commit,
+          [...entries]
+            .filter(([, { type }]) => type === 'tree')
+            .map(([path]) => `${path}${MARKER_SUFFIX}`),
+        );
+        return new Map([...entries, ...markers]);
+      }),
+    );
     let kept: Listed[] = [];
-    for (let { record, changes } of listed) {
+    for (let [index, { record, changes }] of listed.entries()) {
+      let entries = others[index];
       let remaining = changes.filter((change) => {
-        let other = objects[index++];
-        let otherMarker = objects[index++];
+        let other = entries.get(change.path);
+        let otherMarker = entries.get(`${change.path}${MARKER_SUFFIX}`);
         let changeIsSizeOnly = Boolean(
           (change.before ?? change.after)?.markerId,
         );
@@ -922,6 +983,14 @@ export class GitRealmHistoryReader implements RealmHistoryReader {
       return insertions;
     }
     let present = await this.#describe(gitDir, ids);
+    if (present.some((object) => !object)) {
+      // A named revision, an ancestor of its host, is only absent once
+      // every recent commit reads.
+      await this.#recentCommitsReadable(
+        gitDir,
+        hosts.map(({ id }) => id),
+      );
+    }
     let records = new Map(
       (
         await this.#records(
@@ -1114,24 +1183,18 @@ export class GitRealmHistoryReader implements RealmHistoryReader {
   async #listing(
     gitDir: string,
     tree: string,
-    entries: { type: string; id: string; name: string }[],
+    entries: { type: string; name: string }[],
   ): Promise<{ name: string; kind: 'file' | 'directory' }[]> {
     let subtrees = entries.filter(({ type }) => type === 'tree');
-    // Each subtree's id too, since a marker in a subtree git can't find
-    // reads as missing.
-    let described = await this.#describe(gitDir, [
-      ...subtrees.map(({ name }) => `${tree}:${name}${MARKER_SUFFIX}`),
-      ...subtrees.map(({ id }) => id),
-    ]);
-    let markers = described.slice(0, subtrees.length);
-    let hidden = subtrees.find(
-      (_, index) => !described[subtrees.length + index],
+    let markers = await this.#entries(
+      gitDir,
+      tree,
+      subtrees.map(({ name }) => `${name}${MARKER_SUFFIX}`),
     );
-    if (hidden) {
-      throw new MissingObjectError(hidden.id);
-    }
     let sizeOnly = new Set(
-      subtrees.filter((_, index) => markers[index]).map(({ name }) => name),
+      subtrees
+        .filter(({ name }) => markers.has(`${name}${MARKER_SUFFIX}`))
+        .map(({ name }) => name),
     );
     return entries
       .filter(({ type }) => type === 'blob' || type === 'tree')
