@@ -1315,6 +1315,13 @@ module(basename(import.meta.filename), function () {
       );
       assert.strictEqual(sent.length, 0, 'nothing went to OpenRouter');
 
+      // As if a batch an earlier pass sent were still unsettled: ending the
+      // run releases no reservation, and its need still counts.
+      await dbAdapter.execute(
+        'UPDATE automation_runs SET ai_credits_reserved = 5 WHERE id = $1',
+        { bind: [run.id] },
+      );
+
       // The minimum balance before the refusal, with no AI history, and
       // after it, holding what the refused run needed though it spent
       // nothing.

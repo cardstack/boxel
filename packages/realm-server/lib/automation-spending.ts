@@ -781,7 +781,9 @@ export async function aiHoldEstimate(
   let [row] = await querier([
     'SELECT MAX(ai_credits_spent) AS largest, MAX(ai_credits_needed) AS needed FROM (SELECT ai_credits_spent, ai_credits_needed FROM automation_runs WHERE automation_id =',
     param(automationId),
-    'AND finished_at IS NOT NULL AND ai_credits_reserved = 0',
+    // A run the balance refused counts by its need even while a batch it
+    // sent earlier is unsettled, since ending it releases no reservation.
+    'AND finished_at IS NOT NULL AND (ai_credits_reserved = 0 OR ai_credits_needed IS NOT NULL)',
     'ORDER BY finished_at DESC LIMIT',
     param(AI_HOLD_HISTORY_RUNS),
     ') recent',
