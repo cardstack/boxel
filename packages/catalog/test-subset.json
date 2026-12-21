@@ -59,6 +59,7 @@
       "key-grant-rejection-test",
       "key-limits-test",
       "key-usage-test",
+      "mcp-files-and-schema-test",
       "oauth-connections-test",
       "policy-share-audit-test",
       "published-realm-shared-key-test",
