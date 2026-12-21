@@ -39,8 +39,8 @@ export interface RadioGroupSignature {
 // option that is the selection, which only the owner can make: its radio is
 // checked and aria-disabled instead, so a screen reader hears what is
 // selected and Tab still lands on it. Safari keeps Tab out of a group whose
-// checked radio is natively disabled. A checked radio fires no `change` when
-// activated again, so clicking or pressing Space on it changes nothing.
+// checked radio is natively disabled. `pick` ignores a disabled option, so
+// clicking it or pressing Space on it changes nothing.
 export class RadioGroup extends Component<RadioGroupSignature> {
   @tracked internal = this.args.defaultValue;
   generatedName = `${guidFor(this)}-rg`;
@@ -57,6 +57,11 @@ export class RadioGroup extends Component<RadioGroupSignature> {
     return this.args.value ?? this.internal;
   }
   pick = (option: RadioOption) => {
+    // a controlled group whose owner kept @value can leave the DOM showing
+    // another radio, so the aria-disabled one can fire `change` again
+    if (option.disabled) {
+      return;
+    }
     if (this.args.value === undefined) {
       this.internal = option.value;
     }

@@ -137,10 +137,12 @@ module('Pretui | components/radio-group', function (hooks) {
     ];
     let seen: string[] = [];
     const record = (v: string) => seen.push(v);
+    let asked: string[] = [];
+    const recordControlled = (v: string) => asked.push(v);
     await render(
       <template>
         <RadioGroup @options={{PERIODS}} @defaultValue='month' @onValueChange={{record}} />
-        <RadioGroup @options={{PERIODS}} @value='month' />
+        <RadioGroup @options={{PERIODS}} @value='month' @onValueChange={{recordControlled}} />
       </template>,
     );
     let [own, controlled] = Array.from(document.querySelectorAll('[data-test-pretui-radio-group]')).map((group) =>
@@ -170,6 +172,10 @@ module('Pretui | components/radio-group', function (hooks) {
       ],
       'once the selection moves on, it is natively disabled like any other',
     );
+
+    await click(controlled![2]!);
+    await click(controlled![1]!);
+    assert.deepEqual(asked, ['year'], 'an owner that keeps its value is never asked for the disabled option');
 
     await render(<template><RadioGroup @options={{PERIODS}} @value='month' @disabled={{true}} /></template>);
     assert.deepEqual(
