@@ -280,6 +280,17 @@ check('§11c a zero-arity helper wins over a field label it shares', () => {
   };
   const compute = bxl.with({ fee })(fx`Subtotal + fee`, { schema });
   strictEqual(compute.call(invoice), 205);
+  // The same holds inside another helper's body.
+  const plus = fx`def plus(x): x + fee;`;
+  const viaHelper = bxl.with({ plus, fee })(fx`plus(Subtotal)`, { schema });
+  strictEqual(viaHelper.call(invoice), 205);
+});
+
+check('§11c a lazy builtin is in scope before its extension loads', () => {
+  // This suite never loads the formula extensions, so PMT isn't registered
+  // yet; building the formula must not refuse it.
+  const compute = bxl.with({ netOf })`PMT(0.1; 2; netOf(Subtotal; 10))`;
+  strictEqual(compute.bxl.source, 'PMT(0.1; 2; netOf(Subtotal; 10))');
 });
 
 check('§11c a key must equal its helper def name', () => {

@@ -1231,7 +1231,7 @@ export interface BxlWithHelpers {
  * call, with the named helpers in scope:
  *
  * ```ts
- * computeVia: bxl.with({ netOf })`netOf(Subtotal; "Discount Percent")`,
+ * computeVia: bxl.with({ netOf })`netOf(Subtotal; DiscountPercent)`,
  * computeVia: bxl.with({ netOf })(jq`netOf(.subtotal; 10)`, { as: Money }),
  * ```
  *
@@ -1269,7 +1269,7 @@ bxl.with = function bxlWith(
 // Leading whitespace and `#` comments, then `def name`, then `(` when the
 // helper takes parameters.
 const HELPER_HEAD =
-  /^(?:\s+|#[^\n]*(?:\n|$))*def\s+([A-Za-z_][A-Za-z0-9_]*)\s*(\()?/;
+  /^(?:\s|#[^\n]*(?:\n|$))*def\s+([A-Za-z_][A-Za-z0-9_]*)\s*(\()?/;
 
 const ROOT_BINDING = /^\s*\. as \$root \|\s*/;
 
@@ -1305,7 +1305,7 @@ function parseWithHelpers(
     }
     if (head[1] !== key) {
       throw new Error(
-        `bxl.with: key ${key} must equal its helper's def name, ${head[1]}; write bxl.with({ ${head[1]}: ${key} }) or export the helper as ${head[1]}`,
+        `bxl.with: key ${key} must equal its helper's def name, ${head[1]}; pass the helper under the key ${head[1]}, or rename its def to ${key}`,
       );
     }
     return { key, helper, zeroArity: !head[2] };
