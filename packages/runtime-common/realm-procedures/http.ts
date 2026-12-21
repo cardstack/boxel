@@ -17,7 +17,12 @@ import type { RequestContext } from '../realm.ts';
 import { SupportedMimeType } from '../router.ts';
 import { buildSearchErrorBody, searchErrorHeaders } from '../search-utils.ts';
 import { shownMessage } from './disclose.ts';
-import type { Refusal, RefusalReason, ShownAs } from './refusal.ts';
+import type {
+  CardWriteError,
+  Refusal,
+  RefusalReason,
+  ShownAs,
+} from './refusal.ts';
 
 // The one mapping from a refusal to the HTTP response the realm answers it
 // with, and its inverse. The realm's pipeline answers every refusal it makes
@@ -34,19 +39,24 @@ export interface HttpMapping {
   // Required for an OAuth refusal the resource words; an OAuth refusal with
   // none is a programming error, not a response.
   challenge?: ChallengeWording;
+  // The media type of the route the request was routed to. A malformed query
+  // (`invalid-query`) is answered in the representation the caller asked for,
+  // and as card+json where no route is named.
+  mediaType?: SupportedMimeType;
 }
 
 // The response the realm gives for `refusal`: what Disclose shows it as,
 // where it masks it, and otherwise its reason. A refusal of authentication is
 // its message as text with the realm's identity headers; a refusal of
 // authorization is its message as text and nothing else, not even the
-// realm's headers; the archived seal and a run's direct-writer refusal are
-// JSON:API errors with a stable `code`; an OAuth refusal is a JSON `{error}`
+// realm's headers; the archived seal, a run's direct-writer refusal and a
+// render no credential of the caller's can hold to its ceiling are JSON:API
+// errors with a stable `code`; an OAuth refusal is a JSON `{error}`
 // with its challenge, as RFC 6750 §3 has it; the anonymous budget's refusals
 // are JSON:API errors that say when to try again.
 export function httpResponseFor(
   refusal: Refusal,
-  { requestContext, challenge }: HttpMapping,
+  { requestContext, challenge, mediaType }: HttpMapping,
 ): Response {
   let { reason, message, shown } = refusal;
   if (shown) {
@@ -95,12 +105,31 @@ export function httpResponseFor(
         requestContext,
       });
     case 'not-a-direct-writer':
+    case 'render-credential-unavailable':
       return createResponse({
         body: JSON.stringify({
           errors: [
             {
               status: '403',
-              code: 'not-a-direct-writer',
+              code: reason.code,
+              title: 'Forbidden',
+              detail: message,
+            },
+          ],
+        }),
+        init: {
+          status: 403,
+          headers: { 'content-type': SupportedMimeType.JSONAPI },
+        },
+        requestContext,
+      });
+    case 'run-write-not-staged':
+      return createResponse({
+        body: JSON.stringify({
+          errors: [
+            {
+              status: '403',
+              code: 'run-write-not-staged',
               title: 'Forbidden',
               detail: message,
             },
@@ -138,7 +167,12 @@ export function httpResponseFor(
         )({ error: 'insufficient_scope', scope: reason.scope }),
       });
     case 'invalid-input':
-      return badRequest({ message, requestContext });
+      return badRequest({
+        message,
+        requestContext,
+        ...(reason.id ? { id: reason.id } : {}),
+        ...(reason.lid ? { lid: reason.lid } : {}),
+      });
     case 'not-found':
       return responseWithError(
         new CardError(message, {
@@ -162,6 +196,11 @@ export function httpResponseFor(
       // no 425.
       return responseWithError(
         new CardError(message, { status: 425, title: 'Too Early' }),
+        requestContext,
+      );
+    case 'card-write-refused':
+      return responseWithError(
+        cardWriteCardError(reason.error),
         requestContext,
       );
     case 'run-staged':
@@ -207,7 +246,25 @@ export function httpResponseFor(
     case 'invalid-query':
       return createResponse({
         body: JSON.stringify(buildSearchErrorBody(message)),
-        init: { status: 400, headers: searchErrorHeaders() },
+        init: {
+          status: 400,
+          headers: {
+            ...searchErrorHeaders(),
+            ...(mediaType ? { 'content-type': mediaType } : {}),
+          },
+        },
+        requestContext,
+      });
+    case 'invalid-capability-check':
+      return createResponse({
+        body: JSON.stringify(errorsDocument(reason.error), null, 2),
+        init: {
+          status: reason.error.status,
+          headers: {
+            'content-type': SupportedMimeType.JSON,
+            'cache-control': 'no-store',
+          },
+        },
         requestContext,
       });
     default: {
@@ -215,6 +272,30 @@ export function httpResponseFor(
       throw new Error(`unknown refusal reason ${JSON.stringify(unknown)}`);
     }
   }
+}
+
+// A card write's refusal as the `CardError` the card routes answer it with:
+// at its status and title, naming the card it is about. A
+// refusal about a side-loaded card carries that card's resource in its
+// `meta.included`, and names it rather than the card being written.
+export function cardWriteCardError({
+  status,
+  title,
+  detail,
+  id,
+  lid,
+  included,
+}: CardWriteError): CardError {
+  let error = new CardError(detail, {
+    status,
+    ...(title !== undefined ? { title } : {}),
+    ...(id ? { id } : {}),
+    ...(lid ? { lid } : {}),
+  });
+  if (included) {
+    error.meta = { included };
+  }
+  return error;
 }
 
 // The response a refusal Disclose masked is given (see `disclose.ts`).
@@ -405,8 +486,14 @@ export async function refusalFromHttpResponse(
     ) {
       return { reason: { code: 'archived' }, message };
     }
-    if (error.code === 'not-a-direct-writer') {
-      return { reason: { code: 'not-a-direct-writer' }, message };
+    if (
+      error.code === 'not-a-direct-writer' ||
+      error.code === 'render-credential-unavailable'
+    ) {
+      return { reason: { code: error.code }, message };
+    }
+    if (error.code === 'run-write-not-staged') {
+      return { reason: { code: 'run-write-not-staged' }, message };
     }
     return undefined;
   }

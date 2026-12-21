@@ -1,3 +1,4 @@
+import { randomUUID } from 'crypto';
 import QUnit from 'qunit';
 const { module, test } = QUnit;
 import type { Test, SuperTest, Response } from 'supertest';
@@ -14,6 +15,7 @@ import {
 import { MatrixClient } from '@cardstack/runtime-common/matrix-client';
 import { routeFlagsOf } from '@cardstack/runtime-common/router';
 import { INDEXING_ERRORS } from '@cardstack/runtime-common/realm-procedures/procedures/indexing-errors';
+import { CHECK_CAPABILITIES } from '@cardstack/runtime-common/realm-procedures/procedures/check-capabilities';
 import {
   setupPermissionedRealmCached,
   createJWT,
@@ -44,6 +46,9 @@ const AUTOMATION_ROUTES = [
   '/_automation-runs',
   '/_automation-webhooks',
 ];
+// The route that serves one of an automation's runs as a read-only card,
+// which tells a caller who isn't a direct writer that no such card exists.
+const AUTOMATION_RUN_CARD_ROUTE = '/_automation-runs/[^/]+';
 
 // Each route by the family and method that selects it, with a body that would
 // be answered as a 4xx of the route's own if the route were reached — so a
@@ -560,8 +565,10 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function () {
             operationalEndpoint,
             aclOnly,
             takesRunWrites,
+            stagesRunWrites,
             anonymous,
             headAsksRead,
+            settlesWriteLane,
           }) => ({
             method,
             mimeType,
@@ -573,8 +580,10 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function () {
             operationalEndpoint,
             aclOnly,
             takesRunWrites,
+            ...(stagesRunWrites ? { stagesRunWrites } : {}),
             ...(anonymous ? { anonymous } : {}),
             ...(headAsksRead ? { headAsksRead } : {}),
+            ...(settlesWriteLane ? { settlesWriteLane } : {}),
           }),
         )
         .sort((a, b) =>
@@ -661,6 +670,35 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function () {
       assert.deepEqual(
         { name: chosen.name, level: chosen.level },
         { name: INDEXING_ERRORS.name, level: INDEXING_ERRORS.level },
+        "the pipeline asks for the procedure's level",
+      );
+    });
+
+    test("the capability check route takes its options and level from the procedure's descriptor", async function (assert) {
+      let [route, ...others] = testRealm
+        .routeDescriptions()
+        .filter(
+          (route) => route.method === 'POST' && route.path === '/_capabilities',
+        );
+      assert.strictEqual(others.length, 0, 'one route');
+      let { method: _m, mimeType, path: _p, name, level, ...options } = route;
+      assert.strictEqual(mimeType, SupportedMimeType.JSON);
+      assert.strictEqual(name, CHECK_CAPABILITIES.name, 'name');
+      assert.strictEqual(level, CHECK_CAPABILITIES.level, 'level');
+      assert.deepEqual(
+        options,
+        routeFlagsOf(CHECK_CAPABILITIES.posture),
+        "the options are the procedure's posture",
+      );
+      let chosen = testRealm.descriptorFor(
+        new Request(`${testRealm.url}_capabilities`, {
+          method: 'POST',
+          headers: { Accept: SupportedMimeType.JSON },
+        }),
+      );
+      assert.deepEqual(
+        { name: chosen.name, level: chosen.level },
+        { name: CHECK_CAPABILITIES.name, level: CHECK_CAPABILITIES.level },
         "the pipeline asks for the procedure's level",
       );
     });
@@ -891,6 +929,7 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function () {
           `GET ${SupportedMimeType.JSON} /_automations`,
           `GET ${SupportedMimeType.JSON} /_automations-reading`,
           `GET ${SupportedMimeType.JSON} /_automation-runs`,
+          `GET ${SupportedMimeType.CardJson} /_automation-runs/[^/]+`,
           `GET ${SupportedMimeType.JSON} /_automation-webhooks`,
           `POST ${SupportedMimeType.CardSource} /.*`,
           `POST ${SupportedMimeType.OctetStream} /.*`,
@@ -940,6 +979,7 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function () {
           `GET ${SupportedMimeType.CardDependencies} /_card-dependencies`,
           `GET ${SupportedMimeType.JSONAPI} /_publishability`,
           `GET ${SupportedMimeType.JSONAPI} /_indexing-errors`,
+          `GET ${SupportedMimeType.JSONAPI} /_definition`,
           `GET ${SupportedMimeType.JSON} /_host-routes`,
           `QUERY ${SupportedMimeType.JSON} /_lint`,
           `QUERY ${SupportedMimeType.JSON} /_sign-capture-urls`,
@@ -1015,6 +1055,7 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function () {
           `GET ${SupportedMimeType.JSON} /_automations`,
           `GET ${SupportedMimeType.JSON} /_automations-reading`,
           `GET ${SupportedMimeType.JSON} /_automation-runs`,
+          `GET ${SupportedMimeType.CardJson} /_automation-runs/[^/]+`,
           `GET ${SupportedMimeType.JSON} /_automation-webhooks`,
           `POST ${SupportedMimeType.CardSource} /.*`,
           `POST ${SupportedMimeType.OctetStream} /.*`,
@@ -1587,6 +1628,7 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function () {
             route.path !== '/_capabilities' &&
             route.path !== '/_info' &&
             !AUTOMATION_ROUTES.includes(route.path) &&
+            route.path !== AUTOMATION_RUN_CARD_ROUTE &&
             route.path !== '/_scoped-css/*',
         )
         .map((route) => `${route.method} ${route.mimeType}`)
@@ -1676,6 +1718,20 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function () {
             `${path}: and nothing asked the gate`,
           );
         }
+        let before = testRealm.__testOnlyPolicyGateStats().policyLoads;
+        let runCard = await request
+          .get(`/_automation-runs/${randomUUID()}`)
+          .set('Accept', SupportedMimeType.CardJson);
+        assert.strictEqual(
+          runCard.status,
+          404,
+          "a run's card: no such card, as for a caller who isn't a direct writer",
+        );
+        assert.strictEqual(
+          testRealm.__testOnlyPolicyGateStats().policyLoads,
+          before,
+          "a run's card: and nothing asked the gate",
+        );
       } finally {
         testRealm.__testOnlySetCoarseAdmission(undefined);
       }

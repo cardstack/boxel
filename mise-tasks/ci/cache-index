@@ -186,20 +186,38 @@ case "$REALM_TEST_URL" in
   https://*) TEST_READY_SCHEME="https-get" ;;
   *)         TEST_READY_SCHEME="http-get"  ;;
 esac
+# Indexing doesn't write a realm's `scoped_css` rows; its HTML render does,
+# after indexing. The dumps below run as soon as this wait clears, so for every
+# realm whose stylesheets dump-index-cache.sh checks, the wait covers its
+# rendered HTML too (`awaitPrerenderHtml`). Otherwise the dump races the render:
+# it fails that check, or passes it with only part of the realm's stylesheets.
+# The checked realms are the test realms and the realms the host-scoped
+# snapshot is cut from, which the full snapshot's dump checks. The other dev
+# realms aren't waited on: their stylesheets aren't checked, and waiting for
+# their HTML could take far longer than this budget.
+HOST_CACHE_REALMS=(base skills openrouter)
+HTML_WAITED_REALMS="/test/, /node-test/$(printf ', /%s/' "${HOST_CACHE_REALMS[@]}")"
+HTML_READY_PARAM="&awaitPrerenderHtml=true"
 TEST_READINESS_URLS=""
 for realm in test node-test; do
-  TEST_READINESS_URLS="${TEST_READINESS_URLS:+${TEST_READINESS_URLS}|}${TEST_READY_SCHEME}://${TEST_HOST}/${realm}/${READY_PATH}"
+  TEST_READINESS_URLS="${TEST_READINESS_URLS:+${TEST_READINESS_URLS}|}${TEST_READY_SCHEME}://${TEST_HOST}/${realm}/${READY_PATH}${HTML_READY_PARAM}"
+done
+for realm in "${HOST_CACHE_REALMS[@]}"; do
+  TEST_READINESS_URLS="${TEST_READINESS_URLS}|${REALM_READY_SCHEME}://${REALM_HOST}/${realm}/${READY_PATH}${HTML_READY_PARAM}"
 done
 
-echo "Waiting for test realm readiness..."
-# Two realms of a few dozen files each, indexing against a base realm that is
-# already served by the time this runs — it settles in about a minute. The
-# budget is deliberately far tighter than the one above, because it and that
-# one have to *sum* to less than the enclosing step's `timeout-minutes`: a
-# step killed by GitHub reports neither which wait was outstanding nor for how
-# long, which is the diagnosis this task exists to provide. See the arithmetic
-# in .github/workflows/ci.yaml.
+echo "Waiting for test realm readiness and the rendered HTML of ${HTML_WAITED_REALMS}..."
+# Two realms of a few dozen files each, indexing and rendering against a base
+# realm that is already served by the time this runs, plus the HTML of the
+# host-scoped snapshot's realms. Their renders usually finish before the wait
+# above clears, but nothing guarantees it: one that runs late spends this
+# budget, and a timeout names it. The budget is deliberately far tighter than
+# the one above, because it and that one have to *sum* to less than the
+# enclosing step's `timeout-minutes`: a step killed by GitHub reports neither
+# which wait was outstanding nor for how long, which is the diagnosis this task
+# exists to provide. See the arithmetic in .github/workflows/ci.yaml.
 TEST_READINESS_TIMEOUT_MS="${TEST_READINESS_TIMEOUT_MS:-600000}"
+TEST_READINESS_START=$(date +%s)
 
 NODE_TLS_REJECT_UNAUTHORIZED=0 \
   wait-on -t "$TEST_READINESS_TIMEOUT_MS" $(echo "$TEST_READINESS_URLS" | tr '|' ' ') &
@@ -210,12 +228,24 @@ while kill -0 "$TEST_WAIT_ON_PID" 2>/dev/null; do
   ensure_test_services_running
   sleep 1
 done
-wait "$TEST_WAIT_ON_PID"
 
-echo "Test realms ready. Dumping index tables..."
+# Captured rather than left to `set -e`, as with the wait above, so a timeout
+# still reports how long it ran against its budget.
+if wait "$TEST_WAIT_ON_PID"; then
+  TEST_READINESS_STATUS=0
+else
+  TEST_READINESS_STATUS=$?
+fi
+TEST_READINESS_ELAPSED=$(( $(date +%s) - TEST_READINESS_START ))
+TEST_READINESS_TOOK="$((TEST_READINESS_ELAPSED / 60))m$((TEST_READINESS_ELAPSED % 60))s (budget $((TEST_READINESS_TIMEOUT_MS / 60000))m)"
+
+if [ "$TEST_READINESS_STATUS" -ne 0 ]; then
+  echo "::error title=Test realm readiness timed out::Gave up after ${TEST_READINESS_TOOK}. The wait covers the test realms' index and the rendered HTML of ${HTML_WAITED_REALMS}; a realm still waiting on HTML logs 'still waiting on prerendered HTML' in the realm-server output."
+  exit "$TEST_READINESS_STATUS"
+fi
+
+echo "Test realms ready and ${HTML_WAITED_REALMS} rendered in ${TEST_READINESS_TOOK}. Dumping index tables..."
 . "$REPO_ROOT/scripts/index-cache-tables.sh"
-
-HOST_CACHE_REALMS=(base skills openrouter)
 
 # The host-scoped snapshot below is cut from this database, so its realms are
 # checked here.

@@ -268,6 +268,82 @@ function quietOptimizedDepSourcemapWarnings() {
   };
 }
 
+// A built host links its stylesheets from index.html, so a page the realm
+// server prerenders is styled before the app boots. The dev server instead
+// injects each stylesheet from JavaScript, which leaves a prerendered page
+// unstyled until the app takes over. This serves every stylesheet the dev
+// server has compiled for a browser so far, in roughly the order it discovered
+// them (not exactly the order a browser applies them), as one file
+// the realm server links from a prerendered page in development. The
+// prerenderer runs this same host, so by the time a page is prerendered its
+// stylesheets are among them. serve-index.ts in the realm server names the
+// same path.
+const DEV_HOST_STYLES_PATH = '/_dev-host-styles.css';
+
+// Hot updates change only the stylesheets the app injected, so this module,
+// which the dev index.html loads, drops the linked snapshot at the first one.
+// Otherwise a rule taken out of a stylesheet would stay applied.
+const DEV_HOST_STYLES_RETIRE_ID = 'virtual:boxel-dev-host-styles-retire';
+
+function devHostStyles() {
+  return {
+    name: 'boxel-dev-host-styles',
+    apply: 'serve',
+    resolveId(id) {
+      return id === DEV_HOST_STYLES_RETIRE_ID ? `\0${id}` : undefined;
+    },
+    load(id) {
+      if (id !== `\0${DEV_HOST_STYLES_RETIRE_ID}`) {
+        return undefined;
+      }
+      return `import.meta.hot?.on('vite:beforeUpdate', () => {
+  document.querySelector('link[data-boxel-dev-host-styles]')?.remove();
+});
+`;
+    },
+    transformIndexHtml() {
+      return [
+        {
+          tag: 'script',
+          attrs: {
+            type: 'module',
+            src: `/@id/__x00__${DEV_HOST_STYLES_RETIRE_ID}`,
+          },
+          injectTo: 'head',
+        },
+      ];
+    },
+    configureServer(server) {
+      server.middlewares.use(async (req, res, next) => {
+        if ((req.url ?? '').split('?')[0] !== DEV_HOST_STYLES_PATH) {
+          return next();
+        }
+        try {
+          // Each stylesheet is read out of the module the dev server already
+          // compiled for the browser, which carries it as a string literal.
+          // Scoped stylesheets are virtual modules that resolve only from the
+          // component importing them, so they can't be requested afresh.
+          let sheets = [];
+          for (let mod of server.environments.client.moduleGraph.idToModuleMap.values()) {
+            let match = mod.transformResult?.code.match(
+              /const __vite__css = ("(?:[^"\\]|\\.)*")/,
+            );
+            if (match) {
+              sheets.push(JSON.parse(match[1]));
+            }
+          }
+          res.setHeader('Content-Type', 'text/css');
+          res.setHeader('Cache-Control', 'no-cache');
+          res.setHeader('Access-Control-Allow-Origin', '*');
+          res.end(sheets.join('\n'));
+        } catch (e) {
+          next(e);
+        }
+      });
+    },
+  };
+}
+
 // In environment mode (BOXEL_ENVIRONMENT set), scripts/vite-with-traefik.js
 // exposes the public Traefik hostname via BOXEL_HOST_HOSTNAME so we can let it
 // through Vite's host check (for both `vite` and `vite preview`) and tell the
@@ -393,6 +469,7 @@ export default defineConfig(({ mode }) => ({
     classicEmberSupport(),
     ember(),
     quietOptimizedDepSourcemapWarnings(),
+    devHostStyles(),
     // extra plugins here
     babel({
       babelHelpers: 'runtime',

@@ -15,12 +15,17 @@
 import type { McpCaller } from './types.ts';
 
 // Why a call was refused, as a code a tool passes on to the model (ADR 057
-// §1.2). The first nine are the refusals a realm or the realm server makes,
-// named as the connector names them; `rate-limit-unavailable` is for a call
+// §1.2). The first ten are the refusals a realm or the realm server makes,
+// named as the connector names them (`render-credential-unavailable`: the call
+// would run code the caller chose in a render, which nothing the connection's
+// grant could limit exists for yet); `rate-limit-unavailable` is for a call
 // whose connection's rate could not be counted, so it was not made;
+// `render-failed` is a capture whose source was found and may be read but
+// could not be drawn (its template threw, say, or the render could not read
+// what it shows), which trying again won't change until the source does;
 // `not-implemented` is this contract's own, for a call the implementation
 // does not serve; `unavailable` is for a call the implementation could not
-// make at all.
+// make at all, or not yet, which trying again later may.
 export const REALM_REFUSAL_CODES = [
   'authentication-required',
   'forbidden',
@@ -31,7 +36,9 @@ export const REALM_REFUSAL_CODES = [
   'rate-limited',
   'version-conflict',
   'invalid-input',
+  'render-credential-unavailable',
   'rate-limit-unavailable',
+  'render-failed',
   'not-implemented',
   'unavailable',
 ] as const;
@@ -166,8 +173,9 @@ export interface ListDirectoryInput {
   url: string;
 }
 
-// The definition route: a card or field definition by its module URL
-// and exported name.
+// `GET <realm>/_definition`: a card, field or file type's definition, by its
+// module, as an absolute URL or in prefix form (`@cardstack/base/string`, as a
+// definition names a field's type), and the name the module exports it under.
 export interface ReadDefinitionInput {
   module: string;
   name: string;
@@ -242,17 +250,88 @@ export interface LintInput {
 // `_lint`'s report, as the route answers it.
 export type LintReport = Record<string, unknown>;
 
-// `POST /_capabilities`: what the caller may do in the realm.
+// `POST /_capabilities`: what the caller may do in the workspace, asked
+// ahead of the calls, as the route's body asks it. `checks` are
+// `{ target, operation }` pairs, a target being a card's URL or a type's
+// `{ module, name }`; `grantedPaths` asks under which paths the caller may
+// invoke an operation on a type. Together they carry at most 100 questions;
+// a call that asks neither is answered with no answers. Questions the route
+// would reject, malformed or over that cap, are refused `invalid-input`.
 export interface CheckCapabilitiesInput {
   realm: string;
+  checks?: CapabilityQuestion[];
+  grantedPaths?: GrantedPathsQuestion[];
 }
 
-export type Capabilities = Record<string, unknown>;
+// A type, as a code ref names it.
+export interface TypeRef {
+  module: string;
+  name: string;
+}
+
+// One pair. A pair about a type may say where the card a create would make
+// goes: the `directory` it is aimed at, or the `creationPath` it is stored
+// at. `readiness` also asks whether a `callApi` would have the credentials
+// it sends.
+export interface CapabilityQuestion {
+  target: string | TypeRef;
+  operation: string;
+  readiness?: true;
+  directory?: string;
+  creationPath?: string;
+}
+
+export interface GrantedPathsQuestion {
+  type: TypeRef;
+  operation: string;
+}
+
+// The route's answer: one answer per pair and per path question, in the
+// order asked. An answer is advisory: the call is judged again when it is
+// made. `reason` and `conditional` are withheld from a caller who may not
+// read the workspace, and so is `grantedPaths`.
+export interface Capabilities {
+  checks: CapabilityAnswer[];
+  grantedPaths?: GrantedPathsAnswer[];
+}
+
+export interface CapabilityAnswer {
+  operation: string;
+  target: string | TypeRef;
+  directory?: string;
+  creationPath?: string;
+  allowed: boolean;
+  // A grant matched whose predicate runs against the card a create would
+  // make, so the call may still be refused.
+  conditional?: true;
+  // Why the call would be refused, as the code the call itself would carry.
+  reason?: string;
+  // Whether the call would have the credentials it sends, for a pair that
+  // asked and is allowed.
+  readiness?: string;
+}
+
+// `paths`: `none`, `every`, or the workspace-relative paths, a directory
+// ending in `/`.
+export interface GrantedPathsAnswer {
+  type: TypeRef;
+  operation: string;
+  paths: 'none' | 'every' | string[];
+}
 
 // `_indexing-errors`: what is wrong in the workspace's index. `touchedBy`
-// (a write's client request id) narrows it to what that write's index pass
-// touched, waiting on the pass for at most `waitMs`; an implementation that
-// doesn't filter refuses either `not-implemented`.
+// (a write's client request id) narrows it to what that write's indexing
+// rewrote, its dependents included, waiting on it for at most `waitMs` (0 to
+// 50 000; 10 000 when absent). The answer then carries `meta.write`:
+// `{ touchedBy, outcome, indexedURLs?, complete?, failure? }`, where
+// `outcome` is `clean`, `errors` (the findings are in `data`), `incomplete`
+// (the write's indexing took more jobs than one report follows, with no
+// finding in the part it followed; `complete: false` marks such a partial
+// report, `errors` included), `pending` (not indexed within the wait),
+// `index-failed` (`failure` says why) or `no-index-pass`
+// (no indexing carries that id: the write changed nothing, or the id names no
+// write of this workspace). `waitMs` without `touchedBy`, or out of range, is
+// refused `invalid-input`.
 export interface IndexingErrorsInput {
   realm: string;
   touchedBy?: string;
@@ -268,16 +347,25 @@ export interface CreateWorkspaceInput {
   iconURL?: string;
 }
 
-// `/_capture`: a card rendered to an image or a document, by the capture
-// URL's parts.
+// `/_capture`: a card, or a file, rendered to an image or a document, by the
+// route's `data.attributes` (`realm` is its `realmURL`), with `format`
+// `isolated` where the call names none. A call that names no `realm` is
+// about the workspace on this server that holds the card or file it names:
+// a name that is no URL is `invalid-input`, and one no workspace here holds
+// is `not-found`. The result is the capture's bytes: a batch's first, as the
+// route's top-level `base64` is. A capture of a card or file that isn't
+// there is `not-found`.
 export interface CaptureInput {
-  realm: string;
+  realm?: string;
   cardId?: string;
   fileURL?: string;
   format?: string;
   includeBase64?: boolean;
   captureSpec?: {
     viewport?: { width: number; height: number };
+    // The box a `fitted` capture is laid out in, which it requires and no
+    // other format takes; the capture's viewport is this box.
+    envelope?: { width: number; height: number };
     deviceScaleFactor?: number;
     fullPage?: boolean;
     clip?: { x: number; y: number; width: number; height: number };
@@ -289,7 +377,9 @@ export interface CaptureResult {
   bytes: Uint8Array;
 }
 
-// `/_prerender-module`.
+// `/_prerender-module`: load the module at `url` in a render of the realm
+// that holds it, and answer whether it evaluates. An OAuth caller is refused
+// `render-credential-unavailable` (ADR 021 §1.5).
 export interface PrerenderModuleInput {
   url: string;
 }

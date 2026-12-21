@@ -324,6 +324,15 @@ strictEqual(
   'derive profile allows deterministic lazy aggregate formula helpers',
 );
 strictEqual(
+  parseBxlAst(
+    '[cardDisplayName(), cardMeta("lastModified"), resolveURL("a.png"), ' +
+      'formatNumber(Amount, 2), words(markdownText("x"))]',
+    { schema, profile: 'derive' },
+  ).profileIssues.length,
+  0,
+  'derive profile allows the card-input builtins',
+);
+strictEqual(
   parseBxlAst('reduce .lineItems[] as $item (0; . + $item.lineTotal)', {
     schema,
     profile: 'derive',

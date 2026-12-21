@@ -9,6 +9,10 @@ import {
 
 import { createTokenRequestHandler } from '@cardstack/host/utils/auth-service-worker-registration';
 import { SessionLocalStorageKey } from '@cardstack/host/utils/local-storage-keys';
+import {
+  holdSharedSessions,
+  releaseSharedSessions,
+} from '@cardstack/host/utils/realm-sessions';
 
 // Test the auth service worker's fetch interception logic by simulating
 // the SW environment. The actual SW is at public/auth-service-worker.js.
@@ -1152,6 +1156,29 @@ module(
       assert.deepEqual(reauthCalls, [], 'reauthenticate not invoked');
     });
 
+    test('a tab another tab switched away from answers for no account', async function (assert) {
+      window.localStorage.setItem(
+        SessionLocalStorageKey,
+        JSON.stringify({ 'http://realm/': 'new-account-session' }),
+      );
+      let posted: PostedMessage[] = [];
+      let { deps, reauthCalls } = makeDeps({
+        realmOf: () => 'http://realm/',
+        reauthenticate: async () => 'new-account-refresh',
+      });
+      holdSharedSessions();
+      try {
+        await createTokenRequestHandler(deps)(
+          makeEvent('http://realm/img.png', posted),
+        );
+      } finally {
+        releaseSharedSessions();
+      }
+
+      assert.deepEqual(posted, [{}]);
+      assert.deepEqual(reauthCalls, [], 'reauthenticate not invoked');
+    });
+
     // A JWT-shaped token with the given payload; only its payload is read.
     function tokenWithClaims(claims: Record<string, unknown>) {
       return `header.${btoa(JSON.stringify(claims))}.signature`;
@@ -1364,11 +1391,15 @@ module('Unit | auth-service-worker | shipped worker', function () {
       buildRequest: () => Request,
     ) => Promise<Response>;
     CAPTURE_RETRY_BUDGET_MS: number;
-    dispatchMessage: (data: unknown) => void;
+    // `source` stands for the client that posted the message.
+    dispatchMessage: (data: unknown, source?: { id: string }) => void;
     // Drives the shipped fetch listener; resolves with the Response the SW
     // would respondWith, or 'pass-through' when the listener declined to
-    // intercept.
-    dispatchFetch: (request: Request) => Promise<Response | 'pass-through'>;
+    // intercept. `clientId` is the requesting tab's.
+    dispatchFetch: (
+      request: Request,
+      clientId?: string,
+    ) => Promise<Response | 'pass-through'>;
     fetched: Request[];
     // The page's asks for a token, by request URL.
     asked: string[];
@@ -1487,16 +1518,16 @@ module('Unit | auth-service-worker | shipped worker', function () {
       fetched,
       asked,
       sleeps,
-      dispatchMessage: (data: unknown) => {
+      dispatchMessage: (data: unknown, source?: { id: string }) => {
         for (let fn of listeners.get('message') ?? []) {
-          fn({ data });
+          fn({ data, source });
         }
       },
-      dispatchFetch: async (request: Request) => {
+      dispatchFetch: async (request: Request, clientId = '') => {
         let responded: Promise<Response> | undefined;
         let event = {
           request,
-          clientId: '',
+          clientId,
           respondWith: (promise: Promise<Response>) => {
             responded = promise;
           },
@@ -1665,6 +1696,34 @@ module('Unit | auth-service-worker | shipped worker', function () {
     );
     assert.strictEqual(sw.fetched.length, 1, 'no retry outside _capture/');
   });
+  test('shipped worker attaches no session to a tab another tab switched away from', async function (assert) {
+    let sw = await loadShippedWorker([new Response(null, { status: 200 })]);
+    sw.dispatchMessage({
+      type: 'set-realm-token',
+      realmURL: 'http://localhost:4201/user/realm/',
+      token: 'new-account-session',
+    });
+    sw.dispatchMessage({ type: 'hold-client' }, { id: 'held-tab' });
+
+    assert.strictEqual(
+      await sw.dispatchFetch(
+        new Request('http://localhost:4201/user/realm/images/a.png'),
+        'held-tab',
+      ),
+      'pass-through',
+      'the held tab’s request goes out untouched',
+    );
+    await sw.dispatchFetch(
+      new Request('http://localhost:4201/user/realm/images/a.png'),
+      'other-tab',
+    );
+    assert.deepEqual(
+      sw.fetched.map((request) => request.headers.get('Authorization')),
+      ['Bearer new-account-session'],
+      'another tab’s request still gets the session',
+    );
+  });
+
   test('shipped worker uses a token the page gives for one request only, and keeps none', async function (assert) {
     let sw = await loadShippedWorker(
       [

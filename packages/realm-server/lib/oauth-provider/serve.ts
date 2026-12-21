@@ -11,6 +11,7 @@ import {
   mcpHandler,
 } from '../../handlers/handle-mcp.ts';
 import { inProcessRealmAccess, mcpCallTaker } from '../mcp-realm-access.ts';
+import { loadMcpDocs } from '../mcp-docs.ts';
 import type { RealmServerDeps } from '../../realm-procedures/server.ts';
 import {
   OAUTH_AUTHORIZATION_PATH,
@@ -168,12 +169,14 @@ export function registerOAuthProviderRoutes(
       realmAccess: inProcessRealmAccess({
         ...server,
         oauthResource: {
+          id: resource.id,
           scopes: resource.scopes,
           challenge: (options) => bearerChallenge(issuer, resource, options),
         },
         realmFor,
         mcpLimits,
       }),
+      docs: loadMcpDocs(),
     });
     router.post(
       MCP_RESOURCE_PATH,

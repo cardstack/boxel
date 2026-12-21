@@ -24,13 +24,16 @@ export * from './refusal-value.ts';
 // - `archived`: the realm's seal.
 // - `not-a-direct-writer`: the person an automation run acts as is not a
 //   direct writer of its realm; the run ends.
+// - `run-read-only-removal`: an automation run asked to remove a file in a
+//   realm it may only read, which has no overlay to stage the removal in.
 export type DeclinedAs =
   | 'acl-unauthenticated'
   | 'acl-insufficient'
   | 'authentication'
   | 'authorization'
   | 'archived'
-  | 'not-a-direct-writer';
+  | 'not-a-direct-writer'
+  | 'run-read-only-removal';
 
 // A check's decline as a value. `refused` names whom it declined where the
 // check knew before the request context records it (a run's identity, a
@@ -79,6 +82,8 @@ export function reasonOfDeclined({ declined }: Declined): RefusalReason {
       return { code: 'archived' };
     case 'not-a-direct-writer':
       return { code: 'not-a-direct-writer' };
+    case 'run-read-only-removal':
+      return { code: 'run-write-not-staged' };
   }
 }
 

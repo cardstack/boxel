@@ -20,6 +20,7 @@ import {
 import { formulaContribJqFilters } from '../bridge/formula-contrib-jq.ts';
 import { formulaContribNativeFilters } from '../bridge/formula-contrib-native.ts';
 import { authorizationLibrary } from './authorization.ts';
+import { cardInputLibrary } from './card-input.ts';
 import { jsSemanticsLibrary } from './js-semantics.ts';
 import { requestContextLibrary } from './request-context.ts';
 
@@ -32,6 +33,7 @@ export const BXL_REGISTRY: Record<string, BuiltinLibrary> = {
   ...CORE_REGISTRY,
   authorization: authorizationLibrary,
   formula: formulaLibrary,
+  'card-input': cardInputLibrary,
   'js-semantics': jsSemanticsLibrary,
   'request-context': requestContextLibrary,
 };
@@ -48,6 +50,7 @@ export const BUILTIN_LIBRARY_NAMES = [
   'core',
   'authorization',
   'formula',
+  'card-input',
   'js-semantics',
   'request-context',
   'formula-statistical',
@@ -67,6 +70,7 @@ export const EAGER_BUILTIN_LIBRARIES: BuiltinLibraryName[] = [
   'core',
   'authorization',
   'formula',
+  'card-input',
   'js-semantics',
   'request-context',
 ];
@@ -78,14 +82,17 @@ export const LAZY_BUILTIN_LIBRARIES: BuiltinLibraryName[] =
   );
 
 /**
- * The libraries a card's computed fields resolve against. `js-semantics`
- * holds the helpers translated `computeVia` bodies call to keep JavaScript's
- * coercions (see `bridge/js-semantics-native.ts`), so it has to be here for a
- * translation to resolve at all.
+ * The libraries a card's computed fields resolve against. `card-input` holds
+ * the builtins that read the card a formula runs on, its type's display name,
+ * its metadata and its location (see `bridge/card-input-native.ts`).
+ * `js-semantics` holds the helpers translated `computeVia` bodies call to
+ * keep JavaScript's coercions (see `bridge/js-semantics-native.ts`), so it
+ * has to be here for a translation to resolve at all.
  */
 export const DEFAULT_BUILTIN_LIBRARIES: BuiltinLibraryName[] = [
   'core',
   'formula',
+  'card-input',
   'js-semantics',
 ];
 

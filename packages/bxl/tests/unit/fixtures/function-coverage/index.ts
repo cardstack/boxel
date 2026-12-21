@@ -5,11 +5,12 @@
  * tables. The families partition the surface: jq's own builtins split into
  * structural and numeric halves, the eager Excel library splits by Excel
  * category, and each lazily chunked family and the validator.js and
- * authorization libraries get a file of their own, as do the
- * JavaScript-semantics helpers.
+ * authorization libraries get a file of their own, as do the card-input
+ * builtins and the JavaScript-semantics helpers.
  */
 import type { CoverageCase } from './case.ts';
 import { authorizationCases } from './authorization.ts';
+import { cardInputCases } from './card-input.ts';
 import { coreJqCases } from './core-jq.ts';
 import { coreMathCases } from './core-math.ts';
 import { formulaBesselCases } from './formula-bessel.ts';
@@ -42,6 +43,7 @@ export const functionCoverageCases: CoverageCase[] = [
   ...validationCases,
   ...authorizationCases,
   ...requestContextCases,
+  ...cardInputCases,
   ...jsSemanticsCases,
 ];
 

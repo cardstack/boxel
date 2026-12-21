@@ -40,8 +40,61 @@ implementation to. ADR 057 has the rules a tool and an implementation follow.
   can open through the connection, each with its URL, whether it is archived,
   and the connection's permission there (`read` or `write`). A workspace's
   index card is at its URL followed by `index`.
+- `boxel_search_cards` (`boxel:read`): the cards a card query (`filter`,
+  `sort`, `page`) finds in the user's workspaces, or in the realms it names,
+  a public one such as the catalog included. Each card comes with its URL, its
+  path in its realm, its card type, and its fields. A page holds 50 cards
+  unless `size` says otherwise, at most 100. Over several realms, the query
+  applies within each realm, so a page holds up to `size` cards from each, and
+  `realmTotals` gives each realm's match count. A page cut to fit the result's
+  size limit names the cards it left out in `cut`.
+- `search` (`boxel:read`): up to 50 cards, specs and files (such as Markdown
+  documents) in the user's workspaces that match some text, best match first,
+  each with its URL, its title, whether it is a card or a file (`kind`), and a
+  link that opens it in the Boxel app, as ChatGPT's `search`/`fetch`
+  convention names them.
+- `boxel_view` (`boxel:read`): one card, or one file, drawn by the prerender
+  pool and answered as an image, in the `isolated` (default), `embedded` or
+  `fitted` format. `viewport` is the window it is drawn in (800x600 by
+  default), or for `fitted` the box it is fitted into (250x170 by default).
+  Each view takes from the connection's `capture` rate bucket as well as
+  `call`.
+- `boxel_docs` (`boxel:read`): the skills that teach building in Boxel. With
+  no arguments, the topic index, `boxel-mcp` first; with `topic`, one skill or
+  a file it links to, in pages when it is longer than the size limit; with
+  `query`, the passages that best match. It makes no realm call: it reads the
+  `docs` the handler is built with (`src/docs.ts`).
+
+## Docs and instructions
+
+`initialize` answers with the server's instructions (`src/instructions.ts`):
+what Boxel holds, where to start, and the `boxel_docs` topic to read first,
+within 512 characters, the most OpenAI advises. They name only tools the
+server serves, and speak of writing only when a served tool can write, which
+a test checks: the first write tool adds the write, check and fix loop.
+
+`boxel_docs` serves two folders, which whoever mounts the handler reads with
+`loadDocs` and passes in as `docs`:
+
+- the server's own skill, `boxel-mcp`, in `plugin/skills/boxel-mcp/`, at the
+  server's commit. Its Tools table names exactly the tools in `src/tools.ts`,
+  which a test checks.
+- the Boxel skills, from the boxel-skills release the marketplace pins
+  (`.claude-plugin/marketplace.json`). The realm server's image clones it when
+  it is built (`realm-server.Dockerfile`), and the realm server reads it from
+  there (`packages/realm-server/lib/mcp-docs.ts`). Moving the pin changes what
+  the next image serves; nothing else changes.
+
+A skill whose front matter says `boxel.surface: app` is written for the Boxel
+app's own assistant, so it is neither listed, read nor searched. boxel-skills'
+`index.md` routes that assistant, so it is readable by its path but neither
+listed nor searched.
 
 ## Connect locally
+
+`boxel_docs` serves the Boxel skills only once a checkout has the pinned
+release; fetch it once with `pnpm --dir packages/boxel-cli fetch:skills`.
+Without it, the realm server logs a warning and serves only `boxel-mcp`.
 
 The local realm server runs with the OAuth provider on, so `/mcp` is served
 with open client registration: an MCP client registers itself, sends the
@@ -65,7 +118,9 @@ npx @modelcontextprotocol/inspector
 
 Open the URL it prints, choose transport "Streamable HTTP", enter `<url>/mcp`,
 and connect: it sends you to Boxel's sign-in and consent page, then lists the
-tools. Run `boxel_list_workspaces` to see your workspaces.
+tools. Run `boxel_list_workspaces` to see your workspaces. The server's
+instructions are on the connection pane, and `boxel_docs` with no arguments
+lists the topics.
 
 **Claude Code**:
 
@@ -109,7 +164,10 @@ took from a bucket for the prerender pool.
 The handler holds every tool call to its `limits` (`src/limits.ts`, whose
 `DEFAULT_LIMITS` the realm server passes). A result over `resultBytes` is
 refused `result-too-large`; a tool that answers a list cuts it first with
-`boundedResult` and says so with `truncated: true`. A call still running after
+`boundedResult` and says so with `truncated: true`. A result's images don't
+count toward that limit: their base64 data is held to `imageBytes`
+(5,000,000 characters), under Claude's 5 MB limit for one image, and a result
+over it is refused `result-too-large` too. A call still running after
 `callTimeoutMs` is answered `timed-out`, or by the tool's own `timedOut`, and
 keeps running.
 
@@ -121,10 +179,10 @@ the bucket can't be read) and its tool never runs. `initialize`, `ping`,
 `tools/list` and a call refused for its scopes take none. The other buckets
 (`capture`, `prerender-module`, `definition-miss`) are for the prerender pool,
 and the realm server takes them in each procedure's Limits step, besides the
-call's token (ADR 057 §1.5). Nothing takes them yet: they are for tools that
-render or load a definition, none of which exists yet, and such a tool names
-its bucket on its procedure's descriptor (`limits.bucket`) or takes it from
-its work (`WorkLimits.take`).
+call's token (ADR 057 §1.5). A tool that renders or loads a definition names
+its bucket on its procedure's descriptor (`limits.bucket`), as the capture
+`boxel_view` runs names `capture`, or takes it from its work
+(`WorkLimits.take`).
 
 A `readFile` through the realm server takes at most
 `readBytesWithin(resultBytes)` bytes of the file (44,232 at the default
@@ -143,3 +201,7 @@ filters to update when the package gains an import or a consumer.
 pnpm test   # node --test; needs no stack
 pnpm lint   # ESLint and a type-check
 ```
+
+The docs suite's last test reads the pinned boxel-skills release, and is
+skipped outside CI when the checkout doesn't have it (`pnpm --dir
+packages/boxel-cli fetch:skills`).

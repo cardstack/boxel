@@ -329,7 +329,7 @@ function getLatestSchemaFile() {
   // Latest timestamped migration across both phases (additive in migrations/,
   // destructive in migrations-removal/). Only timestamped migration files count
   // — ignores non-migration entries such as `package.json` (pins the dir to
-  // type:commonjs) and `.eslintrc.js`.
+  // type:commonjs).
   let migrations = [
     ...fs.readdirSync(migrationsDir),
     ...fs.readdirSync(removalMigrationsDir),

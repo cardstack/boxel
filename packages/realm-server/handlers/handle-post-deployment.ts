@@ -1,4 +1,5 @@
 import type Koa from 'koa';
+import * as Sentry from '@sentry/node';
 import {
   SupportedMimeType,
   systemInitiatedPriority,
@@ -11,6 +12,11 @@ import {
 import type { CreateRoutesArgs } from '../routes.ts';
 import { boxelUIChecker } from '../lib/boxel-ui-change-checker.ts';
 import { getFullReindexRealmUrls } from '../lib/full-reindex-realm-urls.ts';
+import {
+  listReindexRequests,
+  readSeenReindexRequests,
+  recordSeenReindexRequests,
+} from '../lib/reindex-requests.ts';
 
 export default function handlePostDeployment({
   assetsURL,
@@ -39,10 +45,29 @@ export default function handlePostDeployment({
     let boxelUiChangeCheckerResult =
       await boxelUIChecker.compareCurrentBoxelUIChecksum(assetsURL);
 
-    if (
+    let checksumChanged =
       boxelUiChangeCheckerResult.currentChecksum !==
-      boxelUiChangeCheckerResult.previousChecksum
-    ) {
+      boxelUiChangeCheckerResult.previousChecksum;
+
+    // Requests that can't be read wait for a later deploy rather than keep the
+    // checksum's reindex from being queued. The error goes to Sentry and into
+    // the response body, but the hook still answers 200: a failed hook fails
+    // the whole release, which in production skips the jobs that wait on it
+    // (ADR 063 §1.6).
+    let seenReindexRequests = new Set<string>();
+    let newReindexRequests: string[] = [];
+    let reindexRequestsError: string | undefined;
+    try {
+      seenReindexRequests = readSeenReindexRequests();
+      newReindexRequests = listReindexRequests().filter(
+        (name) => !seenReindexRequests.has(name),
+      );
+    } catch (error) {
+      Sentry.captureException(error);
+      reindexRequestsError = String(error);
+    }
+
+    if (checksumChanged || newReindexRequests.length > 0) {
       let realmUrls = await getFullReindexRealmUrls(dbAdapter);
 
       // A deploy's reindex: no realm's users asked for it, so no realm's pass
@@ -59,16 +84,37 @@ export default function handlePostDeployment({
         },
       });
 
-      boxelUIChecker.writeCurrentBoxelUIChecksum(
-        boxelUiChangeCheckerResult.currentChecksum,
-      );
+      // Recorded only once the queue has the job, so a failed publish leaves
+      // both triggers to fire on the next deploy.
+      if (checksumChanged) {
+        boxelUIChecker.writeCurrentBoxelUIChecksum(
+          boxelUiChangeCheckerResult.currentChecksum,
+        );
+      }
+      if (newReindexRequests.length > 0) {
+        recordSeenReindexRequests([
+          ...seenReindexRequests,
+          ...newReindexRequests,
+        ]);
+      }
     }
 
     await setContextResponse(
       ctxt,
-      new Response(JSON.stringify(boxelUiChangeCheckerResult, null, 2), {
-        headers: { 'content-type': SupportedMimeType.JSON },
-      }),
+      new Response(
+        JSON.stringify(
+          {
+            ...boxelUiChangeCheckerResult,
+            newReindexRequests,
+            ...(reindexRequestsError ? { reindexRequestsError } : {}),
+          },
+          null,
+          2,
+        ),
+        {
+          headers: { 'content-type': SupportedMimeType.JSON },
+        },
+      ),
     );
   };
 }
