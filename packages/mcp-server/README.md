@@ -64,6 +64,15 @@ implementation to. ADR 057 has the rules a tool and an implementation follow.
   a file it links to, in pages when it is longer than the size limit; with
   `query`, the passages that best match. It makes no realm call: it reads the
   `docs` the handler is built with (`src/docs.ts`).
+- `boxel_check` (`boxel:read`): whether writes to one workspace indexed
+  cleanly, by the workspace and the writeIds the writes answered with, within
+  30 seconds: `ok`, `errors` (listed, the cards that use what was written
+  included), `pending`, `index-failed`, `unavailable` or `incomplete` (clean as
+  far as one report follows, but indexing went further), overall and for each
+  write, with what to do `next`. Each write is asked about through
+  `indexingErrors` with its writeId as `touchedBy` (`checkWrites`,
+  `src/write-check.ts`), so any replica answers and nothing is kept between
+  calls (ADR 057 §1.8). A refusal, `forbidden` included, is passed on.
 
 ## Docs and instructions
 
