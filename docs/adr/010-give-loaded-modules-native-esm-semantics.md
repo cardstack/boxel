@@ -171,8 +171,8 @@ This is the closed list of ways the Loader departs from native ESM.
      §1.4.1). A bare `fetch()` MAY stay when the host's build rewrites it to
      go through the Loader (`packages/host/lib/engine-fetch-plugin.cjs`). A
      dynamic `import()` MAY stay when it imports a module the bundle holds, or
-     a URL that no realm serves. The package's check MUST list each use that
-     stays, with its reason.
+     a URL that no realm serves. The package's check MUST list each module
+     and construct whose use stays, with its reason.
    - A bundled module MUST import another module of its own package by
      relative path. The host's build learns which modules of its own package,
      and so which scoped stylesheets, a module pulls in only from those
@@ -249,10 +249,10 @@ and none of their failures is loud. A module left out of the bundle is
 fetched from the realm, which still works. A module the bundler compiles into
 a chunk, but the shims leave out, is also served by the realm, so two copies
 of its classes and state exist and disagree only where something compares
-them. A bundled module's bare `fetch` skips the virtual network, so a file in
-a private realm can go out without the realm's credentials. A card's
-prerendered HTML can lose a stylesheet with no error. Each rule therefore
-needs a check that fails lint.
+them. A bundled module's bare `fetch` skips the virtual network, so a request
+for a file in a private realm can go out without the realm's credentials and
+fail. A card's prerendered HTML can lose a stylesheet with no error. Each rule
+therefore needs a check that fails lint.
 
 We expect to replace §1.4.4 with cooperative hot module replacement in the
 style of Vite, or by running the volatile parts of the application in an
