@@ -5,10 +5,12 @@
 import { listWorkspacesTool } from './tools/list-workspaces.ts';
 import { searchCardsTool } from './tools/search-cards.ts';
 import { searchTool } from './tools/search.ts';
+import { viewTool } from './tools/view.ts';
 import type { McpTool } from './types.ts';
 
 export const MCP_TOOLS: readonly McpTool[] = [
   listWorkspacesTool,
   searchCardsTool,
   searchTool,
+  viewTool,
 ];

@@ -13,10 +13,11 @@
 //
 // Each tool call is held to the handler's `limits` (`limits.ts`): a tool still
 // running at the time limit is answered for, with what it knows
-// (`McpTool.timedOut`) or as `timed-out`, and a result over the size limit is
-// refused `result-too-large`. Each call first takes its connection's token
-// from the `call` rate bucket through `takeCall`, which whoever mounts the
-// handler passes, since it counts the buckets; a call it refuses is answered
+// (`McpTool.timedOut`) or as `timed-out`, and a result over the size limit of
+// its text, or of its images, is refused `result-too-large`. Each call first
+// takes its connection's token from the `call` rate bucket through
+// `takeCall`, which whoever mounts the handler passes, since it counts the
+// buckets; a call it refuses is answered
 // with the refusal and its tool never runs. The buckets a procedure takes
 // (the prerender pool's) are taken where the procedure runs.
 //
@@ -45,7 +46,7 @@ import {
 } from '@modelcontextprotocol/sdk/types.js';
 
 import { MCP_TOOLS } from './tools.ts';
-import { resultTextBytes } from './limits.ts';
+import { resultImageBytes, resultTextBytes } from './limits.ts';
 import { failedResult, limitResult, refusedResult } from './tool-results.ts';
 import type {
   McpCaller,
@@ -464,6 +465,14 @@ function buildServer<C extends McpCaller>(
     if (resultOverLimit(result, limits.resultBytes)) {
       report.truncated = true;
       result = limitResult('result-too-large', report, limits.resultBytes);
+    } else if (imagesOverLimit(result, limits.imageBytes)) {
+      report.truncated = true;
+      result = limitResult(
+        'result-too-large',
+        report,
+        limits.imageBytes,
+        'images',
+      );
     }
     // A result that can't be written as JSON (a cycle, a BigInt) throws here,
     // before the outcome is set, so it stays an error, as the server's answer
@@ -527,6 +536,16 @@ async function withinTimeLimit<C extends McpCaller>(
 function resultOverLimit(result: CallToolResult, limit: number): boolean {
   try {
     return resultTextBytes(result) > limit;
+  } catch {
+    return false;
+  }
+}
+
+// Whether a result's images are over the image limit. A result whose content
+// isn't what the schema says is left for the schema check.
+function imagesOverLimit(result: CallToolResult, limit: number): boolean {
+  try {
+    return resultImageBytes(result) > limit;
   } catch {
     return false;
   }
