@@ -485,10 +485,12 @@ computed field resolves them. Seven rules hold them together:
   `resolveRRIReference` (`packages/runtime-common/realm-identifiers.ts`): a
   prefix-form reference comes back unchanged, and against a prefix-form base
   the `@scope/name` namespace is split off before the path resolves, so `/`
-  and `..` stop at the realm's root, and `$REALM/` starts there. Two answers
-  differ on purpose, where runtime-common hands the reference back unplaced:
+  and `..` stop at the realm's root, and `$REALM/` starts there. Three answers
+  differ on purpose. Where runtime-common hands the reference back unplaced,
   `$REALM/` against a URL base and a protocol-relative `//host` against a
-  prefix-form base give `null`. A change to either resolver needs the other,
+  prefix-form base give `null`. And where it returns an absolute reference
+  unchanged, this gives the URL parser's spelling (`a b.png` becomes
+  `a%20b.png`). A change to either resolver needs the other,
   and the prefix-form coverage cases, changed with it.
 - **`cardMeta` reads only keys whose indexed value is the live one.**
   `STABLE_META_KEYS` holds `lastModified`, the one key the indexing render

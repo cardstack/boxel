@@ -277,6 +277,14 @@ export const cardInputCases: CoverageCase[] = [
     expected: 'See the docs, Spec and home.',
   },
   {
+    // A private-use character in the body stays itself, not the punctuation
+    // an escape is held as.
+    covers: 'markdownText/1',
+    source: 'markdownText(.)',
+    input: 'a \ue02a b',
+    expected: 'a \ue02a b',
+  },
+  {
     // Unclosed openers in a large body stay as written, in linear time.
     covers: 'markdownText/1',
     source: 'markdownText(.)',

@@ -105,10 +105,13 @@ const PLACEHOLDER_ORIGIN = 'https://bxl-relative.invalid/';
  * root-relative path starts at the realm's root, `..` stops there, and
  * `$REALM/…` names a path from the realm's root.
  *
- * Two answers differ from `resolveRRIReference`, which returns a reference
- * it can't place unchanged: `$REALM/…` against a URL base, whose realm root
- * the base doesn't say, and a protocol-relative `//host/…` against a base
- * that isn't a URL, which has no scheme to lend it, both give `null`.
+ * Three answers differ from `resolveRRIReference`. It returns a reference it
+ * can't place unchanged, where this gives `null`: `$REALM/…` against a URL
+ * base, whose realm root the base doesn't say, and a protocol-relative
+ * `//host/…` against a base that isn't a URL, which has no scheme to lend it.
+ * And it returns an absolute reference unchanged, where this gives the URL
+ * parser's spelling: `https://cdn.example/a b.png` comes back as
+ * `https://cdn.example/a%20b.png`.
  */
 function resolveReference(reference: unknown, base: unknown): string | null {
   if (typeof reference !== 'string') {
@@ -216,6 +219,9 @@ const INLINE_CODE = new RegExp('`[^`\\n]{0,1000}`', 'g');
 const ESCAPED = /\\([!-/:-@[-`{-~])/g;
 const ESCAPE_BASE = 0xe000;
 const HELD_ESCAPE = /[\ue000-\ue07f]/g;
+// A body that already holds one of those characters leaves its escapes
+// unresolved, so its own characters can't come back as punctuation.
+const HAS_HELD_ESCAPE = /[\ue000-\ue07f]/;
 const LINK_DEFINITION = /^[ \t]{0,3}\[([^\]\n]{1,500})\]:[ \t]*\S.*$/gm;
 const IMAGE_OR_LINK = /!?\[([^\]\n]{0,500})\]\([^)\n]{0,1000}\)/g;
 const REFERENCE_LINK = /!?\[([^\]\n]{0,500})\]\[[^\]\n]{0,500}\]/g;
@@ -250,12 +256,13 @@ function markdownText(value: unknown): string | null {
   if (typeof value !== 'string') {
     return null;
   }
-  let text = value
-    .replace(FENCED_CODE, ' ')
-    .replace(INLINE_CODE, ' ')
-    .replace(ESCAPED, (_match, mark: string) =>
+  const holdEscapes = !HAS_HELD_ESCAPE.test(value);
+  let text = value.replace(FENCED_CODE, ' ').replace(INLINE_CODE, ' ');
+  if (holdEscapes) {
+    text = text.replace(ESCAPED, (_match, mark: string) =>
       String.fromCharCode(ESCAPE_BASE + mark.charCodeAt(0)),
     );
+  }
   const labels = new Set<string>();
   text = text.replace(LINK_DEFINITION, (_match, label: string) => {
     labels.add(label.trim().toLowerCase());
@@ -279,7 +286,9 @@ function markdownText(value: unknown): string | null {
   }
   return text
     .replace(HELD_ESCAPE, (held) =>
-      String.fromCharCode(held.charCodeAt(0) - ESCAPE_BASE),
+      holdEscapes
+        ? String.fromCharCode(held.charCodeAt(0) - ESCAPE_BASE)
+        : held,
     )
     .replace(WHITESPACE, ' ')
     .trim();
