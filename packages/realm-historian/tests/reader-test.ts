@@ -6,6 +6,7 @@ import {
   mkdir,
   mkdtemp,
   readdir,
+  rename,
   rm,
   writeFile,
 } from 'node:fs/promises';
@@ -1254,6 +1255,81 @@ module('reader', (hooks) => {
     assert.strictEqual(latest.author, 'boxel-system');
     assert.deepEqual(latest.trailers['Boxel-Gap'], ['true']);
     assert.strictEqual(earlier.gap, undefined);
+  });
+
+  test('a read of a fresh HEAD whose objects are not visible yet waits for them, but answers an unknown revision at once', async (assert) => {
+    let first = await record([await put('Author/jane.json', '{"v":1}', 'A')]);
+    let second = await record([await put('Post/hello.json', '{"v":2}', 'A')]);
+    let store = new ObjectStore(gitDir);
+    let fresh = (
+      await git(
+        gitDir,
+        'rev-list',
+        '--objects',
+        '--no-object-names',
+        second,
+        '--not',
+        first,
+      )
+    )
+      .trim()
+      .split('\n');
+    let hello = await blobAt(second, 'Post/hello.json');
+    let hiddenDir = join(root, 'hidden');
+    await mkdir(hiddenDir);
+    // Hides the objects, as another host's file system client can when it
+    // already shows the new HEAD, and brings them back 300 ms later.
+    async function hiddenFor300ms(objects: string[]): Promise<void> {
+      for (let id of objects) {
+        await rename(store.pathOf(id), join(hiddenDir, id));
+      }
+      await sleep(300);
+      for (let id of objects) {
+        await rename(join(hiddenDir, id), store.pathOf(id));
+      }
+    }
+    let patient = reader({
+      missingObjectRetryDelaysMs: Array.from({ length: 40 }, () => 50),
+    });
+
+    // The commit, its trees and the new blob.
+    assert.strictEqual(fresh.length, 4, 'the new revision wrote four objects');
+    let [listing, file] = await Promise.all([
+      history({}, patient),
+      patient.readAtRevision(realm.id, second, 'Post/hello.json'),
+      hiddenFor300ms(fresh),
+    ]);
+    assert.deepEqual(ids(listing), [second, first]);
+    assert.strictEqual(listing.revisions[0].changes[0].size, 7);
+    assert.true(
+      listing.revisions[0].changes[0].diff?.includes('+{"v":2}'),
+      'the new revision has its diff',
+    );
+    assert.deepEqual(file, {
+      kind: 'file',
+      content: '{"v":2}',
+      binary: false,
+      size: 7,
+    });
+
+    // Only the blob, which `cat-file --batch-check` reports missing without
+    // failing.
+    let [again] = await Promise.all([
+      patient.readAtRevision(realm.id, second, 'Post/hello.json'),
+      hiddenFor300ms([hello]),
+    ]);
+    assert.strictEqual(again.kind, 'file');
+
+    let began = Date.now();
+    assert.deepEqual(
+      await reader({ missingObjectRetryDelaysMs: [10_000] }).readAtRevision(
+        realm.id,
+        'abcdef1234',
+        'Post/hello.json',
+      ),
+      { kind: 'revision-not-found' },
+    );
+    assert.ok(Date.now() - began < 5000, 'an unknown revision is not retried');
   });
 });
 

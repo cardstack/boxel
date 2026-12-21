@@ -12,9 +12,16 @@
 // several. With `bloomWithSeveralPaths` off, several filters are listed one
 // `git log` each, so each keeps its Bloom filter, and the results are merged
 // in history order.
+//
+// On a host other than the writer's, the shared file system can show a new
+// `refs/heads/main` before the objects it names, which then turn up within
+// seconds. A read that finds an object missing is read again from the
+// start, after a pause, a bounded number of times (`MissingObjectError`).
 
-import { stat } from 'node:fs/promises';
+import { join } from 'node:path';
+import { readdir, stat } from 'node:fs/promises';
 import {
+  logger,
   DEFAULT_HISTORY_LIMIT,
   MAX_HISTORY_LIMIT,
   TRAILERS,
@@ -32,6 +39,7 @@ import {
 import {
   DEFAULT_GIT_TIMEOUT_MS,
   DEFAULT_MAX_GIT_PROCESSES,
+  GitCommandError,
   GitProcesses,
 } from './git-process.ts';
 import {
@@ -51,6 +59,14 @@ import {
 export const DEFAULT_MAX_DIFF_BYTES_PER_FILE = 64 * 1024;
 export const DEFAULT_DIFF_BUDGET_BYTES = 1024 * 1024;
 export const DEFAULT_MAX_FILE_RESPONSE_BYTES = 5 * 1024 * 1024;
+// The pauses before each new attempt at a read that found an object
+// missing, 6.2 s in all. On staging a reader on another host saw objects
+// missing 0.3 s and 0.4 s after their commit, and whole 7 s after it.
+export const DEFAULT_MISSING_OBJECT_RETRY_DELAYS_MS = [
+  200, 400, 800, 1600, 3200,
+];
+
+const log = logger('realm-historian:reader');
 
 export interface GitRealmHistoryReaderOptions {
   historyRoot: string;
@@ -69,6 +85,9 @@ export interface GitRealmHistoryReaderOptions {
   // filters (git 2.51 and later). Off, several filters are listed one at a
   // time and merged, which is correct on any git.
   bloomWithSeveralPaths?: boolean;
+  // The pauses before each new attempt at a read that found an object
+  // missing; their count is the number of retries.
+  missingObjectRetryDelaysMs?: number[];
   gitBinary?: string;
 }
 
@@ -79,6 +98,34 @@ export class HistoryRequestError extends Error {
     super(message);
     this.name = 'HistoryRequestError';
   }
+}
+
+// An object the repo must hold that git reported missing without failing,
+// as `cat-file --batch-check` does. Like a git command that failed on a
+// missing object, it makes the read retry.
+export class MissingObjectError extends Error {
+  constructor(name: string) {
+    super(`git object ${name} is missing`);
+    this.name = 'MissingObjectError';
+  }
+}
+
+// What git prints when it can't find an object it needs: `unable to read
+// tree (<id>)` and `unable to read <id>` from `log` and `diff-tree`, `bad
+// object` from `log`, `Could not read` and `not a tree object` from
+// `ls-tree`, `bad file` from `cat-file blob`, and `Not a valid object name`
+// from `merge-base`. A corrupt object fails at once, since it won't mend.
+const MISSING_OBJECT_STDERR =
+  /unable to read|bad object|could not read|not a tree object|bad file|not a valid object name/i;
+const CORRUPT_OBJECT_STDERR = /corrupt|inflate/i;
+
+function isMissingObject(error: unknown): error is Error {
+  return (
+    error instanceof MissingObjectError ||
+    (error instanceof GitCommandError &&
+      MISSING_OBJECT_STDERR.test(error.stderr) &&
+      !CORRUPT_OBJECT_STDERR.test(error.stderr))
+  );
 }
 
 const NO_OBJECT = '0'.repeat(40);
@@ -173,6 +220,7 @@ export class GitRealmHistoryReader implements RealmHistoryReader {
   #diffBudgetBytes: number;
   #maxFileResponseBytes: number;
   #bloomWithSeveralPaths: boolean;
+  #retryDelaysMs: number[];
 
   constructor({
     historyRoot,
@@ -182,6 +230,7 @@ export class GitRealmHistoryReader implements RealmHistoryReader {
     diffBudgetBytes = DEFAULT_DIFF_BUDGET_BYTES,
     maxFileResponseBytes = DEFAULT_MAX_FILE_RESPONSE_BYTES,
     bloomWithSeveralPaths = false,
+    missingObjectRetryDelaysMs = DEFAULT_MISSING_OBJECT_RETRY_DELAYS_MS,
     gitBinary,
   }: GitRealmHistoryReaderOptions) {
     this.#historyRoot = historyRoot;
@@ -194,9 +243,96 @@ export class GitRealmHistoryReader implements RealmHistoryReader {
     this.#diffBudgetBytes = diffBudgetBytes;
     this.#maxFileResponseBytes = maxFileResponseBytes;
     this.#bloomWithSeveralPaths = bloomWithSeveralPaths;
+    this.#retryDelaysMs = missingObjectRetryDelaysMs;
   }
 
-  async readHistory(
+  readHistory(
+    realmId: string,
+    params: ReadHistoryParams,
+  ): Promise<ReadHistoryResult> {
+    return this.#retrying('readHistory', realmId, () =>
+      this.#readHistory(realmId, params),
+    );
+  }
+
+  readAtRevision(
+    realmId: string,
+    revision: string,
+    path: string,
+    range?: { start: number; length: number },
+  ): Promise<ReadAtRevisionResult> {
+    return this.#retrying('readAtRevision', realmId, () =>
+      this.#readAtRevision(realmId, revision, path, range),
+    );
+  }
+
+  readTreeAtRevision(
+    realmId: string,
+    revision: string,
+    path = '/',
+  ): Promise<ReadTreeAtRevisionResult> {
+    return this.#retrying('readTreeAtRevision', realmId, () =>
+      this.#readTreeAtRevision(realmId, revision, path),
+    );
+  }
+
+  // Runs the read, and again from the start, HEAD included, while it finds
+  // an object missing, after each of the retry pauses. Before each new
+  // attempt it lists the object directories it reads, which may make a
+  // network file system's client drop what it cached about them. Every
+  // retry logs a line, and so does a read that then succeeds.
+  async #retrying<T>(
+    operation: string,
+    realmId: string,
+    read: () => Promise<T>,
+  ): Promise<T> {
+    let began = Date.now();
+    for (let attempt = 0; ; attempt++) {
+      try {
+        let result = await read();
+        if (attempt > 0) {
+          log.info(
+            `${operation} of realm ${realmId} succeeded on attempt ${attempt + 1}, ${Date.now() - began}ms after it began`,
+          );
+        }
+        return result;
+      } catch (error) {
+        let delayMs = this.#retryDelaysMs[attempt];
+        if (!isMissingObject(error) || delayMs === undefined) {
+          throw error;
+        }
+        log.warn(
+          `${operation} of realm ${realmId} found an object missing on attempt ${attempt + 1}; retrying in ${delayMs}ms: ${error.message.trim()}`,
+        );
+        await new Promise((resolve) => setTimeout(resolve, delayMs));
+        await this.#refreshObjectDirectories(
+          this.#gitDir(realmId),
+          error.message,
+        );
+      }
+    }
+  }
+
+  // Lists `objects`, `objects/pack` and the fan-out directory of each
+  // object id in `message`, ignoring any that doesn't exist.
+  async #refreshObjectDirectories(
+    gitDir: string,
+    message: string,
+  ): Promise<void> {
+    let objects = join(gitDir, 'objects');
+    let fanOuts = new Set(
+      (message.match(/\b[0-9a-f]{40}\b/g) ?? []).map((id) =>
+        join(objects, id.slice(0, 2)),
+      ),
+    );
+    await Promise.all(
+      [objects, join(objects, 'pack'), ...fanOuts].map((directory) =>
+        readdir(directory).catch(() => undefined),
+      ),
+    );
+  }
+
+  async #readHistory(
     realmId: string,
     params: ReadHistoryParams,
   ): Promise<ReadHistoryResult> {
@@ -283,7 +419,7 @@ export class GitRealmHistoryReader implements RealmHistoryReader {
     };
   }
 
-  async readAtRevision(
+  async #readAtRevision(
     realmId: string,
     revision: string,
     path: string,
@@ -313,6 +449,19 @@ export class GitRealmHistoryReader implements RealmHistoryReader {
       return { kind: 'path-not-found-at-revision' };
     }
     if (!object) {
+      // `--batch-check` answers missing for an entry whose object it can't
+      // find, which `rev-parse` still resolves from the trees above it.
+      let entry = target === '' ? `${commit}^{tree}` : `${commit}:${target}`;
+      let resolved = await this.#git.run(
+        gitDir,
+        ['rev-parse', '--verify', '--quiet', entry],
+        { okExitCodes: [1] },
+      );
+      if (resolved.exitCode === 0) {
+        throw new MissingObjectError(
+          `${resolved.stdout.toString('utf8').trim()} (${entry})`,
+        );
+      }
       return {
         kind: (await this.#everExisted(gitDir, commit, target, directory))
           ? 'path-deleted-at-revision'
@@ -377,10 +526,10 @@ export class GitRealmHistoryReader implements RealmHistoryReader {
       : { kind: 'file', content: text, binary: false, size: object.size };
   }
 
-  async readTreeAtRevision(
+  async #readTreeAtRevision(
     realmId: string,
     revision: string,
-    path = '/',
+    path: string,
   ): Promise<ReadTreeAtRevisionResult> {
     let { path: target, directory } = readPath(path);
     let gitDir = this.#gitDir(realmId);
@@ -428,6 +577,9 @@ export class GitRealmHistoryReader implements RealmHistoryReader {
       } else if (type === 'blob') {
         if (entryPath.endsWith(MARKER_SUFFIX)) {
           markers.set(entryPath.slice(0, -MARKER_SUFFIX.length), id);
+        } else if (!/^\d+$/.test(size)) {
+          // `-l` prints `BAD` for a blob git can't find.
+          throw new MissingObjectError(id);
         } else {
           blobs.push({ path: entryPath, id, size: Number(size) });
         }
@@ -495,7 +647,9 @@ export class GitRealmHistoryReader implements RealmHistoryReader {
   // that isn't on `main`, such as one written before its ref update failed,
   // isn't in the realm's history. `rev-parse --verify --quiet` exits 1 for
   // anything that names no commit, an ambiguous abbreviation included; any
-  // other failure, such as a corrupt object, is an error.
+  // other failure, such as a corrupt object, is an error. It exits 1 for a
+  // commit it can't find too, so a revision is only not found when `main`'s
+  // own commit, the one written last, is there.
   async #resolveOnMain(
     gitDir: string,
     main: string,
@@ -510,6 +664,10 @@ export class GitRealmHistoryReader implements RealmHistoryReader {
       { okExitCodes: [1] },
     );
     if (resolved.exitCode !== 0) {
+      let [head] = await this.#describe(gitDir, [main]);
+      if (!head) {
+        throw new MissingObjectError(main);
+      }
       return undefined;
     }
     let id = resolved.stdout.toString('utf8').trim();
@@ -906,7 +1064,8 @@ export class GitRealmHistoryReader implements RealmHistoryReader {
     });
   }
 
-  // The content of each blob, from one `git cat-file --batch`.
+  // The content of each blob, from one `git cat-file --batch`. Every blob
+  // named must be in the repo.
   async #contents(gitDir: string, ids: string[]): Promise<Map<string, Buffer>> {
     let unique = [...new Set(ids)];
     let contents = new Map<string, Buffer>();
@@ -925,7 +1084,7 @@ export class GitRealmHistoryReader implements RealmHistoryReader {
         .split(' ');
       position = end + 1;
       if (type === 'missing' || size === undefined) {
-        continue;
+        throw new MissingObjectError(id);
       }
       let length = Number(size);
       contents.set(id, stdout.subarray(position, position + length));
@@ -955,13 +1114,22 @@ export class GitRealmHistoryReader implements RealmHistoryReader {
   async #listing(
     gitDir: string,
     tree: string,
-    entries: { type: string; name: string }[],
+    entries: { type: string; id: string; name: string }[],
   ): Promise<{ name: string; kind: 'file' | 'directory' }[]> {
     let subtrees = entries.filter(({ type }) => type === 'tree');
-    let markers = await this.#describe(
-      gitDir,
-      subtrees.map(({ name }) => `${tree}:${name}${MARKER_SUFFIX}`),
+    // Each subtree's id too, since a marker in a subtree git can't find
+    // reads as missing.
+    let described = await this.#describe(gitDir, [
+      ...subtrees.map(({ name }) => `${tree}:${name}${MARKER_SUFFIX}`),
+      ...subtrees.map(({ id }) => id),
+    ]);
+    let markers = described.slice(0, subtrees.length);
+    let hidden = subtrees.find(
+      (_, index) => !described[subtrees.length + index],
     );
+    if (hidden) {
+      throw new MissingObjectError(hidden.id);
+    }
     let sizeOnly = new Set(
       subtrees.filter((_, index) => markers[index]).map(({ name }) => name),
     );
@@ -1042,7 +1210,13 @@ export class GitRealmHistoryReader implements RealmHistoryReader {
     let blobIds = [...new Set(blobs.values())];
     let described = await this.#describe(gitDir, blobIds);
     let blobSizes = new Map(
-      blobIds.map((id, index) => [id, described[index]?.size]),
+      blobIds.map((id, index) => {
+        let blob = described[index];
+        if (!blob) {
+          throw new MissingObjectError(id);
+        }
+        return [id, blob.size];
+      }),
     );
     for (let [change, id] of blobs) {
       let size = blobSizes.get(id);
