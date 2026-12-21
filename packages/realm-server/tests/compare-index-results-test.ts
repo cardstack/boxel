@@ -524,7 +524,7 @@ module(basename(import.meta.filename), function () {
     });
   });
 
-  module('omitted fields', function () {
+  module('undefined reads', function () {
     // The card's file omits `tax` and `lastName`. A JavaScript computeVia
     // reads an omitted field as `undefined`, and its translation reads it as
     // `null`.
@@ -560,10 +560,31 @@ module(basename(import.meta.filename), function () {
       assert.deepEqual(bxl, { total: 5, fullName: 'Ada null' });
     });
 
-    test('a difference in a computed field that read an omitted field is omitted-field-read', function (assert) {
+    test('a read through an empty link differs the same way and is undefined-read', function (assert) {
+      // `` `by ${this.author?.name}` `` with no author, and its translation.
+      let noAuthor = { author: null } as { author: { name: string } | null };
+      let javascriptByline = `by ${noAuthor.author?.name}`;
+      let bxlByline = runNativeJq(
+        'js_add("by "; js_string(.author.name))',
+        noAuthor,
+      ).outputs[0];
+      assert.deepEqual(
+        [javascriptByline, bxlByline],
+        ['by undefined', 'by null'],
+      );
+      assert.strictEqual(
+        compare(resultWith({ byline: javascriptByline }), {
+          ...resultWith({ byline: bxlByline }),
+          undefinedReads: ['byline'],
+        }).verdict,
+        'match',
+      );
+    });
+
+    test('a difference in a computed field that read an omitted field is undefined-read', function (assert) {
       let comparison = compare(resultWith(javascript), {
         ...resultWith(bxl),
-        omittedFieldReads: ['total', 'fullName'],
+        undefinedReads: ['total', 'fullName'],
       });
       assert.deepEqual(comparison, {
         verdict: 'match',
@@ -571,19 +592,19 @@ module(basename(import.meta.filename), function () {
           {
             column: 'pristine_doc',
             path: 'data.attributes.fullName',
-            code: 'omitted-field-read',
+            code: 'undefined-read',
           },
           {
             column: 'pristine_doc',
             path: 'data.attributes.total',
-            code: 'omitted-field-read',
+            code: 'undefined-read',
           },
           {
             column: 'search_doc',
             path: 'fullName',
-            code: 'omitted-field-read',
+            code: 'undefined-read',
           },
-          { column: 'search_doc', path: 'total', code: 'omitted-field-read' },
+          { column: 'search_doc', path: 'total', code: 'undefined-read' },
         ],
       });
       assert.strictEqual(
@@ -594,7 +615,7 @@ module(basename(import.meta.filename), function () {
       assert.deepEqual(
         compare(resultWith(javascript), {
           ...resultWith(bxl),
-          omittedFieldReads: ['total'],
+          undefinedReads: ['total'],
         }).differences.filter((d) => !d.code),
         [
           { column: 'pristine_doc', path: 'data.attributes.fullName' },
@@ -615,7 +636,7 @@ module(basename(import.meta.filename), function () {
             summary: { label: 'null units', count: 2 },
             summaryNote: 'b',
           }),
-          omittedFieldReads: ['summary'],
+          undefinedReads: ['summary'],
         },
       );
       assert.deepEqual(
@@ -623,8 +644,8 @@ module(basename(import.meta.filename), function () {
           .filter((d) => d.column === 'search_doc')
           .map(({ path, code }) => [path, code ?? null]),
         [
-          ['summary.count', 'omitted-field-read'],
-          ['summary.label', 'omitted-field-read'],
+          ['summary.count', 'undefined-read'],
+          ['summary.label', 'undefined-read'],
           ['summaryNote', null],
         ],
       );
@@ -643,7 +664,7 @@ module(basename(import.meta.filename), function () {
       assert.deepEqual(
         compare(browser, {
           ...node,
-          omittedFieldReads: ['items.total', 'tags'],
+          undefinedReads: ['items.total', 'tags'],
         }),
         {
           verdict: 'match',
@@ -651,22 +672,22 @@ module(basename(import.meta.filename), function () {
             {
               column: 'pristine_doc',
               path: 'data.attributes.items[1].total',
-              code: 'omitted-field-read',
+              code: 'undefined-read',
             },
             {
               column: 'pristine_doc',
               path: 'data.attributes.tags[1]',
-              code: 'omitted-field-read',
+              code: 'undefined-read',
             },
             {
               column: 'search_doc',
               path: 'items[1].total',
-              code: 'omitted-field-read',
+              code: 'undefined-read',
             },
             {
               column: 'search_doc',
               path: 'tags[1]',
-              code: 'omitted-field-read',
+              code: 'undefined-read',
             },
           ],
         },
@@ -677,7 +698,7 @@ module(basename(import.meta.filename), function () {
       let verdict = (browserValue: unknown, nodeValue: unknown) =>
         compare(resultWith({ total: browserValue }), {
           ...resultWith({ total: nodeValue }),
-          omittedFieldReads: ['total'],
+          undefinedReads: ['total'],
         }).verdict;
       assert.strictEqual(verdict(null, 12), 'match', 'NaN stored as null');
       assert.strictEqual(verdict(NaN, 12), 'match', 'NaN before it is stored');
@@ -703,37 +724,57 @@ module(basename(import.meta.filename), function () {
         'a comparison that was true in JavaScript',
       );
       assert.strictEqual(
+        verdict('undefined: undefined', 'undefined: null'),
+        'match',
+        'text that held the word undefined',
+      );
+      assert.strictEqual(
+        verdict('(a+b)* undefined', '(a+b)* null'),
+        'match',
+        'text with regular-expression characters',
+      );
+      assert.strictEqual(
+        verdict(null, 'Xnull'),
+        'mismatch',
+        'text where JavaScript gave null, which no arithmetic produced',
+      );
+      assert.strictEqual(
+        verdict(null, [1, 2]),
+        'mismatch',
+        'a list where JavaScript gave null',
+      );
+      assert.strictEqual(
         verdict('Tax: NaN', 'Tax: 5'),
         'mismatch',
         'NaN printed into text, which a wrong number would also give',
       );
     });
 
-    test('a reported computed the browser left out and BXL set to null is omitted-field-read', function (assert) {
+    test('a reported computed the browser left out and BXL set to null is undefined-read', function (assert) {
       assert.deepEqual(
         compare(resultWith({}), {
           ...resultWith({ nickname: null }),
-          omittedFieldReads: ['nickname'],
+          undefinedReads: ['nickname'],
         }).differences,
         [
           {
             column: 'pristine_doc',
             path: 'data.attributes.nickname',
             nullVersusAbsent: true,
-            code: 'omitted-field-read',
+            code: 'undefined-read',
           },
           {
             column: 'search_doc',
             path: 'nickname',
             nullVersusAbsent: true,
-            code: 'omitted-field-read',
+            code: 'undefined-read',
           },
         ],
       );
       assert.strictEqual(
         compare(resultWith({ nickname: null }), {
           ...resultWith({}),
-          omittedFieldReads: ['nickname'],
+          undefinedReads: ['nickname'],
         }).verdict,
         'mismatch',
         'null in the browser and absent in BXL is not this divergence',
@@ -1006,14 +1047,14 @@ module(basename(import.meta.filename), function () {
       );
     });
 
-    test('carries the omitted-field reads the Node producer reports', function (assert) {
+    test('carries the undefined reads the Node producer reports', function (assert) {
       let { assert: recording, results } = recordingAssert();
       assertRowParity(
         recording,
         visitOutput({ searchDoc: { fullName: 'Ada undefined' } }),
         {
           ...visitOutput({ searchDoc: { fullName: 'Ada null' } }),
-          omittedFieldReads: ['fullName'],
+          undefinedReads: ['fullName'],
         },
         options,
       );

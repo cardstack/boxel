@@ -23,7 +23,7 @@ export function assertRowParity(
   node: IndexVisitOutput & Omit<NodeIndexResultFacts, 'crossRealmReads'>,
   options: CompareIndexResultsOptions,
 ): IndexResultComparison {
-  let { renderEdgeModules, nulledFields, omittedFieldReads, offSnapshotReads } =
+  let { renderEdgeModules, nulledFields, undefinedReads, offSnapshotReads } =
     node;
   let comparison = compareIndexResults(
     comparedResult(browser, 'browser'),
@@ -31,7 +31,7 @@ export function assertRowParity(
       ...comparedResult(node, 'node'),
       renderEdgeModules,
       nulledFields,
-      omittedFieldReads,
+      undefinedReads,
       offSnapshotReads,
     },
     options,

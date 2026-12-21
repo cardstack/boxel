@@ -37,14 +37,15 @@ export type AllowedDifferenceCode =
   // its linked cards' included, imports statically: a bug in today's
   // dependency tracking rather than a mismatch.
   | 'browser-overcapture'
-  // A difference in a computed field translated from JavaScript whose
-  // evaluation read a field the card's file omits. The JavaScript read that
-  // field as `undefined` and BXL reads it as `null`, so the two coerce it
+  // A difference in a computed field translated from JavaScript whose value
+  // a read reached that JavaScript sees as `undefined` and BXL as `null`: a
+  // field the card's file omits, optional chaining through an empty link or
+  // compound field, or an index past the end of a list. The two coerce it
   // differently: `price + tax` is `NaN`, stored as `null`, where BXL gives
   // `price`, and a template literal prints "undefined" where BXL prints
-  // "null". Saving the card through the host writes `null` for every unset
-  // field, after which the JavaScript gives what BXL gives.
-  | 'omitted-field-read'
+  // "null". BXL has no `undefined`, and adding one would change the value
+  // model every formula sees.
+  | 'undefined-read'
   // A difference in a result that read outside the snapshot.
   | 'off-snapshot-read'
   // A difference in a result that read a card in another realm on this
@@ -132,16 +133,18 @@ export interface NodeIndexResultFacts {
     field: string;
     reason: 'fallback-null' | 'computed-cycle';
   }[];
-  // Computed fields translated from JavaScript whose value an omitted field
-  // reached, by field path as the search doc spells it, with no array
-  // indices: `items.total` for a computed in each `containsMany` element. An
-  // omitted field reaches a value when a `js_*` conversion or operator took
-  // it, which treats `undefined` and `null` differently, or when the body
-  // returned it, directly or through another computed field; a field only
-  // read through `??`, `||` or a truthiness test doesn't. A difference at
-  // such a field, or inside its value, is `omitted-field-read` when its
-  // values differ the way `undefined` and `null` do (`isOmittedReadDivergence`).
-  omittedFieldReads?: string[];
+  // Computed fields translated from JavaScript whose value a read reached
+  // that JavaScript sees as `undefined` and BXL as `null` (see
+  // `undefined-read`), by field path as the search doc spells it, with no
+  // array indices: `items.total` for a computed in each `containsMany`
+  // element. Such a read reaches a value when a `js_*` conversion or
+  // operator took it, which treats `undefined` and `null` differently, or
+  // when the body returned it, directly or through another computed field; a
+  // read only through `??`, `||` or a truthiness test doesn't. A difference
+  // at such a field, or inside its value, is `undefined-read` when its values
+  // differ the way `undefined` and `null` make them differ
+  // (`isUndefinedReadDivergence`).
+  undefinedReads?: string[];
   // Cards read from outside the snapshot, such as from another server.
   offSnapshotReads?: string[];
   // Cards read from the committed rows of another realm on this server, each
@@ -208,7 +211,7 @@ export function compareIndexResults(
           .filter(({ reason }) => reason === 'fallback-null')
           .flatMap(({ field }) => documentPaths(field)),
       ),
-      omittedReads: (node.omittedFieldReads ?? []).flatMap(documentPaths),
+      undefinedReads: (node.undefinedReads ?? []).flatMap(documentPaths),
     };
     let diff = (column: IndexResultColumn, a: unknown, b: unknown) =>
       diffJSON(column, '', '', a, b, allowances, differences);
@@ -320,8 +323,8 @@ function valueAt(doc: unknown, path: string[]): unknown {
 interface FieldAllowances {
   // Fields the Node producer nulled in place of fallback text.
   fallbacks: Set<string>;
-  // Computed fields that read a field the card's file omits.
-  omittedReads: string[];
+  // Computed fields whose value a read JavaScript sees as `undefined` reached.
+  undefinedReads: string[];
 }
 
 // Deep-compares two JSON documents. Object key order is ignored, arrays are
@@ -357,14 +360,14 @@ function diffJSON(
           present === null
             ? { column, path: keyPath, nullVersusAbsent: true }
             : { column, path: keyPath };
-        // A JavaScript computed that returned an omitted field gave
+        // A JavaScript computed that returned an `undefined` read gave
         // `undefined`, which the browser leaves out, where BXL gives `null`.
         if (
           inB &&
           present === null &&
-          readsOmittedField(allowances, `${column}:${keyField}`)
+          readsUndefined(allowances, `${column}:${keyField}`)
         ) {
-          difference.code = 'omitted-field-read';
+          difference.code = 'undefined-read';
         }
         out.push(difference);
       }
@@ -388,19 +391,19 @@ function diffJSON(
   if (typeof a === 'string' && b === null && allowances.fallbacks.has(field)) {
     out.push({ column, path, code: 'fallback-null' });
   } else if (
-    readsOmittedField(allowances, field) &&
-    isOmittedReadDivergence(a, b)
+    readsUndefined(allowances, field) &&
+    isUndefinedReadDivergence(a, b)
   ) {
-    out.push({ column, path, code: 'omitted-field-read' });
+    out.push({ column, path, code: 'undefined-read' });
   } else {
     out.push({ column, path });
   }
 }
 
-// Whether a field is, or sits inside the value of, a computed field that
-// read an omitted field.
-function readsOmittedField(allowances: FieldAllowances, field: string) {
-  return allowances.omittedReads.some(
+// Whether a field is, or sits inside the value of, a computed field whose
+// value an `undefined` read reached.
+function readsUndefined(allowances: FieldAllowances, field: string) {
+  return allowances.undefinedReads.some(
     (computed) =>
       field === computed ||
       field.startsWith(`${computed}.`) ||
@@ -408,23 +411,33 @@ function readsOmittedField(allowances: FieldAllowances, field: string) {
   );
 }
 
-// Whether two values differ the way reading an omitted field as `null`
-// rather than `undefined` makes them differ, so a wrong translation of a
-// body that reads one still counts as a mismatch:
+// Whether two values differ the way reading `undefined` as `null` makes them
+// differ, so a wrong translation of a body that reads one still counts as a
+// mismatch:
 //
 // - JavaScript's arithmetic gave `NaN`, stored as `null`, where BXL's gave a
-//   value.
+//   number. Only arithmetic gives `NaN`, so any other BXL value is a
+//   mismatch.
 // - JavaScript's string building printed "undefined" where BXL's printed
-//   "null", and the strings are otherwise equal. A `NaN` printed into text
-//   can't be told from a wrong number, so it stays a mismatch.
+//   "null", and the strings are otherwise equal. Each "undefined" may stay
+//   as it is, since the text may have held the word. A `NaN` printed into
+//   text can't be told from a wrong number, so it stays a mismatch.
 // - JavaScript compared with `undefined`, which is always false, where BXL
 //   compared with `null` as `0`.
-function isOmittedReadDivergence(browser: unknown, node: unknown): boolean {
+//
+// A comparison that feeds a condition, as in `stock <= 0 ? 'Out' : 'In'`,
+// changes which branch runs, and that difference has no shape to check, so
+// it stays a mismatch.
+function isUndefinedReadDivergence(browser: unknown, node: unknown): boolean {
   if (browser === null || Number.isNaN(browser)) {
-    return true;
+    return typeof node === 'number';
   }
   if (typeof browser === 'string' && typeof node === 'string') {
-    return browser.replaceAll('undefined', 'null') === node;
+    let pattern = browser
+      .split('undefined')
+      .map((part) => part.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))
+      .join('(?:undefined|null)');
+    return new RegExp(`^${pattern}$`).test(node);
   }
   return browser === false && node === true;
 }
