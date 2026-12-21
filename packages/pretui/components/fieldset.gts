@@ -78,7 +78,7 @@ export class Fieldset extends Component<FieldsetSignature> {
         .pretui-fieldset-legend {
           margin: 0;
           padding: 0;
-          font-size: var(--boxel-font-size-xs);
+          font-size: var(--boxel-ui-label-font-size);
           font-weight: 600;
           color: var(--foreground);
         }
@@ -98,7 +98,7 @@ export class Fieldset extends Component<FieldsetSignature> {
         }
         .pretui-fieldset-desc {
           margin: 0;
-          font-size: var(--boxel-font-size-xs);
+          font-size: var(--boxel-caption-font-size);
           color: var(--muted-foreground);
         }
         .pretui-fieldset-body {

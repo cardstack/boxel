@@ -50,13 +50,13 @@ Governing pattern: the HTML `<fieldset>` / `<legend>` pairing, which is what APG
 
 From the host theme, bare: `--foreground` (the legend), `--muted-foreground` (the description, and the legend while disabled).
 
-Tokens: `--boxel-sp-xs` (the default gap), `--boxel-font-size-xs` (the legend and the description).
+Tokens: `--boxel-sp-xs` (the default gap); the type roles `--boxel-ui-label-font-size` (the legend) and `--boxel-caption-font-size` (the description).
 
 Component knob: `--pretui-fieldset-gap` sets the gap between the parts — the description, the body and each control — and three quarters of it sits under a visible legend. It defaults to `var(--boxel-sp-xs)`. Set it on the fieldset (a `class` reaches its root) to match the forms beside it, e.g. `--pretui-fieldset-gap: var(--boxel-sp-lg)` for base's default field edit template.
 
-Fixed: the legend is at `--boxel-font-size-xs` and weight 600 — the **Panel** header voice — with no uppercase treatment, so a stack of fieldsets reads as sections rather than eyebrows. The fieldset itself has no border, padding or background; the surface it sits on supplies those.
+Fixed: the legend takes the theme's label role size (`--boxel-ui-label-font-size`, the size of the **Field** labels it groups) at weight 600, so it reads as the group's name, with no uppercase treatment, so a stack of fieldsets reads as sections rather than eyebrows. The fieldset itself has no border, padding or background; the surface it sits on supplies those.
 
-The legend and description follow the theme's type ladder (`--boxel-font-size-*`) and the default gap follows its spacing ladder (`--boxel-sp-*`); one fieldset retunes its rhythm through `--pretui-fieldset-gap`.
+A theme resizes the legend and description through its `label` and `caption` typography roles, and the default gap follows the spacing ladder (`--boxel-sp-*`); one fieldset retunes its rhythm through `--pretui-fieldset-gap`.
 
 The styles sit in `@layer PretComponent`, so a caller's unlayered CSS overrides them without a more specific selector.
 
