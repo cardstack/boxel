@@ -122,24 +122,24 @@ now before setting the cap, so the history is there from the first scheduled
 run. Twice the most any recent run spent leaves room for a run that does
 more than usual. On those forecasting automations it holds 391 to 1,190
 credits a run. The estimate covers a run's ordinary requests and batches
-without asking the balance about each one's worst case. A run that spends
-past it, such as a script stuck in a loop, is checked against the balance
-for each request from then on, so it stops at the balance rather than at its
-cap. What can go unpaid is bounded by the reservations a run made before its
-spending passed its estimate. With no history the estimate is 0, so every
-reservation is checked and the first run doesn't front the whole cap.
+without asking the balance about each one's worst case. A reservation that
+takes what a run has spent and reserved past its estimate is checked against
+the balance, so a run that outgrows its history, through a loop or a batch
+far larger than usual, stops at the balance rather than at its cap. With no
+history the estimate is 0, so every reservation is checked and the first run
+doesn't front the whole cap.
 
 ## 3. Considered options
 
 - **The chosen rules.** The cap still covers both prices of every batch and
   bounds each run. The balance holds what runs are expected to cost, and
-  checks each request once a run has spent that. What a run reserved before
-  passing its estimate can go unpaid.
+  checks each reservation that goes past it. Only the tier test isn't
+  strict: a request whose body runs below 1.5 bytes per token, such as
+  random base64, can reach a tier its bound doesn't price, and that
+  difference can go unpaid.
 - **Hold the estimate and check nothing past it.** Smallest holds, but a run
   could spend to its cap, which has no maximum, with all of it past the
-  balance unpaid. The tier test is the one
-  rule that isn't strict: a request whose body runs below 1.5 bytes per
-  token, such as random base64, can reach a tier its bound doesn't price.
+  balance unpaid.
 - **Keep a token per byte as the tier test.** A strict bound, but it prices
   nearly every long request at the higher tier.
 - **Count the input itself at the token estimate.** Lowers the bound below
