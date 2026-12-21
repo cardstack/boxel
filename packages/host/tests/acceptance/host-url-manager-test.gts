@@ -56,7 +56,7 @@ module('Acceptance | host URL manager', function (hooks) {
     assert.dom('[data-test-home-page-viewable]').exists();
     assert
       .dom('[data-test-visibility-note]')
-      .containsText('the realm’s owner rendered it');
+      .containsText('the workspace’s owner rendered it');
   });
 
   test('with no card open, the Host URLs button is disabled, so it can’t act on a fallback realm', async function (assert) {
@@ -272,7 +272,7 @@ module('Acceptance | host URL manager', function (hooks) {
     await click(`[data-test-unmount-host-url="${SPACE_URL}"]`);
     assert
       .dom(`[data-test-confirm-unmount="${SPACE_URL}"]`)
-      .containsText('stops serving this realm at once');
+      .containsText('stops serving this workspace at once');
     assert.dom('[data-test-new-canonical-note]').doesNotExist();
     await click('[data-test-confirm-unmount-button]');
     await waitFor('[data-test-no-host-urls]');

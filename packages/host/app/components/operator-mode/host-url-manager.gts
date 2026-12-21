@@ -77,9 +77,9 @@ function displayURL(url: string): string {
 }
 
 const CANONICAL_EXPLANATION =
-  'The main address of this realm. Search engines, link previews and the sitemap use it, whichever address a visitor opens.';
+  'The main address of this workspace. Search engines, link previews and the sitemap use it, whichever address a visitor opens.';
 const MAKE_CANONICAL_EXPLANATION =
-  'Make this the main address of this realm. Search engines, link previews and the sitemap will use it.';
+  'Make this the main address of this workspace. Search engines, link previews and the sitemap will use it.';
 
 // Moves focus to a confirmation when it opens, so a keyboard or screen
 // reader user is taken to the choice that waits there.
@@ -569,9 +569,9 @@ class HostURLs extends Component<{ Args: ContentArgs }> {
         <h3 id='host-urls-mounted' class='section-title'>Mounted at</h3>
         {{#if this.hostURLs.length}}
           <p class='muted' data-test-canonical-note>
-            The canonical host URL is the realm’s main address. Search engines,
-            link previews and the sitemap use it, whichever address a visitor
-            opens.
+            The canonical host URL is the workspace’s main address. Search
+            engines, link previews and the sitemap use it, whichever address a
+            visitor opens.
           </p>
           <ul class='rows'>
             {{#each this.hostURLs as |hostURL|}}
@@ -644,8 +644,8 @@ class HostURLs extends Component<{ Args: ContentArgs }> {
                     <:default>
                       <p class='confirm-text'>
                         {{displayURL hostURL.url}}
-                        stops serving this realm at once, and visitors who open
-                        it get a not-found page.
+                        stops serving this workspace at once, and visitors who
+                        open it get a not-found page.
                         {{#if (this.isSiteName hostURL)}}
                           Its site name is freed, and anyone can claim it.
                         {{/if}}
@@ -694,7 +694,7 @@ class HostURLs extends Component<{ Args: ContentArgs }> {
           </ul>
         {{else}}
           <p class='muted' data-test-no-host-urls>
-            This realm is not mounted at a host URL yet.
+            This workspace is not mounted at a host URL yet.
           </p>
         {{/if}}
       </section>
@@ -709,7 +709,7 @@ class HostURLs extends Component<{ Args: ContentArgs }> {
           {{else}}
             <Alert
               @tone='warning'
-              @title='The realm can’t be mounted yet'
+              @title='The workspace can’t be mounted yet'
               data-test-home-page-not-viewable
             >
               {{#if this.homePage.redirectTo}}
@@ -744,9 +744,10 @@ class HostURLs extends Component<{ Args: ContentArgs }> {
         {{/if}}
         <p class='muted' data-test-visibility-note>
           Visitors who are not signed in can read the cards and run the actions
-          that this realm’s permissions and policy open to everyone. A page they
-          may read is served as the realm’s owner rendered it, so it can include
-          content from other realms that the owner can read and visitors can’t.
+          that this workspace’s permissions and policy open to everyone. A page
+          they may read is served as the workspace’s owner rendered it, so it
+          can include content from other workspaces that the owner can read and
+          visitors can’t.
         </p>
       </section>
 
@@ -832,7 +833,8 @@ class HostURLs extends Component<{ Args: ContentArgs }> {
           <h3 id='host-urls-v1' class='section-title'>Published with the old
             publishing</h3>
           <p class='muted'>
-            These sites are frozen copies. They don’t show changes to the realm.
+            These sites are frozen copies. They don’t show changes to the
+            workspace.
           </p>
           <ul class='rows'>
             {{#each @v1SiteURLs as |url|}}
@@ -1010,8 +1012,8 @@ const HostURLManager: TemplateOnlyComponent<Signature> = <template>
       <p class='subtitle' data-test-host-url-manager-realm>
         The addresses
         <strong class='realm-name'>{{@realmName}}</strong>
-        is served at. Each one shows the realm live: a change in the realm shows
-        on its pages at once.
+        is served at. Each one shows the workspace live: a change in the
+        workspace shows on its pages at once.
       </p>
     </:header>
     <:content>
