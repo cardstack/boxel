@@ -161,17 +161,27 @@ export default class CardErrorComponent extends Component<Signature> {
          color — white for a dark realm — which says nothing about the gray
          painted above. Name a color that belongs to this background, the way
          the error state names its own. */
-      .error-header.pending :deep(.card-type-display-name),
-      .error-header.pending :deep(.boxel-loading-indicator) {
+      .error-header.pending :deep(.card-type-display-name) {
         color: var(--boxel-dark);
       }
-      /* CardHeader aligns a bare <svg> icon to the title, but the spinner is
-         wrapped in a span it doesn't reach, which sits on the text baseline.
-         Give it the same alignment the header gives its svg icons. */
+      /* CardHeader sizes, aligns and (in a narrow header) hides a bare <svg>
+         icon, but the spinner is wrapped in a span those rules don't reach, so
+         it would sit on the text baseline. Give it the same size, alignment
+         and narrow-width hiding the header gives its svg icons. */
       .error-header.pending :deep(.boxel-loading-indicator) {
+        --boxel-loading-indicator-size: var(
+          --boxel-card-header-card-type-icon-size,
+          var(--boxel-icon-sm)
+        );
+        color: var(--boxel-dark);
         vertical-align: middle;
         margin-right: var(--boxel-sp-3xs);
         margin-bottom: calc(1rem - var(--boxel-font-size-sm));
+      }
+      @container card-header (max-width: 20rem) {
+        .error-header.pending :deep(.boxel-loading-indicator) {
+          display: none;
+        }
       }
       .card-error-default {
         display: flex;
