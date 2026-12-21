@@ -83,7 +83,7 @@ export default function handleWebhookReceiverRequest(
     let request = await fetchRequestFromContext(ctxt);
     let rawBody = await request.text();
 
-    let verified = false;
+    let verified: boolean;
     try {
       verified = verifyWebhookSignature(
         webhook.verification_type as string,

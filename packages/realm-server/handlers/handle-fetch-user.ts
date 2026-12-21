@@ -110,7 +110,7 @@ export default function handleFetchUserRequest({
 
     let creditsAvailableInPlanAllowance: number | null = null;
     let creditsIncludedInPlanAllowance: number | null = null;
-    let extraCreditsAvailableInBalance: number | null = null;
+    let extraCreditsAvailableInBalance: number | null;
     let [dailyCreditGrantInfo, lowCreditThreshold] = await Promise.all([
       getDailyCreditGrantInfo(dbAdapter, user.id),
       Promise.resolve(getLowCreditThreshold()),

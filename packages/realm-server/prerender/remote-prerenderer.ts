@@ -132,10 +132,9 @@ export function createRemotePrerenderer(
     let dispatcher = dispatcherForRequestTimeout(attemptTimeoutMs);
     let attempts = 0;
     let lastError: Error | undefined;
-    let attemptStart = Date.now();
     while (attempts < maxAttempts) {
       attempts++;
-      attemptStart = Date.now();
+      let attemptStart = Date.now();
       try {
         const ac = new AbortController();
         const timer = setTimeout(() => ac.abort(), attemptTimeoutMs);

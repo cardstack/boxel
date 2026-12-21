@@ -108,7 +108,6 @@ export class TopLevelJsonFieldScanner {
         let quote = chunk.indexOf(QUOTE, i);
         if (quote === -1) {
           this.#escaped = trailingBackslashes(chunk, i, length) % 2 === 1;
-          i = length;
           break;
         }
         if (trailingBackslashes(chunk, i, quote) % 2 === 1) {
