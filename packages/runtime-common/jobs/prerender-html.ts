@@ -12,6 +12,7 @@ import type * as JSONTypes from 'json-typescript';
 import type { IncrementalChange } from '../tasks/indexer.ts';
 import type { PrerenderHtmlArgs } from '../tasks/prerender-html.ts';
 import type { RunIndexing } from '../run-indexing.ts';
+import { fullReindexSweepIdArgs } from './full-reindex-advance.ts';
 import {
   exclusiveLane,
   sameWriterLaneIn,
@@ -128,6 +129,9 @@ export interface PrerenderHtmlEnqueueArgs {
   lane?: Lane;
   // See PrerenderHtmlArgs. Absent, the job charges no run.
   runIndexing?: RunIndexing | null;
+  // The fleet sweep whose pass spawned this job (see
+  // `advanceFullReindexSweeps`). Absent for any other job.
+  fullReindexSweepId?: number;
 }
 
 // The name of a realm's prerender-html lane family, and of the family's
@@ -358,6 +362,7 @@ export async function enqueuePrerenderHtmlJob(
     awaitedByPublish,
     lane,
     runIndexing,
+    fullReindexSweepId,
   }: PrerenderHtmlEnqueueArgs,
 ): Promise<Job<PgPrimitive>> {
   let args: PrerenderHtmlArgs = {
@@ -372,6 +377,7 @@ export async function enqueuePrerenderHtmlJob(
     preWarm,
     announce: announce !== false,
     runIndexing: runIndexing ?? null,
+    ...fullReindexSweepIdArgs(fullReindexSweepId),
   };
   return await queuePublisher.publish({
     jobType: 'prerender_html',

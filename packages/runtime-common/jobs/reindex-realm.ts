@@ -5,6 +5,7 @@ import {
   type FromScratchResult,
 } from '../tasks/indexer.ts';
 import { indexingConcurrencyGroup } from './indexing.ts';
+import { fullReindexSweepIdArgs } from './full-reindex-advance.ts';
 
 interface EnqueueReindexRealmJobOptions {
   clearLastModified?: boolean;
@@ -24,6 +25,10 @@ interface EnqueueReindexRealmJobOptions {
   // pass that is already running can't stand in for this one (see
   // `chooseFromScratchCoalesceDecision`). Carried only when true.
   freshPass?: boolean;
+  // The fleet sweep that queued this pass (see `advanceFullReindexSweeps`).
+  // The pass and the render job it spawns enqueue the sweep's next step as
+  // they end. Carried only when set.
+  fullReindexSweepId?: number;
 }
 
 export async function enqueueReindexRealmJob(
@@ -45,6 +50,7 @@ export async function enqueueReindexRealmJob(
     ...(opts?.awaitedByPublish ? { awaitedByPublish: true } : {}),
     ...(opts?.realmEvents === false ? { realmEvents: false } : {}),
     ...(opts?.freshPass ? { freshPass: true } : {}),
+    ...fullReindexSweepIdArgs(opts?.fullReindexSweepId),
   };
   if (clearLastModified) {
     await query(dbAdapter, [
