@@ -34,6 +34,7 @@ import { deepStrictEqual, ok, strictEqual } from 'node:assert';
 import { join } from 'node:path';
 import {
   BXL_DERIVE_DENIED_CALLS,
+  bxl,
   evaluateBxl,
   expression,
   fx,
@@ -117,7 +118,7 @@ const ALLOWED_LEAD = 'Allowed and useful:';
 // ------------------------------------------------- tag dispatch
 
 check('a plain string drops the backslash before `(`', () => {
-  shows('expression(\'"\\(.bpSystolic)/\\(.bpDiastolic)"\')');
+  shows('bxl(\'"\\(.bpSystolic)/\\(.bpDiastolic)"\')');
   // The escape is the subject of the case, so the source is spelled the way an
   // author spells it and the assertion below shows what JS hands on.
   // eslint-disable-next-line no-useless-escape -- the useless escape IS the trap
@@ -130,7 +131,7 @@ check('a plain string drops the backslash before `(`', () => {
 });
 
 check('either tag preserves the interpolation', () => {
-  shows('expression(jq`"\\(.bpSystolic)/\\(.bpDiastolic)"`)');
+  shows('bxl(jq`"\\(.bpSystolic)/\\(.bpDiastolic)"`)');
   shows('Either tag preserves it — both read the raw strings');
   const bp = { bpSystolic: 120, bpDiastolic: 80 };
   strictEqual(
@@ -184,6 +185,35 @@ check('the tag table rows still read true', () => {
     expression('PaidAmount').bxl.compiledSource,
     '.paidAmount',
     'a plain string compiles like fx, which the row below the table states',
+  );
+});
+
+check('the bxl tag is the call form with nothing to wrap', () => {
+  shows('computeVia: bxl`ROUND((PaidAmount + ReserveAmount) * 100) / 100`');
+  shows(
+    '| Readable BXL, no options                    | `` bxl`…` ``    | Same as ``bxl(fx`…`)``, with nothing to wrap           |',
+  );
+  const tagged = bxl`ROUND((PaidAmount + ReserveAmount) * 100) / 100`;
+  const called = bxl(fx`ROUND((PaidAmount + ReserveAmount) * 100) / 100`);
+  deepStrictEqual(tagged.bxl, called.bxl);
+  const card = { paidAmount: 10.256, reserveAmount: 5 };
+  strictEqual(tagged.call(card), 15.26);
+  strictEqual(called.call(card), 15.26);
+});
+
+check('a JavaScript ${…} in the bxl tag throws', () => {
+  shows('A `${…}` is a type error, and it throws when the class body runs');
+  const rate = 2;
+  let message = '';
+  try {
+    // @ts-expect-error -- the tag types its interpolations as never
+    void bxl`Subtotal * ${rate}`;
+  } catch (error) {
+    message = (error as Error).message;
+  }
+  ok(
+    message.includes('does not accept JavaScript ${…} interpolation'),
+    `expected an interpolation throw, got: ${message || '(no throw)'}`,
   );
 });
 
@@ -431,6 +461,14 @@ check(
         6,
       ],
       [
+        'def',
+        () =>
+          expression(jq`def double: . * 2; .items | map(double) | add`).call(
+            card,
+          ),
+        12,
+      ],
+      [
         'group_by',
         () => expression(jq`[.claims[]] | group_by(.paid) | length`).call(card),
         2,
@@ -476,6 +514,64 @@ check(
   },
 );
 
+check('a def helper follows the derive rules, in its body too', () => {
+  shows(
+    'def lineTotal: .quantity * .unitPrice; def taxed: lineTotal * 1.2; .lineItems | map(taxed)',
+  );
+  deepStrictEqual(
+    expression(
+      jq`def lineTotal: .quantity * .unitPrice; def taxed: lineTotal * 1.2; .lineItems | map(taxed)`,
+    ).call({
+      lineItems: [
+        { quantity: 2, unitPrice: 5 },
+        { quantity: 1, unitPrice: 20 },
+      ],
+    }),
+    [12, 24],
+  );
+
+  shows('`` jq`def stamp: NOW(); stamp` `` is refused the same way `NOW()` is');
+  strictEqual(
+    rejectionCode(() => expression(jq`def stamp: NOW(); stamp`)),
+    'derive-call-banned',
+  );
+
+  shows(
+    'A helper that calls itself, directly or through another helper, is refused with `derive-def-recursive`',
+  );
+  strictEqual(
+    rejectionCode(() =>
+      expression(
+        jq`def even: if . == 0 then true else . - 1 | odd end; def odd: if . == 0 then false else . - 1 | even end; .n | even`,
+      ),
+    ),
+    'derive-def-recursive',
+  );
+  shows('jq`reduce range(1; .n + 1) as $i (1; . * $i)`');
+  strictEqual(
+    expression(jq`reduce range(1; .n + 1) as $i (1; . * $i)`).call({ n: 5 }),
+    120,
+  );
+});
+
+check('a helper parameter wins over the field label it matches', () => {
+  shows(
+    'fx`def netOf(Subtotal): Subtotal - Subtotal * DiscountPercent / 100; netOf(50)`',
+  );
+  const card = { subtotal: 200, discountPercent: 10 };
+  strictEqual(
+    expression(
+      fx`def netOf(Subtotal): Subtotal - Subtotal * DiscountPercent / 100; netOf(50)`,
+    ).call(card),
+    45,
+  );
+  shows('with a parameter `subtotal`, a body that writes `Subtotal` reads the');
+  strictEqual(
+    expression(fx`def echo(subtotal): Subtotal; echo(50)`).call(card),
+    200,
+  );
+});
+
 // ------------------------------------------------- aggregates over collections
 
 const twoClaims = { claims: [{ paid: 10 }, { paid: 5 }] };
@@ -490,8 +586,8 @@ check('an aggregate over a stream runs per element', () => {
 });
 
 check('collecting first aggregates once', () => {
-  shows('computeVia: expression(fx`SUM([Claims[].Paid])`);');
-  const compute = expression(fx`SUM([Claims[].Paid])`);
+  shows('computeVia: bxl`SUM([Claims[].Paid])`;');
+  const compute = bxl`SUM([Claims[].Paid])`;
   strictEqual(compute.bxl.compiledSource, 'SUM([.claims[].paid])');
   strictEqual(compute.call(twoClaims), 15);
 });
@@ -501,13 +597,13 @@ check('the WRONG example is the uncollected one', () => {
   // swapping them would otherwise leave both snippets on the page and teach the
   // exact inverse of the trap.
   shows(
-    '// WRONG — compiles to SUM(.claims[].paid); with two claims the field gets [10, 5]\ncomputeVia: expression(fx`SUM(Claims[].Paid)`);',
+    '// WRONG — compiles to SUM(.claims[].paid); with two claims the field gets [10, 5]\ncomputeVia: bxl`SUM(Claims[].Paid)`;',
   );
   shows(
-    '// RIGHT — collect first, then aggregate: 15\ncomputeVia: expression(fx`SUM([Claims[].Paid])`);',
+    '// RIGHT — collect first, then aggregate: 15\ncomputeVia: bxl`SUM([Claims[].Paid])`;',
   );
   shows(
-    '// RIGHT — the jq spelling, with a fallback for the empty case\ncomputeVia: expression(jq`[.claims[] | .paidAmount] | add // 0`);',
+    '// RIGHT — the jq spelling, with a fallback for the empty case\ncomputeVia: bxl(jq`[.claims[] | .paidAmount] | add // 0`);',
   );
   const compute = expression(jq`[.claims[] | .paidAmount] | add // 0`);
   strictEqual(compute.call({ claims: [] }), 0);
@@ -888,6 +984,126 @@ check(
     );
   },
 );
+
+// ------------------------------------------------- reading the card itself
+
+/**
+ * A value the engine reads as a card: the `getFields` stamp card-api puts on a
+ * card's prototype, and a class carrying the type's `displayName`.
+ */
+function cardOf(
+  displayName: string,
+  values: Record<string, unknown>,
+  lastModified?: number,
+): object {
+  class Card {
+    static displayName = displayName;
+  }
+  Object.defineProperty(Card.prototype, Symbol.for('cardstack.getFields'), {
+    value: () =>
+      Object.fromEntries(
+        Object.keys(values).map((name) => [name, { fieldType: 'contains' }]),
+      ),
+  });
+  return Object.assign(new Card(), values, {
+    [Symbol.for('cardstack-meta')]: { lastModified, realmURL: 'https://x/' },
+  });
+}
+
+check('the cardTitle example prefers cardInfo.name, then the headline', () => {
+  shows(
+    '\'IF(LEN(TRIM(CardInfo.Name)) > 0, CardInfo.Name, IF(LEN(TRIM(Headline)) > 0, Headline, "Untitled " & cardDisplayName()))\'',
+  );
+  const title = expression(
+    'IF(LEN(TRIM(CardInfo.Name)) > 0, CardInfo.Name, IF(LEN(TRIM(Headline)) > 0, Headline, "Untitled " & cardDisplayName()))',
+  );
+  const titleOf = (name: string | null, headline: string | null) =>
+    title.call(cardOf('Article', { cardInfo: { name }, headline }));
+  strictEqual(titleOf('Chosen', 'Headline'), 'Chosen');
+  for (const blank of [null, '', '  ']) {
+    strictEqual(titleOf(blank, 'Headline'), 'Headline');
+    strictEqual(titleOf(null, blank), 'Untitled Article');
+  }
+
+  shows('`ISBLANK` is false for `""` and for whitespace');
+  for (const blank of ['', '  ']) {
+    strictEqual(
+      expression(fx`ISBLANK(Headline)`).call({ headline: blank }),
+      false,
+    );
+  }
+});
+
+check('cardDisplayName names the type of the card it is handed', () => {
+  shows('a bare PascalCase `CardDisplayName` is read as a field label');
+  const booking = cardOf('Booking', {
+    title: 'Gala',
+    customer: cardOf('Customer', { name: 'Acme' }),
+  });
+  strictEqual(expression(fx`CardDisplayName`).call(booking), null);
+  strictEqual(expression(fx`CardDisplayName()`).call(booking), 'Booking');
+  strictEqual(expression(fx`cardDisplayName()`).call(booking), 'Booking');
+  strictEqual(expression(fx`cardDisplayName`).call(booking), 'Booking');
+
+  shows("`Customer | cardDisplayName()` names the linked card's type");
+  strictEqual(
+    expression(fx`Customer | cardDisplayName()`).call(booking),
+    'Customer',
+  );
+  shows('`[(Customer | cardDisplayName()), Title]`');
+  deepStrictEqual(
+    expression(fx`[(Customer | cardDisplayName()), Title]`).call(booking),
+    ['Customer', 'Gala'],
+  );
+  shows('**Plain data reads as `null`.**');
+  strictEqual(expression(fx`cardDisplayName()`).call({ title: 'x' }), null);
+});
+
+check('cardMeta reads lastModified and refuses any other key', () => {
+  shows('**`cardMeta` reads only `lastModified`.**');
+  const card = cardOf('Booking', { title: 'Gala' }, 1765000000);
+  strictEqual(expression(fx`cardMeta("lastModified")`).call(card), 1765000000);
+  let message = '';
+  try {
+    expression(fx`cardMeta("realmURL")`).call(card);
+  } catch (error) {
+    message = (error as Error).message;
+  }
+  ok(
+    message.includes('cardMeta(key) reads "lastModified", not "realmURL"'),
+    `expected a refused key, got: ${message || '(no throw)'}`,
+  );
+});
+
+check('resolveURL keeps a prefix-form id in its realm', () => {
+  shows(
+    '`resolveURL("/images/a.png")` on `@cardstack/catalog/Listing/l-1` gives `@cardstack/catalog/images/a.png`',
+  );
+  const resolve = expression(fx`resolveURL("/images/a.png")`);
+  strictEqual(
+    resolve.call(cardOf('Listing', { id: '@cardstack/catalog/Listing/l-1' })),
+    '@cardstack/catalog/images/a.png',
+  );
+  shows('a relative reference with nothing to resolve against gives `null`');
+  strictEqual(resolve.call({}), null);
+});
+
+check('the formatting builtins give the values the table states', () => {
+  shows(
+    '`formatNumber(Amount)` or `formatNumber(Amount, 2)` | `1,234,567.5` / `1,234,567.50`',
+  );
+  const card = {
+    amount: 1234567.5,
+    body: '## Big news\n\nIt is **really** [here](https://example.com/a).',
+  };
+  strictEqual(expression(fx`formatNumber(Amount)`).call(card), '1,234,567.5');
+  strictEqual(
+    expression(fx`formatNumber(Amount, 2)`).call(card),
+    '1,234,567.50',
+  );
+  shows('`words(markdownText(Body))`');
+  strictEqual(expression(fx`words(markdownText(Body))`).call(card), 6);
+});
 
 // ------------------------------------------------- self-referential compute
 
