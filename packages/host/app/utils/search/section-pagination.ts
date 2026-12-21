@@ -6,10 +6,11 @@ import {
   SECTION_SHOW_MORE_INCREMENT,
 } from '@cardstack/host/components/search/constants';
 
-// Rounds `count` up to whole rows of `columns` tiles, but never past the
-// first server page, which would fetch another page only to fill a row.
-function toWholeRows(count: number, columns: number): number {
-  let rounded = Math.ceil(count / columns) * columns;
+// Rounds `count` up so that, after `leading` cells, it fills whole rows of
+// `columns` tiles, but never past the first server page, which would fetch
+// another page only to fill a row.
+function toWholeRows(count: number, columns: number, leading: number): number {
+  let rounded = Math.ceil((count + leading) / columns) * columns - leading;
   return Math.max(count, Math.min(rounded, SECTION_DISPLAY_LIMIT_FOCUSED));
 }
 
@@ -20,13 +21,17 @@ function toWholeRows(count: number, columns: number): number {
  * are displayed per section, and handles "Show More" increments.
  * In grid view (`isGrid`) an unfocused section's count is rounded up to
  * whole rows of the measured column count, so a wide screen shows a full row
- * before "Show More", and "Show More" reveals one more row.
+ * before "Show More", and "Show More" reveals the rest of the current row.
+ * A section's leading cells, such as the card chooser's create-new tile,
+ * count toward its rows.
  */
 export class SectionPagination {
   @tracked focusedSection: string | null;
   @tracked displayedCounts: Record<string, number> = {};
   // Tiles per row the grid view last measured; 0 until it has.
   @tracked columns = 0;
+  // Cells a section's grid shows before its results, by section id.
+  @tracked leadingCells: Record<string, number> = {};
 
   constructor(initialFocusedSection?: string | null) {
     this.focusedSection = initialFocusedSection ?? null;
@@ -46,13 +51,29 @@ export class SectionPagination {
     // A focused section shows its first server page whole, so only an
     // unfocused one is rounded up to fill its last row.
     const shown =
-      isFocused || !columns ? current : toWholeRows(current, columns);
+      isFocused || !columns
+        ? current
+        : toWholeRows(current, columns, this.leadingCells[sectionId] ?? 0);
     return Math.min(shown, totalCount);
   };
 
-  // How many results "Show More" reveals: one row in the grid view.
-  showMoreStep(isGrid = false): number {
-    return (isGrid && this.columns) || SECTION_SHOW_MORE_INCREMENT;
+  // How many results "Show More" reveals: in the grid view, enough to end on
+  // a whole row.
+  showMoreStep(sectionId: string, totalCount: number, isGrid = false): number {
+    const columns = isGrid ? this.columns : 0;
+    if (!columns) {
+      return SECTION_SHOW_MORE_INCREMENT;
+    }
+    const cells =
+      this.getDisplayedCount(sectionId, totalCount, isGrid) +
+      (this.leadingCells[sectionId] ?? 0);
+    return columns - (cells % columns);
+  }
+
+  setLeadingCells(sectionId: string, cells: number): void {
+    if ((this.leadingCells[sectionId] ?? 0) !== cells) {
+      this.leadingCells = { ...this.leadingCells, [sectionId]: cells };
+    }
   }
 
   setColumns(columns: number): void {
@@ -63,7 +84,10 @@ export class SectionPagination {
 
   showMore(sectionId: string, totalCount: number, isGrid = false): void {
     const current = this.getDisplayedCount(sectionId, totalCount, isGrid);
-    const next = Math.min(current + this.showMoreStep(isGrid), totalCount);
+    const next = Math.min(
+      current + this.showMoreStep(sectionId, totalCount, isGrid),
+      totalCount,
+    );
     this.displayedCounts = {
       ...this.displayedCounts,
       [sectionId]: next,

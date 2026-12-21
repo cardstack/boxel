@@ -1,6 +1,7 @@
 import { fn } from '@ember/helper';
 import { on } from '@ember/modifier';
 import { action } from '@ember/object';
+import { schedule } from '@ember/runloop';
 import { service } from '@ember/service';
 import { buildWaiter } from '@ember/test-waiters';
 import { isTesting } from '@embroider/macros';
@@ -86,6 +87,25 @@ const measureColumnsModifier = modifier(
   },
 );
 
+// Reports that a section's grid shows one cell before its results (the
+// create-new tile) while the element is rendered, so whole-row rounding
+// counts it.
+const leadingCellModifier = modifier(
+  (
+    _element: HTMLElement,
+    [sectionId, onLeadingCellsChange]: [
+      string | undefined,
+      ((sectionId: string, cells: number) => void)?,
+    ],
+  ) => {
+    if (!sectionId || !onLeadingCellsChange) return;
+    // The count it changes was read in this render, so it's written after.
+    schedule('afterRender', () => onLeadingCellsChange(sectionId, 1));
+    return () =>
+      schedule('afterRender', () => onLeadingCellsChange(sectionId, 0));
+  },
+);
+
 // Tracks which realm URLs we've already warned about to keep the diagnostic
 // to one-per-realm-per-test-run. Only populated under `isTesting()` (the
 // warning is silenced in production), so growth is bounded by realms
@@ -128,9 +148,11 @@ interface Signature {
     onFocusSection?: (sectionId: string | null) => void;
     getDisplayedCount?: (sectionId: string, totalCount: number) => number;
     onShowMore?: (sectionId: string, totalCount: number) => void;
-    // How many results "Show More" reveals; whole rows in the grid view.
-    showMoreStep?: number;
+    // How many results "Show More" reveals; it ends on a whole row in the
+    // grid view.
+    showMoreStep?: (sectionId: string, totalCount: number) => number;
     onColumnsChange?: (columns: number) => void;
+    onLeadingCellsChange?: (sectionId: string, cells: number) => void;
     // Loads a realm section's rows past the first page the main search
     // returned.
     pager?: RealmSectionPager;
@@ -314,10 +336,12 @@ export default class ResultSection extends Component<Signature> {
   }
 
   get nextShowMoreCount() {
-    return Math.min(
-      this.args.showMoreStep ?? SECTION_SHOW_MORE_INCREMENT,
-      this.remainingCount,
-    );
+    const section = this.args.section;
+    const step =
+      section.sid && section.type !== 'url' && this.args.showMoreStep
+        ? this.args.showMoreStep(section.sid, section.totalCount)
+        : SECTION_SHOW_MORE_INCREMENT;
+    return Math.min(step, this.remainingCount);
   }
 
   get isMini(): boolean {
@@ -520,6 +544,7 @@ export default class ResultSection extends Component<Signature> {
           {{#if (this.showCreateForRealm this.realmSection.realmUrl)}}
             <ResultTile
               class='result-tile'
+              {{leadingCellModifier @section.sid @onLeadingCellsChange}}
               @newCard={{this.newCardArgs this.realmSection.realmUrl}}
               @newCardRealmName={{this.realmSection.realmInfo.name}}
               @isSelected={{this.isCreateNewSelected}}
