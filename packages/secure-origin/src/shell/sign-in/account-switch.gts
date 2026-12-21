@@ -182,11 +182,11 @@ export default class AccountSwitch extends Component {
         </SignInForm>
       </AuthContainer>
     {{else if this.alreadyUsing}}
-      <MessagePage @heading='You’re already using this account' @focus={{true}}>
+      <MessagePage @heading='This account is already signed in' @focus={{true}}>
         <p class='info' data-test-secure-switch-already-using>
           <span class='user-id'>{{this.alreadyUsing.user}}</span>
-          is the account you’re using in Boxel. To add another account, sign in
-          with a different one.
+          is already signed in here. To add another account, sign in with a
+          different one.
         </p>
         <div class='button-wrapper'>
           <AuthButton
@@ -456,8 +456,11 @@ export default class AccountSwitch extends Component {
     );
   }
 
+  // The add starts again from the account the window now holds, so a reload
+  // shows the form rather than this page again.
   private addDifferent = () => {
     forgetAlreadyHere();
+    beginSwitch(storedSession()?.user);
     this.page.state = { name: 'add' };
   };
 

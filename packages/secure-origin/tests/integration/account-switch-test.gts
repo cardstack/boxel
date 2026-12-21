@@ -443,6 +443,35 @@ module('Integration | account switch', function (hooks) {
     assert.deepEqual(otherAccounts(), []);
   });
 
+  test('signing in as a different account after that adds it with no note that it was already here', async function (assert) {
+    keep([], ALICE);
+    let live = new Set([`token-of-${ALICE}`]);
+    let first = serve({ live, signsInAs: ALICE });
+    visit({ switch: 'add' });
+    await render(SignInPage);
+    await waitFor('[data-test-secure-switch-add]');
+    await fillIn('[data-test-secure-username]', 'alice');
+    await fillIn('[data-test-secure-password]', 'a-password');
+    await click('[data-test-secure-password-submit]');
+    await waitFor('[data-test-secure-switch-already-using]');
+    await click('[data-test-secure-switch-add-different]');
+    await waitFor('[data-test-secure-switch-add]');
+
+    first.restore();
+    serve({ live, signsInAs: CAROL });
+    await fillIn('[data-test-secure-username]', 'carol');
+    await fillIn('[data-test-secure-password]', 'a-password');
+    await click('[data-test-secure-password-submit]');
+    await settled();
+
+    assert.strictEqual(handOff().fragment['userId'], CAROL);
+    assert.dom('[data-test-secure-switch-note]').doesNotExist();
+    assert.deepEqual(
+      otherAccounts().map((a) => a.user),
+      [ALICE],
+    );
+  });
+
   test('back from a Google sign-in as the account the app named, an add with no window session says so', async function (assert) {
     // The window held no session when the add began, so only the app's
     // `current` tells it apart from a new account. As the Google callback
@@ -468,6 +497,9 @@ module('Integration | account switch', function (hooks) {
     );
 
     await click('[data-test-secure-switch-add-different]');
+    await waitFor('[data-test-secure-switch-add]');
+    // A reload carries on with the form, not this page again.
+    await render(SignInPage);
     await waitFor('[data-test-secure-switch-add]');
     await fillIn('[data-test-secure-username]', 'carol');
     await fillIn('[data-test-secure-password]', 'a-password');
