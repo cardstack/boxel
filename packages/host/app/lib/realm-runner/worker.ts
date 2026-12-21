@@ -62,6 +62,7 @@ async function loadQuickJS(wasmURL: string): Promise<QuickJSWASMModule> {
   } catch (error) {
     throw new Error(
       `Realm runner failed to load QuickJS: ${describeError(error)}`,
+      { cause: error },
     );
   }
 }

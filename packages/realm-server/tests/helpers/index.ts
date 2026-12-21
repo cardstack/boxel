@@ -809,6 +809,7 @@ async function cloneTestDBFromTemplate(
     if (e?.message?.includes('does not exist')) {
       throw new Error(
         `template database '${templateDatabaseName}' is missing. Run packages/realm-server/tests/scripts/prepare-test-pg.sh first.`,
+        { cause: e },
       );
     }
     throw e;

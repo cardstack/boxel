@@ -233,6 +233,7 @@ module('Integration | ai-assistant-panel | file-attachment', function (hooks) {
     } catch (e: any) {
       throw new Error(
         `the upload of ${sourceUrl} did not reach the Matrix client within ${elapsedMs()} ms (${e.message}); ${describeAttachedFiles()}`,
+        { cause: e },
       );
     }
     let elapsed = elapsedMs();
@@ -258,6 +259,7 @@ module('Integration | ai-assistant-panel | file-attachment', function (hooks) {
     } catch (e: any) {
       throw new Error(
         `${e.message}; the upload started ${elapsed} ms after the attach; ${describeAttachedFiles()}`,
+        { cause: e },
       );
     }
   }

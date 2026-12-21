@@ -241,6 +241,7 @@ export function buildCommandRunnerURL(
       error instanceof Error ? error.message : 'Unknown URL parsing error';
     throw new Error(
       `Could not build command-runner URL from page URL "${origin}": ${detail}`,
+      { cause: error },
     );
   }
   return `${origin}/command-runner/${encodeURIComponent(requestId)}/${encodeURIComponent(

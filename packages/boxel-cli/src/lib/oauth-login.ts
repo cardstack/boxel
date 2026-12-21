@@ -350,6 +350,7 @@ async function tokenRequest(
     if (signal.aborted) {
       throw new Error(
         `The realm server's token endpoint didn't answer within ${timeoutMs / 1000}s.`,
+        { cause: e },
       );
     }
     throw e;

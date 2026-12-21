@@ -65,6 +65,7 @@ export async function listUnchangedSince(
         `Check that ${dir} is a git checkout and that its history reaches ${revision} ` +
         `(a shallow CI checkout needs a deeper fetch). ` +
         `${error instanceof Error ? error.message : String(error)}`,
+      { cause: error },
     );
   }
   const [tracked, changed] = await Promise.all([

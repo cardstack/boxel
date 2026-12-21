@@ -2558,6 +2558,7 @@ export default class MatrixService extends Service {
         `Error sending command result event: ${
           'message' in (e as Error) ? (e as Error).message : e
         }`,
+        { cause: e },
       );
     }
   }

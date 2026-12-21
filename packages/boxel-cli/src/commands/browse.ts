@@ -207,6 +207,7 @@ export async function browse(
     if (!shouldWait) {
       throw new Error(
         rateLimitMessage(retryAfterMs, waitable && options.wait !== true),
+        { cause: err },
       );
     }
     // With no reported wait (only reachable under --wait), block a full
@@ -225,6 +226,7 @@ export async function browse(
       if (retryErr instanceof MatrixRateLimitError) {
         throw new Error(
           rateLimitMessage(retryErr.retryAfterMs, options.wait !== true),
+          { cause: retryErr },
         );
       }
       throw retryErr;

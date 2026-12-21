@@ -33,6 +33,7 @@ export async function waitForCodeEditor(
         selector,
         performance.now() - started,
       )})`,
+      { cause: e },
     );
   }
 }

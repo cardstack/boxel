@@ -97,6 +97,7 @@ async function loadChromium(): Promise<ChromiumApi> {
         '`@cardstack/boxel-cli` (Playwright ships as a runtime ' +
         'dependency) and run `npx playwright install chromium` once ' +
         'to fetch the browser binary.',
+      { cause: err },
     );
   }
 }

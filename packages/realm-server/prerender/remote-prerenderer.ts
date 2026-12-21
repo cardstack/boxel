@@ -190,7 +190,9 @@ export function createRemotePrerenderer(
         try {
           json = await response.json();
         } catch (e) {
-          throw new Error('Failed to parse prerender response as JSON');
+          throw new Error('Failed to parse prerender response as JSON', {
+            cause: e,
+          });
         }
 
         let attributesPayload: T | undefined = json?.data?.attributes;

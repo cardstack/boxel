@@ -331,7 +331,7 @@ export class RoomResource extends Resource<Args> {
         this.matrixService.cacheContentHashIfNeeded(event);
       }
     } catch (e) {
-      throw new Error(`Error loading room ${e}`);
+      throw new Error(`Error loading room ${e}`, { cause: e });
     } finally {
       roomProcessingWaiter.endAsync(waiterToken);
     }
