@@ -666,6 +666,37 @@ const Plain = class {};
     ]);
   },
 
+  'reads an enumField bound to a name the module does not export': async (
+    assert,
+  ) => {
+    // A module-private enumField used as a field type, as catalog cards do.
+    let source = `import enumField from '@cardstack/base/enum';
+import StringField from '@cardstack/base/string';
+import { CardDef } from '@cardstack/base/card-api';
+const Priority = enumField(StringField, { displayName: 'Priority' });
+export class Task extends CardDef {}
+`;
+    let ir = await parseModuleIR('https://realm/task.gts', source);
+    assert.deepEqual(ir.exports, [{ exported: 'Task', local: 'Task' }]);
+    assert.deepEqual(ir.classes[0], {
+      local: 'Priority',
+      form: 'enumField',
+      extends: {
+        kind: 'import',
+        specifier: '@cardstack/base/string',
+        imported: 'default',
+      },
+      displayName: 'Priority',
+      fields: [],
+      operations: [],
+      overrides: [],
+      span: at(
+        source,
+        "Priority = enumField(StringField, { displayName: 'Priority' })",
+      ),
+    });
+  },
+
   'reads an enumField displayName only from a literal config': async (
     assert,
   ) => {
