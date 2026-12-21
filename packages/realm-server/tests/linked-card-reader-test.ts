@@ -66,11 +66,16 @@ module(basename(import.meta.filename), function () {
       realmURL: string,
       cardURL: string,
       content: string,
-      opts: { error?: boolean } = {},
+      opts: {
+        error?: boolean;
+        generation?: number;
+        indexedAt?: number;
+        deleted?: boolean;
+      } = {},
     ) {
       await dbAdapter.execute(
-        `INSERT INTO boxel_index (url, file_alias, type, generation, realm_url, types, source_content_hash, has_error, error_doc)
-         VALUES ($1, $2, 'instance', 1, $3, $4::jsonb, $5, $6, $7::jsonb)`,
+        `INSERT INTO boxel_index (url, file_alias, type, generation, realm_url, types, source_content_hash, has_error, error_doc, indexed_at, is_deleted)
+         VALUES ($1, $2, 'instance', $8, $3, $4::jsonb, $5, $6, $7::jsonb, $9, $10)`,
         {
           bind: [
             `${cardURL}.json`,
@@ -80,10 +85,25 @@ module(basename(import.meta.filename), function () {
             computeContentHash(content),
             Boolean(opts.error),
             opts.error ? JSON.stringify(BROKEN) : null,
+            opts.generation ?? 1,
+            opts.indexedAt ?? null,
+            Boolean(opts.deleted),
           ],
         },
       );
       files.set(`${cardURL}.json`, { status: 200, body: content });
+    }
+
+    // The ledger row of the commit that took `generation` in `realmURL`.
+    async function recordCommit(
+      realmURL: string,
+      generation: number,
+      committedAt: number,
+    ) {
+      await dbAdapter.execute(
+        `INSERT INTO realm_index_commits (realm_url, generation, base_generation, pass_id, committed_at) VALUES ($1, $2, $3, 'pass', $4)`,
+        { bind: [realmURL, generation, generation - 1, committedAt] },
+      );
     }
 
     function snapshot<T>(
@@ -252,8 +272,22 @@ module(basename(import.meta.filename), function () {
     test('reads a target in another readable realm on this server from its committed row', async function (assert) {
       let publicCard = cardFile('Public');
       let sharedCard = cardFile('Shared');
-      await indexCard(PUBLIC_REALM, `${PUBLIC_REALM}Person/1`, publicCard);
-      await indexCard(SHARED_REALM, `${SHARED_REALM}Person/1`, sharedCard);
+      await indexCard(PUBLIC_REALM, `${PUBLIC_REALM}Person/1`, publicCard, {
+        generation: 3,
+        indexedAt: 1_000,
+      });
+      await recordCommit(PUBLIC_REALM, 2, 1_500);
+      await recordCommit(PUBLIC_REALM, 3, 2_000);
+      // Its commit has been pruned from the ledger.
+      await indexCard(SHARED_REALM, `${SHARED_REALM}Person/1`, sharedCard, {
+        generation: 4,
+        indexedAt: 3_000,
+      });
+      await indexCard(SHARED_REALM, `${SHARED_REALM}Person/gone`, sharedCard, {
+        generation: 5,
+        deleted: true,
+      });
+      await recordCommit(SHARED_REALM, 5, 4_000);
 
       await snapshot(async ({ links }) => {
         assert.deepEqual(
@@ -280,11 +314,26 @@ module(basename(import.meta.filename), function () {
           },
           "a realm that grants the indexing realm's user read",
         );
+        assert.deepEqual(
+          await links.read(`${SHARED_REALM}Person/gone`),
+          { status: 'not-found' },
+          'a deleted row',
+        );
+        assert.deepEqual(
+          await links.read(`${SHARED_REALM}Person/never`),
+          { status: 'not-found' },
+          'no row at all',
+        );
         assert.deepEqual(links.offSnapshotReads, []);
         assert.deepEqual(
           links.crossRealmReads,
-          [`${PUBLIC_REALM}Person/1`, `${SHARED_REALM}Person/1`],
-          'each is listed, since its realm is indexed by its own passes',
+          [
+            { id: `${PUBLIC_REALM}Person/1`, writtenAt: 2_000 },
+            { id: `${SHARED_REALM}Person/1`, writtenAt: 3_000 },
+            { id: `${SHARED_REALM}Person/gone`, writtenAt: 4_000 },
+            { id: `${SHARED_REALM}Person/never`, writtenAt: null },
+          ],
+          "each with when its row became visible: its commit, else the row's own write",
         );
       });
     });

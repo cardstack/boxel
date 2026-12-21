@@ -66,11 +66,23 @@ export interface LinkedCardReader {
   // the order first read. A difference that traces to one is `superseded`.
   readonly offSnapshotReads: readonly string[];
   // The ids read from the committed rows of another realm on this server,
-  // whatever they held, in the order first read.
-  // They are inside the snapshot, but a pass re-indexes only its own realm,
-  // so the linking card's row may have been built from an older row of one
-  // of them, which a newer pass of that realm has since replaced.
-  readonly crossRealmReads: readonly string[];
+  // whatever they held, in the order first read. They are inside the
+  // snapshot, but a pass re-indexes only its own realm, so the linking card's
+  // row may have been built from an older row of one of them.
+  //
+  // `writtenAt` says when the target's row, live or deleted, became visible
+  // to other realms, in epoch milliseconds on the workers' clock: its pass's
+  // `realm_index_commits.committed_at`, or the row's `indexed_at` once the
+  // ledger has pruned that commit. A target written after the linking row's
+  // visit (its `diagnostics.indexedAt`, which a render-only restamp doesn't
+  // move) may differ from what that visit read. Null when the target has no
+  // row at all, so no older row of it could have been read either.
+  readonly crossRealmReads: readonly CrossRealmRead[];
+}
+
+export interface CrossRealmRead {
+  id: string;
+  writtenAt: number | null;
 }
 
 export interface LinkedCardSnapshot {
@@ -153,7 +165,7 @@ class SnapshotLinkedCardReader implements LinkedCardReader {
   #fetch: typeof globalThis.fetch;
   #fetchTimeoutMs: number;
   #offSnapshotReads = new Set<string>();
-  #crossRealmReads = new Set<string>();
+  #crossRealmReads = new Map<string, number | null>();
   // One answer per target for the life of the snapshot, so a target read
   // twice reads as the same bytes both times.
   #reads = new Map<string, Promise<LinkedCardSnapshotRead>>();
@@ -177,8 +189,11 @@ class SnapshotLinkedCardReader implements LinkedCardReader {
     return [...this.#offSnapshotReads];
   }
 
-  get crossRealmReads(): readonly string[] {
-    return [...this.#crossRealmReads];
+  get crossRealmReads(): readonly CrossRealmRead[] {
+    return [...this.#crossRealmReads].map(([id, writtenAt]) => ({
+      id,
+      writtenAt,
+    }));
   }
 
   read(id: string): Promise<LinkedCardSnapshotRead> {
@@ -206,27 +221,41 @@ class SnapshotLinkedCardReader implements LinkedCardReader {
       case 'other-server':
         return await this.#readOffSnapshot(cardURL);
     }
-    if (realm.url !== this.#realmURL.href) {
-      this.#crossRealmReads.add(cardURL);
-    }
-
+    // A deleted row is read too, so a cross-realm target removed since the
+    // linking card's visit still says when it was removed.
     let [row] = (await this.#query([
-      'SELECT url, source_content_hash, types, has_error, error_doc',
-      'FROM boxel_index WHERE (url =',
+      'SELECT i.url, i.source_content_hash, i.types, i.has_error, i.error_doc,',
+      'i.is_deleted, i.indexed_at, c.committed_at',
+      'FROM boxel_index i LEFT JOIN realm_index_commits c',
+      'ON c.realm_url = i.realm_url AND c.generation = i.generation',
+      'WHERE (i.url =',
       param(`${cardURL}.json`),
-      'OR file_alias =',
+      'OR i.file_alias =',
       param(cardURL),
-      ") AND type = 'instance' AND realm_url =",
+      ") AND i.type = 'instance' AND i.realm_url =",
       param(realm.url),
-      'AND (is_deleted = FALSE OR is_deleted IS NULL) LIMIT 1',
+      'LIMIT 1',
     ])) as unknown as {
       url: string;
       source_content_hash: string | null;
       types: string[] | null;
       has_error: boolean | null;
       error_doc: SerializedError | null;
+      is_deleted: boolean | null;
+      indexed_at: string | number | null;
+      committed_at: string | number | null;
     }[];
-    if (!row) {
+    if (realm.url !== this.#realmURL.href) {
+      // When the row became visible to other realms: its commit, or, once
+      // the ledger has pruned that commit, the row's own write, which is at
+      // most one pass earlier.
+      let writtenAt = row?.committed_at ?? row?.indexed_at;
+      this.#crossRealmReads.set(
+        cardURL,
+        writtenAt == null ? null : Number(writtenAt),
+      );
+    }
+    if (!row || row.is_deleted) {
       return { status: 'not-found' };
     }
     if (row.has_error) {
