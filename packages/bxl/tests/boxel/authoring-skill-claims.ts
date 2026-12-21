@@ -31,6 +31,7 @@
 
 import { existsSync, readFileSync } from 'node:fs';
 import { deepStrictEqual, ok, strictEqual } from 'node:assert';
+import { execFileSync } from 'node:child_process';
 import { join } from 'node:path';
 import {
   BXL_DERIVE_DENIED_CALLS,
@@ -1086,6 +1087,34 @@ check('resolveURL keeps a prefix-form id in its realm', () => {
   );
   shows('a relative reference with nothing to resolve against gives `null`');
   strictEqual(resolve.call({}), null);
+  shows('`resolveURL(ref, base)` takes an explicit base');
+  strictEqual(
+    expression(fx`resolveURL("b.png", "https://x.example/a/")`).call({}),
+    'https://x.example/a/b.png',
+  );
+});
+
+check('a field value names its own type and resolves from its card', () => {
+  shows('inside a `FieldDef` `cardDisplayName()` names the field type');
+  shows('`resolveURL(LogoURL)`');
+  const venue = Object.assign(cardOf('Venue', { logoURL: '../logo.png' }), {
+    [Symbol.for('cardstack-relative-to')]: '@cardstack/catalog/events/e-1',
+  });
+  strictEqual(expression(fx`cardDisplayName()`).call(venue), 'Venue');
+  strictEqual(
+    expression(fx`resolveURL(LogoURL)`).call(venue),
+    '@cardstack/catalog/logo.png',
+  );
+  shows('returns a `@scope/name/…` reference unchanged');
+  strictEqual(
+    expression(fx`resolveURL("@cardstack/base/x.png")`).call(venue),
+    '@cardstack/base/x.png',
+  );
+  shows("`..` stop at the realm's root");
+  strictEqual(
+    expression(fx`resolveURL("../../../x.png")`).call(venue),
+    '@cardstack/catalog/x.png',
+  );
 });
 
 check('the formatting builtins give the values the table states', () => {
@@ -1094,7 +1123,7 @@ check('the formatting builtins give the values the table states', () => {
   );
   const card = {
     amount: 1234567.5,
-    body: '## Big news\n\nIt is **really** [here](https://example.com/a).',
+    body: '## Big news\n\n1. It is **really** [here](https://example.com/a).',
   };
   strictEqual(expression(fx`formatNumber(Amount)`).call(card), '1,234,567.5');
   strictEqual(
@@ -1103,6 +1132,32 @@ check('the formatting builtins give the values the table states', () => {
   );
   shows('`words(markdownText(Body))`');
   strictEqual(expression(fx`words(markdownText(Body))`).call(card), 6);
+});
+
+check('formatNumber is en-US on a host with another locale', () => {
+  shows('**`formatNumber` is always `en-US`.**');
+  // Node reads its default locale once, at startup, so this needs a process of
+  // its own. The plain toLocaleString shows that the locale took effect.
+  const output = execFileSync(
+    process.execPath,
+    [
+      '--input-type=module',
+      '--eval',
+      `import { expression } from ${JSON.stringify(import.meta.resolve('../../src/index.ts'))};
+       const amount = 1234567.5;
+       console.log(JSON.stringify([
+         amount.toLocaleString(),
+         expression('formatNumber(Amount)').call({ amount }),
+         expression('formatNumber(Amount, 2)').call({ amount }),
+       ]));`,
+    ],
+    { encoding: 'utf8', env: { ...process.env, LC_ALL: 'de_DE.UTF-8' } },
+  );
+  deepStrictEqual(JSON.parse(output), [
+    '1.234.567,5',
+    '1,234,567.5',
+    '1,234,567.50',
+  ]);
 });
 
 // ------------------------------------------------- self-referential compute
