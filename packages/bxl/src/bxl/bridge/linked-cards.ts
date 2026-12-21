@@ -243,10 +243,6 @@ class Pass implements LinkedEvaluationPass {
   // anything even when the key was already queued by an earlier read.
   #queuings = 0;
   #frames: Frame[] = [];
-  // A runtime abort raised during the current attempt. The formula reading
-  // the aborted field may catch the rethrow with `?`, so the abort is kept
-  // here too: while it is set nothing is memoized, and the attempt rejects.
-  #abort: RuntimeLimitError | undefined;
   #stats: LinkedEvaluationStats = {
     attempts: 0,
     cardsRead: 0,
@@ -279,13 +275,7 @@ class Pass implements LinkedEvaluationPass {
       // The attempt is synchronous, so a concurrent evaluation on the same
       // pass can't interleave with it and see its queue.
       this.#queued = new Map();
-      this.#abort = undefined;
       let evaluated = this.#computeField(node, fieldName, definition.computed);
-      let abort = this.#abort;
-      if (abort) {
-        this.#abort = undefined;
-        throw abort;
-      }
       let work = [...this.#queued.values()];
       if (work.length === 0) {
         let cardsRead = [...evaluated.cardsRead].filter((id) => id !== card.id);
@@ -511,7 +501,6 @@ class Pass implements LinkedEvaluationPass {
     } catch (error) {
       let abort = runtimeAbort(error);
       if (abort) {
-        this.#abort ??= abort;
         throw abort;
       }
       evaluated = {
@@ -532,7 +521,7 @@ class Pass implements LinkedEvaluationPass {
     }
     // A run that queued a read or a preparation saw a placeholder `null`,
     // so its result is not the field's value and must not be kept.
-    if (this.#queuings !== queuingsBefore || this.#abort) {
+    if (this.#queuings !== queuingsBefore) {
       return evaluated;
     }
     let verdicts = [{ node, field: name, evaluated }, ...frame.deferred];

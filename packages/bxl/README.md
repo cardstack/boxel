@@ -659,7 +659,7 @@ These six guarantees are what let the platform embed BXL inside Guides, workflow
 
 ### Runtime knobs
 
-- **Budgets on by default** — step count, output count, output bytes, wall-clock. Hosts tighten via `runtimeLimits`.
+- **Budgets on by default** — step count, call depth, output count, output bytes, wall-clock. Hosts tighten via `runtimeLimits`. A program that recurses past the call depth (50 nested calls of its own `def`s by default; builtin calls don't count), or through data nested deeply enough to exhaust the JavaScript stack, stops with a runtime-limit error that `try` can't catch.
 - **Deterministic** — no clock or random unless the host injects them.
 - **Worker-safe** — for hard memory ceilings or non-cooperative cancellation, run BXL in a Worker or isolate and terminate from the host.
 

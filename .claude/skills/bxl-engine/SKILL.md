@@ -69,6 +69,33 @@ Two things follow, and both are load-bearing:
 - **The two implementations must agree exactly.** Where the same function
   exists on both routes, a change to one is a change to half of production.
 
+The step budget bounds work, not depth. The streaming evaluator runs jq
+recursion on the JavaScript stack, so a builtin defined as one recursive call
+per iteration overflows it after a few hundred iterations, long before the
+step limit applies, and fails with "Maximum call stack size exceeded" instead
+of the runtime-limit error. That is why `until`, `while`, `repeat` and
+`recurse` are natives registered through `closureNativeFilters`: the evaluator
+hands them one closure per argument instead of evaluated values, and they walk
+the recursion on an explicit stack. A new builtin that loops belongs there too,
+or in a jq definition built on `reduce`, `foreach` or `range`.
+
+Recursion through a program's own `def` is bounded by `maxDepth` instead, which
+counts nested calls while their bodies are on the stack (`CallDepthIterator` in
+`evaluate.ts`). Builtin library definitions, the helpers inside them and
+filter-parameter closures carry `UNCOUNTED_DEF` and don't count, or a builtin
+such as `walk` (three calls per nesting level) would spend the limit on its
+data's depth. Its default, 50, sits below the depth at which recursion
+overflows a cold V8 stack: about 109 calls for a plain jq `def`, and 68 to 83
+for a readable `DEF` recursing through nested `IF`s or an `IFS`. A warm process
+reaches about three times that, so a limit set by overflow alone would answer
+differently from one run to the next. `IF` and `IFS` are closure natives in
+`formula-contrib-native.ts` for this reason: as jq definitions they added a
+`def` and a closure per argument to every level, and readable recursion
+overflowed at about 52. The stack-overflow conversion catches what gets past
+the limit. Raising the default, or adding stack frames per call, means
+measuring again in a fresh process. Every runtime-limit error, the converted stack overflow included, is
+uncatchable by `try`, or a program could swallow the limit meant to stop it.
+
 ## The builtin registry
 
 `src/bxl/registry/index.ts` composes `BXL_REGISTRY` from the core jq library
@@ -177,8 +204,8 @@ routes through the fast copy.
 `compiledScalar.ts` compiles `IF/2`, `IF/3` and every `IFS/*` arity itself,
 ahead of the allowlist check. A wholly scalar-compilable program never reaches
 the registry, so for a simple formula those compiled copies are the live
-implementation and the `def IF` / `def IFS` definitions in
-`src/bxl/bridge/formula-contrib-jq.ts` are the dead ones:
+implementation and the closure natives `excelIf` / `excelIfs` in
+`src/bxl/bridge/formula-contrib-native.ts` are the dead ones:
 
 ```
 IF(.count > 3, "big", "small")            → compiled-scalar copy
@@ -407,9 +434,9 @@ host failure and rejects the evaluation; it is never turned into `null`. So
 does a runtime limit that says nothing about the formula, an aborted `signal`
 or `maxMillis`: the evaluator wraps what it catches in `NativeJqDialectError`,
 so the pass finds the `RuntimeLimitError` down the `cause` chain and rethrows
-it instead of keeping a `null` in the memo. A formula reading the aborted field can
-catch that rethrow with `?`, so the pass also records the abort (`#abort`):
-while it is set nothing is memoized, and the attempt rejects with it.
+it instead of keeping a `null` in the memo. A formula reading the aborted field
+can't catch that rethrow: `try`, `?` and destructuring fallbacks rethrow runtime
+limits, so the abort rejects the attempt with nothing memoized.
 
 The memo keeps values as the formula produced them, stand-ins included, so a
 formula can read through a computed field that returns a card. Values become

@@ -590,7 +590,7 @@ await check(
 );
 
 await check(
-  'a maxMillis abort caught by ? still rejects and keeps nothing',
+  '? does not catch a maxMillis abort, so the pass rejects and keeps nothing',
   async () => {
     const B: LinkedCardType = {
       fields: {
