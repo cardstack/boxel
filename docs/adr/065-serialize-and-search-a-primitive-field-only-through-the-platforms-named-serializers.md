@@ -135,7 +135,7 @@ every realm [12].
 3. `packages/runtime-common/definitions.ts`, `getFieldDefinitions`.
 4. `packages/runtime-common/index-query-engine.ts`, its reads of
    `serializerName` and its `formatQuery` calls.
-5. ADR 064 §1.1, §1.2 and §1.6, proposed in #8278.
+5. ADR 064 §1.1, §1.2 and §1.6.
 6. Indexing Speed Up spec: §3.1 (the invariant), §3.2.2 (class members), §3.6
    (`pristine_doc` through the named serializers, base realm hooks
    reimplemented natively), §5.1 and §5.2 (parity) and decision 6. The
