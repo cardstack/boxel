@@ -365,9 +365,11 @@ jobs:
       - name: Commit comment - staging success without PR
         if: success() && inputs.report-method == 'comment' && github.event_name == 'push' && steps.merged_pr.outputs.result == ''
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        env:
+          SYNC_OUTPUT: ${{ steps.sync_staging.outputs.SYNC_OUTPUT }}
         with:
           script: |
-            const syncOutput = `${{ steps.sync_staging.outputs.SYNC_OUTPUT }}`;
+            const syncOutput = process.env.SYNC_OUTPUT;
             const body = `## Staging Workspace Sync Successful\n\nSuccessfully synced changes to staging workspace\n**Workspace:** ${{ inputs.staging-workspace-url }}\n**Commit:** [\`${context.sha.substring(0, 7)}\`](https://github.com/${context.repo.owner}/${context.repo.repo}/commit/${context.sha})\n**Synced at:** ${{ steps.report.outputs.now }} UTC\n\n### Sync Details\n\`\`\`\n${syncOutput}\n\`\`\``;
 
             await github.rest.repos.createCommitComment({
@@ -380,9 +382,11 @@ jobs:
       - name: Commit comment - production success
         if: success() && inputs.report-method == 'comment' && github.event_name == 'release' && inputs.enable-release-sync
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        env:
+          SYNC_OUTPUT: ${{ steps.sync_production.outputs.SYNC_OUTPUT }}
         with:
           script: |
-            const syncOutput = `${{ steps.sync_production.outputs.SYNC_OUTPUT }}`;
+            const syncOutput = process.env.SYNC_OUTPUT;
             const body = `## Production Workspace Sync Successful\n\nSuccessfully synced release to production workspace\n**Workspace:** ${{ inputs.production-workspace-url }}\n**Tag:** ${{ github.ref_name }}\n**Commit:** [\`${context.sha.substring(0, 7)}\`](https://github.com/${context.repo.owner}/${context.repo.repo}/commit/${context.sha})\n**Synced at:** ${{ steps.report.outputs.now }} UTC\n\n### Sync Details\n\`\`\`\n${syncOutput}\n\`\`\``;
 
             await github.rest.repos.createCommitComment({
@@ -395,6 +399,12 @@ jobs:
       - name: Compose failure summary
         if: failure() && inputs.report-method == 'comment'
         id: fail
+        # The CLI's output can contain quotes, backticks and `$`, so it reaches
+        # scripts through the environment, never as part of their source.
+        env:
+          STAGING_OUT: ${{ steps.sync_staging.outputs.SYNC_OUTPUT }}
+          PROD_OUT: ${{ steps.sync_production.outputs.SYNC_OUTPUT }}
+          DRY_OUT: ${{ steps.dry_run.outputs.SYNC_OUTPUT }}
         run: |
           {
             echo "short_sha=${GITHUB_SHA::7}"
@@ -405,9 +415,6 @@ jobs:
               echo "environment=staging"
               echo "workspace=${{ inputs.staging-workspace-url }}"
             fi
-            STAGING_OUT='${{ steps.sync_staging.outputs.SYNC_OUTPUT }}'
-            PROD_OUT='${{ steps.sync_production.outputs.SYNC_OUTPUT }}'
-            DRY_OUT='${{ steps.dry_run.outputs.SYNC_OUTPUT }}'
             OUT="${STAGING_OUT:-${PROD_OUT:-${DRY_OUT:-No output captured}}}"
             echo "output<<BOXEL_EOF"
             echo "$OUT"
@@ -434,9 +441,11 @@ jobs:
       - name: Commit comment - failure on push/release
         if: failure() && inputs.report-method == 'comment' && github.event_name != 'pull_request'
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        env:
+          SYNC_OUTPUT: ${{ steps.fail.outputs.output }}
         with:
           script: |
-            const syncOutput = `${{ steps.fail.outputs.output }}`;
+            const syncOutput = process.env.SYNC_OUTPUT;
             const environment = '${{ steps.fail.outputs.environment }}';
             const workspace = '${{ steps.fail.outputs.workspace }}';
             const title = environment.charAt(0).toUpperCase() + environment.slice(1);
