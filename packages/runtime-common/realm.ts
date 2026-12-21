@@ -15875,13 +15875,19 @@ export class Realm {
         ? 'public, max-age=60, stale-while-revalidate=86400'
         : `${cacheVisibility}, max-age=60, must-revalidate`
       : `${cacheVisibility}, max-age=0`;
+    // The content type is part of the validator: a 304 doesn't resend it, so a
+    // cache holding the file under a type the realm no longer serves would
+    // otherwise keep that type for as long as the bytes stay the same.
+    let etagVariant =
+      [options?.etagVariant, contentType].filter(Boolean).join(':') ||
+      undefined;
     let etag = quotedEtag(
       buildEtag(
         totalEtagBase(
           options?.etagBase,
           ref.lastModifiedMs ?? ref.lastModified,
         ) ?? ref.lastModified,
-        options?.etagVariant,
+        etagVariant,
       ),
     );
     let lastModified = formatRFC7231(ref.lastModified * 1000);
