@@ -124,26 +124,18 @@ export const MAX_WRITE_WAIT_MS = 50_000;
 export const WAIT_MARGIN_MS = 1_000;
 
 // The writes `writeIds` made to `workspace`, checked within `budgetMs`: a
-// write not indexed by then is `pending`, and so is every write once `signal`
-// aborts. A refusal of the check, `forbidden` included, is the answer
+// write not indexed by then is `pending`. A refusal of the check, `forbidden` included, is the answer
 // (ADR 057 §1.2).
 export async function checkWrites<C extends McpCaller>(
   access: RealmAccess<C>,
   caller: C,
   { workspace, writeIds }: { workspace: string; writeIds: readonly string[] },
-  { budgetMs, signal }: { budgetMs: number; signal?: AbortSignal },
+  { budgetMs }: { budgetMs: number },
 ): Promise<WriteCheck | RealmRefusal> {
   let deadline = Date.now() + budgetMs;
   let timer: ReturnType<typeof setTimeout> | undefined;
-  let onAbort: (() => void) | undefined;
   let stopped = new Promise<typeof STOPPED>((resolve) => {
     timer = setTimeout(() => resolve(STOPPED), Math.max(0, budgetMs));
-    onAbort = () => resolve(STOPPED);
-    if (signal?.aborted) {
-      resolve(STOPPED);
-    } else {
-      signal?.addEventListener('abort', onAbort, { once: true });
-    }
   });
   try {
     let checked = await Promise.all(
@@ -158,24 +150,13 @@ export async function checkWrites<C extends McpCaller>(
     return combinedChecks(checked as WriteCheck[]);
   } finally {
     clearTimeout(timer);
-    if (onAbort) {
-      signal?.removeEventListener('abort', onAbort);
-    }
   }
 }
 
-// Several checks as one: every write, in `order` when given, the worst check
-// with its `next`, and each finding once (a dependent two writes both broke is
-// one finding).
-export function combinedChecks(
-  checks: readonly WriteCheck[],
-  order?: readonly string[],
-): WriteCheck {
+// Several checks as one: every write, the worst check with its `next`, and
+// each finding once (a dependent two writes both broke is one finding).
+function combinedChecks(checks: readonly WriteCheck[]): WriteCheck {
   let writes = checks.flatMap((check) => check.writes);
-  if (order) {
-    let byId = new Map(writes.map((write) => [write.writeId, write]));
-    writes = order.flatMap((writeId) => byId.get(writeId) ?? []);
-  }
   let worst =
     CHECK_RESULTS.find((result) =>
       writes.some((write) => write.checks === result),

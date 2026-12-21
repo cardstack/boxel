@@ -306,19 +306,6 @@ test('stops waiting for a realm that answers after the budget, and says pending'
   ]);
 });
 
-test('stops waiting once the signal aborts', async () => {
-  let controller = new AbortController();
-  let checked = checkWrites(
-    realm({ w1: NEVER() }),
-    READER,
-    { workspace: NOTES, writeIds: ['w1'] },
-    { budgetMs: CHECK_BUDGET_MS, signal: controller.signal },
-  );
-  controller.abort();
-  let result = (await checked) as WriteCheck;
-  assert.equal(result.checks, 'pending');
-});
-
 // --- boxel_check -----------------------------------------------------------
 
 async function callTool(
