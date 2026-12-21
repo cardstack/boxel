@@ -294,7 +294,7 @@ export function strftime(
   mode: TimeMode,
 ): string {
   let date: Date;
-  let epochSeconds = 0;
+  let epochSeconds: number;
 
   if (typeof input === 'number') {
     epochSeconds = input;
@@ -578,10 +578,6 @@ export function strptime(input: string, format: string): unknown[] {
       utcDate.getTime() / 1000,
       'utc',
     );
-    year = normalized[0]!;
-    month = normalized[1]!;
-    day = normalized[2]!;
-    second = normalized[5]!;
     return remainder.length > 0 ? [...normalized, remainder] : normalized;
   }
 

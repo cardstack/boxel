@@ -743,7 +743,7 @@ export async function runIssueLoop(
     syncMs: 0,
     totalMs: 0,
   };
-  let cur = { agentMs: 0, validationMs: 0, syncMs: 0 };
+  let cur: { agentMs: number; validationMs: number; syncMs: number };
 
   log.info(
     `Starting issue loop: targetRealm=${targetRealm}, maxIterationsPerIssue=${maxIterationsPerIssue}`,

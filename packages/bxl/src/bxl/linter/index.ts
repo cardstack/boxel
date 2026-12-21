@@ -586,11 +586,10 @@ export function lintBxlExpression(
   options: BxlLintOptions = {},
 ): BxlLintResult {
   const issues: BxlLintIssue[] = [];
-  let tokens: ReadableSyntaxToken[] = [];
   const labels = collectLabels(options.schema);
 
   try {
-    tokens = tokenizeReadableSyntax(source);
+    const tokens = tokenizeReadableSyntax(source);
     lintMissingQuotedLabels(issues, tokens, labels);
     lintTopLevelEquals(issues, tokens);
     lintSelectors(issues, tokens);

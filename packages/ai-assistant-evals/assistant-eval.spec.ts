@@ -1132,7 +1132,7 @@ async function waitForIndexedChange(
   timeoutMs = 60_000,
 ): Promise<string | undefined> {
   let deadline = Date.now() + timeoutMs;
-  let problem = 'it never indexed';
+  let problem: string;
   for (;;) {
     try {
       let doc = await client.getCard(realmUrl, seed.cardId);

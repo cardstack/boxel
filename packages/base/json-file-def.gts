@@ -544,8 +544,8 @@ export class JsonFileDef extends FileDef {
 
     // Parse once for the structural facts; invalid JSON keeps its content and
     // reports an empty root rather than failing the whole file.
-    let rootType = '';
-    let keyCount = 0;
+    let rootType: string;
+    let keyCount: number;
     try {
       let parsed = JSON.parse(text) as JsonValue;
       rootType = kindOf(parsed);

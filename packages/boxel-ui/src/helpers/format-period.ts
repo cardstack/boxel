@@ -103,7 +103,7 @@ export default function formatPeriod(
     }
 
     let monthNames: string[];
-    let dayRange = '';
+    let dayRange: string;
 
     // Handle localization and size
     if (locale === 'fr-FR') {

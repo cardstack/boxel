@@ -672,8 +672,6 @@ async function main(): Promise<void> {
     process.exit(1);
   }
 
-  let username = active.matrixId.replace(/^@/, '').replace(/:.*$/, '');
-
   // No upfront API-key gate here — the factory itself validates credentials
   // for the chosen `--agent`. The default Claude path works with either a
   // `claude login` session or ANTHROPIC_API_KEY; `--agent openrouter` still
@@ -697,7 +695,7 @@ async function main(): Promise<void> {
   for (let s of scenarios) {
     let realmEndpoint = `smoke-s${s}`;
     let realmDisplayName = `Smoke Test S${s}`;
-    let targetRealm = `${realmServerUrl}${username}/${realmEndpoint}/`;
+    let targetRealm: string;
 
     log.info('');
     log.info(`--- Creating realm: ${realmEndpoint} ---`);

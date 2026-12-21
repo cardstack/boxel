@@ -580,12 +580,11 @@ export async function getNarrowestType(
   type: CodeRef,
   loader: Loader,
 ) {
-  let narrowTypeExists = false;
   // Since the only place this function is used is inside of the spec preview,
   // We use isCardDef (a shortcut) because it's a faster check to determine if `typeConstraint` is in the same inheritance chain as `type`
   // As `type` is always a card, checking that the typeConstraint isCardDef is a sufficient condition
   // TODO: This will have to be made more generic in consideration of other scenarios. This commit shows a solution that was more generic https://github.com/cardstack/boxel/pull/2105/commits/02e8408b776f4dea179978271b6f1febc0246f9b
-  narrowTypeExists = (await isCardDef(typeConstraint, loader)) ?? false;
+  let narrowTypeExists = (await isCardDef(typeConstraint, loader)) ?? false;
   let narrowestType =
     narrowTypeExists && typeConstraint ? typeConstraint : type;
   return narrowestType;
