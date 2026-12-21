@@ -2,6 +2,7 @@ import {
   click,
   fillIn,
   find,
+  focus,
   settled,
   triggerEvent,
   waitFor,
@@ -599,6 +600,53 @@ module('Acceptance | host submode', function (hooks) {
           .dom('[data-test-recheck-clean]')
           .containsText('Indexing finished', 'the clean result is stated')
           .isFocused('focus moves to the stated result');
+      } finally {
+        stub.restore();
+      }
+    });
+
+    test('a re-check that finishes later leaves focus where the person moved it', async function (assert) {
+      let stub = stubIndexingReport();
+      try {
+        await visitOperatorMode({
+          submode: 'host',
+          trail: [`${testRealmURL}Person/1.json`],
+        });
+        await click('[data-test-publish-realm-button]');
+        await waitFor('[data-test-index-pending-warning]');
+        await click('[data-test-index-pending-recheck]');
+        assert
+          .dom('[data-test-index-pending-warning]')
+          .exists('the re-check the person asked for is still indexing');
+
+        await focus('[data-test-default-domain-checkbox]');
+        stub.indexing = false;
+        await waitFor('[data-test-recheck-clean]', { timeout: 5000 });
+        assert.dom('[data-test-recheck-clean]').isNotFocused();
+        assert
+          .dom('[data-test-default-domain-checkbox]')
+          .isFocused('focus stays where the person moved it');
+      } finally {
+        stub.restore();
+      }
+    });
+
+    test('a re-check that removes the focused Check again button moves focus to the result', async function (assert) {
+      let stub = stubIndexingReport();
+      try {
+        await visitOperatorMode({
+          submode: 'host',
+          trail: [`${testRealmURL}Person/1.json`],
+        });
+        await click('[data-test-publish-realm-button]');
+        await waitFor('[data-test-index-pending-warning]');
+        await focus('[data-test-index-pending-recheck]');
+
+        stub.indexing = false;
+        await waitFor('[data-test-recheck-clean]', { timeout: 5000 });
+        assert
+          .dom('[data-test-recheck-clean]')
+          .isFocused('focus does not fall to the page');
       } finally {
         stub.restore();
       }

@@ -139,7 +139,6 @@ export default class PublishRealmModal extends Component<Signature> {
   @tracked private errorDocumentViolations: ErrorDocumentViolation[] | null =
     null;
   @tracked private warningTypes: string[] | null = null;
-  @tracked private recheckRequested = false;
   // Set once a report has said the workspace is still indexing, so the result
   // that clears the warning is stated even when the dialog asked by itself.
   @tracked private sawIndexPending = false;
@@ -226,17 +225,14 @@ export default class PublishRealmModal extends Component<Signature> {
 
   @action
   recheckPublishability() {
-    this.recheckRequested = true;
     this.checkPrivateDependenciesTask.perform();
   }
 
-  // A re-check that clears every warning removes the control it was started
-  // from, so the result is stated in the status region. It takes focus only
-  // when the person asked for the re-check, not when the dialog asked by
-  // itself.
+  // A re-check that clears every warning removes the "Check again" button, so
+  // the result is stated in the status region.
   get shouldShowRecheckClean() {
     return (
-      (this.recheckRequested || this.sawIndexPending) &&
+      this.sawIndexPending &&
       !this.isCheckingPrivateDependencies &&
       !this.privateDependencyCheckError &&
       !this.shouldShowIndexPendingWarning &&
@@ -267,13 +263,15 @@ export default class PublishRealmModal extends Component<Signature> {
     this.checkPrivateDependenciesTask.perform();
   }
 
-  private focusOnInsert = modifier(
-    (element: HTMLElement, [shouldFocus]: [boolean]) => {
-      if (shouldFocus) {
-        element.focus();
-      }
-    },
-  );
+  // The result takes focus only when the re-check removed the control focus
+  // was on (the "Check again" button). The modifier installs after the render
+  // that removed it, so focus has already fallen to the body. Otherwise focus
+  // stays where the person put it.
+  private focusOnInsert = modifier((element: HTMLElement) => {
+    if (!document.activeElement || document.activeElement === document.body) {
+      element.focus();
+    }
+  });
 
   get isCheckingPrivateDependencies() {
     return this.checkPrivateDependenciesTask.isRunning;
@@ -1158,7 +1156,7 @@ export default class PublishRealmModal extends Component<Signature> {
               <div
                 class='publish-warning info'
                 tabindex='-1'
-                {{this.focusOnInsert this.recheckRequested}}
+                {{this.focusOnInsert}}
                 data-test-recheck-clean
               >
                 Indexing finished. No private dependencies or cards that failed
