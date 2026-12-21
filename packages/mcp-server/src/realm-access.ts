@@ -161,8 +161,8 @@ export interface CardDocument extends ReadWhere {
 }
 
 // Where a card read was answered: the card's URL as the realm that holds it
-// names it (the URL the call gave, in that realm's scheme), and that realm's
-// URL. A reader names the card and asks what it may do to it by these,
+// names it (the URL the call gave, in that realm's scheme, with no `.json`),
+// which a file's metadata leaves out, and that realm's URL. A reader names the card and asks what it may do to it by these,
 // rather than by the spelling the call sent or by what the document claims
 // (ADR 057 §1.6), which a reshaped document may leave out or change.
 export interface ReadWhere {

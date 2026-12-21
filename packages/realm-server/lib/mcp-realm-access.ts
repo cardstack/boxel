@@ -972,7 +972,8 @@ function cardDocumentOf(
   url: string,
   realm: Realm,
 ): CardRead | RealmRefusal {
-  let where = { url, realm: realm.url };
+  // The card, as the realm names it: a `.json` spelling names the same card.
+  let where = { url: url.replace(/\.json$/, ''), realm: realm.url };
   let notThere = {
     refused: 'not-found',
     message: `there is no card at ${url}`,
@@ -990,7 +991,11 @@ function cardDocumentOf(
         ...where,
       };
     case 'file-meta':
-      return { document: JSON.parse(assembly.body), file: true, ...where };
+      return {
+        document: JSON.parse(assembly.body),
+        file: true,
+        realm: realm.url,
+      };
     case 'not-found':
     case 'redirect':
       return notThere;

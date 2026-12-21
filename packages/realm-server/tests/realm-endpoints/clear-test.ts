@@ -2079,9 +2079,13 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function (hooks) {
               let etag = response.headers
                 .get('ETag')
                 ?.replace(/~r[0-9a-f]{16}"$/, '"');
+              // Where it was read, which the route says by the URL it was
+              // asked: the card as the realm names it, and the realm.
               route = {
                 document: JSON.parse(await response.text()),
                 ...(etag !== undefined ? { etag } : {}),
+                url,
+                realm: target.url,
               };
             } else if (response.status === 404) {
               // The inverse never reads a 404, which the route words alike
