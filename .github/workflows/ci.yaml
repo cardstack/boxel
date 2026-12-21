@@ -104,6 +104,8 @@ jobs:
               - *shared
             count-js-definitions:
               - 'scripts/count-js-definitions/**'
+              # its psql reader
+              - 'scripts/measure-boxel-ui-usage/psql.mts'
               # The serializer registry is read from runtime-common, and
               # content-tag resolves through it; both are in *shared.
               - *shared

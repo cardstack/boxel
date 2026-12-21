@@ -475,7 +475,7 @@ export function survey(input: SurveyInput): {
   }
 
   // --- what each definition reaches: its parent, the types it contains, and
-  // the types of links its searchable routes follow (spec 4.2's closure,
+  // the types of links its searchable routes follow (the routing closure,
   // minus links read only by JavaScript computeds, which nothing static sees)
 
   let edges = (id: string): string[] => {
@@ -681,6 +681,18 @@ const LABELS: Record<Category, string> = {
   'non-literal-extends': '`extends` is neither an identifier nor `ns.Name`',
   'field-initializer':
     'A `@field` whose initializer is not one of the four calls',
+  'non-reference-type':
+    'A field type that is not an identifier, `ns.Name` or a link thunk',
+  'options-not-literal':
+    'Field options that are not a spread-free object literal',
+  'unknown-option': 'A field option key outside ADR 066 §1.7',
+  'non-literal-option':
+    '`searchable`, `query`, `description` or `eager` holding a non-literal',
+  'non-literal-display-name': '`static displayName` is not a string literal',
+  'operation-form':
+    'An `@operation` declaration that is not static data, such as a helper call or a spread',
+  'platform-name-not-static':
+    'A platform function used other than by a direct call, decorator or tag',
   'non-realm-definition':
     'Extends or contains a class from an npm or host module',
 };

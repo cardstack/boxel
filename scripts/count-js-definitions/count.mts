@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Counts card and field definitions that rely on JavaScript outside computed
-// fields in a way the Node parser's subset rejects (spec 3.2), weighted by the
+// fields in a way the Node parser's subset rejects (ADR 066), weighted by the
 // instance rows that reach each one. Prints counts, catalog definition
 // names, and the forms each category found, which can name a function, a
 // serializer or an npm package from realm code: read the output before
@@ -34,11 +34,12 @@
 //
 // Each database file is psql output: the connection's sanity row
 // (`claude_readonly_user|t`), then `COPY … TO STDOUT` rows, then
-// `count:complete`.
-import { createReadStream, readdirSync, readFileSync, statSync } from 'node:fs';
+// `count:complete`, read by measure-boxel-ui-usage's psql reader.
+import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { basename, join, relative } from 'node:path';
 import { parseArgs } from 'node:util';
 
+import { readCopyRows as readPsqlRows } from '../measure-boxel-ui-usage/psql.mts';
 import {
   type ModuleRecord,
   moduleRecord,
@@ -51,7 +52,6 @@ import {
 
 const SOURCE_FILE = /\.(gts|gjs|ts|js)$/;
 const MAX_FILE_BYTES = 2 * 1024 * 1024;
-export const EXPECTED_SANITY = 'claude_readonly_user|t';
 export const COMPLETE_MARKER = 'count:complete';
 const PREFIXED_REALMS = ['catalog', 'skills', 'openrouter', 'pretui'];
 
@@ -59,62 +59,21 @@ function progress(message: string) {
   process.stderr.write(`${message}\n`);
 }
 
-// Unescapes one field of COPY's text format; `\N` is null.
-export function unescapeCopyField(field: string): string | null {
-  if (field === '\\N') {
-    return null;
-  }
-  return field.replace(
-    /\\(x[0-9a-fA-F]{1,2}|[0-7]{1,3}|.)/g,
-    (_, esc: string) => {
-      let named: Record<string, string> = {
-        b: '\b',
-        f: '\f',
-        n: '\n',
-        r: '\r',
-        t: '\t',
-        v: '\v',
-      };
-      if (esc[0] === 'x') {
-        return String.fromCharCode(parseInt(esc.slice(1), 16));
-      }
-      if (/^[0-7]/.test(esc)) {
-        return String.fromCharCode(parseInt(esc, 8));
-      }
-      return named[esc] ?? esc;
-    },
-  );
-}
-
 // Reads the psql output run.sh writes: the sanity row, COPY text rows, the
-// completion marker. Refuses output missing either end, or with anything
-// after the marker.
+// completion marker. psql.mts refuses output missing either end, or with
+// anything after the marker.
 export async function readCopyRows(
   file: string,
   label: string,
 ): Promise<(string | null)[][]> {
-  let text = '';
-  for await (let chunk of createReadStream(file, { encoding: 'utf8' })) {
-    text += chunk as string;
-  }
-  // COPY escapes newlines inside a field, so `\n` only ends a row
-  let lines = text.split('\n').filter((l) => l !== '');
-  if (lines[0]?.trim() !== EXPECTED_SANITY) {
-    throw new Error(
-      `${label}: the connection's sanity check didn't come back as ${EXPECTED_SANITY}; stopping`,
-    );
-  }
-  if (
-    lines.at(-1) !== COMPLETE_MARKER ||
-    lines.indexOf(COMPLETE_MARKER) !== lines.length - 1
-  ) {
-    throw new Error(
-      `${label}: the query didn't finish, or output follows its end; stopping`,
-    );
-  }
-  return lines
-    .slice(1, -1)
-    .map((line) => line.split('\t').map(unescapeCopyField));
+  let rows: (string | null)[][] = [];
+  await readPsqlRows(
+    file,
+    label,
+    (fields) => rows.push(fields),
+    COMPLETE_MARKER,
+  );
+  return rows;
 }
 
 class Pool {
@@ -311,7 +270,7 @@ async function main() {
       } else if (kind === 'published') {
         diskPath = `realms/_published/${diskId}/`;
       } else if (name === 'base') {
-        // platform code, not user JavaScript (spec 3.1)
+        // platform code, not user JavaScript (ADR 064)
         continue;
       } else {
         diskPath = withSlash(diskId.replace(/^\/persistent\//, ''));
