@@ -130,6 +130,7 @@ const SAMPLES: { [code in RefusalReasonCode]: RefusalReason } = {
       detail: 'the request body is not valid JSON',
     },
   },
+  'empty-lint-source': { code: 'empty-lint-source' },
   'connect-session-dead': {
     code: 'connect-session-dead',
     connectStatus: 'sign-in-again',
@@ -155,7 +156,8 @@ void noRefusalCarriesAResponse;
 // The reasons the inverse never reads: a malformed or missing target, worded
 // as the route words its own 400 and 404, what a procedure's work refuses of
 // the call, worded as the route words its own 409, 422 and 425, a card
-// write's own refusal, worded as the card routes word theirs, a run
+// write's own refusal, worded as the card routes word theirs, an empty
+// lint source, worded as the lint route's own 400, a run
 // refused a report for what it staged, worded as the route's own 406, and the
 // index being unavailable, worded as any failure's 500, which the inverse
 // cannot tell from a route's answer.
@@ -172,6 +174,7 @@ const NOT_READ_BACK = new Set<RefusalReasonCode>([
   'operation-refused',
   'invalid-query',
   'invalid-capability-check',
+  'empty-lint-source',
 ]);
 
 // The reasons whose response carries the refusal's message: as its text
@@ -385,6 +388,7 @@ const tests = Object.freeze({
         | 'operation-refused'
         | 'invalid-query'
         | 'invalid-capability-check'
+        | 'empty-lint-source'
         | 'connect-session-dead'
         | 'render-credential-unavailable'
       >]: { status: number; error: string; challenge: string | null };
@@ -741,6 +745,21 @@ const tests = Object.freeze({
         2,
       ),
       'the error, whole, as the capability check route words its answers',
+    );
+
+    let empty = httpResponseFor(
+      refusal(SAMPLES['empty-lint-source'], 'Empty source code provided'),
+      { requestContext: context() },
+    );
+    assert.strictEqual(empty.status, 400);
+    assert.strictEqual(
+      empty.headers.get('content-type'),
+      SupportedMimeType.JSON,
+    );
+    assert.strictEqual(
+      await empty.text(),
+      JSON.stringify({ error: 'Empty source code provided' }),
+      'the message as the error, as the lint route words its answers',
     );
   },
 

@@ -96,6 +96,7 @@ import {
   setWorkspaceListOf,
 } from './helpers/workspace-list.ts';
 import { registerServedRealm } from './helpers/capture-route.ts';
+import { warmLintThread } from './helpers/lint-thread.ts';
 
 // ============================================================================
 // The realm server's in-process `RealmAccess` (`lib/mcp-realm-access.ts`),
@@ -265,6 +266,8 @@ function refusalIn(outcome: unknown): RealmRefusal {
 }
 
 module(basename(import.meta.filename), function (hooks) {
+  // The contract's lint cases run a real lint.
+  warmLintThread(hooks);
   let db: PgAdapter;
   let readRealm: Realm;
   let readRealmPath: string;
@@ -303,6 +306,7 @@ module(basename(import.meta.filename), function (hooks) {
       'indexingErrors',
       'readFile',
       'checkCapabilities',
+      'lint',
       'prerenderModule',
       'capture',
       'readDefinition',
@@ -741,6 +745,7 @@ module(basename(import.meta.filename), function (hooks) {
       'operation-refused': 'not-found',
       'invalid-query': 'invalid-input',
       'invalid-capability-check': 'invalid-input',
+      'empty-lint-source': 'invalid-input',
       'connect-session-dead': 'authentication-required',
       'render-credential-unavailable': 'render-credential-unavailable',
     };

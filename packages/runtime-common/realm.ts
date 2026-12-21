@@ -769,6 +769,7 @@ import {
   type DependenciesInput,
   type DependenciesRead,
 } from './realm-procedures/procedures/dependencies.ts';
+import { lint, type LintInput } from './realm-procedures/procedures/lint.ts';
 import type { StagedRendering } from './realm-procedures/procedures/staged-rendering.ts';
 import {
   createCard,
@@ -3645,11 +3646,9 @@ export interface RealmAdapter {
     dbAdapter: DBAdapter,
   ): Promise<void>;
 
-  // optional, set this to override _lint endpoint behavior in tests
-  lintStub?(
-    request: Request,
-    requestContext: RequestContext,
-  ): Promise<LintResult>;
+  // Optional: lints in place of the realm's lint job, in tests, where ESLint
+  // can't run. Handed the source and the file name the lint is for.
+  lintStub?(args: LintArgs): Promise<LintResult>;
 }
 
 const DEFAULT_PUBLISHED_ROBOTS_TXT = 'User-agent: *\nAllow: /\n';
@@ -4519,6 +4518,26 @@ const cardDependenciesCodec: RealmCodec<
         });
     }
   },
+};
+
+// The lint route's codec around `lint`: the body is the source, and the
+// `X-Filename` header names the file it is for, percent-encoded
+// (`lint-headers.ts`). An empty source is refused by the mapper
+// (`empty-lint-source`), in the route's own words.
+const lintCodec: RealmCodec<LintInput, LintResult> = {
+  target: (request) => ({ url: request.url }),
+  input: async (request) => ({
+    source: await request.text(),
+    filename: decodeLintFilename(request.headers.get(LINT_FILENAME_HEADER)),
+  }),
+  encode: (result, { requestContext }) =>
+    createResponse({
+      body: JSON.stringify(result),
+      init: {
+        headers: { 'content-type': SupportedMimeType.JSON },
+      },
+      requestContext,
+    }),
 };
 
 // The rendering and sparse fieldset a card+html or file-meta+html read's query
@@ -5676,11 +5695,7 @@ export class Realm {
       // These read the realm's modules, or answer for the whole realm at
       // once, so they are answered on the realm ACL alone (see
       // `CONSUMES_COARSE_OUTCOME`).
-      .query('/_lint', SupportedMimeType.JSON, this.lint.bind(this), {
-        name: 'lint.check',
-        level: 'read',
-        posture: ACL_ONLY,
-      })
+      .query('/_lint', SupportedMimeType.JSON, this.serve(lint, lintCodec))
       .get('/_mtimes', SupportedMimeType.Mtimes, this.realmMtimes.bind(this), {
         name: 'mtimes.read',
         level: 'read',
@@ -25765,6 +25780,7 @@ export class Realm {
       },
       cardDependencies: (url) =>
         this.#realmIndexQueryEngine.getCardDependencies(url),
+      lint: (args) => this.#lint(args),
       unshareableFormatsOf: async (url) =>
         (
           await readPlan(
@@ -26331,49 +26347,21 @@ export class Realm {
     }
   }
 
-  private async lint(
-    request: Request,
-    requestContext: RequestContext,
-  ): Promise<Response> {
-    let result;
-    // eslint does not work well in a browser environment, so our TestRealmAdapter supplies a replaceable stub
+  // Lints a module's source as the realm's lint job does. ESLint does not run
+  // well in a browser, so a test adapter can stand in for the job
+  // (`RealmAdapter.lintStub`).
+  async #lint({ source, filename }: Required<LintArgs>): Promise<LintResult> {
     if (this.#adapter.lintStub) {
-      result = await this.#adapter.lintStub(request, requestContext);
-    } else {
-      // Get source from plain text request body
-      const source = await request.text();
-      const filename =
-        decodeLintFilename(request.headers.get(LINT_FILENAME_HEADER)) ??
-        'input.gts';
-      if (!source || source.trim() === '') {
-        return createResponse({
-          body: JSON.stringify({
-            error: 'Empty source code provided',
-          }),
-          init: {
-            status: 400,
-            headers: { 'content-type': 'application/json' },
-          },
-          requestContext,
-        });
-      }
-
-      let job = await this.#queue.publish<LintResult>({
-        jobType: `lint-source`,
-        concurrencyGroup: `lint:${this.url}:${Math.random().toString().slice(-1)}`,
-        timeout: 30,
-        priority: userInitiatedPriority,
-        args: { source, filename } satisfies LintArgs,
-      });
-      result = await job.done;
+      return await this.#adapter.lintStub({ source, filename });
     }
-    return createResponse({
-      body: JSON.stringify(result),
-      init: {
-        headers: { 'content-type': SupportedMimeType.JSON },
-      },
-      requestContext,
+    let job = await this.#queue.publish<LintResult>({
+      jobType: `lint-source`,
+      concurrencyGroup: `lint:${this.url}:${Math.random().toString().slice(-1)}`,
+      timeout: 30,
+      priority: userInitiatedPriority,
+      args: { source, filename } satisfies LintArgs,
     });
+    return await job.done;
   }
 
   private async publishability(
