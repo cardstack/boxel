@@ -57,8 +57,8 @@ export { MCP_RESOURCE_PATH };
 
 // The Boxel API: the realm and realm-server routes Boxel's own apps call,
 // starting with boxel-cli. Its controllers are `jwtMiddleware`, the
-// federated routes' Identify (`identifyFederatedCaller` and
-// `multiRealmAuthorization`) and `Realm.#admitOAuthToken` (ADR 021 §1.5).
+// federated routes' Identify (`identifyFederatedCaller`) and
+// `Realm.#admitOAuthToken` (ADR 021 §1.5).
 //
 // A scope maps only what boxel-cli calls and a realm's reads; every
 // other route refuses its tokens, so a route added later refuses them until
@@ -127,6 +127,9 @@ const TAB_READ_ROUTES: readonly OAuthRoute[] = [
     '/_automations-reading',
     '/_automation-webhooks',
   ].map((path) => realm('GET', path, SupportedMimeType.JSON)),
+  // A run as its read-only card, which the same views open. It answers a
+  // direct writer of the realm alone, as the run list does.
+  realm('GET', '/_automation-runs/[^/]+', SupportedMimeType.CardJson),
   ...[
     SupportedMimeType.CardJson,
     SupportedMimeType.CardHtml,

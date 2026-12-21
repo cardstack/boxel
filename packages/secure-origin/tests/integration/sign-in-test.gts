@@ -1425,6 +1425,63 @@ module('Integration | sign-in', function (hooks) {
       assert.deepEqual(navigations, []);
     });
 
+    test('a Google sign-in mid-switch as another account is ended and sent back to the switch to say so', async function (assert) {
+      let switcher = document.createElement('meta');
+      switcher.name = 'boxel-account-switcher';
+      switcher.content = 'on';
+      document.head.append(switcher);
+      try {
+        sessionStorage.setItem('boxel-secure-return', RETURN);
+        sessionStorage.setItem('boxel-secure-return-user', WANTED);
+        sessionStorage.setItem('boxel-secure-switch', '1');
+        sessionStorage.setItem(
+          'boxel-secure-google-sign-in',
+          JSON.stringify({
+            state: 'google-state',
+            nonce: 'a-nonce',
+            codeVerifier: 'a-verifier',
+            resume: { client: 'window' },
+          }),
+        );
+        serve(MINTS, {
+          'POST _secure-session/google': () => SIGNED_IN,
+          'DELETE _secure-session': () => ({ status: 204 }),
+        });
+        visitShell(
+          '?state=google-state&code=a-code',
+          '/secure/google-callback',
+        );
+        await render(GoogleCallback);
+        await settled();
+
+        assert.strictEqual(navigations.length, 1);
+        assert.strictEqual(navigations[0]!.how, 'replace');
+        assert.true(
+          new URL(navigations[0]!.url, window.location.href).pathname.endsWith(
+            '/sign-in',
+          ),
+          'back to the sign-in page, which carries the switch on',
+        );
+        assert.true(
+          sent.some(
+            (r) => r.method === 'DELETE' && r.path === '_secure-session',
+          ),
+          'the other account’s session is ended',
+        );
+        assert.strictEqual(
+          localStorage.getItem('boxel-secure-session'),
+          null,
+          'and never kept',
+        );
+        assert.strictEqual(
+          sessionStorage.getItem('boxel-secure-switch-other-account'),
+          SESSION.user,
+        );
+      } finally {
+        switcher.remove();
+      }
+    });
+
     test('an account named in any other shape is ignored', async function (assert) {
       storeSession(SESSION);
       serve(NO_GOOGLE, MINTS, {

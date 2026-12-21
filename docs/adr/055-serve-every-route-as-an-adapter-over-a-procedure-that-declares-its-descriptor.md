@@ -12,6 +12,7 @@ scope:
   - packages/realm-server/handlers/**
   - packages/realm-server/lib/oauth-provider/serve.ts
   - packages/realm-server/lib/answer-sink.ts
+  - packages/realm-server/lib/mcp-limits.ts
 ---
 
 # 055. Serve every route as an adapter over a procedure that declares its descriptor
@@ -78,12 +79,13 @@ procedure works MUST be caught at the procedure's boundary and returned as a
 `Refusal`. A refusal the work returns MUST name what it refuses by a reason of
 its own (`RefusalReason`, `realm-procedures/refusal-value.ts`): what the call
 asked conflicts with what is there (`conflict`), can't be done as asked
-(`unprocessable`), or isn't ready yet (`too-early`), beside the reasons Clear
-gives. What fails rather than refuses, because the server or an upstream
+(`unprocessable`), isn't ready yet (`too-early`), or is a card write the
+write refused at a status of its choosing (`card-write-refused`), beside the
+reasons Clear gives. What fails rather than refuses, because the server or an upstream
 couldn't serve a call Clear admitted, MUST be thrown, never returned as a
 refusal. A failure the work words for its caller is a `ProcedureFailure`
-(`realm-procedures/contract.ts`) with its status (500, 502, 503 or 504), which
-every transport answers in those words: HTTP at that status, `/mcp` as
+(`realm-procedures/contract.ts`) with its status, a 5xx, which every
+transport answers in those words: HTTP at that status, `/mcp` as
 `unavailable`. The work reports it where it decides it, so no transport
 reports it again. Any other throw is answered as the route's own failure.
 Nothing but a server's Clear MAY make a clearance: a clearance carries a brand
@@ -112,16 +114,39 @@ the procedure returns with the response the route gave before it moved.
 ### 1.5. One runner
 
 Every transport MUST run a procedure through
-`executeProcedure(procedure, call, clear, host)`
-(`realm-procedures/contract.ts`), with its server's Clear and host. The work
+`executeProcedure(procedure, call, clear, limits, host)`
+(`realm-procedures/contract.ts`), with its server's Clear and host and the
+Limits step its runner applies. The work
 is reachable only through it: `defineProcedure` keeps it in a module-private
 table, so an exported procedure has no `run` to call. `executeProcedure`
-clears the call once (requester, descriptor, target, transport), then decodes
-the input, then runs the work, and answers `Executed`: the result beside its
-clearance, or a refusal. A failure of Clear itself MUST surface as
-`ClearFailed`, so an adapter words it apart from a failure in the work, as
-the route did before it moved. A refusal class the work throws despite §1.3
-MUST be answered as the refusal it is, on every transport.
+clears the call once (requester, descriptor, target, transport), then holds
+it to the Limits step, then decodes the input, then runs the work, and
+answers `Executed`: the result beside its clearance, or a refusal. A failure
+of Clear itself MUST surface as `ClearFailed`, so an adapter words it apart
+from a failure in the work, as the route did before it moved. A refusal class
+the work throws despite §1.3 MUST be answered as the refusal it is, on every
+transport.
+
+The Limits step (`LimitsStep`) is handed the clearance and the descriptor,
+and answers a refusal or lets the call go on. A limit that protects the
+server or bounds a caller's rate (load shedding, a rate bucket) MUST be
+applied there, never by middleware that matches a route's URL, so a route
+and `/mcp` are limited alike. The one exception is a rate keyed by a
+connection the transport has already authenticated, which the transport MAY
+take once per request before it runs any procedure: `/mcp`'s handler takes
+each tool call's token from its connection's `call` bucket (`takeCall`),
+whatever the call's procedures are and whether or not Clear admits them.
+Each runner passes its own step: a realm serves its routes with `noLimits`,
+and `Realm.execute` takes the step from its caller; the realm server's route
+adapter sheds a search (`realm-procedures/limits.ts`), and `/mcp` also takes
+the prerender pool's bucket a procedure names (`lib/mcp-limits.ts`). A procedure declares what it is held to
+beyond its runner's own in its descriptor's `limits` (`shed`, `bucket`). A
+step that holds something for the call (a search slot) MUST keep its release
+in its own closure, released by the runner that built it, since the work's
+result can outlive `executeProcedure`. A limit only the work can tell it meets (a
+definition the cache doesn't hold) MUST be taken through the `WorkLimits`
+`executeProcedure` hands the work, which reaches the step's `take` under the
+call's clearance, and its refusal MUST be the work's answer.
 
 ## 2. Rationale
 
@@ -133,7 +158,19 @@ is what an in-process caller can act on; a response is not. Decoding after
 clearance keeps a malformed body from an unauthenticated caller a `401`, not a
 `400`. One runner makes all three hold for every transport at once: a
 transport that cleared and ran on its own could decode first or run under a
-clearance it built.
+clearance it built. The Limits step sits after Clear because a limit on the
+call itself (a search slot, a render's bucket) is spent only on a call the
+caller may make, and before the decode so a call over a limit costs no
+decode and no work. A connection's own rate is taken before Clear instead:
+`/mcp` knows the OAuth grant before any procedure runs, and counting there
+makes a call Clear refuses cost a token, so a connection can't make Clear's
+lookups as often as it likes by calling what it can't read, and a tool call
+counts once however many procedures it runs.
+Middleware keyed by URL runs before anyone is identified and never sees an
+in-process call, so `/mcp` would skip it. The cost is that a search shed under load has
+already been identified and cleared, which reads its body and, for a
+federated search, maps its host URLs: more than the middleware spent before
+it, and still far less than the search it stands in for.
 
 The rule binds every route, not only new ones, so the migration's state is
 visible where the code is: each existing route is a gap until its ticket
@@ -154,6 +191,22 @@ its call names its target rather than being about the realm that serves it
   drifts and can skip a check.
 - **Each adapter clears and runs the procedure itself.** Rejected: each wrote the same three steps its own way, and `/mcp` held
   Clear before the procedure only by the order of two statements.
+- **Limits as middleware keyed by the route's URL.** Rejected: it runs
+  before the caller is identified, so it can't key by caller, and an
+  in-process call never passes through it, so `/mcp` would need a second
+  copy of each limit.
+- **Limits inside each procedure's work.** Rejected: every procedure would
+  repeat them, and a call over a limit would pay for its decode first.
+- **A connection's call rate in each procedure's Limits step.** Rejected: a
+  call Clear refused took no token, so calls to what the caller can't read
+  were never limited, and a tool call that ran two procedures took two.
+- **A pre-Clear step in `executeProcedure` for every transport.**
+  Rejected: only `/mcp` has a connection to key a rate by, and a tool call
+  that ran two procedures would still take two tokens.
+- **A release for what the step holds, on `Executed`.** Rejected: every
+  adapter would have to remember to call it, and the route's search hands
+  its slot back early from its own handler, which the step's closure
+  reaches through the request.
 - **A posture computed from the input inside the descriptor.** Rejected: the
   registration and the route listing read a descriptor without any input.
 - **A procedure resolves what Clear judges from its input (`callOf`).**

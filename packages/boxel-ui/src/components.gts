@@ -25,8 +25,8 @@ import ContextButton from './components/context-button/index.gts';
 import CopyButton from './components/copy-button/index.gts';
 import DateRangePicker from './components/date-range-picker/index.gts';
 import DndKanbanBoard, {
-  type DndItem,
   DndColumn,
+  type DndItem,
 } from './components/drag-and-drop/index.gts';
 import BoxelDropdown, {
   type DropdownAPI as BoxelDropdownAPI,
@@ -37,10 +37,10 @@ import EntityDisplayWithThumbnail from './components/entity-thumbnail-display/in
 import FieldContainer from './components/field-container/index.gts';
 import FilterList, { type Filter } from './components/filter-list/index.gts';
 import FittedCard, {
-  type FittedCardLayout,
-  type FittedCardTitleTag,
   FITTED_CARD_LAYOUT_OPTIONS,
   FITTED_CARD_TITLE_TAG_OPTIONS,
+  type FittedCardLayout,
+  type FittedCardTitleTag,
 } from './components/fitted-card/index.gts';
 import FittedCardContainer from './components/fitted-card-container/index.gts';
 import GridContainer from './components/grid-container/index.gts';
@@ -48,21 +48,21 @@ import BoxelHeader from './components/header/index.gts';
 import IconButton from './components/icon-button/index.gts';
 import BoxelInput, {
   type InputBottomTreatment as BoxelInputBottomTreatment,
-  type InputValidationState as BoxelInputValidationState,
   InputBottomTreatments as BoxelInputBottomTreatments,
+  type InputValidationState as BoxelInputValidationState,
   InputValidationStates as BoxelInputValidationStates,
 } from './components/input/index.gts';
 import BoxelInputGroup from './components/input-group/index.gts';
 import {
-  type InsertionPoint,
-  type KanbanColumnConfig,
-  type KanbanPlacement,
   autoPlaceKanban,
   cardsInColumn,
   columnCount as kanbanColumnCount,
   findInsertionFromPointer,
+  type InsertionPoint,
+  type KanbanColumnConfig,
   KanbanColumnConfigSidebar,
   KanbanDragManager,
+  type KanbanPlacement,
   KanbanPlane,
   resolveInsertion,
 } from './components/kanban/index.gts';
@@ -110,22 +110,6 @@ import ViewSelector, {
 } from './components/view-selector/index.gts';
 
 export {
-  type BoxelButtonKind,
-  type BoxelButtonSize,
-  type BrokenLinkErrorDoc,
-  type BrokenLinkFormat,
-  type BrokenLinkItemType,
-  type BrokenLinkState,
-  type BrokenLinkTemplateArgs,
-  type BrokenLinkViewFn,
-  type Filter,
-  type FittedCardLayout,
-  type FittedCardTitleTag,
-  type InsertionPoint,
-  type KanbanColumnConfig,
-  type KanbanPlacement,
-  type SortOption,
-  type ViewItem,
   Accordion,
   AccordionItem,
   AddButton,
@@ -134,6 +118,8 @@ export {
   Avatar,
   BasicFitted,
   BoxelButton,
+  type BoxelButtonKind,
+  type BoxelButtonSize,
   BoxelContainer,
   BoxelDropdown,
   BoxelDropdownAPI,
@@ -148,7 +134,13 @@ export {
   BoxelMultiSelectBasic,
   BoxelSelect,
   BoxelTag,
+  type BrokenLinkErrorDoc,
+  type BrokenLinkFormat,
+  type BrokenLinkItemType,
+  type BrokenLinkState,
   BrokenLink as BrokenLinkTemplate,
+  type BrokenLinkTemplateArgs,
+  type BrokenLinkViewFn,
   BoxelButton as Button,
   CardContainer,
   CardHeader,
@@ -166,18 +158,24 @@ export {
   EntityDisplayWithIcon,
   EntityDisplayWithThumbnail,
   FieldContainer,
+  type Filter,
   FilterList,
   findInsertionFromPointer,
   FITTED_CARD_LAYOUT_OPTIONS,
   FITTED_CARD_TITLE_TAG_OPTIONS,
   FittedCard,
   FittedCardContainer,
+  type FittedCardLayout,
+  type FittedCardTitleTag,
   GridContainer,
   BoxelHeader as Header,
   IconButton,
+  type InsertionPoint,
+  type KanbanColumnConfig,
   KanbanColumnConfigSidebar,
   kanbanColumnCount,
   KanbanDragManager,
+  type KanbanPlacement,
   KanbanPlane,
   Label,
   LoadingIndicator,
@@ -200,6 +198,7 @@ export {
   SelectionMenu,
   SkeletonPlaceholder,
   SortDropdown,
+  type SortOption,
   Swatch,
   Switch,
   TabbedHeader,
@@ -210,5 +209,6 @@ export {
   Tooltip,
   toSelectedItemComponent,
   toTriggerComponent,
+  type ViewItem,
   ViewSelector,
 };

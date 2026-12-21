@@ -12,6 +12,7 @@
 // refusal, a malformed query) are answered with the search's error bodies.
 // Nothing here logs: a refusal is logged where it is decided.
 
+import { STATUS_CODES } from 'http';
 import type Koa from 'koa';
 import * as Sentry from '@sentry/node';
 import {
@@ -43,6 +44,7 @@ import {
   sendResponseForNotFound,
   sendResponseForUnauthorizedRequest,
   sendResponseForUnprocessableEntity,
+  searchShedResponse,
   setContextResponse,
 } from '../middleware/index.ts';
 import { pseudonym } from '../lib/oauth-provider/events.ts';
@@ -50,6 +52,7 @@ import { tagGuard } from '../lib/route-guards.ts';
 import { normalizeRealmURL } from '../utils/realm-url.ts';
 import type { ClearHost } from './clear.ts';
 import type { ServerClearance, Target } from './clearance.ts';
+import { searchShedding } from './limits.ts';
 import type {
   AdmittedRequester,
   ServerCallers,
@@ -82,7 +85,9 @@ export async function answerRefusal(
       return;
     case 'forbidden':
     case 'not-a-direct-writer':
+    case 'run-write-not-staged':
     case 'archived':
+    case 'render-credential-unavailable':
       await sendResponseForForbiddenRequest(ctxt, message);
       return;
     case 'token-not-in-header':
@@ -147,10 +152,17 @@ export async function answerRefusal(
     case 'invalid-query':
       await setContextResponse(ctxt, buildSearchErrorResponse(message));
       return;
+    // A search the admission gate shed (`searchShedding`), answered as the
+    // search middleware answers one.
+    case 'overloaded':
+      await setContextResponse(ctxt, searchShedResponse(message));
+      return;
     case 'run-staged':
+    case 'card-write-refused':
     case 'index-unavailable':
     case 'rate-limited':
     case 'count-unavailable':
+    case 'invalid-capability-check':
       throw new Error(
         `the realm server has no answer for a refusal of reason ${reason.code}`,
       );
@@ -161,13 +173,22 @@ export async function answerRefusal(
   }
 }
 
-// The reason phrase each status a procedure fails with is answered with.
-const FAILURE_STATUS_TEXT: Record<ProcedureFailureStatus, string> = {
+// The reason phrase a status a procedure fails with is answered with: the
+// server's own for the statuses its procedures word failures with, and
+// otherwise the standard one, or a generic one for a status that has none.
+const FAILURE_STATUS_TEXT: Partial<Record<ProcedureFailureStatus, string>> = {
   500: 'System Error',
+  501: 'Not Implemented',
   502: 'Bad Gateway',
   503: 'Service Unavailable',
   504: 'Gateway Timeout',
 };
+
+function failureStatusText(status: ProcedureFailureStatus): string {
+  return (
+    FAILURE_STATUS_TEXT[status] ?? STATUS_CODES[status] ?? `HTTP ${status}`
+  );
+}
 
 // The answer for a failure the work threw (ADR 055 §1.3): its status, and
 // its message as the server's usual error body. The work reported it where
@@ -179,7 +200,7 @@ export async function answerFailure(
   await sendResponseForError(
     ctxt,
     failure.status,
-    FAILURE_STATUS_TEXT[failure.status],
+    failureStatusText(failure.status),
     failure.message,
   );
 }
@@ -201,14 +222,15 @@ function requireChallenge(
 // What a route reads of its request and writes as its answer, around the
 // procedure `serve` runs: the codec that is the whole of a route's own code
 // (ADR 055 §1.1).
-export interface ServeCodec<I, O, R extends Requester> {
+export interface ServeCodec<I, O, R extends Requester, D = ClearHost> {
   // What the call is about, read before Clear (`callerTarget`,
-  // `realmTarget`). A target that is malformed or that this server doesn't
-  // hold is a refusal (`invalid-input`, `not-found`), answered as the
-  // route's own 400 or 404.
+  // `realmTarget`), from the request and the deps `serve` was given (`D`,
+  // what Clear reads unless the codec asks for more). A target that is
+  // malformed or that this server doesn't hold is a refusal
+  // (`invalid-input`, `not-found`), answered as the route's own 400 or 404.
   target(
     ctxt: Koa.Context,
-    deps: ClearHost,
+    deps: D,
   ): Target | Refusal | Promise<Target | Refusal>;
   // The rest of the input, decoded only once Clear admits the call.
   input(ctxt: Koa.Context): Promise<I | Refusal>;
@@ -253,37 +275,65 @@ export function realmTarget(
   extract: (ctxt: Koa.Context) => unknown | Promise<unknown>,
 ): (ctxt: Koa.Context, deps: ClearHost) => Promise<Target | Refusal> {
   return async (ctxt, { dbAdapter }) => {
-    let named = await extract(ctxt);
-    let realmURL =
-      typeof named === 'string' ? normalizeRealmURL(named) : undefined;
-    if (!realmURL) {
-      return targetRefusal(
-        ctxt,
-        { code: 'invalid-input' },
-        `Invalid realm URL supplied: ${String(named)}`,
-      );
+    let found = await registeredRealm(dbAdapter, await extract(ctxt));
+    if ('refused' in found) {
+      return targetRefusal(ctxt, found.refused, found.message);
     }
-    let realm = realmURL.href;
-    let [row] = (await query(dbAdapter, [
-      `SELECT id, disk_id, kind FROM realm_registry WHERE url =`,
-      param(realm),
-    ])) as { id: string; disk_id: string; kind: string }[];
-    if (!row) {
-      return targetRefusal(
-        ctxt,
-        { code: 'not-found', id: realm },
-        `Realm not found: ${realm}`,
-      );
-    }
-    return {
-      kind: 'realm',
-      realm,
-      registry: { id: row.id, diskId: row.disk_id, kind: row.kind },
-    };
+    return found;
   };
 }
 
-function targetRefusal(
+// The realm a call names, as `realm_registry` records it, or why it names
+// none: a value that is no realm URL, or a realm the registry doesn't list.
+// The one lookup a one-realm target named by its caller is read with, over
+// HTTP (`realmTarget`) and from `/mcp` alike.
+export async function registeredRealm(
+  dbAdapter: ClearHost['dbAdapter'],
+  named: unknown,
+): Promise<
+  | Extract<Target, { kind: 'realm' }>
+  | { refused: RefusalReason; message: string }
+> {
+  let realmURL =
+    typeof named === 'string' ? normalizeRealmURL(named) : undefined;
+  if (!realmURL) {
+    return {
+      refused: { code: 'invalid-input' },
+      message: `Invalid realm URL supplied: ${String(named)}`,
+    };
+  }
+  let realm = realmURL.href;
+  return (
+    (await registeredRealmTarget(dbAdapter, realm)) ?? {
+      refused: { code: 'not-found', id: realm },
+      message: `Realm not found: ${realm}`,
+    }
+  );
+}
+
+// The target of a call about `realm`, a realm URL in its registered form, as
+// `realm_registry` records it; undefined where it records no such realm.
+export async function registeredRealmTarget(
+  dbAdapter: ClearHost['dbAdapter'],
+  realm: string,
+): Promise<Extract<Target, { kind: 'realm' }> | undefined> {
+  let [row] = (await query(dbAdapter, [
+    `SELECT id, disk_id, kind FROM realm_registry WHERE url =`,
+    param(realm),
+  ])) as { id: string; disk_id: string; kind: string }[];
+  if (!row) {
+    return undefined;
+  }
+  return {
+    kind: 'realm',
+    realm,
+    registry: { id: row.id, diskId: row.disk_id, kind: row.kind },
+  };
+}
+
+// A refusal of the call's target, or of its input, read from the request,
+// naming the caller the request identified.
+export function targetRefusal(
   ctxt: Koa.Context,
   reason: RefusalReason,
   message: string,
@@ -302,7 +352,8 @@ function targetRefusal(
 // The realm server's HTTP adapter over a procedure (ADR 055 §1.1, §1.5):
 // Identify has run (`jwtMiddleware` put the requester on the request), so
 // this reads the target, runs the procedure through `execute`,
-// which clears the call and decodes the input after, and answers the result
+// which clears the call, sheds a search under load (`searchShedding`) and
+// decodes the input after, and answers the result
 // or the refusal through the one mapper. A throw from Clear is answered as
 // a check that didn't run; a `ProcedureFailure` the work throws with its own
 // status and words; any other throw from the work as the route's own
@@ -317,10 +368,14 @@ export function serve<
   O,
   C extends ServerCallers = 'user',
   H extends Partial<RealmServerDeps> = RealmServerDeps,
+  D = ClearHost,
 >(
   procedure: ServerProcedure<I, O, C, H>,
-  server: ClearHost & Pick<RealmServerDeps, 'oauthResource'> & NoInfer<H>,
-  codec: ServeCodec<I, O, AdmittedRequester<C>>,
+  server: ClearHost &
+    Pick<RealmServerDeps, 'oauthResource'> &
+    NoInfer<H> &
+    NoInfer<D>,
+  codec: ServeCodec<I, O, AdmittedRequester<C>, D>,
 ): (ctxt: Koa.Context, next: Koa.Next) => Promise<void> {
   let challenge = server.oauthResource?.challenge;
   let handler = async function (ctxt: Koa.Context, _next: Koa.Next) {
@@ -364,12 +419,17 @@ export function serve<
     }
     let executed: Executed<O, ServerClearance<AdmittedRequester<C>>>;
     try {
-      executed = await execute(server, procedure, {
-        requester,
-        target,
-        input: () => codec.input(ctxt),
-        transport: 'http',
-      });
+      executed = await execute(
+        server,
+        procedure,
+        {
+          requester,
+          target,
+          input: () => codec.input(ctxt),
+          transport: 'http',
+        },
+        searchShedding(ctxt),
+      );
     } catch (e: unknown) {
       if (e instanceof ClearFailed) {
         await couldNotClear(codec.failure ? e : e.cause);

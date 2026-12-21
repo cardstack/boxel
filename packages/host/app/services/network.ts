@@ -21,9 +21,11 @@ import { mayBeLiveRender } from '@cardstack/runtime-common/render-context';
 import config from '@cardstack/host/config/environment';
 
 import { shimBundledBase } from '../lib/bundled-base';
+import { shimBundledPretui } from '../lib/bundled-pretui';
 import { shimExternals } from '../lib/externals';
 import { RequestLimiter } from '../lib/request-limiter';
 import { authErrorEventMiddleware } from '../utils/auth-error-guard';
+import { areSharedSessionsHeld } from '../utils/realm-sessions';
 import { scheduleNativeTimeout } from '../utils/render-timer-stub';
 
 import { createServerRequestTimingMiddleware } from './client-telemetry';
@@ -74,6 +76,14 @@ export default class NetworkService extends Service {
   }
 
   private watchedFetch: typeof globalThis.fetch = async (input, init) => {
+    // Once another tab switched this browser to another account, a request
+    // that carries a session carries the old account's, which this tab must
+    // no longer act as (ADR 060 §1.3).
+    if (areSharedSessionsHeld() && carriesAuthorization(input, init)) {
+      throw new Error(
+        'This tab was signed out when another tab switched accounts',
+      );
+    }
     if (this.watchers.size === 0) {
       return await this.virtualNetwork.fetch(input, init);
     }
@@ -290,6 +300,7 @@ export default class NetworkService extends Service {
     }
     shimExternals(virtualNetwork);
     shimBundledBase(virtualNetwork);
+    shimBundledPretui(virtualNetwork);
     virtualNetwork.addImportMap('@cardstack/boxel-icons/', (rest) => {
       return `${config.iconsURL}/@cardstack/boxel-icons/v1/icons/${rest}.js`;
     });
@@ -395,4 +406,17 @@ function isWriteRequest(input: RequestInfo | URL, init?: RequestInit): boolean {
     init?.headers ?? (input instanceof Request ? input.headers : undefined),
   );
   return headers.get('X-HTTP-Method-Override')?.toUpperCase() !== 'QUERY';
+}
+
+function carriesAuthorization(
+  input: RequestInfo | URL,
+  init: RequestInit | undefined,
+): boolean {
+  let headers =
+    init?.headers !== undefined
+      ? new Headers(init.headers)
+      : input instanceof Request
+        ? input.headers
+        : undefined;
+  return headers?.has('Authorization') ?? false;
 }

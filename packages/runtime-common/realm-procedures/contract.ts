@@ -8,8 +8,9 @@
 // meaning. Nothing here reads `realm.ts`.
 //
 // One function, `executeProcedure`, runs a procedure for every transport:
-// it clears the call with the server's Clear, decodes the rest of the
-// input, runs the work over the server's host. The HTTP
+// it clears the call with the server's Clear, puts it through the limits
+// its runner applies, decodes the rest of the input, runs the work over the
+// server's host. The HTTP
 // route's `serve` and the connector's `RealmAccess` both call it, so a
 // transport's whole job is a codec: decode the request into a
 // `ProcedureCall`, encode the result or the refusal into its own answer.
@@ -63,12 +64,38 @@ export function mint<C extends Minted>(clearance: Omit<C, keyof Minted>): C {
 export type ClearOutcome<C extends BaseClearance = BaseClearance> = C | Refusal;
 
 // What every procedure declares beside its code: its name, the level it
-// needs, and its posture, which is how it wants Clear's answer treated. `P`
-// is the posture vocabulary of the server that runs it.
+// needs, its posture, which is how it wants Clear's answer treated, and the
+// limits it is held to beyond its runner's own. `P` is the posture
+// vocabulary of the server that runs it.
 export interface BaseDescriptor<P = unknown> {
   name: string;
   level: Level;
   posture: P;
+  limits?: ProcedureLimits;
+}
+
+// A rate bucket a call takes from. Every tool call through `/mcp` takes one
+// token from `call`, once, before it runs any procedure (ADR 055 §1.5). The
+// others are for work that reaches the prerender pool, which is tighter than
+// the rest of the server, and are taken besides: rendering a card or a file
+// (`capture`), loading a module to render (`prerender-module`), and loading a
+// definition the cache doesn't hold (`definition-miss`), which only the work
+// learns, so the work takes it itself (`WorkLimits`).
+export type RateBucket = 'call' | 'capture' | 'prerender-module' | WorkBucket;
+
+// A bucket only the work can tell it needs, as it runs.
+export type WorkBucket = 'definition-miss';
+
+// What a procedure declares about the limits its call is held to (the
+// Limits step, below). Each runner decides what its step does with it.
+export interface ProcedureLimits {
+  // Shed under load: the call holds a slot of the server's search admission
+  // gate while it runs, and is refused `overloaded` when none frees up in
+  // time.
+  shed?: 'search';
+  // The prerender pool's rate bucket the call takes from, besides the tool
+  // call's own `call` token.
+  bucket?: Exclude<RateBucket, 'call' | WorkBucket>;
 }
 
 // A procedure's work with HTTP taken out (ADR 055 §1.3). It takes typed
@@ -76,11 +103,22 @@ export interface BaseDescriptor<P = unknown> {
 // what it reads of that server, does the work, and returns its result or a
 // refusal as a value. It never seeks clearance, reads a credential, builds a
 // response or throws a refusal. What fails rather than refuses throws.
+// `limits` is how the work takes from a bucket it learns it needs as it
+// runs; a work that never does leaves it out.
 export type ProcedureRun<I, O, C extends BaseClearance, H> = (
   input: I,
   clearance: C,
   host: H,
+  limits: WorkLimits,
 ) => Promise<O | Refusal>;
+
+// What a procedure's work is handed of its runner's limits. `take` takes one
+// token from a bucket on the call's behalf, and answers the refusal the work
+// returns as its own when the bucket is empty or can't be read. A runner
+// whose step holds no bucket answers nothing.
+export interface WorkLimits {
+  take(bucket: WorkBucket): Promise<Refusal | undefined>;
+}
 
 // The types a procedure was defined with, carried by the type alone: nothing
 // is written to the value.
@@ -156,6 +194,25 @@ export type ClearCall<C extends BaseClearance, D extends BaseDescriptor, T> = (
   transport: Transport,
 ) => Promise<C | Refusal>;
 
+// The Limits step: what the runner holds a call to once Clear admits it and
+// before the rest of its input is decoded, so a call over a limit costs no
+// decode and no work, whichever way it came in. It answers a refusal, or
+// nothing to let the call go on. A step that holds something for the call
+// while it runs (a search slot) keeps its release in its own closure, and
+// the runner that built it releases it, since the work's result can outlive
+// `executeProcedure` (a search computes after it answers). What it throws is
+// answered as the work's failure would be. A step that counts buckets also
+// has `take`, which the work reaches through its `WorkLimits`, under the
+// clearance the call ran under; without it, the work's takes answer nothing.
+export interface LimitsStep<C extends BaseClearance, D extends BaseDescriptor> {
+  (clearance: C, descriptor: D): Promise<Refusal | undefined>;
+  take?(bucket: WorkBucket, clearance: C): Promise<Refusal | undefined>;
+}
+
+// The step of a runner that holds its calls to no limit.
+export const noLimits: LimitsStep<BaseClearance, BaseDescriptor> = async () =>
+  undefined;
+
 // What `executeProcedure` answers: the result beside the clearance it ran
 // under (an HTTP adapter's encoder reads the clearance; a tool ignores it),
 // or the refusal.
@@ -176,11 +233,30 @@ export class ClearFailed extends Error {
   }
 }
 
-// The statuses a procedure's work may fail with: an error of the server's
-// own (500), an upstream that refused or answered badly (502), a service the
-// work needs that can't be reached or isn't configured (503), and an
-// upstream that didn't answer in time (504).
-export type ProcedureFailureStatus = 500 | 502 | 503 | 504;
+// The statuses a procedure's work may fail with: any 5xx. Among them an
+// error of the server's own (500), a behavior the server doesn't implement
+// (501), an upstream that refused or answered badly (502), a service the
+// work needs that can't be reached or isn't configured (503), an upstream
+// that didn't answer in time (504), and any other 5xx a failure the work
+// passes on was recorded with, such as an index row's error.
+export type ProcedureFailureStatus = number;
+
+export function isProcedureFailureStatus(
+  status: number,
+): status is ProcedureFailureStatus {
+  return Number.isInteger(status) && status >= 500 && status <= 599;
+}
+
+// What a failure says beyond its message, for a transport that words it with
+// more: the resource it is about, by URL (`id`) or by the local id the
+// caller sent (`lid`); facts such as when to retry (`meta.retryAfterSeconds`);
+// and the error underneath it, such as the one an index row recorded.
+export interface ProcedureFailureDetail {
+  id?: string;
+  lid?: string;
+  meta?: Record<string, unknown>;
+  additionalError?: Error;
+}
 
 // Thrown by a procedure's work when the call fails rather than is refused
 // (ADR 055 §1.3): the work couldn't do what Clear admitted, for a reason of
@@ -192,17 +268,28 @@ export type ProcedureFailureStatus = 500 | 502 | 503 | 504;
 // the work throws is answered as the route's own failure.
 export class ProcedureFailure extends Error {
   status: ProcedureFailureStatus;
-  constructor(status: ProcedureFailureStatus, message: string) {
+  detail: ProcedureFailureDetail;
+  constructor(
+    status: ProcedureFailureStatus,
+    message: string,
+    detail: ProcedureFailureDetail = {},
+  ) {
     super(message);
+    if (!isProcedureFailureStatus(status)) {
+      throw new Error(
+        `a procedure fails only with a 5xx status, not ${status}: ${message}`,
+      );
+    }
     this.name = 'ProcedureFailure';
     this.status = status;
+    this.detail = detail;
   }
 }
 
 // Runs a procedure for a call: clears it once with its server's Clear,
-// decodes the rest of its input, runs the work over the server's host (ADR
-// 055 §1.5). The one place a clearance meets a procedure, whichever way the
-// call came in.
+// holds it to the runner's limits, decodes the rest of its input, runs the
+// work over the server's host (ADR 055 §1.5). The one place a clearance
+// meets a procedure, whichever way the call came in.
 export async function executeProcedure<
   I,
   O,
@@ -214,6 +301,7 @@ export async function executeProcedure<
   procedure: Procedure<I, O, C, D, H>,
   call: ProcedureCall<I, T>,
   clear: ClearCall<C, D, T>,
+  limits: LimitsStep<C, D>,
   host: H,
 ): Promise<Executed<O, C>> {
   let run = runs.get(procedure) as ProcedureRun<I, O, C, H> | undefined;
@@ -236,10 +324,17 @@ export async function executeProcedure<
   if (isRefusal(cleared)) {
     return cleared;
   }
+  let limited = await limits(cleared, procedure.descriptor);
+  if (limited) {
+    return limited;
+  }
   let input = await call.input();
   if (isRefusal(input)) {
     return input;
   }
-  let result = await run(input, cleared, host);
-  return isRefusal(result) ? result : { result, clearance: cleared };
+  let clearance = cleared;
+  let result = await run(input, clearance, host, {
+    take: async (bucket) => await limits.take?.(bucket, clearance),
+  });
+  return isRefusal(result) ? result : { result, clearance };
 }

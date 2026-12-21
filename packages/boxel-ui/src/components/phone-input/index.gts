@@ -6,14 +6,14 @@ import { tracked } from '@glimmer/tracking';
 import { type AsYouType, getAsYouType } from 'awesome-phonenumber';
 
 import validatePhoneFormat, {
-  type NormalizePhoneFormatResult,
   DEFAULT_PHONE_REGION_CODE,
   DEFAULT_PHONE_VALIDATION_MESSAGE,
   isValidPhoneFormat,
   normalizePhoneFormat,
+  type NormalizePhoneFormatResult,
 } from '../../helpers/validate-phone-format.ts';
-import { type InputValidationState } from '../input/index.gts';
 import BoxelInput from '../input/index.gts';
+import { type InputValidationState } from '../input/index.gts';
 
 interface Signature {
   Args: {

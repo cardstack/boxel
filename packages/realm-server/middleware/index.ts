@@ -85,14 +85,16 @@ import {
   type SearchRequest,
 } from '../search-inflight.ts';
 
-// Matches the realm-server's search endpoints (`/_search`,
-// `/_federated-search`) so the request middleware can put searches through
-// the admission gate and report how many are in flight to the health sampler.
-// The router matches these routes case-insensitively and with an optional
-// trailing slash, so the pattern accepts every spelling the router does;
-// otherwise a request written one of those ways would run a search without
-// holding a slot.
-const SEARCH_PATH_PATTERN = /(^|\/)_(federated-)?search\/?$/i;
+// Matches a realm's search endpoint (`<realm>/_search`) so the request
+// middleware can put its searches through the admission gate and report how
+// many are in flight to the health sampler. The router matches the route
+// case-insensitively and with an optional trailing slash, so the pattern
+// accepts every spelling the router does; otherwise a request written one of
+// those ways would run a search without holding a slot. The realm server's
+// own search, `/_federated-search`, is a procedure, and takes its slot in
+// its Limits step instead (`searchShedding`, `realm-procedures/limits.ts`),
+// once Clear admits it.
+const SEARCH_PATH_PATTERN = /(^|\/)_search\/?$/i;
 
 // Only the methods the search endpoints answer with a search are gated. A
 // CORS preflight or a HEAD to the same path does no search work and must
@@ -347,14 +349,31 @@ export function httpLogging(ctxt: Koa.Context, next: Koa.Next) {
     )}${jobTag}${corrTag}`,
   );
 
-  ctxt.res.on('finish', () => {
+  // `finish` fires once the response has ended. A connection that closes
+  // first, for example a client that hangs up as soon as it has the declared
+  // Content-Length while the server still waits to end the stream, gives only
+  // `close`. That request still gets its closing line, marked `aborted`.
+  // When the connection closes before the response's headers were sent, Koa's
+  // status is only its provisional 404, not one the request produced, so the
+  // line gives `000`, which no 4xx or 5xx count reads as an error.
+  let logged = false;
+  let logClosingLine = (aborted: boolean) => {
+    if (logged) {
+      return;
+    }
+    logged = true;
+    let status = ctxt.res.headersSent ? String(ctxt.status) : '000';
     logger.info(
       `--> ${ctxt.method} ${ctxt.req.headers.accept} ${loggableRequestURL(
         ctxt,
-      )}: ${ctxt.status}${jobTag}${corrTag} dur=${Date.now() - startedAt}ms`,
+      )}: ${status}${jobTag}${corrTag} dur=${Date.now() - startedAt}ms${
+        aborted ? ' aborted' : ''
+      }`,
     );
     logger.debug(JSON.stringify(loggableRequestHeaders(ctxt)));
-  });
+  };
+  ctxt.res.on('finish', () => logClosingLine(false));
+  ctxt.res.on('close', () => logClosingLine(!ctxt.res.writableFinished));
   return next();
 }
 
@@ -479,23 +498,51 @@ export function orderConnectionsByRealm(
   };
 }
 
-// Puts a search through the admission gate (`search-inflight.ts`). A search
-// that computes its own result holds its slot for the request's full lifecycle
+// Puts a realm's search through the admission gate (`search-inflight.ts`),
+// as `admitSearchRequest` does. Mounted after CORS so that a shed response
+// carries the headers a cross-origin client needs to read its status and
+// Retry-After; before the body is parsed so that a shed costs nothing.
+export async function searchAdmission(ctxt: Koa.Context, next: Koa.Next) {
+  if (!SEARCH_PATH_PATTERN.test(ctxt.path) || !isGatedSearchMethod(ctxt)) {
+    return next();
+  }
+  let admission = await admitSearchRequest(ctxt);
+  if (admission.admitted) {
+    return next();
+  }
+  if ('shedAfterMs' in admission) {
+    logShedSearch(ctxt, admission.shedAfterMs);
+    await setContextResponse(ctxt, searchShedResponse(searchShedMessage()));
+  }
+}
+
+// Whether a request to a search endpoint runs a search, and so goes through
+// the admission gate.
+export function isGatedSearchMethod(ctxt: Koa.Context): boolean {
+  return SEARCH_METHODS.has(ctxt.method);
+}
+
+// What `admitSearchRequest` answers: the request holds a slot and is counted;
+// the gate shed it after waiting `shedAfterMs`; or the client went away while
+// it waited, and nothing is left to answer.
+export type SearchRequestAdmission =
+  | { admitted: true }
+  | { admitted: false; shedAfterMs: number }
+  | { admitted: false; gone: true };
+
+// Takes a slot of the admission gate for a search request. A search that
+// computes its own result holds its slot for the request's full lifecycle
 // (parse → SQL → serialize → send), which is the window in which it holds heap
 // and in which a saturated event loop would leave it unserviced; one that the
 // live-search cache serves from another's computation hands the slot back
 // early via `releaseSearchAdmission`. Every admitted request, whichever it
 // is, is also counted as a request in flight until its response ends, which is
-// the reading the link-shape policy decides on. Mounted after CORS so that a shed
-// response carries the headers a cross-origin client needs to read its status
-// and Retry-After; before the body is parsed so that a shed costs nothing.
-export async function searchAdmission(ctxt: Koa.Context, next: Koa.Next) {
-  if (
-    !SEARCH_PATH_PATTERN.test(ctxt.path) ||
-    !SEARCH_METHODS.has(ctxt.method)
-  ) {
-    return next();
-  }
+// the reading the link-shape policy decides on. Both end when the response
+// does, so whoever calls this hands nothing back. Called by the middleware
+// for a realm's search, and by the federated search's Limits step.
+export async function admitSearchRequest(
+  ctxt: Koa.Context,
+): Promise<SearchRequestAdmission> {
   // Indexing traffic is admitted regardless of the ceiling — see the gate
   // for why. Both headers are only stamped by the worker-driven prerender
   // path; a caller that forges one bypasses the wait, the same trust the
@@ -503,6 +550,12 @@ export async function searchAdmission(ctxt: Koa.Context, next: Koa.Next) {
   let isIndexing =
     sanitizePrerenderJobId(ctxt.get(PRERENDER_JOB_ID_HEADER)) !== null ||
     ctxt.get(DURING_PRERENDER_HEADER).length > 0;
+  // A search procedure asks after Clear, which awaits the database: a client
+  // that went away meanwhile has already closed its response, and the
+  // `close` listener below would never fire to hand back what it took.
+  if (responseGone(ctxt)) {
+    return { admitted: false, gone: true };
+  }
   let arrivedAt = Date.now();
   let closed = false;
   let release: (() => void) | undefined;
@@ -530,7 +583,8 @@ export async function searchAdmission(ctxt: Koa.Context, next: Koa.Next) {
       ? admitSearchUnconditionally()
       : await admitSearch();
     if (!admitted) {
-      await shedSearch(ctxt, Date.now() - waitedFrom);
+      logShedSearch(ctxt, Date.now() - waitedFrom);
+      await setContextResponse(ctxt, searchShedResponse(searchShedMessage()));
       return false;
     }
     if (closed) {
@@ -553,15 +607,14 @@ export async function searchAdmission(ctxt: Koa.Context, next: Koa.Next) {
   } else {
     let admitted = await admitSearch();
     if (!admitted) {
-      await shedSearch(ctxt, Date.now() - arrivedAt);
-      return;
+      return { admitted: false, shedAfterMs: Date.now() - arrivedAt };
     }
     if (closed) {
       // The client went away while this request waited for a slot. The
       // `close` listener ran before there was anything to release, so hand
       // the slot back here rather than spend it on a response no one reads.
       admitted();
-      return;
+      return { admitted: false, gone: true };
     }
     release = admitted;
   }
@@ -573,48 +626,62 @@ export async function searchAdmission(ctxt: Koa.Context, next: Koa.Next) {
     searchRequest = beginSearchRequest();
     ctxt.state[SEARCH_REQUEST] = searchRequest;
   }
-  return next();
+  return { admitted: true };
 }
 
-// Answer a search the admission gate turned away. Nothing about the request
-// has been read beyond its path, method and headers, except the body of a
-// search on a host URL, which the host URL translation reads ahead of this
-// gate. So the response is nearly the whole cost of the shed. The body
-// follows the search handlers' own error shape so a client already parsing
-// search errors can read this one.
-async function shedSearch(ctxt: Koa.Context, waitedMs: number) {
-  let limit = getSearchAdmissionLimit();
+// Whether the request's response is closed already, its connection gone or
+// its answer sent, over HTTP/1.1 or HTTP/2.
+function responseGone(ctxt: Koa.Context): boolean {
+  let res = ctxt.res as typeof ctxt.res & {
+    closed?: boolean;
+    stream?: { destroyed?: boolean };
+  };
+  return Boolean(
+    res.destroyed ||
+    res.closed ||
+    res.writableEnded ||
+    res.stream?.destroyed ||
+    ctxt.req.socket?.destroyed,
+  );
+}
+
+// What a shed search is told, by the route and by `/mcp` alike.
+export function searchShedMessage(): string {
+  return (
+    `The realm server is already running its maximum of ${getSearchAdmissionLimit()} ` +
+    `concurrent searches; retry after ${SEARCH_SHED_RETRY_AFTER_SECONDS}s.`
+  );
+}
+
+// Logs a search the admission gate turned away, at warn, naming the request.
+export function logShedSearch(ctxt: Koa.Context, waitedMs: number): void {
   let loggingCorrelationId = sanitizeLoggingCorrelationId(
     ctxt.get(X_BOXEL_LOGGING_CORRELATION_ID_HEADER),
   );
   let corrTag = loggingCorrelationId ? ` corr=${loggingCorrelationId}` : '';
   getLogger('realm:search-admission').warn(
     `shed ${ctxt.method} ${fullRequestURL(ctxt).href} after ${waitedMs}ms: ` +
-      `inFlight=${getSearchInFlight()} limit=${limit} shedTotal=${getSearchShedCount()}${corrTag}`,
+      `inFlight=${getSearchInFlight()} limit=${getSearchAdmissionLimit()} shedTotal=${getSearchShedCount()}${corrTag}`,
   );
-  await setContextResponse(
-    ctxt,
-    new Response(
-      JSON.stringify({
-        errors: [
-          {
-            status: '429',
-            title: 'Too Many Requests',
-            message:
-              `The realm server is already running its maximum of ${limit} ` +
-              `concurrent searches; retry after ${SEARCH_SHED_RETRY_AFTER_SECONDS}s.`,
-          },
-        ],
-      }),
-      {
-        status: 429,
-        statusText: 'Too Many Requests',
-        headers: {
-          'content-type': SupportedMimeType.CardJson,
-          'retry-after': String(SEARCH_SHED_RETRY_AFTER_SECONDS),
-        },
+}
+
+// The answer to a search the admission gate turned away. The response is
+// nearly the whole cost of the shed. The body follows the search handlers'
+// own error shape so a client already parsing search errors can read this
+// one.
+export function searchShedResponse(message: string): Response {
+  return new Response(
+    JSON.stringify({
+      errors: [{ status: '429', title: 'Too Many Requests', message }],
+    }),
+    {
+      status: 429,
+      statusText: 'Too Many Requests',
+      headers: {
+        'content-type': SupportedMimeType.CardJson,
+        'retry-after': String(SEARCH_SHED_RETRY_AFTER_SECONDS),
       },
-    ),
+    },
   );
 }
 
@@ -986,7 +1053,7 @@ const REQUESTER_STATE = 'requester';
 
 // The requester a request's credential names, as the middleware that
 // verified it built it (`realm-procedures/requester.ts`): on a route behind
-// `jwtMiddleware` or `multiRealmAuthorization`, the one shape that says who
+// `jwtMiddleware` or `identifyFederatedCaller`, the one shape that says who
 // is calling. It is distinct from runtime-common's `requesterOf`, which
 // reads a realm's own request context. Throws on a route whose middleware
 // builds none, since a route that reads a requester it was never given has a

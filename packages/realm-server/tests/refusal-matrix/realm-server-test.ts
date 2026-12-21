@@ -277,8 +277,8 @@ const SERVER_PROBES: ServerProbe[] = [
     origin: SECURE_ORIGIN,
   },
   {
-    // A delivery without a `stripe-signature` header is answered 500 for
-    // every credential: the handler throws on the missing header.
+    // A delivery without a `stripe-signature` header is refused 400 for
+    // every credential: the handler checks the signature itself.
     label: 'POST /_stripe-webhook',
     lands: 'POST /_stripe-webhook',
     method: 'POST',
@@ -431,6 +431,30 @@ const REALM_SCOPED_SERVER_PROBES: ServerProbe[] = [
     accept: SupportedMimeType.CardJson,
     contentType: SupportedMimeType.JSON,
     body: (realmURL) => JSON.stringify({ realms: [realmURL] }),
+  },
+  {
+    // The automations of the realm waiting on the caller's key approvals,
+    // which only the realm's direct writers read.
+    label: 'GET /_key-bindings/waiting (direct writer)',
+    lands: 'GET /_key-bindings/waiting',
+    method: 'GET',
+    path: '/_key-bindings/waiting?realm=<realm-encoded>',
+    accept: SupportedMimeType.JSONAPI,
+  },
+  {
+    // The realm is read from the body, then Clear admits the caller at read
+    // on it; the rest of the body is read only after, so a caller it admits
+    // is answered 400 for naming no card.
+    label: 'POST /_capture (read)',
+    lands: 'POST /_capture',
+    method: 'POST',
+    path: '/_capture',
+    accept: SupportedMimeType.JSONAPI,
+    contentType: SupportedMimeType.JSONAPI,
+    body: (realmURL) =>
+      JSON.stringify({
+        data: { type: 'capture', attributes: { realmURL, format: 'isolated' } },
+      }),
   },
   {
     label: 'GET /_download-realm',

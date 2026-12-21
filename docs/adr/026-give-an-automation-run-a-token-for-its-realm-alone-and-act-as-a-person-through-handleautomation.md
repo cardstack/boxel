@@ -18,7 +18,7 @@ scope:
   - packages/realm-server/handlers/handle-request-forward.ts
   - packages/realm-server/realm-procedures/procedures/request-forward.ts
   - packages/realm-server/middleware/index.ts
-  - packages/realm-server/middleware/multi-realm-authorization.ts
+  - packages/realm-server/middleware/identify-federated-caller.ts
   - packages/realm-server/prerender/render-runner.ts
   - packages/realm-server/prerender/affinity.ts
   - packages/runtime-common/in-memory-sessions.ts

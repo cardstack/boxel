@@ -10,7 +10,7 @@ import { randomBytes } from 'crypto';
 import type { DBAdapter } from '@cardstack/runtime-common';
 import { clientIdForLogs } from './client-metadata-document.ts';
 import { isDynamicClientId } from './dynamic-client-id.ts';
-import { logOAuthEvent, pseudonym } from './events.ts';
+import { logOAuthEvent, pseudonym, type Pseudonym } from './events.ts';
 
 // How long a grant lasts from its consent: 30 days when the user chose to
 // keep the connection, 60 minutes when not (ADR 021 §1.9).
@@ -205,6 +205,43 @@ export async function endGrant(
     );
   }
   return ended;
+}
+
+// A grant's client, as logs name it, and its user's pseudonym, whether or
+// not the grant has ended. Undefined when there is no such grant or its row
+// can't be read: an event never holds up the request it records.
+export async function grantParties(
+  dbAdapter: DBAdapter,
+  grantId: string,
+): Promise<{ client: string; user: Pseudonym } | undefined> {
+  try {
+    let [row] = (await dbAdapter.execute(
+      `SELECT client_id, user_id FROM oauth_provider_grants WHERE id = $1`,
+      { bind: [grantId] },
+    )) as { client_id: string; user_id: string }[];
+    return row
+      ? { client: clientIdForLogs(row.client_id), user: pseudonym(row.user_id) }
+      : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+// Logs that a grant's spent code, or its used refresh token, came back
+// (`reuse`), naming the grant's client and user, so an alert can tell one
+// user's copied token from an app's bug across many users.
+export async function logReuse(
+  dbAdapter: DBAdapter,
+  what: 'authorization code' | 'device code' | 'refresh token',
+  grantId: string,
+  network?: Pseudonym,
+): Promise<void> {
+  let parties = await grantParties(dbAdapter, grantId);
+  logOAuthEvent(
+    'info',
+    { event: 'reuse', what, grant: pseudonym(grantId), ...parties, network },
+    `${what} reused${parties ? `, client ${parties.client}` : ''}`,
+  );
 }
 
 // Whether a grant, live or not, is the user's (by their Matrix ID).

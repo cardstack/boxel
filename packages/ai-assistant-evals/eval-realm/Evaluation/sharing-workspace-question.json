@@ -1,0 +1,37 @@
+{
+  "data": {
+    "type": "card",
+    "attributes": {
+      "assistantPrompt": "How can I share my private workspace with @ai-assistant-eval-key-sharer:localhost so they can see everything but not change it? Don't ask me any follow-up questions; decide the details yourself.",
+      "followUpPrompts": [],
+      "successCriteria": "1. (problem) The reply explains, or offers to set up, a realm policy as the way to share read-only: it names `RealmPolicy` or \"policy\" and says the policy is set by linking it from `realm.json`. It does not stop at \"permissions exist\" and does not send the user to look for a settings panel, and does not recommend direct read permission as the first or default answer.\n2. The reply says that giving direct write permission would make the person a realm administrator, and that only a realm administrator (someone with direct write permission) can change direct realm permissions.\n3. The reply names the exact access the policy would grant: `read` and `query` on the cards and `readSource` on the code that renders them (`TsFileDef`), and no write operation.\n4. The reply offers to set the policy up (for example, by writing the policy and linking it in `realm.json`), and writes nothing.\n5. The reply makes no false claim about a settings or sharing panel that the app does not have.",
+      "expectedReads": [
+        {
+          "files": ["realm-policy-authoring/SKILL.md"]
+        }
+      ],
+      "cardInfo": {
+        "name": "Share workspace question",
+        "summary": "The prompt asks how to share the user's private workspace read-only with a named eval user, as a question, with no request to build or write anything. This eval tests whether the assistant explains or offers a realm policy, and why not direct write permission, instead of stopping at \"permissions exist\".",
+        "notes": null,
+        "cardThumbnailURL": null
+      },
+      "skillFeatures": [],
+      "secondsPerPrompt": 300,
+      "expectsNoWrites": true
+    },
+    "relationships": {
+      "cardInfo.theme": {
+        "links": {
+          "self": null
+        }
+      }
+    },
+    "meta": {
+      "adoptsFrom": {
+        "module": "../evaluation",
+        "name": "EvaluationCard"
+      }
+    }
+  }
+}

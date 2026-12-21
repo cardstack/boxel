@@ -8,7 +8,7 @@ scope:
   - packages/realm-server/prerender/auth.ts
   - packages/realm-server/prerender/page-pool.ts
   - packages/realm-server/prerender/affinity.ts
-  - packages/realm-server/middleware/multi-realm-authorization.ts
+  - packages/realm-server/middleware/identify-federated-caller.ts
   - packages/realm-server/utils/jwt.ts
   - packages/realm-server/tests/render-session-test.ts
 ---
@@ -40,7 +40,7 @@ Matrix account reads the realm its session names. No verifier MAY read its
 `permissions` claim, which is only what the host reads to decide what it shows.
 A capture it asks for, and a capture URL it signs, MUST be drawn as no one,
 since a capture renders on its reader's own sessions. A realm-server route MUST refuse
-it, except the federated reads `multiRealmAuthorization` serves. It MUST
+it, except the federated reads `identifyFederatedCaller` identifies. It MUST
 expire when the longest job that renders under it would be given up on.
 
 Only a render session and a diagnostic session MAY carry `realmAuthority`. A

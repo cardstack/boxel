@@ -3,6 +3,7 @@ import { randomBytes } from 'node:crypto';
 import { v4 as uuidv4 } from 'uuid';
 import type { PgAdapter } from '@cardstack/postgres';
 import {
+  DBRateLimitStore,
   insertPermissions,
   param,
   query,
@@ -21,8 +22,12 @@ import {
 } from '../../lib/oauth-provider/registry.ts';
 import { resourcePath } from '../../lib/oauth-provider/resource.ts';
 import type { InProcessRealmAccessHost } from '../../lib/mcp-realm-access.ts';
+import type { McpLimits } from '../../lib/mcp-limits.ts';
+import { DEFAULT_LIMITS } from '@cardstack/mcp-server/src/limits';
+import { federatedRealms } from '../../lib/federated-realms.ts';
 import type { ClearHost } from '../../realm-procedures/clear.ts';
 import type { RealmServerDeps } from '../../realm-procedures/server.ts';
+import { buildCreatePrerenderAuth } from '../../prerender/auth.ts';
 import {
   matrixRegistrationSecret,
   matrixURL,
@@ -137,6 +142,7 @@ export function clearedDepsFor(
     serverURL: issuer,
     virtualNetwork: new VirtualNetwork(),
     oauthResource: {
+      id: resource.id,
       scopes: resource.scopes,
       challenge: (options) => bearerChallenge(issuer, resource, options),
     },
@@ -159,11 +165,31 @@ function noRealmsMounted(): SearchHost {
   };
 }
 
+// What `InProcessRealmAccessHost` reads for a capture: the queue its render
+// runs on, the store it keeps captures in, and how long a call waits.
+export type CaptureHost = Pick<
+  InProcessRealmAccessHost,
+  'queue' | 'mediaCacheAdapter' | 'captureSyncWaitMs'
+>;
+
+// A capture host for a test that never renders: a capture that gets as far
+// as queueing its render fails the test.
+export function noCaptureQueue(): CaptureHost {
+  return {
+    queue: {
+      publish: async () => {
+        throw new Error('this test queues no capture');
+      },
+      destroy: async () => {},
+    },
+  };
+}
+
 // What `InProcessRealmAccessHost` reads for a search: the realms this server
 // has mounted, and where it finds and mounts the rest.
-export type SearchHost = Pick<
-  InProcessRealmAccessHost,
-  'realms' | 'reconciler' | 'realmsRootPath' | 'virtualNetwork'
+export type SearchHost = Omit<
+  Parameters<typeof federatedRealms>[0],
+  'dbAdapter'
 >;
 
 // What `/mcp`'s in-process access is handed on a server at `issuer`: what
@@ -175,6 +201,12 @@ export function inProcessHostFor(
   issuer: string,
   realmFor: InProcessRealmAccessHost['realmFor'],
   search: SearchHost = noRealmsMounted(),
+  mcpLimits: McpLimits = {
+    rate: DEFAULT_LIMITS.rate,
+    resultBytes: DEFAULT_LIMITS.resultBytes,
+    store: new DBRateLimitStore(dbAdapter),
+  },
+  capture: CaptureHost = noCaptureQueue(),
 ): InProcessRealmAccessHost {
   let mcp = buildRegistry(issuer).find(
     (resource) => resourcePath(resource) === MCP_RESOURCE_PATH,
@@ -185,12 +217,17 @@ export function inProcessHostFor(
   return {
     ...listWorkspacesHost(dbAdapter),
     ...clearedDepsFor(dbAdapter, issuer),
-    ...search,
+    virtualNetwork: search.virtualNetwork,
+    federatedRealms: federatedRealms({ ...search, dbAdapter }),
+    ...capture,
     oauthResource: {
+      id: mcp.id,
       scopes: mcp.scopes,
       challenge: (options) => bearerChallenge(issuer, mcp, options),
     },
+    createPrerenderAuth: buildCreatePrerenderAuth(realmSecretSeed, issuer),
     realmFor,
+    mcpLimits,
   };
 }
 
