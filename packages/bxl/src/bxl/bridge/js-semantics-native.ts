@@ -11,8 +11,14 @@
  * Hand-written formulas are not expected to use them.
  *
  * Each one follows the ECMAScript operation it is named for, over the values
- * a BXL program can hold. BXL has no `undefined`: a field the JavaScript read
- * as `undefined` reads as `null` here, so it coerces as `null` does.
+ * a BXL program can hold. BXL has no `undefined`, and this is the one place
+ * they knowingly differ from JavaScript: a field the card's JSON omits is
+ * `undefined` to the JavaScript (card-api's `emptyValue`), but the card-input
+ * view hands it to every builtin as `null`, so it coerces as `null` does.
+ * `this.price + this.tax` with `tax` omitted is `NaN` in JavaScript and
+ * `price` here, and a template literal prints `"null"` where JavaScript
+ * printed `"undefined"`. The distinction is gone before a program runs, so
+ * neither these helpers nor the translator can restore it.
  *
  * - `js_truthy(v)`: `Boolean(v)`. `false`, `0`, `-0`, `NaN`, `""` and `null`
  *   are false; everything else, empty arrays and objects included, is true.
@@ -35,9 +41,9 @@
  *   a string, adds to another `bigint`, and throws where JavaScript throws a
  *   `TypeError`: added to a number and passed to `Math.round`.
  *
- * The values arrive through the card-input view, whose arrays and objects are
- * proxies, so the conversions read elements explicitly instead of handing the
- * value to `String()` and trusting the proxy to answer `toString`.
+ * `js_string` walks arrays element by element rather than calling
+ * `String()` on them, so the Date refusal reaches a Date nested inside an
+ * array: `String([date])` would quietly give the host-zone string.
  */
 import {
   type BareNativeFilter,

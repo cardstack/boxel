@@ -190,6 +190,14 @@ export const jsSemanticsCases: CoverageCase[] = [
     throws: /host time zone/,
   },
   {
+    covers: 'js_string/1',
+    // `String([date])` prints the date in the host zone too, so the refusal
+    // has to reach a date nested in an array.
+    source: 'js_string(.value)',
+    input: { value: [1, date] },
+    throws: /host time zone/,
+  },
+  {
     covers: 'js_add/2',
     // `date + 1` converts the date to that same host-zone string.
     source: 'js_add(.value; 1)',
