@@ -17,6 +17,7 @@ import {
   type RealmAccess,
   type Capabilities,
   type CheckCapabilitiesInput,
+  type LintReport,
   type RealmAccessCall,
   type SourceFile,
   type Workspace,
@@ -742,6 +743,47 @@ export function realmAccessContract<C extends McpCaller>(
         ],
         'one answer per pair, in the order asked',
       );
+    };
+  }
+
+  // A lint, where the implementation serves it. What the rules find is the
+  // lint's to test; these hold the shape of the answer, an empty source
+  // refused, and who may lint in a workspace. The source is one autofix
+  // leaves as it is, so every implementation answers it unchanged.
+  if (served.has('lint')) {
+    let lintOf = (caller: C, realm: string, source: string) =>
+      harness.access().lint({ realm, filename: 'answer.ts', source }, caller);
+    let clean = 'export const answer = 42;\n';
+    tests[
+      'lint: a reader gets the report, with the source as autofix left it'
+    ] = async (assert) => {
+      let { url, reader } = await readWorkspace();
+      let outcome = await lintOf(reader, url, clean);
+      assert.ok(!isRealmRefusal(outcome), JSON.stringify(outcome));
+      let report = outcome as LintReport;
+      assert.strictEqual(report.output, clean);
+      assert.strictEqual(report.fixed, false);
+      assert.ok(Array.isArray(report.messages), 'its findings are a list');
+    };
+    tests['lint: an empty source is invalid input'] = async (assert) => {
+      let { url, reader } = await readWorkspace();
+      await refusedAs(assert, lintOf(reader, url, '  \n'), 'invalid-input');
+    };
+    tests["lint: a workspace this server doesn't hold is not found"] = async (
+      assert,
+    ) => {
+      let { reader } = await readWorkspace();
+      await refusedAs(
+        assert,
+        lintOf(reader, `${unique()}nowhere/`, clean),
+        'not-found',
+      );
+    };
+    tests['lint: a caller who may not read the workspace is refused'] = async (
+      assert,
+    ) => {
+      let { url, stranger } = await readWorkspace();
+      await refusedAs(assert, lintOf(stranger, url, clean), 'forbidden');
     };
   }
 

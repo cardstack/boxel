@@ -163,6 +163,7 @@ export async function answerRefusal(
     case 'rate-limited':
     case 'count-unavailable':
     case 'invalid-capability-check':
+    case 'empty-lint-source':
       throw new Error(
         `the realm server has no answer for a refusal of reason ${reason.code}`,
       );
