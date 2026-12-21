@@ -597,8 +597,11 @@ module(
         .dom('[data-test-redirect-input]')
         .hasValue('/terms', 'the stored target is shown');
       assert
-        .dom('[data-test-status-code-select]')
-        .containsText('301', 'the stored status code is selected');
+        .dom('[data-test-routing-rule-edit]')
+        .doesNotContainText(
+          '301',
+          'a redirect always answers 302, so no status code is offered',
+        );
       assert
         .dom('[data-test-add-new="instance"]')
         .doesNotExist('the card chooser is not shown for a redirect rule');
@@ -1971,6 +1974,34 @@ module(
       });
     });
 
+    test('the old address checkbox makes a card route an alias that answers 302', async function (assert) {
+      let { adapter } = await renderRealmConfigEdit([
+        { path: '/p/:id', card: './Pet/:id' },
+        { path: '/old/:id', card: './Pet/:id' },
+        { path: '/older/:id', card: './Pet/:id', statusCode: 301 },
+      ]);
+      let storedRules = async () => {
+        let file = await adapter.openFile('realm.json');
+        return JSON.parse(file!.content as string).data.attributes
+          .hostRoutingRules;
+      };
+
+      await waitFor('[data-test-route="2"] [data-test-route-alias] input');
+      assert
+        .dom('[data-test-route="3"] [data-test-route-alias] input')
+        .isChecked('a route written with 301 is an alias');
+
+      await click('[data-test-route="2"] [data-test-route-alias] input');
+      await waitForAsync(
+        async () => (await storedRules())[1].statusCode !== undefined,
+      );
+      assert.deepEqual((await storedRules())[1], {
+        path: '/old/:id',
+        card: './Pet/:id',
+        statusCode: 302,
+      });
+    });
+
     test('a card by file path route shows an example address and card', async function (assert) {
       await renderRealmConfigEdit([{ path: '/p/:id', card: './Pet/:id' }]);
 
@@ -2543,7 +2574,7 @@ module(
       await waitFor('[data-test-route="1"] [data-test-route-status]');
       assert
         .dom('[data-test-route="1"] [data-test-route-summary]')
-        .hasText('To /new (permanent)');
+        .hasText('To /new');
       assert
         .dom('[data-test-route="2"] [data-test-route-summary]')
         .hasText('Cards in Pet');

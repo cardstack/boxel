@@ -64,8 +64,7 @@ import {
   parseRoutePathPattern,
   RealmPaths,
   redirectTargetHasParam,
-  REDIRECT_STATUS_CODES,
-  DEFAULT_REDIRECT_STATUS,
+  parseRedirectStatusCode,
   resolveRRIReference,
   rri,
   SupportedMimeType,
@@ -1096,10 +1095,10 @@ class HostRoutesEditorState {
       for (let route of routes) {
         if (route.kind === 'card-id' || route.kind === 'field-match') {
           let key = positionKey(route.position);
-          if (route.statusCode === 301) {
+          if (route.statusCode !== undefined) {
             add(
               key,
-              "Alias: it answers 301 with the card's address, and serves the card only when the card has no other address.",
+              "Alias: it answers 302 with the card's address, and serves the card only when the card has no other address.",
             );
           } else {
             let rivals = earlier.filter((other) => sameFamily(other, route));
@@ -2419,8 +2418,8 @@ class RouteDrafts {
   // saved card by field value route, while the address or the filter uses
   // a field that the picked type does not have.
   @tracked pendingType: ResolvedCodeRef | undefined;
-  // The redirect type or the old-address choice made while the route type
-  // is not saved yet. Saved with the type.
+  // The old-address choice made while the route type is not saved yet.
+  // Saved with the type.
   @tracked statusCode: number | undefined;
   // Whether the author opened the route's form.
   @tracked open: boolean | undefined;
@@ -2473,13 +2472,6 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
     { value: 'card-id', label: KIND_LABELS['card-id'] },
     { value: 'field-match', label: KIND_LABELS['field-match'] },
   ];
-
-  private statusCodeOptions: SelectOption[] = REDIRECT_STATUS_CODES.map(
-    (code) => ({
-      value: String(code),
-      label: code === 301 ? 'Permanent (301)' : 'Temporary (302)',
-    }),
-  );
 
   private negateOptions: SelectOption[] = [
     { value: 'false', label: 'is' },
@@ -2771,7 +2763,7 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
       }
       case 'redirect':
         return this.rule.redirectTo
-          ? `To ${this.rule.redirectTo}${this.isAlias ? ' (permanent)' : ''}`
+          ? `To ${this.rule.redirectTo}`
           : 'No target';
       case 'card-id': {
         let parts = this.cardPathParts;
@@ -3323,8 +3315,8 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
       : undefined;
   }
 
-  // While the route type is not saved yet, the redirect type and the
-  // old-address choice are kept with the picked type.
+  // While the route type is not saved yet, the old-address choice is kept
+  // with the picked type.
   private get statusCodeValue(): number | undefined {
     return this.isKindPending
       ? draftsFor(this.rule).statusCode
@@ -3336,18 +3328,6 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
       draftsFor(this.rule).statusCode = code;
     } else {
       this.args.model.statusCode = code;
-    }
-  }
-
-  get statusCodeText(): string {
-    return String(this.statusCodeValue ?? DEFAULT_REDIRECT_STATUS);
-  }
-
-  @action
-  setStatusCode(value: string) {
-    let code = Number(value);
-    if (Number.isFinite(code)) {
-      this.writeStatusCode(code);
     }
   }
 
@@ -3773,12 +3753,12 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
   }
 
   get isAlias(): boolean {
-    return this.statusCodeValue === 301;
+    return parseRedirectStatusCode(this.statusCodeValue) !== undefined;
   }
 
   @action
   toggleAlias(checked: boolean) {
-    this.writeStatusCode(checked ? 301 : undefined);
+    this.writeStatusCode(checked ? 302 : undefined);
   }
 
   // Keeps the picked card type in the form until the route can be saved
@@ -4840,25 +4820,6 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
                 </span>
               </div>
             </div>
-            <div class='field-row'>
-              <span class='form-label' id='{{this.guid}}-status-label'>Redirect
-                type</span>
-              <div class='form-value'>
-                <div class='status-code-cell'>
-                  <Select
-                    @options={{this.statusCodeOptions}}
-                    @value={{this.statusCodeText}}
-                    @onValueChange={{this.setStatusCode}}
-                    @disabled={{this.readOnly}}
-                    @labelledBy='{{this.guid}}-status-label'
-                    class='status-code-select'
-                    data-test-status-code-select
-                  />
-                </div>
-                <span class='hint'>Permanent tells browsers and search engines
-                  that the page moved for good. Temporary keeps the old address.</span>
-              </div>
-            </div>
           {{else if (eq this.kind 'field-match')}}
             <div class='field-row'>
               <span class='form-label' id='{{this.guid}}-filter-label'>Filter
@@ -5083,7 +5044,7 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
                   @checked={{this.isAlias}}
                   @disabled={{this.readOnly}}
                   @onCheckedChange={{this.toggleAlias}}
-                  @label="Redirect to the card's main address (301)"
+                  @label="Redirect to the card's main address"
                   class='checkbox-row'
                   data-test-route-alias
                 />
@@ -5331,11 +5292,6 @@ export class RoutingRuleEditor extends Component<typeof RoutingRuleField> {
       }
       .path-cell {
         max-width: var(--_route-input-width);
-      }
-      .status-code-cell {
-        justify-self: start;
-        min-width: 11rem;
-        max-width: 100%;
       }
       .card-picker {
         display: flex;

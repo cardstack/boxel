@@ -169,7 +169,7 @@ export class RoutingRuleField extends FieldDef {
 
   @field statusCode = contains(NumberField, {
     description:
-      'HTTP status for a redirect rule: 301 (permanent) or 302 (temporary, the default)',
+      "On a card id template or field match route, 302 (or 301) makes the route an alias that redirects to the card's canonical address. Every redirect answers 302, so a redirect route needs none",
   });
 
   @field name = contains(StringField, {

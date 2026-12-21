@@ -56,13 +56,13 @@ is tried again. A card's canonical route MUST be the first route that fits it
 in depth-first list order, a route's children before its later siblings. A
 route MUST NOT fit a card when the address it fills for that card matches a
 literal or fixed route at the same level, since the path serves that route. A
-card route (card id template or field match) with `"statusCode": 301` is an
-**alias**. An alias MUST NOT be canonical. It MUST answer 301 to the card's
+card route (card id template or field match) with `"statusCode": 302` (or 301) is an **alias**. An alias MUST NOT be canonical. It MUST answer 302 to the card's
 canonical address when the card has one, and serve the card when it doesn't.
 On a host URL (ADR 033), a card's own path MUST answer 302 to the card's
 canonical address when the card has one, and serve the card when it doesn't.
-It MUST NOT answer 301: a browser keeps a 301, and the card's own path is
-stable while its address moves when a route or a value changes. Off a host URL, a card's own path MUST serve the card. A realm with
+A redirect route MUST answer 302 whatever its `statusCode`. None of these
+MAY answer 301: a browser keeps a 301 with no practical way to take it back,
+and a card's address moves when a route or a value changes. Off a host URL, a card's own path MUST serve the card. A realm with
 no card routes MUST NOT pay for this check, and a field match MUST search for
 the card only when the path is a card's own.
 
@@ -169,7 +169,7 @@ address. The HTML visit MUST wait for those loads before it stores the HTML.
 A link to a nested route MAY give one card or id for each dynamic level
 (`{{hrefTo category product}}`). Given only the child, the parent MUST come
 from the child's link to it, and when only the parent holds the link, the
-link MUST fall back to the card's own URL. Where the server needs a card's canonical address, as for an alias's 301, it
+link MUST fall back to the card's own URL. Where the server needs a card's canonical address, as for an alias's 302, it
 MUST work it out from index data, as the visitor, through the same canonical
 route walk. Both MUST give the same address for the same card, in the HTML
 visit and in the browser alike. An address MUST be the routed path on the URL
@@ -274,7 +274,7 @@ disagree once the card loads [5]. It doesn't search, because it must be
 synchronous and give the same answer in the HTML visit and in the browser [10].
 A nested link may give a card per level, so a template that has both cards
 loads nothing more and picks the parent when there are several. One card
-also works, because the alias 301, a card's own path, the sitemap and
+also works, because the alias 302, a card's own path, the sitemap and
 `og:url` have only one card, and they must give the same address as a link
 [5][12]. The server never holds a loaded card (ADR 015 §1.1), so its canonical address
 comes from the index [9]. This ADR decides the path of an address. Which URL

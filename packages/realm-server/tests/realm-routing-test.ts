@@ -439,12 +439,12 @@ module(basename(import.meta.filename), function () {
           {
             path: '/blog',
             redirectTo: 'https://blog.example.com/',
-            statusCode: 301,
+            statusCode: 302,
           },
           { path: '/ambiguous', redirectTo: '/elsewhere', statusCode: 302 },
           { path: '/salvaged', id: `${realmURL.href}white-paper` },
         ],
-        'relative reference resolved against the realm root; cross-realm rule filtered; trailing-slash rule normalized to /trailing; redirect rules surface with their (default) status; the invalid javascript: target is dropped; a rule with both targets resolves as a redirect; self-redirect and ring rules dropped; a rule whose redirect target is malformed falls back to its card',
+        'relative reference resolved against the realm root; cross-realm rule filtered; trailing-slash rule normalized to /trailing; redirect rules surface with status 302, even one written with 301; the invalid javascript: target is dropped; a rule with both targets resolves as a redirect; self-redirect and ring rules dropped; a rule whose redirect target is malformed falls back to its card',
       );
     });
 
@@ -598,7 +598,7 @@ module(basename(import.meta.filename), function () {
 
       assert.deepEqual(map, [
         { path: '/', id: `${realmURL.href}home` },
-        { path: '/old', redirectTo: '/', statusCode: 301 },
+        { path: '/old', redirectTo: '/', statusCode: 302 },
       ]);
     });
 
