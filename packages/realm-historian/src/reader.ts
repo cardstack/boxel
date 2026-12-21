@@ -666,14 +666,21 @@ export class GitRealmHistoryReader implements RealmHistoryReader {
     if (!REVISION_PATTERN.test(revision)) {
       return undefined;
     }
-    let resolved = await this.#git.run(
-      gitDir,
-      ['rev-parse', '--verify', '--quiet', `${revision}^{commit}`],
-      { okExitCodes: [1] },
-    );
+    let resolve = () =>
+      this.#git.run(
+        gitDir,
+        ['rev-parse', '--verify', '--quiet', `${revision}^{commit}`],
+        { okExitCodes: [1] },
+      );
+    let resolved = await resolve();
     if (resolved.exitCode !== 0) {
+      // Asked again once the recent commits read, since the commit may
+      // have turned up in between.
       await this.#recentCommitsReadable(gitDir, [main]);
-      return undefined;
+      resolved = await resolve();
+      if (resolved.exitCode !== 0) {
+        return undefined;
+      }
     }
     let id = resolved.stdout.toString('utf8').trim();
     let { exitCode } = await this.#git.run(
@@ -985,11 +992,13 @@ export class GitRealmHistoryReader implements RealmHistoryReader {
     let present = await this.#describe(gitDir, ids);
     if (present.some((object) => !object)) {
       // A named revision, an ancestor of its host, is only absent once
-      // every recent commit reads.
+      // every recent commit reads, and asked about again then, since it
+      // may have turned up in between.
       await this.#recentCommitsReadable(
         gitDir,
         hosts.map(({ id }) => id),
       );
+      present = await this.#describe(gitDir, ids);
     }
     let records = new Map(
       (
