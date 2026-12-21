@@ -88,7 +88,9 @@ import {
 import BusyMessage from '../../components/busy-message.gts';
 import { Button } from '@cardstack/pretui/components/button';
 import { Checkbox } from '@cardstack/pretui/components/checkbox';
+import { Chip } from '@cardstack/pretui/components/chip';
 import { Disclosure } from '@cardstack/pretui/components/disclosure';
+import { Table } from '@cardstack/pretui/components/table';
 import { VisuallyHidden } from '@cardstack/pretui/components/visually-hidden';
 import { RadioCard } from '@cardstack/pretui/components/radio-card';
 import Warning from '../../components/icons/warning.gts';
@@ -501,6 +503,7 @@ class Approve extends Component<{ Args: ApproveArgs }> {
                         {{#if automation.limits.length}}
                           <Disclosure
                             class='limits-toggle'
+                            @defaultOpen={{this.oneAutomation}}
                             data-test-approve-limits-toggle
                           >
                             <:trigger><span class='summary'>Limits
@@ -517,31 +520,38 @@ class Approve extends Component<{ Args: ApproveArgs }> {
                                   automation.id
                                 }}</VisuallyHidden></:trigger>
                             <:default>
-                              <table class='limits' data-test-approve-limits>
-                                <thead>
+                              <Table
+                                class='limits'
+                                @framed={{false}}
+                                @striped={{false}}
+                                @label='Limits'
+                                data-test-approve-limits
+                              >
+                                <:head>
                                   <tr>
-                                    <th>Limit</th>
-                                    <th>{{if
+                                    <th scope='col'>Limit</th>
+                                    <th scope='col'>{{if
                                         (replacesApproval automation.limits)
                                         'Now'
                                         'You approve'
                                       }}</th>
                                     {{#if (replacesApproval automation.limits)}}
-                                      <th>Last approved</th>
+                                      <th scope='col'>Last approved</th>
                                     {{/if}}
                                   </tr>
-                                </thead>
-                                <tbody>
+                                </:head>
+                                <:body>
                                   {{#each automation.limits as |limit|}}
                                     <tr data-test-approve-limit={{limit.cap}}>
                                       <th scope='row'>{{limit.label}}</th>
                                       <td>
                                         {{limit.text}}
                                         {{#if limit.raised}}
-                                          <span
-                                            class='changed'
+                                          <Chip
+                                            @tone='warning'
+                                            @label='Raised'
                                             data-test-approve-limit-raised
-                                          >Raised</span>
+                                          />
                                         {{/if}}
                                       </td>
                                       {{#if
@@ -555,8 +565,8 @@ class Approve extends Component<{ Args: ApproveArgs }> {
                                       {{/if}}
                                     </tr>
                                   {{/each}}
-                                </tbody>
-                              </table>
+                                </:body>
+                              </Table>
                             </:default>
                           </Disclosure>
                         {{/if}}
@@ -743,26 +753,31 @@ class Approve extends Component<{ Args: ApproveArgs }> {
                                 {{operation.card.name}}</span>
                             {{/if}}
                             {{#if (eq operation.status 'changed')}}
-                              <span
-                                class='changed'
+                              <Chip
+                                class='badge'
+                                @tone='warning'
+                                @label='Changed'
                                 data-test-approve-changed
-                              >Changed</span>
+                              />
                             {{else if (eq operation.status 'automations-only')}}
-                              <span
-                                class='automations-only'
+                              <Chip
+                                class='badge'
+                                @label='Approved for the schedule'
                                 data-test-approve-automations-only
-                              >Approved for the schedule</span>
+                              />
                             {{else if (eq operation.status 'automation')}}
-                              <span
-                                class='automations-only'
+                              <Chip
+                                class='badge'
+                                @label='Needs approval for the automation'
                                 data-test-approve-for-automation
-                              >Needs approval for the automation</span>
+                              />
                             {{/if}}
                             {{#if (approvedForOpenCards operation)}}
-                              <span
-                                class='automations-only'
+                              <Chip
+                                class='badge'
+                                @label='Approved for open cards'
                                 data-test-approve-open-cards
-                              >Approved for open cards</span>
+                              />
                             {{/if}}
                           </Checkbox>
                           <Disclosure
@@ -783,12 +798,21 @@ class Approve extends Component<{ Args: ApproveArgs }> {
                             <:default>
                               {{#each operation.slots as |slot|}}
                                 {{#if (this.showsDiff slot)}}
-                                  <table class='diff' data-test-approve-diff>
-                                    <thead>
-                                      <tr><th>Changed</th><th>Approved</th><th
+                                  <Table
+                                    class='diff'
+                                    @framed={{false}}
+                                    @striped={{false}}
+                                    @label='What changed in the request'
+                                    data-test-approve-diff
+                                  >
+                                    <:head>
+                                      <tr><th scope='col'>Changed</th><th
+                                          scope='col'
+                                        >Approved</th><th
+                                          scope='col'
                                         >Now</th></tr>
-                                    </thead>
-                                    <tbody>
+                                    </:head>
+                                    <:body>
                                       {{#each
                                         (requestChanges slot)
                                         as |change|
@@ -801,8 +825,8 @@ class Approve extends Component<{ Args: ApproveArgs }> {
                                           <td><pre>{{change.after}}</pre></td>
                                         </tr>
                                       {{/each}}
-                                    </tbody>
-                                  </table>
+                                    </:body>
+                                  </Table>
                                 {{else}}
                                   <dl class='full' data-test-approve-request>
                                     {{#each
@@ -960,23 +984,6 @@ class Approve extends Component<{ Args: ApproveArgs }> {
         color: var(--foreground);
         font-weight: 600;
       }
-      .limits {
-        width: 100%;
-        margin-top: var(--boxel-sp-xs);
-        border-collapse: collapse;
-        font-size: var(--boxel-font-size-xs);
-      }
-      .limits th,
-      .limits td {
-        padding: var(--boxel-sp-4xs) var(--boxel-sp-xs);
-        border: 1px solid var(--border);
-        text-align: start;
-      }
-      .limits thead th,
-      .limits tbody th {
-        font-weight: 400;
-        color: var(--muted-foreground);
-      }
       .automation-changes {
         display: grid;
         gap: var(--boxel-sp-xs);
@@ -1100,30 +1107,13 @@ class Approve extends Component<{ Args: ApproveArgs }> {
         font-weight: 600;
       }
       /* A badge keeps its words on one line; the label beside it wraps. */
-      .changed,
-      .automations-only {
+      .badge {
         flex-shrink: 0;
         white-space: nowrap;
       }
       .card-type {
         color: var(--muted-foreground);
         font-size: var(--boxel-font-size-xs);
-      }
-      .changed {
-        padding: 0 var(--boxel-sp-4xs);
-        border-radius: var(--boxel-border-radius-xs);
-        background-color: var(--warning);
-        color: var(--warning-foreground);
-        font-size: var(--boxel-font-size-xs);
-        font-weight: 600;
-      }
-      .automations-only {
-        padding: 0 var(--boxel-sp-4xs);
-        border-radius: var(--boxel-border-radius-xs);
-        background-color: var(--muted);
-        color: var(--muted-foreground);
-        font-size: var(--boxel-font-size-xs);
-        font-weight: 600;
       }
       /* The summary wraps, so the caret keeps to its first line. */
       .request {
@@ -1166,22 +1156,9 @@ class Approve extends Component<{ Args: ApproveArgs }> {
         margin: 0;
         min-width: 0;
       }
-      .diff {
-        width: 100%;
+      .diff,
+      .limits {
         margin-top: var(--boxel-sp-xs);
-        border-collapse: collapse;
-        table-layout: fixed;
-        font-size: var(--boxel-font-size-xs);
-      }
-      .diff th,
-      .diff td {
-        padding: var(--boxel-sp-4xs);
-        border: 1px solid var(--border);
-        text-align: start;
-        vertical-align: top;
-      }
-      .diff thead th:first-child {
-        width: 25%;
       }
       .new-grant {
         display: flex;
@@ -1408,6 +1385,12 @@ class Approve extends Component<{ Args: ApproveArgs }> {
     return this.doneSeveral
       ? `the ${this.done!.automations} automations’`
       : 'the automation’s';
+  }
+
+  // With one automation, its limits open with the details, which the toggle
+  // names; with several, each stays closed so the list stays short.
+  private get oneAutomation() {
+    return this.choosing?.batch.automations?.length === 1;
   }
 
   private get severalAutomations() {

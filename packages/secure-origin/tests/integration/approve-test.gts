@@ -914,7 +914,11 @@ module('Integration | approve pages', function (hooks) {
         '[data-test-approve-limits-toggle] [data-test-pretui-collapsible-trigger]',
       )
       .hasText('Limits for Bot 1', 'nothing was raised on a first approval')
-      .hasAttribute('aria-expanded', 'false');
+      .hasAttribute(
+        'aria-expanded',
+        'true',
+        'one automation’s limits open with the details the toggle names',
+      );
     assert.deepEqual(
       [...document.querySelectorAll('[data-test-approve-limits] th')].map((e) =>
         e.textContent?.trim(),
