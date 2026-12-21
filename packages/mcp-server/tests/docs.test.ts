@@ -416,9 +416,20 @@ test('initialize carries the instructions, within 512 characters', async () => {
     `${MCP_INSTRUCTIONS.length} characters`,
   );
   assert.match(MCP_INSTRUCTIONS, /boxel_docs topic boxel-mcp/);
-  assert.match(
-    MCP_INSTRUCTIONS,
-    /send many cards in one batch call; never resend a saved write/,
+});
+
+// Clients put the instructions in the model's context as soon as it
+// connects, so they speak of writing exactly when a tool can write.
+test('the instructions speak of writing only when a tool can write', () => {
+  let canWrite = MCP_TOOLS.some(
+    (tool) => tool.definition.annotations?.readOnlyHint !== true,
+  );
+  assert.equal(
+    /\b(writes?|batch|saved?)\b/i.test(MCP_INSTRUCTIONS),
+    canWrite,
+    canWrite
+      ? 'a served tool can write, so the instructions say how to write'
+      : 'every served tool is read-only, so the instructions say nothing of writing',
   );
 });
 

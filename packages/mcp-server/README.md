@@ -68,9 +68,10 @@ implementation to. ADR 057 has the rules a tool and an implementation follow.
 ## Docs and instructions
 
 `initialize` answers with the server's instructions (`src/instructions.ts`):
-what Boxel holds, where to start, the `boxel_docs` topic to read before
-writing, and the write, check and fix loop, within 512 characters, the most
-OpenAI advises. They name only tools the server serves.
+what Boxel holds, where to start, and the `boxel_docs` topic to read first,
+within 512 characters, the most OpenAI advises. They name only tools the
+server serves, and speak of writing only when a served tool can write, which
+a test checks: the first write tool adds the write, check and fix loop.
 
 `boxel_docs` serves two folders, which whoever mounts the handler reads with
 `loadDocs` and passes in as `docs`:
