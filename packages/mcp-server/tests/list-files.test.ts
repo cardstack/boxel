@@ -119,6 +119,8 @@ test('lists the workspace root when no folder is named, each entry by its path i
       { name: 'index.json', path: 'index.json', kind: 'file' },
       { name: 'person.gts', path: 'person.gts', kind: 'file' },
     ],
+    total: 3,
+    page: 0,
     truncated: false,
   };
   assert.deepEqual(result.structuredContent, expected);
@@ -149,6 +151,8 @@ test('lists a nested folder however its path is spelled, so a folder path it ans
         { name: 'walks.md', path: 'notes/2026/walks.md', kind: 'file' },
         { name: 'drafts', path: 'notes/2026/drafts/', kind: 'directory' },
       ],
+      total: 2,
+      page: 0,
       truncated: false,
     });
   }
@@ -200,7 +204,7 @@ test('asks for a folder whose name holds a character the realm keeps escaped by 
   }
 });
 
-test('never lists .git or .history, whatever the realm answers', async () => {
+test('never lists .history, whatever the realm answers, and leaves .git to the realm, which hides it', async () => {
   let result = await call(
     { workspace: WORKSPACE },
     answering(
@@ -216,22 +220,109 @@ test('never lists .git or .history, whatever the realm answers', async () => {
     (result.structuredContent as { entries: { name: string }[] }).entries.map(
       (entry) => entry.name,
     ),
-    ['.gitignore', 'index.json'],
+    ['.git', '.gitignore', 'index.json'],
+    'a .git the realm answered is passed on: hiding it is the realm’s',
+  );
+});
+
+test('asks the realm for a .git folder, and passes its answer on', async () => {
+  let seen: { input?: ListDirectoryInput } = {};
+  let refusal: RealmRefusal = {
+    refused: 'not-found',
+    message: `there is no directory at ${WORKSPACE}.git/`,
+  };
+  let result = await call(
+    { workspace: WORKSPACE, folder: '.git' },
+    answering(refusal, seen),
+  );
+  assert.deepEqual(seen.input, { url: `${WORKSPACE}.git/` });
+  assert.deepEqual(result.structuredContent, refusal);
+});
+
+test('answers a folder a page of 100 entries at a time, with its total', async () => {
+  let names = Array.from(
+    { length: 250 },
+    (_, i) => `card-${String(i).padStart(3, '0')}.json`,
+  );
+  let access = answering(
+    listing(
+      WORKSPACE,
+      names.map((name) => [name, 'file']),
+    ),
+  );
+  let pages: string[][] = [];
+  for (let page of [undefined, 1, 2, 3]) {
+    let result = await call(
+      { workspace: WORKSPACE, ...(page !== undefined ? { page } : {}) },
+      access,
+    );
+    assert.equal(result.isError, undefined);
+    let answer = result.structuredContent as {
+      entries: { name: string }[];
+      total: number;
+      page: number;
+      truncated: boolean;
+    };
+    assert.equal(answer.total, 250);
+    assert.equal(answer.page, page ?? 0);
+    assert.equal(answer.truncated, false);
+    pages.push(answer.entries.map((entry) => entry.name));
+  }
+  assert.deepEqual(
+    pages.map((page) => page.length),
+    [100, 100, 50, 0],
+    'a page past the end holds no entries',
+  );
+  assert.deepEqual(pages.flat(), names, 'every entry once, in order');
+});
+
+test('keeps a page of a folder of thousands within the size limit', async () => {
+  let names = Array.from(
+    { length: 2000 },
+    (_, i) => `${'x'.repeat(36)}-${i}.json`,
+  );
+  let result = await call(
+    { workspace: WORKSPACE, page: 7 },
+    answering(
+      listing(
+        WORKSPACE,
+        names.map((name) => [name, 'file']),
+      ),
+    ),
+  );
+  assert.equal(result.isError, undefined);
+  let answer = result.structuredContent as {
+    entries: unknown[];
+    total: number;
+    truncated: boolean;
+  };
+  assert.equal(answer.entries.length, 100);
+  assert.equal(answer.total, 2000);
+  assert.equal(answer.truncated, false);
+  assert.ok(
+    Buffer.byteLength(JSON.stringify(result.structuredContent)) <=
+      DEFAULT_LIMITS.resultBytes,
   );
 });
 
 test('refuses a folder it never enters, a dot segment, a URL and a workspace that is no URL, without asking the realm', async () => {
   for (let [args, pattern] of [
     [
-      { workspace: WORKSPACE, folder: '.git' },
-      /`folder` must not be inside `\.git\/`/,
+      { workspace: WORKSPACE, folder: '.history' },
+      /`folder` must not be inside `\.history\/`/,
     ],
     [{ workspace: WORKSPACE, folder: 'a/.history/b' }, /\.history\//],
     [{ workspace: WORKSPACE, folder: '../other' }, /`\.` or `\.\.`/],
     [{ workspace: WORKSPACE, folder: 'a/./b' }, /`\.` or `\.\.`/],
     [{ workspace: WORKSPACE, folder: `${WORKSPACE}Person/` }, /not a URL/],
     [{ workspace: `${WORKSPACE}.history/` }, /`workspace` must not be inside/],
-    [{ workspace: `${WORKSPACE}a/%2Egit/` }, /`workspace` must not be inside/],
+    [
+      { workspace: `${WORKSPACE}a/%2Ehistory/` },
+      /`workspace` must not be inside/,
+    ],
+    [{ workspace: WORKSPACE, page: -1 }, /`page`/],
+    [{ workspace: WORKSPACE, page: 1.5 }, /`page`/],
+    [{ workspace: WORKSPACE, page: '2' }, /`page`/],
     [{ workspace: WORKSPACE, folder: 7 }, /path inside the workspace/],
     [{ workspace: 'notes' }, /workspace URL/],
     [{ workspace: 'file:///etc/' }, /workspace URL/],
@@ -274,7 +365,7 @@ test('passes a refusal on as an error result, and reports its code', async () =>
   assert.equal(report.refused, 'not-found');
 });
 
-test('cuts a folder over the size limit short, naming the paths it left out', async () => {
+test('cuts a page over the size limit short, naming the paths it left out', async () => {
   let names = Array.from({ length: 40 }, (_, i) => `card-${i}.json`);
   let report: McpCallReport = {};
   let result = await call(

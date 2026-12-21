@@ -7,8 +7,12 @@
 //
 // What the tool decides itself is the shape of its input and of its answer.
 // It names each entry by its path in the workspace, so a folder's path can be
-// passed back as `folder`, and it never lists or enters a `.git/` or
-// `.history/` folder: the connector's rule for paths, whatever the realm holds.
+// passed back as `folder`; it answers a folder a page at a time; and it never
+// lists or enters a `.history/` folder, whatever the realm holds, as ADR 057
+// §1.6 says. The realm hides `.git/` itself, so the tool leaves that to it.
+//
+// The realm's listing answers a whole folder, so each page lists the folder
+// again and answers its own slice.
 
 import type { McpTool } from '../types.ts';
 import { isRealmRefusal, type RealmRefusal } from '../realm-access.ts';
@@ -17,8 +21,11 @@ import { refusedResult } from '../tool-results.ts';
 
 export const LIST_FILES_TOOL_NAME = 'boxel_list_files';
 
-// The folders the connector never lists or enters.
-const HIDDEN_FOLDERS: readonly string[] = ['.git', '.history'];
+// The folders the connector never lists or enters (ADR 057 §1.6).
+const HIDDEN_FOLDERS: readonly string[] = ['.history'];
+
+// The entries a page holds: the most ADR 057 §1.5 lets a tool's page hold.
+export const LIST_FILES_PAGE_SIZE = 100;
 
 const TITLE = 'List files';
 
@@ -42,7 +49,8 @@ export const listFilesTool: McpTool = {
       "- Each entry has its `name`, its `path` in the workspace and its `kind`: `file` or `directory`. A folder's path ends in `/`: pass it as `folder` to list that folder. Folders are not listed recursively.",
       "- A card is stored as `<path>.json`; its URL is the workspace URL followed by its path without `.json`. A card's definition is a `.gts` module.",
       "- Refused `not-found`: the folder is not there, or you may not list this workspace's files. Refused `forbidden`: you may not list this workspace's files. A workspace that shares only some of its cards with you keeps its files to itself.",
-      "- `truncated` is true when the list was cut short to fit the result's size limit, and `cut` lists the paths left out.",
+      `- A page holds ${LIST_FILES_PAGE_SIZE} entries. \`total\` is how many the folder holds: when it is more, call again with \`page\` + 1. Pages start at 0.`,
+      "- `truncated` is true when the page was cut short to fit the result's size limit, and `cut` lists the paths left out.",
       '- Safe to call again: it changes nothing.',
     ].join('\n'),
     inputSchema: {
@@ -57,6 +65,11 @@ export const listFilesTool: McpTool = {
           type: 'string',
           description:
             'A folder path inside the workspace, such as `Person/`. Left out, the workspace root.',
+        },
+        page: {
+          type: 'integer',
+          minimum: 0,
+          description: `Which page of the folder: ${LIST_FILES_PAGE_SIZE} entries each, from 0. Left out, 0.`,
         },
       },
       required: ['workspace'],
@@ -81,10 +94,14 @@ export const listFilesTool: McpTool = {
     }
     let { data } = outcome;
     let listed = data && !Array.isArray(data) ? data : undefined;
+    let entries = entriesOf(listed?.relationships, target.path);
+    let start = target.page * LIST_FILES_PAGE_SIZE;
     return boundedResult<'entries', FileEntry>(
       {
         url: typeof listed?.id === 'string' ? listed.id : target.url,
-        entries: entriesOf(listed?.relationships, target.path),
+        entries: entries.slice(start, start + LIST_FILES_PAGE_SIZE),
+        total: entries.length,
+        page: target.page,
       },
       'entries',
       report,
@@ -94,13 +111,16 @@ export const listFilesTool: McpTool = {
   },
 };
 
-// The folder the call names: its URL, and its path in the workspace (empty
-// for the root, otherwise ending in `/`). Or the refusal of arguments that
-// aren't shaped as the tool takes them.
+// The folder the call names: its URL, its path in the workspace (empty for
+// the root, otherwise ending in `/`), and the page asked for. Or the refusal
+// of arguments that aren't shaped as the tool takes them.
 function folderOf(
   args: Record<string, unknown>,
-): { url: string; path: string } | RealmRefusal {
-  let { workspace, folder = '' } = args;
+): { url: string; path: string; page: number } | RealmRefusal {
+  let { workspace, folder = '', page = 0 } = args;
+  if (typeof page !== 'number' || !Number.isInteger(page) || page < 0) {
+    return invalid('`page` must be a whole number from 0');
+  }
   if (typeof workspace !== 'string' || !isHttpURL(workspace)) {
     return invalid(
       '`workspace` must be a workspace URL, as `boxel_list_workspaces` gives it',
@@ -139,7 +159,7 @@ function folderOf(
     `./${segments.map((segment) => `${encodePathSegment(segment)}/`).join('')}`,
     root,
   );
-  return { url: url.href, path };
+  return { url: url.href, path, page };
 }
 
 // The folder's entries as the listing names them, each keyed by its name, a
@@ -189,7 +209,7 @@ function hasHiddenSegment(segments: readonly string[]): boolean {
 
 function hiddenRefusal(argument: string): RealmRefusal {
   return invalid(
-    `${argument} must not be inside ${HIDDEN_FOLDERS.map((name) => `\`${name}/\``).join(' or ')}: the connector never lists them`,
+    `${argument} must not be inside ${HIDDEN_FOLDERS.map((name) => `\`${name}/\``).join(' or ')}: the connector never lists or enters one`,
   );
 }
 

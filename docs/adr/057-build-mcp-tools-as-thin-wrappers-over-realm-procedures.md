@@ -125,6 +125,12 @@ form the route takes them, canonicalizing what the model sends (ADR 002
 and ChatGPT's `search`/`fetch` convention both name it, so `id` counts as
 such a field where it holds that URL.
 
+A tool MUST NOT list, enter or read a workspace's `.history/` folder, and
+MUST refuse a path inside one as `invalid-input`: it is the connector's rule
+for paths, which no realm makes, so it is the one refusal of its own a tool
+words for a path (§1.2). A tool MUST leave `.git/` to the realm, which hides
+it at any depth.
+
 ### 1.7. Documentation
 
 `boxel_docs` (`src/tools/docs.ts`) MUST read only the `docs` in its

@@ -43,9 +43,10 @@ implementation to. ADR 057 has the rules a tool and an implementation follow.
 - `boxel_list_files` (`boxel:read`): the files and folders in one folder of
   a workspace (`workspace`, and `folder`, a path inside it; the root when left
   out), each with its name, its path in the workspace (a folder's ends in `/`)
-  and its kind. It never lists or enters `.git/` or `.history/`. A caller the
-  workspace admits only through its policy is refused, as the realm keeps its
-  file tree to its ACL.
+  and its kind, 100 entries a page (`page`, from 0) with the folder's `total`.
+  It never lists or enters `.history/`; the realm hides `.git/` itself. A
+  caller the workspace admits only through its policy is refused, as the
+  realm keeps its file tree to its ACL.
 - `boxel_search_cards` (`boxel:read`): the cards a card query (`filter`,
   `sort`, `page`) finds in the user's workspaces, or in the realms it names,
   a public one such as the catalog included. Each card comes with its URL, its

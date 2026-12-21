@@ -295,6 +295,8 @@ module(basename(import.meta.filename), function (hooks) {
         { name: 'drafts', path: 'notes/2026/drafts/', kind: 'directory' },
         { name: 'walks.md', path: 'notes/2026/walks.md', kind: 'file' },
       ],
+      total: 2,
+      page: 0,
       truncated: false,
     });
 
