@@ -28,11 +28,14 @@ import {
   parseRealmsFromPayload,
   query,
   registeredRealmURL,
+  rri,
+  isPrefixForm,
   SearchBoundError,
   SearchRequestError,
   type DBAdapter,
   type Expression,
   type Query,
+  type RealmResourceIdentifier,
 } from '@cardstack/runtime-common';
 import {
   isRealmRefusal,
@@ -75,6 +78,11 @@ import {
   checkCapabilities,
   type CapabilityCheckResult,
 } from '@cardstack/runtime-common/realm-procedures/procedures/check-capabilities';
+import {
+  definitionDocument,
+  readDefinition,
+  type DefinitionRead,
+} from '@cardstack/runtime-common/realm-procedures/procedures/read-definition';
 import {
   connectorReadFor,
   type FileRead,
@@ -270,6 +278,28 @@ export function inProcessRealmAccess(
         failure: {
           answer: 'The indexing errors could not be read. Try again.',
           log: 'read indexing errors',
+        },
+      }),
+    // Through the realm's own `execute`, in the realm that holds the module,
+    // as the definition route is served, so that realm's Clear judges whether
+    // the caller may read the type (ADR 057 §1.1). A module in prefix form, as
+    // a definition names a field's type, reaches the procedure as the URL it
+    // resolves to, and is answered in the form the call named it, as the
+    // route answers it (ADR 002 §1.3).
+    readDefinition: (input, caller) =>
+      runInRealm(host, input.module, readDefinition, caller, {
+        input: ({ url }) => ({
+          codeRef: { module: rri(url), name: input.name },
+        }),
+        answer: (read, url) =>
+          definitionDocumentOf(
+            read,
+            isPrefixForm(input.module) ? rri(input.module) : rri(url),
+            input.name,
+          ),
+        failure: {
+          answer: 'The definition could not be read. Try again.',
+          log: 'read a definition',
         },
       }),
     // Through the realm's own `execute`, as the capability check route is
@@ -523,17 +553,33 @@ async function runInRealm<I, O, T>(
 
 // The realm this server serves that holds the URL `named`, with the URL as
 // that realm names it: the lookup matches a realm whatever the URL's scheme,
-// so the URL takes the realm's before anything reads it. A name that is no
-// URL is invalid input, and one no realm here holds is not found.
+// so the URL takes the realm's before anything reads it. A name in prefix form
+// (`@cardstack/base/string`) is resolved through the server's realm mappings
+// first (ADR 002 §1.3). A name that is neither is invalid input, and one no
+// realm here holds is not found.
 async function realmHolding(
   host: InProcessRealmAccessHost,
   named: string,
 ): Promise<{ realm: Realm; url: URL } | RealmRefusal> {
   let url: URL;
-  try {
-    url = new URL(named);
-  } catch {
-    return { refused: 'invalid-input', message: `${named} is not a URL` };
+  if (isPrefixForm(named)) {
+    try {
+      url = host.virtualNetwork.toURL(named);
+    } catch {
+      return {
+        refused: 'not-found',
+        message: `no workspace on this server holds ${named}`,
+      };
+    }
+  } else {
+    try {
+      url = new URL(named);
+    } catch {
+      return {
+        refused: 'invalid-input',
+        message: `${named} is not a URL or a prefix-form name`,
+      };
+    }
   }
   let realm = await host.realmFor(url);
   if (realm) {
@@ -999,6 +1045,33 @@ function failureRefusal(failure: ProcedureFailure): RealmRefusal {
 // never meets that case; no test compares the two on a published realm.
 function reportOf(report: IndexingErrorsReport): JsonApiDocument {
   return report;
+}
+
+// A type's definition as the connector's answer: the document the definition
+// route sends, naming the module as `module` spells it. A definition not built
+// in time is `unavailable`, as the card read answers its type's, and says when
+// to call again.
+function definitionDocumentOf(
+  read: DefinitionRead,
+  module: RealmResourceIdentifier,
+  name: string,
+): JsonApiDocument | RealmRefusal {
+  if (!read) {
+    return {
+      refused: 'not-found',
+      message: `${module} exports no card, field or file type named ${name}`,
+    };
+  }
+  if (read.kind === 'not-ready') {
+    return {
+      refused: 'unavailable',
+      message: `${read.title}: ${read.detail}`,
+      ...(read.retryAfterSeconds !== undefined
+        ? { next: `Call again in ${read.retryAfterSeconds} seconds.` }
+        : {}),
+    };
+  }
+  return definitionDocument({ ...read.definition, module });
 }
 
 // A capability check's answer as the connector's: the same answers. A

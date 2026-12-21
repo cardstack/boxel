@@ -8,6 +8,8 @@ import type { LocalPath, RealmPaths } from '../paths.ts';
 import type { CrossRealmReader } from '../realm-index-query-engine.ts';
 import type { RouteDescriptor } from '../router.ts';
 import type { OperationSourceResult } from '../card-operations/types.ts';
+import type { ResolvedCodeRef } from '../code-ref.ts';
+import type { CachedDefinitionEntryResult } from '../definition-lookup.ts';
 import type {
   AutomationRunCall,
   FileRef,
@@ -21,7 +23,10 @@ import type {
   SpentConnectCode,
 } from '../db-queries/connect-session-queries.ts';
 import type { RunOverlayEntry } from '../run-overlay.ts';
-import type { LooseSingleCardDocument } from '../index.ts';
+import type {
+  LooseSingleCardDocument,
+  ModuleDefinitionResult,
+} from '../index.ts';
 import type { Clearance } from './clearance.ts';
 import type { Procedure, ProcedureCall } from './contract.ts';
 import type {
@@ -235,6 +240,17 @@ export interface RealmProcedureHost {
   // Whether the user's sessions were revoked after a session issued at
   // `issuedAt` (epoch seconds) was minted.
   sessionRevoked(user: string, issuedAt: number): Promise<boolean>;
+  // A type's entry in the realm's definition cache, read without rendering
+  // anything: found, or why not (`CachedDefinitionEntryResult`).
+  cachedDefinitionEntry(
+    codeRef: ResolvedCodeRef,
+  ): Promise<CachedDefinitionEntryResult>;
+  // A type's entry, read through the cache as a request reads it: a miss
+  // renders the module, bounded by the request deadline. It throws as the
+  // request path's lookup does: `definition-not-ready` where the definition
+  // isn't built in time or the lookup failed transiently, and
+  // `FilterRefersToNonexistentTypeError` where there is no such type.
+  definitionEntry(codeRef: ResolvedCodeRef): Promise<ModuleDefinitionResult>;
   // The operation core a capability check's pairs are decided on: a run's
   // sees what it staged, as its batch does.
   capabilityCore(run: AutomationRunCall | undefined): OperationCore;
