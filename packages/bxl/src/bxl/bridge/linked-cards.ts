@@ -43,6 +43,7 @@ import {
   materializeCardInput,
   type GetFieldsFn,
 } from './card-input.ts';
+import { CARD_DISPLAY_NAME, CARD_META } from './card-input-native.ts';
 import { resolveLazyBuiltinLibrariesForExpressions } from './lazy-formulas.ts';
 import { prepareNativeJqForRuntime, type PreparedNativeJq } from './native.ts';
 
@@ -68,6 +69,11 @@ export interface LinkedFieldDefinition {
    * it for a primitive, whose stored value is read as is.
    */
   fields?: LinkedFields;
+  /**
+   * The display name of a compound value's field type, which
+   * `cardDisplayName()` answers for the value.
+   */
+  displayName?: string;
 }
 
 export type LinkedFields = Record<string, LinkedFieldDefinition>;
@@ -75,7 +81,15 @@ export type LinkedFields = Record<string, LinkedFieldDefinition>;
 /** What the pass needs of a card's resolved type: its fields, flattened. */
 export interface LinkedCardType {
   fields: LinkedFields;
+  /** The type's display name, which `cardDisplayName()` answers. */
+  displayName?: string;
 }
+
+/**
+ * The metadata the realm keeps beside a card's fields, such as
+ * `lastModified`, which `cardMeta(key)` answers.
+ */
+export type LinkedCardMeta = Record<string, unknown>;
 
 /**
  * A card's stored fields, keyed by field name, as read from its file. A
@@ -88,10 +102,16 @@ export interface LinkedCard {
   id: string;
   type: LinkedCardType;
   fields: LinkedStoredFields;
+  meta?: LinkedCardMeta;
 }
 
 export type LinkedCardRead =
-  | { status: 'found'; type: LinkedCardType; fields: LinkedStoredFields }
+  | {
+      status: 'found';
+      type: LinkedCardType;
+      fields: LinkedStoredFields;
+      meta?: LinkedCardMeta;
+    }
   | { status: 'not-found' }
   | { status: 'error' };
 
@@ -169,6 +189,9 @@ export function createLinkedEvaluationPass(
 interface RecordNode {
   // The card's id; `undefined` for a compound value, which has none.
   id: string | undefined;
+  // Where a relative URL in this record resolves from: a card's own id, or
+  // for a compound value, the id of the card it sits on.
+  base: string | undefined;
   fields: LinkedFields;
   stored: LinkedStoredFields;
   // The stand-in handed to `materializeCardInput`.
@@ -243,10 +266,6 @@ class Pass implements LinkedEvaluationPass {
   // anything even when the key was already queued by an earlier read.
   #queuings = 0;
   #frames: Frame[] = [];
-  // A runtime abort raised during the current attempt. The formula reading
-  // the aborted field may catch the rethrow with `?`, so the abort is kept
-  // here too: while it is set nothing is memoized, and the attempt rejects.
-  #abort: RuntimeLimitError | undefined;
   #stats: LinkedEvaluationStats = {
     attempts: 0,
     cardsRead: 0,
@@ -279,13 +298,7 @@ class Pass implements LinkedEvaluationPass {
       // The attempt is synchronous, so a concurrent evaluation on the same
       // pass can't interleave with it and see its queue.
       this.#queued = new Map();
-      this.#abort = undefined;
       let evaluated = this.#computeField(node, fieldName, definition.computed);
-      let abort = this.#abort;
-      if (abort) {
-        this.#abort = undefined;
-        throw abort;
-      }
       let work = [...this.#queued.values()];
       if (work.length === 0) {
         let cardsRead = [...evaluated.cardsRead].filter((id) => id !== card.id);
@@ -305,7 +318,10 @@ class Pass implements LinkedEvaluationPass {
     if (slot?.state === 'found') {
       return slot.node;
     }
-    let node = this.#makeNode(card.id, card.type.fields, card.fields);
+    let node = this.#makeNode(card.id, card.type.fields, card.fields, {
+      displayName: card.type.displayName,
+      meta: card.meta,
+    });
     this.#cards.set(card.id, { state: 'found', node });
     return node;
   }
@@ -314,9 +330,31 @@ class Pass implements LinkedEvaluationPass {
     id: string | undefined,
     fields: LinkedFields,
     stored: LinkedStoredFields,
+    about: {
+      displayName?: string;
+      meta?: LinkedCardMeta;
+      base?: string;
+    } = {},
   ): RecordNode {
     let view: Record<string | symbol, unknown> = {};
-    let node: RecordNode = { id, fields, stored, view, memo: new Map() };
+    let base = id ?? about.base;
+    let node: RecordNode = { id, base, fields, stored, view, memo: new Map() };
+    // What the card-input builtins read: the type's display name, the card's
+    // metadata, and, for a compound value, the card it sits on, under the
+    // symbol card-api keeps a field value's location under.
+    if (about.displayName !== undefined) {
+      Object.defineProperty(view, CARD_DISPLAY_NAME, {
+        value: about.displayName,
+      });
+    }
+    if (about.meta !== undefined) {
+      Object.defineProperty(view, CARD_META, { value: about.meta });
+    }
+    if (id === undefined && base !== undefined) {
+      Object.defineProperty(view, Symbol.for('cardstack-relative-to'), {
+        value: base,
+      });
+    }
     let getFields: GetFieldsFn = (_instance, options) => {
       let map: ReturnType<GetFieldsFn> = {};
       for (let [name, definition] of Object.entries(fields)) {
@@ -375,27 +413,36 @@ class Pass implements LinkedEvaluationPass {
           return [];
         }
         return definition.fields
-          ? stored.map((entry) => this.#compound(entry, definition.fields!))
+          ? stored.map((entry) => this.#compound(entry, definition, node))
           : stored;
       case 'contains':
         if (definition.fields) {
           // An absent compound value reads as an empty one, as card-api's
           // empty value for a field type does.
           return stored === undefined
-            ? this.#compound({}, definition.fields)
-            : this.#compound(stored, definition.fields);
+            ? this.#compound({}, definition, node)
+            : this.#compound(stored, definition, node);
         }
         return stored === undefined ? null : stored;
     }
   }
 
-  #compound(value: unknown, fields: LinkedFields): unknown {
+  #compound(
+    value: unknown,
+    definition: LinkedFieldDefinition,
+    owner: RecordNode,
+  ): unknown {
     if (!value || typeof value !== 'object' || Array.isArray(value)) {
       return value ?? null;
     }
     let node = this.#compounds.get(value);
     if (!node) {
-      node = this.#makeNode(undefined, fields, value as LinkedStoredFields);
+      node = this.#makeNode(
+        undefined,
+        definition.fields!,
+        value as LinkedStoredFields,
+        { displayName: definition.displayName, base: owner.base },
+      );
       this.#compounds.set(value, node);
     }
     return node.view;
@@ -437,7 +484,10 @@ class Pass implements LinkedEvaluationPass {
         read.status === 'found'
           ? {
               state: 'found',
-              node: this.#makeNode(id, read.type.fields, read.fields),
+              node: this.#makeNode(id, read.type.fields, read.fields, {
+                displayName: read.type.displayName,
+                meta: read.meta,
+              }),
             }
           : { state: read.status },
       );
@@ -511,7 +561,6 @@ class Pass implements LinkedEvaluationPass {
     } catch (error) {
       let abort = runtimeAbort(error);
       if (abort) {
-        this.#abort ??= abort;
         throw abort;
       }
       evaluated = {
@@ -532,7 +581,7 @@ class Pass implements LinkedEvaluationPass {
     }
     // A run that queued a read or a preparation saw a placeholder `null`,
     // so its result is not the field's value and must not be kept.
-    if (this.#queuings !== queuingsBefore || this.#abort) {
+    if (this.#queuings !== queuingsBefore) {
       return evaluated;
     }
     let verdicts = [{ node, field: name, evaluated }, ...frame.deferred];

@@ -26,6 +26,7 @@ import {
   isCardError,
   isJsonContentType,
   rri,
+  unixTime,
   type CardErrorsJSONAPI,
   type CardSourceVisitArgs,
   type DeclaredCaptureRoster,
@@ -897,7 +898,11 @@ export default class RenderRoute extends Route<Model> {
               type: 'card',
               meta: {
                 ...doc.data.meta,
-                lastModified: lastModified.getTime(),
+                // Epoch seconds, as card-api documents `meta.lastModified` and
+                // as every card document the realm serves carries it, so a
+                // computed field that reads it indexes the value a live read
+                // of the card computes.
+                lastModified: unixTime(lastModified.getTime()),
                 realmURL: realmURL as RealmIdentifier,
                 realmInfo: { ...this.realm.info(id) },
                 ...(capturesMeta ? { captures: capturesMeta } : {}),

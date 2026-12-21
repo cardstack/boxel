@@ -11,7 +11,10 @@
 //   - a linked card's computed fields are evaluated on demand, and one memo
 //     is shared by every card evaluated through the pass;
 //   - a computed field that reaches the same card and field again is `null`
-//     with the reason `computed-cycle`.
+//     with the reason `computed-cycle`;
+//   - the card-input builtins read a stored card's display name and
+//     metadata, and resolve a compound value's URL against the card it sits
+//     on.
 
 import { deepStrictEqual, rejects, strictEqual } from 'node:assert';
 import {
@@ -590,7 +593,7 @@ await check(
 );
 
 await check(
-  'a maxMillis abort caught by ? still rejects and keeps nothing',
+  '? does not catch a maxMillis abort, so the pass rejects and keeps nothing',
   async () => {
     const B: LinkedCardType = {
       fields: {
@@ -619,6 +622,65 @@ await check(
       /exceeded/,
     );
     strictEqual(p.stats().evaluations, 0);
+  },
+);
+
+await check(
+  'card-input builtins read stored cards and the compound values on them',
+  async () => {
+    const Customer: LinkedCardType = {
+      displayName: 'Customer',
+      fields: { name: { type: 'contains' } },
+    };
+    const Invoice: LinkedCardType = {
+      displayName: 'Invoice',
+      fields: {
+        customer: { type: 'linksTo' },
+        venue: {
+          type: 'contains',
+          displayName: 'Venue',
+          fields: { photo: { type: 'contains' } },
+        },
+        facts: {
+          type: 'contains',
+          computed: {
+            mode: 'fx',
+            source:
+              '[cardDisplayName(), cardMeta("lastModified"), ' +
+              '(Customer | cardDisplayName()), ' +
+              '(Customer | cardMeta("lastModified")), ' +
+              '(Venue | cardDisplayName()), resolveURL(Venue.Photo)]',
+          },
+        },
+      },
+    };
+    const { reader } = memoryReader({
+      'https://r.example/customers/c-1': {
+        ...found(Customer, { name: 'Alice' }),
+        meta: { lastModified: 222 },
+      },
+    });
+    const p = createLinkedEvaluationPass(reader);
+    const result = await p.evaluateField(
+      {
+        id: 'https://r.example/invoices/i-1',
+        type: Invoice,
+        meta: { lastModified: 111 },
+        fields: {
+          customer: 'https://r.example/customers/c-1',
+          venue: { photo: '../images/hall.jpg' },
+        },
+      },
+      'facts',
+    );
+    deepStrictEqual(result.value, [
+      'Invoice',
+      111,
+      'Customer',
+      222,
+      'Venue',
+      'https://r.example/images/hall.jpg',
+    ]);
   },
 );
 

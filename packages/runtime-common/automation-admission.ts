@@ -75,8 +75,10 @@
 //    payer is refused for its balance (`insufficient-credits`), the
 //    automation moves to *waiting for credits*; the tick still enqueues its
 //    due runs, and the first one whose balance passes (admitted, or refused
-//    only for a credit cap) moves it back to active, so it continues at its
-//    next due time once the balance recovers.
+//    only for a credit cap) moves it back to active. The tick also ends the
+//    wait within a minute of the payer's available credits covering a run
+//    again (`AutomationAdmissionChecks.endCreditWaits`), whether or not a run
+//    is due.
 //
 // A refused run finishes as an error whose `error_reason` is the refusal's
 // code. An admitted run records `admitted_at`. Either way the run's log gets
@@ -144,6 +146,18 @@ export interface AutomationAdmissionChecks {
     caps: AutomationCaps;
     kind: AdmittedRunKind;
   }): Promise<AdmissionRefusal | undefined>;
+  // Ends the waits for credits of `payer`'s `automations`, which come oldest
+  // wait first: under the payer's cost lock, it calls `end` for each in
+  // order while the payer's available credits (balance less what their runs
+  // in flight and unsettled batches hold) cover that automation's minimum
+  // balance on top of the ones it already ended. The tick asks it each
+  // minute (`endCoveredCreditWaits`). Absent, each wait ends only at its
+  // automation's next admitted run.
+  endCreditWaits?(
+    payer: string,
+    automations: AutomationRow[],
+    end: (automation: AutomationRow) => Promise<boolean>,
+  ): Promise<void>;
 }
 
 export interface AdmissionRefusal {
