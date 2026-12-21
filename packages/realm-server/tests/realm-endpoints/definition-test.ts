@@ -134,6 +134,20 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function (hooks) {
     }
   });
 
+  // A definition names a field's type in prefix form, so the route takes that
+  // spelling (ADR 002 §1.3) and fences it as it fences a URL: a prefix that
+  // maps to another realm is refused before any lookup.
+  test('a module named in prefix form for another realm is a bad request', async function (assert) {
+    let response = await read(
+      `module=${encodeURIComponent('@cardstack/base/card-api')}&name=CardDef`,
+    );
+    assert.strictEqual(response.status, 400, response.text);
+    assert.true(
+      response.text.includes('@cardstack/base/card-api is not in the realm'),
+      response.text,
+    );
+  });
+
   test('a caller the realm does not let read is refused', async function (assert) {
     let response = await read('module=pet&name=Pet', STRANGER);
     assert.strictEqual(response.status, 403, response.text);

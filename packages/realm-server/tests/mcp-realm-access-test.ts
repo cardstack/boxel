@@ -1029,8 +1029,12 @@ module(basename(import.meta.filename), function (hooks) {
           };
         };
       };
-      assert.strictEqual(data.id, `${READ_REALM}pet/Pet`);
-      assert.strictEqual(data.attributes.module, `${READ_REALM}pet`);
+      assert.strictEqual(
+        data.id,
+        '@mcp-read/pet/Pet',
+        'the answer names the type as the call named it',
+      );
+      assert.strictEqual(data.attributes.module, '@mcp-read/pet');
       let firstName = data.attributes.fields.find(
         ({ name }) => name === 'firstName',
       );

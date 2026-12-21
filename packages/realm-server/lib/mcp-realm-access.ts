@@ -35,6 +35,7 @@ import {
   type DBAdapter,
   type Expression,
   type Query,
+  type RealmResourceIdentifier,
 } from '@cardstack/runtime-common';
 import {
   isRealmRefusal,
@@ -283,13 +284,19 @@ export function inProcessRealmAccess(
     // as the definition route is served, so that realm's Clear judges whether
     // the caller may read the type (ADR 057 §1.1). A module in prefix form, as
     // a definition names a field's type, reaches the procedure as the URL it
-    // resolves to.
+    // resolves to, and is answered in the form the call named it, as the
+    // route answers it (ADR 002 §1.3).
     readDefinition: (input, caller) =>
       runInRealm(host, input.module, readDefinition, caller, {
         input: ({ url }) => ({
           codeRef: { module: rri(url), name: input.name },
         }),
-        answer: (read, url) => definitionDocumentOf(read, url, input.name),
+        answer: (read, url) =>
+          definitionDocumentOf(
+            read,
+            isPrefixForm(input.module) ? rri(input.module) : rri(url),
+            input.name,
+          ),
         failure: {
           answer: 'The definition could not be read. Try again.',
           log: 'read a definition',
@@ -1041,11 +1048,12 @@ function reportOf(report: IndexingErrorsReport): JsonApiDocument {
 }
 
 // A type's definition as the connector's answer: the document the definition
-// route sends. A definition not built in time is `unavailable`, as the card
-// read answers its type's, and says when to call again.
+// route sends, naming the module as `module` spells it. A definition not built
+// in time is `unavailable`, as the card read answers its type's, and says when
+// to call again.
 function definitionDocumentOf(
   read: DefinitionRead,
-  module: string,
+  module: RealmResourceIdentifier,
   name: string,
 ): JsonApiDocument | RealmRefusal {
   if (!read) {
@@ -1063,7 +1071,7 @@ function definitionDocumentOf(
         : {}),
     };
   }
-  return definitionDocument(read.definition);
+  return definitionDocument({ ...read.definition, module });
 }
 
 // A capability check's answer as the connector's: the same answers. A
