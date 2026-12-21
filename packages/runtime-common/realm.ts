@@ -13349,6 +13349,24 @@ export class Realm {
     );
   }
 
+  // The ids of this realm's grants that let `caller`'s address read a card,
+  // load its code or search, which decide which linked cards and query-field
+  // rows a search sends them (see `SearchOpts.anonymousVisitor`). Two callers
+  // who pass the same grants are sent the same search.
+  async anonymousVisitorGrants(caller: AnonymousCaller): Promise<string[]> {
+    let admitted = await this.#anonymous.callerFor(
+      {
+        authorization: false,
+        clientIP: caller.clientIP,
+        infra: caller.infra,
+        loggedRoute: 'QUERY (grants that shape a search)',
+        correlationId: null,
+      },
+      { operations: ['read', 'readSource', 'query'], counted: 'never' },
+    );
+    return (admitted?.request.grants ?? []).map((grant) => grant.id).sort();
+  }
+
   // Counts one search of this realm by a caller `admitAnonymousSearch`
   // admitted, once the realm's grants have scoped it, against the caller's
   // budget here. A search that spans several realms is counted by each one it
@@ -24561,7 +24579,7 @@ export class Realm {
     let doc = JSON.parse(body) as LinkedDocument;
     let visitor = requestContext.anonymousCaller;
     let changed = await this.#withoutLinksVisitorCannotRead(doc, {
-      ...(visitor ? { visitor: { reader: visitor } } : {}),
+      ...(visitor ? { visitor: { reader: async () => visitor } } : {}),
       withheldLinks,
     });
     return changed ? JSON.stringify(doc, null, 2) : undefined;
@@ -24579,20 +24597,24 @@ export class Realm {
     visitor: AnonymousCaller | undefined,
     withheldLinks: string[],
   ): Promise<void> {
-    let reader = visitor
-      ? await this.#anonymous.callerFor(
-          {
-            authorization: false,
-            clientIP: visitor.clientIP,
-            infra: visitor.infra,
-            loggedRoute: 'QUERY (linked cards of a search result)',
-            correlationId: null,
-          },
-          { operations: ['read'], counted: 'never' },
-        )
-      : undefined;
     await this.#withoutLinksVisitorCannotRead(doc as LinkedDocument, {
-      ...(visitor ? { visitor: reader ? { reader } : {} } : {}),
+      ...(visitor
+        ? {
+            visitor: {
+              reader: () =>
+                this.#anonymous.callerFor(
+                  {
+                    authorization: false,
+                    clientIP: visitor.clientIP,
+                    infra: visitor.infra,
+                    loggedRoute: 'QUERY (linked cards of a search result)',
+                    correlationId: null,
+                  },
+                  { operations: ['read'], counted: 'never' },
+                ),
+            },
+          }
+        : {}),
       withheldLinks,
       kept: doc.data
         .map((entry) => this.#servedHref(entry.relationships.item?.data.id))
@@ -24604,8 +24626,9 @@ export class Realm {
   // each card in this realm it side-loads that they may not read, or whose
   // code they may not load, is left out, and so is every relationship naming
   // one, so a field that links to it reads as empty (ADR 062 §1.5). `visitor`
-  // is that caller, where this realm's policy admitted them: `reader` is them
-  // as admitted to `read`, absent where no grant opens it to them. The cards
+  // is that caller, where this realm's policy admitted them: `reader` admits
+  // them to `read`, and answers undefined where no grant opens it to them,
+  // asked only once there is a linked card to judge. The cards
   // `kept` names stay whatever they may read. A linked card in another realm
   // is read from that realm as the reader, so it is not judged here, but a
   // relationship naming one that realm withheld from them (`withheldLinks`)
@@ -24618,7 +24641,7 @@ export class Realm {
       withheldLinks,
       kept = [],
     }: {
-      visitor?: { reader?: AnonymousCaller };
+      visitor?: { reader: () => Promise<AnonymousCaller | undefined> };
       withheldLinks: string[];
       kept?: string[];
     },
@@ -24641,7 +24664,8 @@ export class Realm {
           ),
         ]
       : [];
-    let reader = visitor?.reader;
+    let reader =
+      visitor && linked.length > 0 ? await visitor.reader() : undefined;
     if (linked.length > 0 && !reader) {
       linked.forEach((href) => unreadable.add(href));
     } else if (linked.length > 0 && reader) {

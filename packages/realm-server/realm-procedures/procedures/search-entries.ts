@@ -290,9 +290,11 @@ interface SearchReach {
   // The realms whose policy could not be judged.
   failed: Set<string>;
   // Of the realms reached through their policy, the ones that admitted a
-  // caller who isn't signed in, with the caller each admitted. Each sends
-  // that caller only the linked cards they may read (ADR 062 §1.5).
-  visitors?: Map<string, AnonymousCaller>;
+  // caller who isn't signed in, with the caller each admitted and the ids of
+  // its grants that let the caller's address read, load code or search. Each
+  // sends that caller only the linked cards they may read (ADR 062 §1.5),
+  // which those grants decide.
+  visitors?: Map<string, { caller: AnonymousCaller; grants: string[] }>;
 }
 
 // What a named query whose refusal is hidden from the caller is cached under:
@@ -771,7 +773,10 @@ async function policyAccess(
         }
         access.scoped.set(url, scope.filters);
         if (caller) {
-          (access.visitors ??= new Map()).set(url, caller);
+          (access.visitors ??= new Map()).set(url, {
+            caller,
+            grants: await realm.anonymousVisitorGrants(caller),
+          });
         }
       } catch (e) {
         // Not a policy that could not be judged but a principal no policy
@@ -1029,18 +1034,23 @@ async function prepare(
   // policy reaches decide the body, so two callers asking the same question
   // of the same realms share one entry only where each realm answered both
   // of them the same way — which, for a grant reading `actor()`, it never
-  // does. Folded only when some realm is one the caller does not read, so
-  // a search of realms the caller reads keys the way it would with no
-  // policy anywhere.
+  // does. A caller who isn't signed in is sent only the linked cards and
+  // query-field rows the grants their address passes let them have, so those
+  // grants key the realm too. Folded only when some realm is one the caller
+  // does not read, so a search of realms the caller reads keys the way it
+  // would with no policy anywhere.
   if (unread.length > 0) {
     cacheKeyOpts.policyScope = Object.fromEntries(
-      [...new Set(unread)]
-        .sort()
-        .map((realm) => [
+      [...new Set(unread)].sort().map((realm) => {
+        let filters = access.scoped.get(realm);
+        let visitor = access.visitors?.get(realm);
+        return [
           realm,
-          access.scoped.get(realm) ??
-            (access.failed.has(realm) ? 'failed' : 'none'),
-        ]),
+          filters && visitor
+            ? { filters, visitorGrants: visitor.grants }
+            : (filters ?? (access.failed.has(realm) ? 'failed' : 'none')),
+        ];
+      }),
     );
   }
 
@@ -1212,7 +1222,10 @@ function realmInstancesFor(
       return {
         url: realm.url,
         searchEntries: (query: SearchEntryQuery, opts?: SearchOpts) =>
-          realm.searchEntries(query, { ...opts, anonymousVisitor: visitor }),
+          realm.searchEntries(query, {
+            ...opts,
+            anonymousVisitor: visitor.caller,
+          }),
       };
     }
     if (access.readable.has(url) || access.scoped.has(url)) {

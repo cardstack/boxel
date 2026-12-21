@@ -747,6 +747,69 @@ module(basename(import.meta.filename), function (hooks) {
     ]);
   });
 
+  test("a visitor's search answers its rows' query fields with what their own search finds, count included", async function (assert) {
+    let query = {
+      filter: { 'item.on': { module: `${GOVERNED}shelf`, name: 'Shelf' } },
+      fields: { entry: ['item'] },
+    };
+    type Body = {
+      included?: {
+        id: string;
+        relationships?: Record<string, { meta?: { total?: number } }>;
+      }[];
+    };
+    let total = (body: Body, name: string) =>
+      body.included?.find((r) => r.id === `${GOVERNED}shelf`)?.relationships?.[
+        name
+      ]?.meta?.total;
+    let realmSearch = () =>
+      request
+        .post(`${new URL(GOVERNED).pathname}_search`)
+        .set('Accept', SupportedMimeType.CardJson)
+        .set('Content-Type', 'application/json')
+        .set('X-HTTP-Method-Override', 'QUERY');
+
+    let owner = await realmSearch()
+      .set(
+        'Authorization',
+        `Bearer ${createJWT(governedRealm(), OWNER, ['read', 'write', 'realm-owner'])}`,
+      )
+      .send(query);
+    assert.strictEqual(owner.status, 200, owner.text);
+    assert.strictEqual(total(owner.body, 'secrets'), 2);
+    let ownerHomes = total(owner.body, 'homes');
+    assert.true((ownerHomes ?? 0) > 1, 'the owner is told several Homes match');
+
+    for (let [route, visitor] of [
+      [
+        'the realm',
+        await realmSearch().set('X-Forwarded-For', '203.0.113.9').send(query),
+      ],
+      [
+        'across realms',
+        await request
+          .post('/_federated-search')
+          .set('Accept', SupportedMimeType.CardJson)
+          .set('Content-Type', 'application/json')
+          .set('X-HTTP-Method-Override', 'QUERY')
+          .set('X-Forwarded-For', '203.0.113.9')
+          .send({ ...query, realms: [GOVERNED] }),
+      ],
+    ] as const) {
+      assert.strictEqual(visitor.status, 200, visitor.text);
+      assert.strictEqual(
+        total(visitor.body, 'secrets'),
+        0,
+        `searching ${route}, a visitor, who may not search Secrets, is told none match`,
+      );
+      assert.strictEqual(
+        total(visitor.body, 'homes'),
+        ownerHomes,
+        `searching ${route}, a visitor, who may search Homes, is told as many`,
+      );
+    }
+  });
+
   test("a visitor's card+json read answers its query fields with what their own search finds, count included", async function (assert) {
     let path = `${new URL(GOVERNED).pathname}shelf`;
     let field = (
