@@ -6,10 +6,7 @@
 
 import type Koa from 'koa';
 
-import type {
-  ModuleRenderResponse,
-  RenderRouteOptions,
-} from '@cardstack/runtime-common';
+import type { ModuleRenderResponse } from '@cardstack/runtime-common';
 import type { UserRequester } from '@cardstack/runtime-common/realm-procedures/requester';
 
 import {
@@ -42,7 +39,7 @@ interface PrerenderAttributes {
   // As the caller sent them: `input` checks the URL, and the work passes on
   // only the render options a caller may set.
   url?: unknown;
-  renderOptions?: RenderRouteOptions;
+  renderOptions?: unknown;
 }
 
 const attributesOf = new WeakMap<Koa.Context, PrerenderAttributes>();

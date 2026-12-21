@@ -21,9 +21,9 @@ import { invalidInput } from '../work-refusals.ts';
 export interface PrerenderTabInput {
   // What to load, in the target realm.
   url: string;
-  // The caller's render options, as the caller sent them. Only the ones
-  // the procedure lets a caller set are passed on (`callerRenderOptions`).
-  renderOptions?: RenderRouteOptions;
+  // The caller's render options, as the caller sent them: untrusted JSON,
+  // which only `callerRenderOptions` turns into options to pass on.
+  renderOptions?: unknown;
 }
 
 // The render options a caller may set, by what the procedure loads. A card
