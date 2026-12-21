@@ -4,6 +4,7 @@
 // the `docs` it is handed.
 
 import { docsTool } from './tools/docs.ts';
+import { checkTool } from './tools/check.ts';
 import { listWorkspacesTool } from './tools/list-workspaces.ts';
 import { searchCardsTool } from './tools/search-cards.ts';
 import { searchTool } from './tools/search.ts';
@@ -16,4 +17,5 @@ export const MCP_TOOLS: readonly McpTool[] = [
   searchTool,
   viewTool,
   docsTool,
+  checkTool,
 ];

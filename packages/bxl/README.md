@@ -353,7 +353,12 @@ that carries its own uploaded bundle imports that bundle by relative path
 instead — then assign the returned function to `computeVia`:
 
 ```ts
-import { expression, fx, jq } from '@cardstack/bxl';
+import { bxl, expression, fx, jq } from '@cardstack/bxl';
+
+// The tag reads as bxl(fx`…`) with no options.
+@field total = contains(NumberField, {
+  computeVia: bxl`Subtotal * 2`,
+});
 
 // An aggregate's iterating argument has to be collected: function arguments
 // are jq streams, so the uncollected `SUM(LineItems[].Amount)` would run once
@@ -371,7 +376,9 @@ import { expression, fx, jq } from '@cardstack/bxl';
 });
 ```
 
-No tag and `fx` both mean readable BXL. `jq` means plain jq. `{ as:
+No tag, `fx`, and the `` bxl`…` `` tag all mean readable BXL; the tag
+refuses a JavaScript `${…}` (a type error, and a throw at runtime).
+`jq` means plain jq. `{ as:
 SomeFieldDef }` is optional, but useful when a structured result should be
 materialized as a more specific FieldDef subclass for Boxel rendering, e.g.
 `contains(RegularStatusField, { computeVia: expression(..., { as:
@@ -381,8 +388,10 @@ short version of the rules.
 `expression()` validates the source against the `derive` execution profile
 when the factory is constructed. That keeps Boxel `computeVia` deterministic:
 volatile calls (`NOW`, `RAND`, `now`), request/mutation context (`@User`,
-`$new`, `$old`), authored jq `try` / `catch`, `def`, `error`, and runtime
-metadata helpers are rejected before the field can run. `evaluateBxl` remains
+`$new`, `$old`), authored jq `try` / `catch`, recursive `def` helpers, `error`,
+and runtime metadata helpers are rejected before the field can run. A
+non-recursive `def` is allowed, and its body is checked like the rest of the
+expression. `evaluateBxl` remains
 the full compute surface for ad-hoc tooling unless you explicitly ask for a
 profile.
 
@@ -716,7 +725,7 @@ Profiles are the practical answer. BXL stays one language and one AST, but hosts
 | `derive`        | Headless write/index-time computation    | `computeVia`, denormalized fields, search facets                                             | Allows deterministic record-local Excel/jq computation, including lazy extensions and aggregation, while rejecting request context and volatile runtime behavior.                                                                                                     |
 | `mutation`      | Bounded single-Card DML planning         | `updateCard` tool calls, streaming edits, atomic field changes, and collection rearrangement | Resolves readable, schema-known locations against one loaded Card or Field and produces a pure mutation plan; enforces exact-one versus explicit bulk intent while keeping authorization, persistence, network access, and cross-document search outside the profile. |
 
-Boxel `computeVia` belongs in `derive`, not `compute`: it often needs aggregation over nested record data, but it runs in a headless write/index-time environment where the result should not depend on the current user, request, wall clock, or runtime metadata. The `bxl()` / `expression()` factory enforces this profile when it constructs a compute function. In particular, unrestricted `prepareBxl()` accepts jq `def`, while `bxl()` / `expression()` rejects it with `derive-def-banned`; use a built-in helper when the same computation must run as `computeVia`.
+Boxel `computeVia` belongs in `derive`, not `compute`: it often needs aggregation over nested record data, but it runs in a headless write/index-time environment where the result should not depend on the current user, request, wall clock, or runtime metadata. The `bxl()` / `expression()` factory enforces this profile when it constructs a compute function. In particular, `bxl()` / `expression()` accepts a jq `def` only when no helper calls itself, directly or through other helpers; a recursive helper is rejected with `derive-def-recursive` before the expression is prepared.
 
 Profile violations are parser diagnostics:
 

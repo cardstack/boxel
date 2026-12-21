@@ -11,12 +11,15 @@
 
 import {
   parseNativeJq,
+  parseNativeJqForRuntime,
   prepareNativeJqAsync,
   prepareNativeJq,
   prepareNativeJqForRuntime,
+  prepareParsedNativeJq,
   runNativeJq,
   runNativeJqForRuntime,
   runNativeJqAsync,
+  type ParsedNativeProgram,
   type PreparedNativeJq,
   tokenizeNativeJq,
 } from './bxl/bridge/native.ts';
@@ -157,7 +160,7 @@ export type {
   PreparedBoxelRuntime,
 } from './boxel-runtime.ts';
 
-export const VERSION = '0.7.0-unstable.16';
+export const VERSION = '0.7.0-unstable.18';
 
 /**
  * Runtime identity: the version plus the set of behaviors this build of the
@@ -521,21 +524,20 @@ export function currentBxlComputeCycle(): number {
   return bxlComputeCycle;
 }
 
+// Runs on the parsed tree before it is prepared: preparation follows each
+// helper call into the helper's body, so a recursive helper must be refused
+// first or it overflows the stack there.
 function assertComputeViaDeriveProfile(
-  source: string,
+  parsed: ParsedNativeProgram,
   options: BxlOptions,
-  prepared?: PreparedNativeJq,
 ) {
-  const astOptions = {
+  const program = bxlAstProgramFromNativeParsed(parsed, {
     attachment: 'formula',
     libraries: options.libraries,
     profile: 'derive',
     readableSyntax: options.readableSyntax,
     schema: options.schema,
-  } satisfies BxlAstOptions;
-  const program = prepared
-    ? bxlAstProgramFromNativeParsed(prepared, astOptions)
-    : parseBxlAst(source, astOptions);
+  });
   const issues = program.profileIssues.filter(
     (issue) => issue.severity === 'error',
   );
@@ -849,6 +851,12 @@ function isTaggedSource(value: unknown): value is BxlTaggedSource {
   );
 }
 
+function isTemplateStrings(value: unknown): value is TemplateStringsArray {
+  return (
+    Array.isArray(value) && Array.isArray((value as { raw?: unknown }).raw)
+  );
+}
+
 function makeTagged(
   mode: 'jq' | 'fx',
   strings: TemplateStringsArray,
@@ -1033,13 +1041,36 @@ function objectMemoKey(value: unknown): object | null {
  * });
  * ```
  *
+ * `bxl` is also a tag: `` bxl`Subtotal * 2` `` is the same formula as
+ * `` bxl(fx`Subtotal * 2`) `` with no options. Its interpolations are
+ * typed `never`, so a JavaScript `${…}` fails type checking, and one
+ * that reaches it at runtime throws; BXL's own `\(…)` interpolation is
+ * kept verbatim. Use the call form for `jq` or `{ as }`.
+ *
  * Aliased as {@link expression} and {@link expr} — pick whichever
  * reads best at the call site.
  */
 export function bxl(
+  strings: TemplateStringsArray,
+  ...values: never[]
+): BxlComputeFunction;
+export function bxl(
   input: string | BxlTaggedSource,
-  options: BxlOptions = {},
+  options?: BxlOptions,
+): BxlComputeFunction;
+export function bxl(
+  input: string | BxlTaggedSource | TemplateStringsArray,
+  ...rest: unknown[]
 ): BxlComputeFunction {
+  if (isTemplateStrings(input)) {
+    if (rest.length > 0) {
+      throw new Error(
+        "bxl`…` does not accept JavaScript ${…} interpolation; write the value into the formula, or use BXL's own \\(…) interpolation",
+      );
+    }
+    return bxl(makeTagged('fx', input, []));
+  }
+  const options = (rest[0] as BxlOptions | undefined) ?? {};
   const tagged = isTaggedSource(input) ? input : null;
   const source = tagged ? tagged.source : (input as string);
   // Default readable-syntax mode is determined by the tag:
@@ -1052,13 +1083,15 @@ export function bxl(
     ...options,
     readableSyntax: options.readableSyntax ?? defaultReadable,
   };
-  const preparedNative = prepareNativeJqForRuntime(source, {
+  const nativeOptions = {
     schema: merged.schema,
     readableSyntax: merged.readableSyntax,
     libraries: merged.libraries ?? DEFAULT_BUILTIN_LIBRARIES,
     runtimeLimits: merged.runtimeLimits,
-  });
-  assertComputeViaDeriveProfile(source, merged, preparedNative);
+  };
+  const parsedNative = parseNativeJqForRuntime(source, nativeOptions);
+  assertComputeViaDeriveProfile(parsedNative, merged);
+  const preparedNative = prepareParsedNativeJq(parsedNative, nativeOptions);
   const prepared = preparedBxlFromNative(preparedNative, merged);
   const ShapeClass = options.as;
   const memoize = normalizeMemoizationMode(merged.memoize);
@@ -1179,9 +1212,12 @@ function isExcelErrorMessage(error: unknown): boolean {
  * });
  * ```
  */
-export const expression = bxl;
+export const expression: (
+  input: string | BxlTaggedSource,
+  options?: BxlOptions,
+) => BxlComputeFunction = bxl;
 /** Shorthand alias of {@link bxl}. */
-export const expr = bxl;
+export const expr: typeof expression = bxl;
 
 /**
  * Tagged template marking the expression as plain jq. Two purposes:

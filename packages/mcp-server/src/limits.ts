@@ -25,7 +25,8 @@ import type { Limits, McpCallReport } from './types.ts';
 // renders share that pool. A tool that renders or loads a definition names
 // its bucket on its procedure's descriptor (`limits.bucket`), as the capture
 // `boxel_view` runs names `capture`, or takes it from its work
-// (`WorkLimits.take`) when only the work can tell it needs one.
+// (`WorkLimits.take`) when only the work can tell it needs one, as a
+// definition read takes `definition-miss` on a cache miss.
 export const DEFAULT_LIMITS: Limits = {
   resultBytes: 60_000,
   imageBytes: 5_000_000,

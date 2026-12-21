@@ -491,6 +491,8 @@ export function scriptRefusal(
 // compiled and never called, so none of it runs here.
 export function scriptParseError(code: string): string | undefined {
   try {
+    // A known gap of ADR 064 §1.2, listed in docs/adr/remediation/064.md.
+    // eslint-disable-next-line no-new-func
     new Function(`return ${wrapRealmRunnerScript(code)}`);
     return undefined;
   } catch (e: any) {

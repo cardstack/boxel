@@ -119,12 +119,12 @@ test.describe('The secure origin’s pages', () => {
         `${field} :is([data-test-boxel-input-error-message], [data-test-boxel-input-group-error-message])`,
       );
 
+    // The name field's error shows when it is left for another field.
     await secure.getByLabel('Your Name').focus();
-    await secure.getByLabel('Your Name').blur();
+    await secure.getByLabel('Email').focus();
     await expect(error('[data-test-secure-field="name"]')).toHaveText(
       'Your name is missing',
     );
-    await secure.getByLabel('Email').focus();
     await secure.getByLabel('Email').blur();
     await expect(error('[data-test-secure-field="email"]')).toHaveText(
       'Email address is missing',

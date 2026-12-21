@@ -1,30 +1,12 @@
-// Enforces the rules `BUNDLED_PRETUI_MODULES` rests on, as
-// check-bundled-base.mjs does for base. Nothing else in the build can see them,
-// and none fails loudly when broken.
+// Checks that `BUNDLED_PRETUI_MODULES` meets the rules for a package host
+// serves from its bundle (ADR 010 §1.4.2), as check-bundled-base.mjs does for
+// base. Nothing else in the build sees them, and none fails loudly when
+// broken.
 //
-// Every module in packages/pretui is either bundled or realm-only for a stated
-// reason. The table is a glob, so a new folder or top-level module the
-// patterns miss is left out silently: the realm still serves it, so card code
-// that imports it gets a fetched copy and nothing notices. This walks the
-// package on its own and compares what it expects with what the patterns
-// actually match.
-//
-// The bundled set is closed under imports, including the imports base and
-// host make into Pret UI. A module the bundler compiles into a chunk but the
-// table leaves out is also served by the realm, leaving two copies whose
-// classes and state do not match.
-//
-// A bundled module uses nothing only the loader provides. See
-// check-bundled-base.mjs for why: the bundled copy's `fetch` skips the virtual
-// network, its `import()` belongs to the bundler, and its `import.meta.url` is
-// the chunk's URL. Reach the loader with `import.meta.loader`.
-//
-// A bundled module imports another Pret UI module by relative path, never by
-// its `@cardstack/pretui/…` specifier. The scoped-CSS registry records a
-// module's own-package imports only when they are relative (see
-// packages/host/lib/bundled-scoped-css.mjs), so a module imported by prefix
-// is missing from its importer's declared deps, and a card's prerendered HTML
-// arrives without its styles, with no error.
+// The table is a glob, so a new folder or top-level module the patterns miss
+// is left out silently. This walks the package on its own and compares what
+// it expects with what the patterns actually match. Base and host import Pret
+// UI too, so the closure check reads their imports as well.
 import { existsSync, globSync, readdirSync, readFileSync } from 'node:fs';
 import { dirname, join, matchesGlob, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -234,8 +216,9 @@ const LOADER_ONLY = {
   'import.meta.url': /import\.meta[^;\n]{0,24}\.url\b/g,
 };
 
-// Uses of a loader-only construct a bundled module keeps, each with the reason
-// it is safe. Keyed by module, then construct.
+// Uses of a loader-only construct a bundled module keeps, each with its
+// reason: one ADR 010 §1.4.2 allows, a gap its remediation file lists, or a
+// match that isn't a runtime use. Keyed by module, then construct.
 const LOADER_ONLY_ALLOWED = {
   'components/password-strength': {
     'dynamic import':
@@ -255,7 +238,8 @@ const LOADER_ONLY_ALLOWED = {
       "the vendored engine's own loading, which host's build points at " +
       'internal/engine-fetch (lib/engine-fetch-plugin.cjs)',
     'dynamic import':
-      'imports a Lottie loader from the URL a caller sets; Pret UI sets none',
+      'imports a Lottie loader from the URL a caller sets; Pret UI sets ' +
+      "none, a gap ADR 010's remediation file lists",
   },
   'wavesurfer/index': {
     'bare fetch':

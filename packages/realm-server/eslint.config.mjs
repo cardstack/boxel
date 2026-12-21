@@ -4,6 +4,7 @@ import {
   boxel,
   globals,
   NO_COMPILATION_REQUIRED_TS_SELECTORS,
+  NO_USER_JS_IN_NODE_RULES,
   qunitRecommended,
   rootConfig,
 } from '../../eslint/shared.mjs';
@@ -73,6 +74,12 @@ export default defineConfig([
   {
     // Everything here runs in Node.
     languageOptions: { globals: globals.node },
+  },
+  {
+    // No Node process runs user JavaScript (ADR 064 §1.2). Tests compile
+    // only fixtures this repository holds.
+    ignores: ['tests/**'],
+    rules: NO_USER_JS_IN_NODE_RULES,
   },
   {
     files: ['tests/**/*-test.{js,ts}'],

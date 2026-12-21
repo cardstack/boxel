@@ -17,6 +17,7 @@ import {
   type RealmAccess,
   type Capabilities,
   type CheckCapabilitiesInput,
+  type LintReport,
   type RealmAccessCall,
   type SourceFile,
   type Workspace,
@@ -55,17 +56,19 @@ export interface RealmAccessHarness<C extends McpCaller> {
   // The workspace the read cases read, holding what `READ_WORKSPACE`
   // describes, with a caller who may read it and one who may not. Where an
   // implementation serves `readCard`, `readFile`, `listDirectory`,
-  // `prerenderModule` or `capture`, it supplies one.
+  // `prerenderModule`, `capture` or `readDefinition`, it supplies one.
   readWorkspace?(): Promise<ReadWorkspace<C>>;
 }
 
 // What the read workspace holds, which the harness seeds however its
 // implementation stores a realm's files: one card, stored as
-// `<card>.json` and adopting from a definition whose field `firstName` it
-// sets, and one directory holding one Markdown file, which holds
-// `fileContent`.
+// `<card>.json` and adopting from the card type `typeName` that the module
+// `typeModule` exports, whose field `firstName` it sets, and one directory
+// holding one Markdown file, which holds `fileContent`.
 export const READ_WORKSPACE = {
   card: 'person-1',
+  typeModule: 'person',
+  typeName: 'Person',
   firstName: 'Mango',
   directory: 'notes',
   file: 'readme.md',
@@ -743,6 +746,47 @@ export function realmAccessContract<C extends McpCaller>(
     };
   }
 
+  // A lint, where the implementation serves it. What the rules find is the
+  // lint's to test; these hold the shape of the answer, an empty source
+  // refused, and who may lint in a workspace. The source is one autofix
+  // leaves as it is, so every implementation answers it unchanged.
+  if (served.has('lint')) {
+    let lintOf = (caller: C, realm: string, source: string) =>
+      harness.access().lint({ realm, filename: 'answer.ts', source }, caller);
+    let clean = 'export const answer = 42;\n';
+    tests[
+      'lint: a reader gets the report, with the source as autofix left it'
+    ] = async (assert) => {
+      let { url, reader } = await readWorkspace();
+      let outcome = await lintOf(reader, url, clean);
+      assert.ok(!isRealmRefusal(outcome), JSON.stringify(outcome));
+      let report = outcome as LintReport;
+      assert.strictEqual(report.output, clean);
+      assert.strictEqual(report.fixed, false);
+      assert.ok(Array.isArray(report.messages), 'its findings are a list');
+    };
+    tests['lint: an empty source is invalid input'] = async (assert) => {
+      let { url, reader } = await readWorkspace();
+      await refusedAs(assert, lintOf(reader, url, '  \n'), 'invalid-input');
+    };
+    tests["lint: a workspace this server doesn't hold is not found"] = async (
+      assert,
+    ) => {
+      let { reader } = await readWorkspace();
+      await refusedAs(
+        assert,
+        lintOf(reader, `${unique()}nowhere/`, clean),
+        'not-found',
+      );
+    };
+    tests['lint: a caller who may not read the workspace is refused'] = async (
+      assert,
+    ) => {
+      let { url, stranger } = await readWorkspace();
+      await refusedAs(assert, lintOf(stranger, url, clean), 'forbidden');
+    };
+  }
+
   // The module check, where the implementation serves it. The connector's
   // callers are all OAuth callers, and a module check runs code the caller
   // chose under the user's permissions, which only a tab token could hold to
@@ -885,6 +929,86 @@ export function realmAccessContract<C extends McpCaller>(
       let { reader } = await readWorkspace();
       await refusedAs(assert, captureAlone(reader, {}), 'invalid-input');
     };
+  }
+
+  // A type's definition, where the implementation serves it. The module is
+  // named by its absolute URL, so a name that is no URL is invalid and one no
+  // workspace here holds is not found, before any permission is asked.
+  if (served.has('readDefinition')) {
+    let readType = (caller: C, module: string, name: string) =>
+      harness.access().readDefinition({ module, name }, caller);
+    tests['readDefinition: a module that is not a URL is invalid input'] =
+      async (assert) => {
+        let { reader } = await readWorkspace();
+        await refusedAs(
+          assert,
+          readType(reader, READ_WORKSPACE.typeModule, READ_WORKSPACE.typeName),
+          'invalid-input',
+        );
+      };
+    tests['readDefinition: a module no workspace here holds is not found'] =
+      async (assert) => {
+        let { reader } = await readWorkspace();
+        await refusedAs(
+          assert,
+          readType(
+            reader,
+            `${unique()}nowhere/${READ_WORKSPACE.typeModule}`,
+            READ_WORKSPACE.typeName,
+          ),
+          'not-found',
+        );
+      };
+    tests[
+      'readDefinition: a caller who may not read the workspace is refused'
+    ] = async (assert) => {
+      let { url, stranger } = await readWorkspace();
+      await refusedAs(
+        assert,
+        readType(
+          stranger,
+          `${url}${READ_WORKSPACE.typeModule}`,
+          READ_WORKSPACE.typeName,
+        ),
+        'forbidden',
+      );
+    };
+    tests[
+      "readDefinition: a type the caller may read is its definition, with the fields the workspace's card sets"
+    ] = async (assert) => {
+      let { url, reader } = await readWorkspace();
+      let module = `${url}${READ_WORKSPACE.typeModule}`;
+      let outcome = await readType(reader, module, READ_WORKSPACE.typeName);
+      assert.ok(!isRealmRefusal(outcome), JSON.stringify(outcome));
+      let { data } = outcome as {
+        data: {
+          type: string;
+          attributes: {
+            module: string;
+            name: string;
+            kind: string;
+            fields: { name: string }[];
+          };
+        };
+      };
+      assert.strictEqual(data.type, 'definition');
+      assert.strictEqual(data.attributes.module, module);
+      assert.strictEqual(data.attributes.name, READ_WORKSPACE.typeName);
+      assert.strictEqual(data.attributes.kind, 'card-def');
+      assert.ok(
+        data.attributes.fields.some(({ name }) => name === 'firstName'),
+        'the definition has the field the card sets',
+      );
+    };
+    tests['readDefinition: a name the module does not export is not found'] =
+      async (assert) => {
+        let { url, reader } = await readWorkspace();
+        await refusedAs(
+          assert,
+          readType(reader, `${url}${READ_WORKSPACE.typeModule}`, 'NoSuchType'),
+          'not-found',
+        );
+      };
   }
   return tests;
 }

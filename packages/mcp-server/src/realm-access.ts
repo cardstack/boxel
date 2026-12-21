@@ -173,8 +173,9 @@ export interface ListDirectoryInput {
   url: string;
 }
 
-// The definition route: a card or field definition by its module URL
-// and exported name.
+// `GET <realm>/_definition`: a card, field or file type's definition, by its
+// module, as an absolute URL or in prefix form (`@cardstack/base/string`, as a
+// definition names a field's type), and the name the module exports it under.
 export interface ReadDefinitionInput {
   module: string;
   name: string;
@@ -239,15 +240,37 @@ export interface DeleteInput {
 // A call that answers nothing beyond having been done.
 export type Done = Record<string, never>;
 
-// `QUERY _lint`: the file's text under its name, which picks the rules.
+// `QUERY _lint`: the file's text under its name, which picks the parser and
+// the rules. A source that is empty, or only whitespace, is refused
+// `invalid-input`.
 export interface LintInput {
   realm: string;
   filename: string;
   source: string;
 }
 
-// `_lint`'s report, as the route answers it.
-export type LintReport = Record<string, unknown>;
+// One finding of a lint, as the route reports it: ESLint's severity (1 a
+// warning, 2 an error) and where in the file it is.
+export interface LintMessage {
+  ruleId: string | null;
+  severity: 1 | 2;
+  message: string;
+  line: number;
+  column: number;
+  endLine?: number;
+  endColumn?: number;
+  source?: 'eslint' | 'template-lint';
+}
+
+// `_lint`'s report, as the route answers it: the source as autofix left it
+// (`output`), whether autofix changed it (`fixed`), what is left to report,
+// and whether none of that is an error (`passed`).
+export interface LintReport {
+  output: string;
+  fixed: boolean;
+  messages: LintMessage[];
+  passed?: boolean;
+}
 
 // `POST /_capabilities`: what the caller may do in the workspace, asked
 // ahead of the calls, as the route's body asks it. `checks` are

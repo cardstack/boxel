@@ -22,8 +22,8 @@ export interface SpillThresholds {
   offRunning: number;
   // ...no job has waited longer than this...
   offQueuedSeconds: number;
-  // ...for this many samples in a row. GitHub reads the variable when each job
-  // is queued, so a flip reaches only jobs queued after it. A quiet period
+  // ...for this many samples in a row. GitHub reads the variable when a run
+  // starts, so a flip reaches only runs that start after it. A quiet period
   // keeps the variable from flipping on every sample at the edge.
   offQuietSamples: number;
   // A job queued longer than this is taken to be stuck, not waiting: a label

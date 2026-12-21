@@ -229,6 +229,18 @@ function memoryRealmAccess(
         message: 'a module check runs code you chose in a render',
       };
     },
+    // A lint that leaves every source as it was, with nothing to report,
+    // once the caller may read the workspace and the source isn't empty.
+    async lint({ realm, source }, caller) {
+      let found = workspaceOf(store, files, realm, caller);
+      if ('refused' in found) {
+        return found;
+      }
+      if (source.trim() === '') {
+        return { refused: 'invalid-input', message: 'the source is empty' };
+      }
+      return { output: source, fixed: false, messages: [], passed: true };
+    },
     searchCards: async (input) =>
       memorySearch(store, input.query, input.realms),
     searchEntries: async (input) =>
@@ -352,6 +364,7 @@ function harness(): RealmAccessHarness<MemoryCaller> {
       'readFile',
       'listDirectory',
       'checkCapabilities',
+      'lint',
       'prerenderModule',
     ],
     async readWorkspace() {
