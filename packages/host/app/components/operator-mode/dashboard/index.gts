@@ -41,6 +41,7 @@ import {
   scrollNavItemIntoView,
   unreachableRealmServersMessage,
 } from '@cardstack/host/lib/workspace-list';
+import { gridColumnCount } from '@cardstack/host/utils/grid-column-count';
 import type MatrixService from '@cardstack/host/services/matrix-service';
 import type NetworkService from '@cardstack/host/services/network';
 import type OperatorModeStateService from '@cardstack/host/services/operator-mode-state-service';
@@ -61,7 +62,6 @@ import SectionHead from './section-head';
 import Workspace from './workspace';
 import {
   COLLAPSED_WORKSPACE_ROWS,
-  gridColumnCount,
   recentWorkspaceCount,
   sortByUpdatedAtDesc,
 } from './workspace-layout';

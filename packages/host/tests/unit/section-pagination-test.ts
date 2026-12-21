@@ -65,4 +65,18 @@ module('Unit | search | section pagination', function () {
     pagination.showMore(sid, 500, true);
     assert.strictEqual(pagination.getDisplayedCount(sid, 500, true), 103);
   });
+
+  test('rounding never passes the first server page', function (assert) {
+    let pagination = new SectionPagination();
+    pagination.setColumns(8);
+    pagination.focus(sid);
+    pagination.focus(null);
+    assert.strictEqual(
+      pagination.getDisplayedCount(sid, 300, true),
+      100,
+      'a section left at 100 after "Show only" is unticked stays at 100',
+    );
+    pagination.showMore(sid, 300, true);
+    assert.strictEqual(pagination.getDisplayedCount(sid, 300, true), 108);
+  });
 });

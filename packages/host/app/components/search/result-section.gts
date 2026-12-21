@@ -24,6 +24,7 @@ import { codeRefWithAbsoluteIdentifier } from '@cardstack/runtime-common/code-re
 
 import RealmURLTooltip from '@cardstack/host/components/realm-url-tooltip';
 import { urlForRealmLookup } from '@cardstack/host/lib/utils';
+import { gridColumnCount } from '@cardstack/host/utils/grid-column-count';
 import type CapabilitiesService from '@cardstack/host/services/capabilities';
 import type NetworkService from '@cardstack/host/services/network';
 import type RealmService from '@cardstack/host/services/realm';
@@ -68,7 +69,7 @@ const measureColumnsModifier = modifier(
     let observer = new ResizeObserver(() => {
       let style = getComputedStyle(element);
       if (style.display === 'grid') {
-        onColumnsChange(style.gridTemplateColumns.split(' ').length);
+        onColumnsChange(gridColumnCount(element));
       }
       if (token) {
         measureColumnsWaiter.endAsync(token);
@@ -326,7 +327,8 @@ export default class ResultSection extends Component<Signature> {
   // Recents rows go through FittedCardContainer, which writes an inline
   // `width: <single-strip width>px` unless @fullWidthItem is set. The mini
   // variant wants every row to fill the chooser's narrow envelope, same
-  // as strip-view does in the full search sheet.
+  // as strip-view does in the full search sheet, and a grid-view tile fills
+  // its column.
   get useFullWidthItem(): boolean {
     return this.viewClass === 'strip-view' || this.isMini || this.isGridView;
   }
@@ -751,6 +753,9 @@ export default class ResultSection extends Component<Signature> {
     </div>
     <style scoped>
       .search-result-block {
+        /* The cardsgrid-tile fitted format's size (170px × 250px). */
+        --_tile-width: 10.625rem;
+        --_tile-height: 15.625rem;
         display: flex;
         flex-direction: column;
         margin-bottom: var(--boxel-sp-lg);
@@ -767,17 +772,17 @@ export default class ResultSection extends Component<Signature> {
       .search-result-block--collapsed .show-more {
         display: none;
       }
-      /* Columns grow from the cardsgrid-tile size (170px × 250px) to share
-         the leftover width, so each row reaches the right edge. Recents rows
-         carry a realm caption under the tile, so their height stays auto. */
+      /* Columns grow from the tile width to share the leftover width, so
+         each row reaches the right edge. Recents rows carry a realm caption
+         under the tile, so their height stays auto. */
       .grid-view {
         grid-template-columns: repeat(
           auto-fill,
-          minmax(min(10.625rem, 100%), 1fr)
+          minmax(min(var(--_tile-width), 100%), 1fr)
         );
       }
       .grid-view:not(.recent-cards) {
-        grid-auto-rows: 15.625rem;
+        grid-auto-rows: var(--_tile-height);
       }
       .grid-view :deep(.create-new-button) {
         flex-direction: column;

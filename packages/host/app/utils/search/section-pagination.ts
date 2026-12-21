@@ -6,9 +6,11 @@ import {
   SECTION_SHOW_MORE_INCREMENT,
 } from '@cardstack/host/components/search/constants';
 
-// Rounds `count` up to whole rows of `columns` tiles.
+// Rounds `count` up to whole rows of `columns` tiles, but never past the
+// first server page, which would fetch another page only to fill a row.
 function toWholeRows(count: number, columns: number): number {
-  return Math.ceil(count / columns) * columns;
+  let rounded = Math.ceil(count / columns) * columns;
+  return Math.max(count, Math.min(rounded, SECTION_DISPLAY_LIMIT_FOCUSED));
 }
 
 /**
@@ -41,8 +43,8 @@ export class SectionPagination {
       ? SECTION_DISPLAY_LIMIT_FOCUSED
       : SECTION_DISPLAY_LIMIT_UNFOCUSED;
     const current = this.displayedCounts[sectionId] ?? initialLimit;
-    // A focused section keeps its first page whole (one server page), so
-    // only an unfocused one is rounded up to fill its last row.
+    // A focused section shows its first server page whole, so only an
+    // unfocused one is rounded up to fill its last row.
     const shown =
       isFocused || !columns ? current : toWholeRows(current, columns);
     return Math.min(shown, totalCount);
