@@ -7,15 +7,11 @@
 //
 // A definition records no field descriptions, so the answer names the module
 // and the description tells the model to read its source for what a field
-// means. The operations a definition declares are left out until a tool can
-// invoke one: a model told of an operation goes looking for a way to run it.
+// means. The operations a definition declares are left out: no tool invokes
+// one, and a model told of an operation goes looking for a way to run it.
 
 import type { McpTool } from '../types.ts';
-import {
-  isRealmRefusal,
-  type JsonApiDocument,
-  type RealmRefusal,
-} from '../realm-access.ts';
+import { isRealmRefusal, type RealmRefusal } from '../realm-access.ts';
 import { boundedResult } from '../limits.ts';
 import { refusedResult } from '../tool-results.ts';
 
@@ -45,7 +41,7 @@ export const cardSchemaTool: McpTool = {
       "- A field's `type` is `contains` (one value), `containsMany` (a list of values), `linksTo` (a link to one card) or `linksToMany` (links to several cards).",
       "- `fieldOrCard` is the field's own type, or for a link the card type it links to, as `{ module, name }`: pass it here to see that type's fields. `isPrimitive` is true for a value with no fields of its own, such as a string or a number.",
       '- `isComputed: true` marks a field the card computes from its other fields: it is read, never written.',
-      "- Fields have no descriptions. For what a field means, read the module's `.gts` source.",
+      "- Fields have no descriptions. For what a field means, read the module's source: a module at a URL is the file at that URL followed by `.gts`, in the same folder (`<workspace>/pet` is `pet.gts`).",
       "- Refused `forbidden`: you may not read the workspace's code. A workspace that shares only some of its cards with you keeps its definitions to itself.",
       "- Refused `unavailable`: the definition couldn't be read just now; `next` says when to call again. A definition the realm has to build first is rate-limited.",
       "- `truncated` is true when the fields were cut short to fit the result's size limit, and `cut` names the fields left out.",
@@ -96,7 +92,7 @@ export const cardSchemaTool: McpTool = {
     if (isRealmRefusal(outcome)) {
       return refusedResult(outcome, report);
     }
-    let { data } = outcome as JsonApiDocument;
+    let { data } = outcome;
     let attributes =
       (data && !Array.isArray(data) ? data.attributes : undefined) ?? {};
     return boundedResult<'fields', SchemaField>(

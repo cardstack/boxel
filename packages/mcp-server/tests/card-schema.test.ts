@@ -143,7 +143,7 @@ test("answers the type's fields, computed ones marked, as structured content and
   assert.equal(
     'operations' in (result.structuredContent ?? {}),
     false,
-    'no operations: no tool can invoke one yet',
+    'no operations: no tool invokes one',
   );
   assert.deepEqual(report, { truncated: false });
 });

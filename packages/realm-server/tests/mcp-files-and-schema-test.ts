@@ -4,6 +4,7 @@ import { basename, dirname } from 'path';
 import { v4 as uuidv4 } from 'uuid';
 import type { SuperTest, Test } from 'supertest';
 import {
+  RealmPaths,
   rri,
   type Realm,
   type VirtualNetwork,
@@ -65,6 +66,8 @@ const READER = '@mcp-files-reader:localhost';
 const STRANGER = '@mcp-files-stranger:localhost';
 // A user the realm lets in neither way.
 const OUTSIDER = '@mcp-files-outsider:localhost';
+
+const REALM_PATHS = new RealmPaths(new URL(REALM));
 
 const MCP = buildRegistry(SERVER).find(
   (resource) => resourcePath(resource) === MCP_RESOURCE_PATH,
@@ -227,7 +230,8 @@ module(basename(import.meta.filename), function (hooks) {
         inProcessHostFor(
           db,
           SERVER,
-          async (url) => (String(url).startsWith(REALM) ? realm : undefined),
+          async (url) =>
+            REALM_PATHS.inRealm(new URL(String(url))) ? realm : undefined,
           {
             realms: mounted,
             reconciler: makeTestReconciler(db, mounted),

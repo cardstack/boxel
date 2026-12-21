@@ -7,22 +7,18 @@
 //
 // What the tool decides itself is the shape of its input and of its answer.
 // It names each entry by its path in the workspace, so a folder's path can be
-// passed back as `folder`, and it never lists or enters `.git/` or `.history/`
-// (the connector's path rule, W8), whatever the realm holds.
+// passed back as `folder`, and it never lists or enters a `.git/` or
+// `.history/` folder: the connector's rule for paths, whatever the realm holds.
 
 import type { McpTool } from '../types.ts';
-import {
-  isRealmRefusal,
-  type JsonApiDocument,
-  type RealmRefusal,
-} from '../realm-access.ts';
+import { isRealmRefusal, type RealmRefusal } from '../realm-access.ts';
 import { boundedResult } from '../limits.ts';
 import { refusedResult } from '../tool-results.ts';
 
 export const LIST_FILES_TOOL_NAME = 'boxel_list_files';
 
-// The folders no tool lists or enters (W8).
-export const HIDDEN_FOLDERS: readonly string[] = ['.git', '.history'];
+// The folders the connector never lists or enters.
+const HIDDEN_FOLDERS: readonly string[] = ['.git', '.history'];
 
 const TITLE = 'List files';
 
@@ -45,7 +41,7 @@ export const listFilesTool: McpTool = {
       '- `workspace` is the workspace URL `boxel_list_workspaces` gives. `folder` is a path inside it, such as `Person/` or `notes/2026`; left out, the workspace root is listed.',
       "- Each entry has its `name`, its `path` in the workspace and its `kind`: `file` or `directory`. A folder's path ends in `/`: pass it as `folder` to list that folder. Folders are not listed recursively.",
       "- A card is stored as `<path>.json`; its URL is the workspace URL followed by its path without `.json`. A card's definition is a `.gts` module.",
-      "- Refused `not-found`: the folder is not there, or you may not list this workspace's files. A workspace that shares only some of its cards with you keeps its files to itself.",
+      "- Refused `not-found`: the folder is not there, or you may not list this workspace's files. Refused `forbidden`: you may not list this workspace's files. A workspace that shares only some of its cards with you keeps its files to itself.",
       "- `truncated` is true when the list was cut short to fit the result's size limit, and `cut` lists the paths left out.",
       '- Safe to call again: it changes nothing.',
     ].join('\n'),
@@ -83,7 +79,7 @@ export const listFilesTool: McpTool = {
     if (isRealmRefusal(outcome)) {
       return refusedResult(outcome, report);
     }
-    let { data } = outcome as JsonApiDocument;
+    let { data } = outcome;
     let listed = data && !Array.isArray(data) ? data : undefined;
     return boundedResult<'entries', FileEntry>(
       {
@@ -110,10 +106,14 @@ function folderOf(
       '`workspace` must be a workspace URL, as `boxel_list_workspaces` gives it',
     );
   }
+  let root = new URL(workspace);
+  if (hasHiddenSegment(decodedSegments(root.pathname))) {
+    return hiddenRefusal('`workspace`');
+  }
   if (typeof folder !== 'string') {
     return invalid('`folder` must be a path inside the workspace');
   }
-  if (URL.canParse(folder)) {
+  if (folder.includes('://')) {
     return invalid(
       '`folder` is a path inside the workspace, such as `Person/`, not a URL',
     );
@@ -122,20 +122,21 @@ function folderOf(
   if (segments.some((segment) => segment === '.' || segment === '..')) {
     return invalid('`folder` must not have a `.` or `..` segment');
   }
-  if (segments.some((segment) => HIDDEN_FOLDERS.includes(segment))) {
-    return invalid(
-      `\`folder\` must not be inside ${HIDDEN_FOLDERS.map((name) => `\`${name}/\``).join(' or ')}: the connector never lists them`,
-    );
+  if (hasHiddenSegment(segments)) {
+    return hiddenRefusal('`folder`');
   }
-  let root = new URL(workspace);
   root.search = '';
   root.hash = '';
   if (!root.pathname.endsWith('/')) {
     root.pathname = `${root.pathname}/`;
   }
   let path = segments.map((segment) => `${segment}/`).join('');
+  // Each segment is escaped as the realm unescapes a path (`decodeURI`), so
+  // a name with `&`, `+` or `,` reaches the folder it names: only what would
+  // end the path, `?` and `#`, is escaped as a component. The leading `./`
+  // keeps a first segment with a colon from reading as a URL scheme.
   let url = new URL(
-    segments.map((segment) => `${encodeURIComponent(segment)}/`).join(''),
+    `./${segments.map((segment) => `${encodePathSegment(segment)}/`).join('')}`,
     root,
   );
   return { url: url.href, path };
@@ -164,6 +165,32 @@ function entriesOf(
     });
   }
   return entries;
+}
+
+function encodePathSegment(segment: string): string {
+  return encodeURI(segment).replace(/[?#]/g, (character) =>
+    encodeURIComponent(character),
+  );
+}
+
+function decodedSegments(pathname: string): string[] {
+  return pathname.split('/').map((segment) => {
+    try {
+      return decodeURIComponent(segment);
+    } catch {
+      return segment;
+    }
+  });
+}
+
+function hasHiddenSegment(segments: readonly string[]): boolean {
+  return segments.some((segment) => HIDDEN_FOLDERS.includes(segment));
+}
+
+function hiddenRefusal(argument: string): RealmRefusal {
+  return invalid(
+    `${argument} must not be inside ${HIDDEN_FOLDERS.map((name) => `\`${name}/\``).join(' or ')}: the connector never lists them`,
+  );
 }
 
 function isHttpURL(text: string): boolean {

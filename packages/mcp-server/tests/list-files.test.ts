@@ -177,6 +177,29 @@ test('asks for a folder whose name needs escaping by its URL, and answers its pa
   );
 });
 
+test('asks for a folder whose name holds a character the realm keeps escaped by that character, so a listed path opens', async () => {
+  // The realm reads a URL's path with `decodeURI`, which leaves `%26`, `%2B`,
+  // `%2C` and the like escaped: a folder asked for so would name another.
+  for (let [folder, segment] of [
+    ['R&D', 'R&D'],
+    ['a+b', 'a+b'],
+    ['one,two', 'one,two'],
+    ['k=v;x', 'k=v;x'],
+    ['at@sign$', 'at@sign$'],
+    ['what?', 'what%3F'],
+    ['no#1', 'no%231'],
+    ['time:12', 'time:12'],
+  ]) {
+    let seen: { input?: ListDirectoryInput } = {};
+    let result = await call(
+      { workspace: WORKSPACE, folder: `${folder}/` },
+      answering(listing(`${WORKSPACE}${segment}/`, []), seen),
+    );
+    assert.equal(result.isError, undefined, folder);
+    assert.deepEqual(seen.input, { url: `${WORKSPACE}${segment}/` }, folder);
+  }
+});
+
 test('never lists .git or .history, whatever the realm answers', async () => {
   let result = await call(
     { workspace: WORKSPACE },
@@ -199,11 +222,16 @@ test('never lists .git or .history, whatever the realm answers', async () => {
 
 test('refuses a folder it never enters, a dot segment, a URL and a workspace that is no URL, without asking the realm', async () => {
   for (let [args, pattern] of [
-    [{ workspace: WORKSPACE, folder: '.git' }, /\.git\//],
+    [
+      { workspace: WORKSPACE, folder: '.git' },
+      /`folder` must not be inside `\.git\/`/,
+    ],
     [{ workspace: WORKSPACE, folder: 'a/.history/b' }, /\.history\//],
     [{ workspace: WORKSPACE, folder: '../other' }, /`\.` or `\.\.`/],
     [{ workspace: WORKSPACE, folder: 'a/./b' }, /`\.` or `\.\.`/],
     [{ workspace: WORKSPACE, folder: `${WORKSPACE}Person/` }, /not a URL/],
+    [{ workspace: `${WORKSPACE}.history/` }, /`workspace` must not be inside/],
+    [{ workspace: `${WORKSPACE}a/%2Egit/` }, /`workspace` must not be inside/],
     [{ workspace: WORKSPACE, folder: 7 }, /path inside the workspace/],
     [{ workspace: 'notes' }, /workspace URL/],
     [{ workspace: 'file:///etc/' }, /workspace URL/],
