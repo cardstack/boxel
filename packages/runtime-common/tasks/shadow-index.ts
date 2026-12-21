@@ -57,9 +57,8 @@ export interface ShadowIndexResult extends JSONTypes.Object {
 // end to end before there is anything to compare.
 export const NODE_PRODUCER_UNAVAILABLE = 'node-producer-unavailable';
 
-// How long a realm's `shadow_index` rows are kept. Routing a definition to
-// Node needs two weeks of matching traffic (spec 4.2), so this keeps twice
-// that.
+// How long a realm's `shadow_index` rows are kept: twice the two weeks of
+// matching traffic a definition needs before it is indexed in Node.
 export const SHADOW_INDEX_RETENTION_MS = 28 * 24 * 60 * 60 * 1000;
 
 // URLs recorded per statement, which bounds the statement's bind parameters.

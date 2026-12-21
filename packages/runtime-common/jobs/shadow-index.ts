@@ -4,9 +4,9 @@ import type { SpawningIndexPass } from './prerender-html.ts';
 import type { ShadowIndexArgs } from '../tasks/shadow-index.ts';
 import { jobIdentity } from '../utils.ts';
 
-// The stage 1 shadow indexer runs as its own queue job, beside the browser
-// indexer and off its critical path (spec 4.1 of the Indexing Speed Up
-// project). An index pass enqueues a `shadow_index` job for its invalidation
+// The shadow indexer runs the Node indexer as its own queue job, beside the
+// browser indexer, which stays the indexer of record, and off its critical
+// path. An index pass enqueues a `shadow_index` job for its invalidation
 // set; the job waits until the pass's commit is on the `realm_index_commits`
 // ledger, then checks each URL and records a verdict in `shadow_index`. The
 // job never writes `boxel_index`, and nothing a pass does waits on it or fails
