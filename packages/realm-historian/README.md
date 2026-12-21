@@ -483,8 +483,9 @@ HEAD after 0.2, 0.4, 0.8, 1.6 and 3.2 s (`missingObjectRetryDelaysMs`), and
 lists the object directories first, which may refresh what the host's
 client cached. Each retry logs a warning on `realm-historian:reader`, and a
 read that then succeeds logs how long it took. A revision that doesn't
-exist answers `revision-not-found` at once, and a corrupt object fails at
-once.
+exist answers `revision-not-found` once the last minute's commits on `main`
+can be read, which is at once unless one of them is itself still missing,
+and a corrupt object fails at once.
 
 ## Scripts
 
