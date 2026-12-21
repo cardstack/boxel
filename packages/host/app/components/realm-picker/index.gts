@@ -194,7 +194,9 @@ export default class RealmPicker extends Component<Signature> {
         letter-spacing: var(--boxel-lsp-sm);
       }
       .loading {
-        color: var(--muted-foreground);
+        /* The search bar is dark in either theme (its background is
+           --foreground), so --muted-foreground would fail contrast here. */
+        color: var(--boxel-450);
       }
       .static-label {
         font-weight: 500;
