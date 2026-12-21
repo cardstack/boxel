@@ -111,8 +111,7 @@ function buildReverseIndex(h) {
   let revEdge = new Uint32Array(totalRev);
   let cursor = new Uint32Array(h.nodeCount);
   // Walk forward edges, assigning each to its destination's slot
-  let nodeIdx = 0;
-  for (nodeIdx = 0; nodeIdx < h.nodeCount; nodeIdx++) {
+  for (let nodeIdx = 0; nodeIdx < h.nodeCount; nodeIdx++) {
     let eStart = h.edgeOffsets[nodeIdx];
     let eEnd = h.edgeOffsets[nodeIdx + 1];
     for (let eo = eStart; eo < eEnd; eo += h.EF) {

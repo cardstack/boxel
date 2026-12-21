@@ -171,7 +171,7 @@ export async function setupIndex(
 
   let versionRows: TestRealmGenerationsRow[];
   let workingRows: TestIndexRow[] = [];
-  let productionRows: TestIndexRow[] = [];
+  let productionRows: TestIndexRow[];
   if (!maybeWorkingProductionRows) {
     versionRows = [{ realm_url: testRealmURL, current_generation: 1 }];
     productionRows = maybeVersionRows as TestIndexRow[];

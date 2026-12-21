@@ -73,7 +73,7 @@ function makeMinimalPng(width: number, height: number): Uint8Array {
   zlib[zi++] = (adler >> 24) & 0xff;
   zlib[zi++] = (adler >> 16) & 0xff;
   zlib[zi++] = (adler >> 8) & 0xff;
-  zlib[zi++] = adler & 0xff;
+  zlib[zi] = adler & 0xff;
 
   let idatChunk = buildChunk('IDAT', zlib);
 

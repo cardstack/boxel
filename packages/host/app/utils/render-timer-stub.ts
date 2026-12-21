@@ -59,7 +59,7 @@ function recordBlockedTimer(
       : undefined;
   let callbackName =
     typeof args[0] === 'function' && args[0].name ? args[0].name : undefined;
-  let stack: string | null = null;
+  let stack: string | null;
   try {
     stack = new Error(`Timer blocked during prerender (${type})`).stack ?? null;
   } catch {

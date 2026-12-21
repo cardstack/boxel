@@ -1095,8 +1095,8 @@ export default class ClientTelemetryService
   }
 
   #currentCardContext(): { cardId: string; realm: TelemetryRealm } {
-    let cardId = '';
-    let realm: TelemetryRealm = null;
+    let cardId: string;
+    let realm: TelemetryRealm;
     try {
       let items = this.operatorModeStateService.topMostStackItems();
       let top = items[items.length - 1];

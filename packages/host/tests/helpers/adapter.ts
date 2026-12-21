@@ -263,7 +263,7 @@ export class TestRealmAdapter implements RealmAdapter {
 
     let value = content.content;
 
-    let fileRefContent: string | Uint8Array = '';
+    let fileRefContent: string | Uint8Array;
 
     if (value instanceof Uint8Array) {
       fileRefContent = value;
