@@ -424,52 +424,57 @@ module('Acceptance | realm config | Automations', function (hooks) {
         .hasText('1–10 of 14, most recently run first');
     });
 
-    test('a run that starts keeps the order the reader is paging through until the reader goes back to the first page', async function (assert) {
+    test('the first page follows the order, and a later page keeps the order the reader is paging through until the reader goes back to the first page', async function (assert) {
       let a = automationAt;
       let many = twelveAutomations();
       answer = { status: 200, data: many };
       await visitConfig();
       await waitFor('[data-test-realm-automation]');
-      let firstPage = [11, 10, 9, 8, 7, 6, 5, 4, 3, 2].map(a);
-      assert.deepEqual(listedIds(), firstPage);
+      assert.deepEqual(listedIds(), [11, 10, 9, 8, 7, 6, 5, 4, 3, 2].map(a));
 
-      // The automation listed last starts a run, which makes it the most
-      // recently run.
-      answer = {
-        status: 200,
-        data: many.map((automation) =>
-          automation.id === a(0)
-            ? summary(a(0), {
+      let running = (ids: Record<string, string>) =>
+        many.map((automation) =>
+          ids[automation.id]
+            ? summary(automation.id, {
                 ...(automation.attributes as Record<string, unknown>),
                 currentRun: {
-                  runId: 'run-a0',
-                  startedAt: '2031-01-01T00:00:00.000Z',
+                  runId: `run-${automation.id}`,
+                  startedAt: ids[automation.id],
                   milestone: null,
                   task: null,
                 },
               })
             : automation,
-        ),
+        );
+      let runningCount = (n: number) =>
+        waitUntil(() =>
+          document
+            .querySelector(
+              '[data-test-realm-automations-show] input[value="running"]',
+            )
+            ?.closest('label')
+            ?.textContent?.includes(String(n)),
+        );
+
+      // On the first page, the automation listed last starts a run, which
+      // makes it the most recently run.
+      answer = {
+        status: 200,
+        data: running({ [a(0)]: '2031-01-01T00:00:00.000Z' }),
       };
       sendRealmEvent({
         eventName: 'job',
-        runId: 'run-a0',
+        runId: `run-${a(0)}`,
         automation: a(0),
         state: 'running',
         step: 'script',
       });
-      await waitUntil(() =>
-        document
-          .querySelector(
-            '[data-test-realm-automations-show] input[value="running"]',
-          )
-          ?.closest('label')
-          ?.textContent?.includes('1'),
-      );
+      await runningCount(1);
+      await waitUntil(() => listedIds()[0] === a(0));
       assert.deepEqual(
         listedIds(),
-        firstPage,
-        'the page the reader reads keeps its rows',
+        [0, 11, 10, 9, 8, 7, 6, 5, 4, 3].map(a),
+        'the first page sorts again on every read',
       );
 
       await click(
@@ -477,12 +482,34 @@ module('Acceptance | realm config | Automations', function (hooks) {
       );
       assert.deepEqual(
         listedIds(),
-        [a(1), a(0)],
-        'the next page lists the rows that followed, with none skipped',
+        [a(2), a(1)],
+        'the next page lists the rows that followed the first page',
+      );
+
+      // On the second page, another automation starts a run.
+      answer = {
+        status: 200,
+        data: running({
+          [a(0)]: '2031-01-01T00:00:00.000Z',
+          [a(1)]: '2031-01-02T00:00:00.000Z',
+        }),
+      };
+      sendRealmEvent({
+        eventName: 'job',
+        runId: `run-${a(1)}`,
+        automation: a(1),
+        state: 'running',
+        step: 'script',
+      });
+      await runningCount(2);
+      assert.deepEqual(
+        listedIds(),
+        [a(2), a(1)],
+        'the page the reader reads keeps its rows',
       );
       assert
         .dom(
-          `[data-test-realm-automation="${a(0)}"] [data-test-realm-automation-state="Running"]`,
+          `[data-test-realm-automation="${a(1)}"] [data-test-realm-automation-state="Running"]`,
         )
         .exists();
 
@@ -491,8 +518,8 @@ module('Acceptance | realm config | Automations', function (hooks) {
       );
       assert.deepEqual(
         listedIds(),
-        [0, 11, 10, 9, 8, 7, 6, 5, 4, 3].map(a),
-        'back on the first page, the running automation leads',
+        [1, 0, 11, 10, 9, 8, 7, 6, 5, 4].map(a),
+        'back on the first page, the latest run leads',
       );
     });
 

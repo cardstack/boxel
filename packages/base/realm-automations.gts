@@ -825,8 +825,8 @@ export default class RealmAutomations extends GlimmerComponent<RealmAutomationsS
   // The ids of the automations Show lists, in the order the reader last saw
   // them sorted. The list is read again on every run event, and Most
   // recently run moves an automation to the top when its run starts, so
-  // while the list has more than one page the section keeps this order until
-  // the reader changes Sort or Show or goes back to the first page.
+  // once the reader pages past the first page the section keeps this order
+  // until the reader changes Sort or Show or goes back to the first page.
   // Otherwise a row could move onto a page the reader already read, and
   // paging forward would skip it or show another row twice.
   @tracked private heldOrder: string[] = [];
@@ -1074,13 +1074,15 @@ export default class RealmAutomations extends GlimmerComponent<RealmAutomationsS
     this.heldOrder = this.sortedIds;
   }
 
-  // After a read, keeps the order the reader saw: an automation Show no
-  // longer lists drops out, and one it lists now for the first time goes
-  // after the others. A list that fits on one page has no page to skip a row
-  // on, so it is sorted again instead.
+  // After a read, keeps the order the reader saw on a later page: an
+  // automation Show no longer lists drops out, and one it lists now for the
+  // first time goes after the others. On the first page, or when the list
+  // fits on one page, no row can move onto a page the reader already read,
+  // so the list is sorted again instead, and the order the reader pages
+  // forward from is the one the first page showed last.
   private holdOrder() {
     let sorted = this.sortedIds;
-    if (sorted.length <= AUTOMATION_PAGE_SIZE) {
+    if (sorted.length <= AUTOMATION_PAGE_SIZE || this.currentPage === 1) {
       this.heldOrder = sorted;
       return;
     }
