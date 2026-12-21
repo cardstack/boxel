@@ -1,0 +1,190 @@
+// The module IR: what the Node parser writes for one module. It is the first
+// of the two layers of a module definition (the resolved definition is the
+// second), and it records only what the module's authored source says, never
+// what it means. Lint, the shadow and the resolver read it; nothing outside the
+// indexer does, so it promises no compatibility beyond one `indexer_version`.
+//
+// These types follow the Module IR format document of the Indexing Speed Up
+// project. Any change to them changes `indexer_version`, so no code ever reads
+// an IR written by different code, and there is no version field.
+
+export interface ModuleIR {
+  moduleURL: string;
+  // The content hash of the bytes parsed (`computeContentHash`).
+  contentHash: string;
+  imports: ImportBinding[];
+  exports: ExportEntry[];
+  // Exported and module-private, in source order.
+  classes: ClassIR[];
+  // Exported BXL `def` literals.
+  helpers: HelperIR[];
+  // Local name → lifted SVG markup, for template-literal icons.
+  icons: Record<string, string>;
+  // Every marker, in source order, including those also referenced in place.
+  unread: Unread[];
+  // Present only when the module doesn't parse at all; every other list is
+  // then empty.
+  parseError?: { message: string; span: Span };
+}
+
+export interface ImportBinding {
+  local: string;
+  // As written: './money', '@cardstack/base/card-api'.
+  specifier: string;
+  imported: string | 'default' | '*';
+}
+
+export type ExportEntry =
+  // export class X, export { A as B }, export default
+  | { exported: string; local: string }
+  // export { A } from './x'. `export * from './x'` is exported '*' and
+  // imported '*'; `export * as ns from './x'` is exported 'ns', imported '*'.
+  | { exported: string; from: { specifier: string; imported: string } };
+
+// Every reference to another binding. The resolver turns it into a CodeRef.
+export type Ref =
+  | { kind: 'local'; name: string }
+  | { kind: 'import'; specifier: string; imported: string | 'default' }
+  // ns.Name on a namespace import
+  | { kind: 'namespace'; specifier: string; member: string };
+
+export interface ClassIR {
+  // The binding name; 'default' for `export default class {}` and for a
+  // default export built by a call, since no binding can have that name.
+  local: string;
+  form: 'class' | 'enumField';
+  // For enumField, the Base argument. A class built by any other call
+  // through `markDefinition` is recorded with a `class-factory` marker here.
+  extends: Ref | Unread;
+  // enumField wrapped in markDefinition.
+  marked?: true;
+  displayName?: string;
+  // A local name hits `icons`; a Ref is imported and lifted by the resolver.
+  icon?: { local: string } | Ref | Unread;
+  // Declaration order.
+  fields: FieldIR[];
+  operations: OperationIR[];
+  // static [primitive] declared on this class.
+  primitive?: true;
+  // The static [fieldSerializer] literal; the resolver checks it against the
+  // serializer registry (ADR 065).
+  serializerName?: string | Unread;
+  overrides: ('serialize' | 'deserialize' | 'queryableValue' | 'formatQuery')[];
+  span: Span;
+}
+
+export interface FieldIR {
+  name: string;
+  call: 'contains' | 'containsMany' | 'linksTo' | 'linksToMany';
+  type: Ref | Unread;
+  // linksTo(() => Customer)
+  thunk: boolean;
+  options: {
+    computeVia?: FormulaIR | Unread;
+    // A single string is stored as a one-item array.
+    searchable?: true | string[];
+    // $this.<path> interpolations kept as strings.
+    query?: JsonLike;
+    description?: string;
+    eager?: boolean;
+  };
+  // Keys outside the supported options; `configuration` is not recorded.
+  unknownOptions: Unread[];
+  span: Span;
+}
+
+export interface FormulaIR {
+  // bxl`…`, bxl(fx`…`), bxl(jq`…`)
+  mode: 'tag' | 'fx' | 'jq';
+  // The literal's text; BXL's own \(…) kept verbatim.
+  source: string;
+  // bxl.with({ … }) keys, in source order; {} without with.
+  with: Record<string, Ref>;
+  // { as: X } on the call form.
+  as?: Ref;
+  span: Span;
+}
+
+export interface HelperIR {
+  // Must equal defName; lint enforces it, the resolver rejects otherwise.
+  exported: string;
+  // Read from the def in the literal.
+  defName: string;
+  mode: 'fx' | 'jq';
+  source: string;
+  span: Span;
+}
+
+export interface OperationIR {
+  name: string;
+  // The object literal, handed to today's operation lowering.
+  declaration: JsonLike | Unread;
+  span: Span;
+}
+
+export interface Unread {
+  kind: 'unread';
+  reason: UnreadReason;
+  span: Span;
+}
+
+// UTF-16 offsets into the authored source.
+export interface Span {
+  start: number;
+  end: number;
+}
+
+export type JsonLike =
+  | null
+  | boolean
+  | number
+  | string
+  | JsonLike[]
+  | { [key: string]: JsonLike };
+
+// One code per rejecting form of the supported definition syntax. These codes
+// reach lint messages, the backlog and the codemod's comments, so each is a
+// stable string.
+export const unreadReasons = [
+  // `extends` is a call, a class expression or any non-reference
+  'non-literal-extends',
+  // A class built by a function other than enumField / markDefinition
+  'class-factory',
+  // A @field whose initializer isn't one of the four field calls
+  'field-initializer',
+  // A field type that isn't an identifier, a thunk or ns.Name
+  'non-reference-type',
+  // computeVia is a JavaScript function
+  'js-compute',
+  // ${} inside a BXL literal, or BXL built by concatenation
+  'bxl-interpolation',
+  // bxl('…'), expression or expr
+  'bxl-string-form',
+  // bxl.with argument isn't a spread-free object of import references
+  'with-not-literal',
+  // Field options aren't a spread-free object literal
+  'options-not-literal',
+  // An option key outside the supported options
+  'unknown-option',
+  // searchable, query, description or eager holds a non-literal
+  'non-literal-option',
+  // static displayName isn't a string literal
+  'non-literal-display-name',
+  // static icon isn't a reference
+  'non-literal-icon',
+  // [serialize], [deserialize], [queryableValue] or [formatQuery] outside the
+  // base realm (ADR 065)
+  'serializer-override',
+  // static [fieldSerializer] isn't a string literal
+  'non-literal-serializer',
+  // An @operation outside the forms operation lowering accepts
+  'operation-form',
+  // A platform function assigned to another binding, passed as an argument,
+  // wrapped, or reached through a computed member (ADR 066 §1.3)
+  'platform-name-not-static',
+  // A bxl(fx/jq, …) call whose second argument isn't { as: Identifier }
+  // (ADR 066 §1.8)
+  'bxl-options',
+] as const;
+
+export type UnreadReason = (typeof unreadReasons)[number];
