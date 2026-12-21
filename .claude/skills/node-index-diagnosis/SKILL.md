@@ -44,7 +44,7 @@ For staging and production, read `aws-access` first (the AWS session, the SSM po
 - **Isolation.** The job reads `boxel_index` and `realm_index_commits` and writes only `shadow_index`. A failed or timed-out job (`jobs.status = 'rejected'`) affects nothing but its own rows.
 - **Retention.** Each job deletes its realm's `shadow_index` rows older than 28 days. Deleting a realm deletes its shadow rows and cancels its shadow jobs. A cancelled job that was recording verdicts at that moment can still commit a few rows for the deleted realm; nothing later deletes them, and they are harmless.
 
-Turning the shadow on in an environment takes both halves: `SHADOW_INDEX=true` on the workers, and at least one shadow-index worker. The staging and production start scripts pass `--shadowIndexCount` from `WORKER_SHADOW_INDEX_COUNT` (default 0), so set that in the task definition beside `SHADOW_INDEX`. The worker manager's startup log and readiness JSON (`shadowIndexWorkers`) report the count. Locally, `WORKER_SHADOW_INDEX_COUNT=1 SHADOW_INDEX=true mise run dev` does both.
+Turning the shadow on in an environment takes both halves: `SHADOW_INDEX=true` on the workers, and at least one shadow-index worker. The staging and production start scripts pass `--shadowIndexCount` from `WORKER_SHADOW_INDEX_COUNT` (default 0), so set that in the task definition beside `SHADOW_INDEX`. The worker manager's startup log and readiness JSON (`shadowIndexWorkers`) report the count. **A shadow-index worker takes memory from the indexing workers in its task**: the worker manager divides the task's memory evenly across every worker it starts (`workerHeapLimitMb`), shadow workers included, so one shadow worker added to a task of two cuts each indexing worker's heap by about a third. Raise the task's memory with the count, keeping each worker's heap where it was (`prerender-sizing` has the arithmetic). Locally, `WORKER_SHADOW_INDEX_COUNT=1 SHADOW_INDEX=true mise run dev` does both.
 
 ## The `shadow_index` table
 
@@ -80,7 +80,7 @@ SELECT status, count(*), min(created_at), max(finished_at)
 ```
 
 - **No rows at all:** the flag is off (`SHADOW_INDEX` not `true` on the workers), or no index pass ran. Check the worker's environment in the task definition.
-- **Only `unfulfilled`, growing:** the flag is on but no shadow-index worker is running. Check the worker manager's `--shadowIndexCount`, and the worker boot line `starting worker ... (shadow index only)` in the worker logs.
+- **Only `unfulfilled`, growing:** the flag is on but no shadow-index worker is running. A shadow backlog never shows in `/_queue-status`, whose `pending` leaves shadow jobs out because no other worker can claim them. Check the worker manager's `--shadowIndexCount`, and the worker boot line `starting worker ... (shadow index only)` in the worker logs.
 - **`rejected` jobs:** the job failed. Read `jobs.result` for the error and `job_reservations.completion_reason` for how the attempt ended. Indexing is unaffected either way.
 
 ### Why has a card no shadow rows?
@@ -174,4 +174,3 @@ A job whose wait stopped on a pass also logs a warning naming the pass: `shadow_
 - **`aws-access`**: prerequisite for any staging or production query.
 - **`tail-logs`**: the Loki wrapper used above.
 - **`indexing-diagnostics`**: the browser indexer's side of a row, including `diagnostics.indexVisitClientMs`, which `browser_cost_ms` copies.
-- **`bxl-engine`**, [translator reason codes](../bxl-engine/references/translator-reasons.md): what each code means when the `computeVia` translator rejects a definition. Grouping a realm's backlog by reason starts there.

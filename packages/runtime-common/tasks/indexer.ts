@@ -746,13 +746,11 @@ function spawnShadowIndex(
   log: TaskArgs['log'],
   {
     realmURL,
-    realmUsername,
     jobInfo,
     run,
     invalidations,
   }: {
     realmURL: string;
-    realmUsername: string;
     jobInfo: JobInfo | undefined;
     run: IndexRunner;
     invalidations: string[];
@@ -764,7 +762,6 @@ function spawnShadowIndex(
   }
   void enqueueShadowIndexJob(queuePublisher, {
     realmURL,
-    realmUsername,
     urls: invalidations,
     spawningIndexPass: spawningIndexPassFor(jobInfo, passId),
     jobInfo,
@@ -928,7 +925,6 @@ const fromScratchIndex: Task<FromScratchArgs, FromScratchResult> = ({
       fromScratch;
     spawnShadowIndex(queuePublisher, log, {
       realmURL,
-      realmUsername,
       jobInfo,
       run: currentRun,
       invalidations,
@@ -1227,7 +1223,6 @@ const incrementalIndex: Task<
     } = pass;
     spawnShadowIndex(queuePublisher, log, {
       realmURL,
-      realmUsername,
       jobInfo,
       run: currentRun,
       invalidations,

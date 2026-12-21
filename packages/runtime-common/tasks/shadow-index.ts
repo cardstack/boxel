@@ -1,5 +1,5 @@
 import type * as JSONTypes from 'json-typescript';
-import type { Task, WorkerArgs } from './index.ts';
+import type { Task } from './index.ts';
 import {
   addExplicitParens,
   jobIdentity,
@@ -19,14 +19,19 @@ import {
   parseSpawningIndexPasses,
   type SpawningIndexPass,
 } from '../jobs/prerender-html.ts';
-import { mergeShadowIndexUrls } from '../jobs/shadow-index.ts';
+import {
+  MAX_SHADOW_INDEX_PASSES,
+  MAX_SHADOW_INDEX_URLS,
+  mergeShadowIndexUrls,
+} from '../jobs/shadow-index.ts';
 import { awaitSpawningPasses } from '../index-runner/prerender-html-visit.ts';
 import { isObjectLike } from './indexer.ts';
 import { emitNodeIndex } from '../node-index-log.ts';
 
 export { shadowIndex };
 
-export interface ShadowIndexArgs extends WorkerArgs {
+export interface ShadowIndexArgs extends JSONTypes.Object {
+  realmURL: string;
   // The URLs the spawning passes indexed, never a render-only dependent.
   // Merged across coalesced publishes.
   urls: string[];
@@ -39,9 +44,8 @@ export interface ShadowIndexArgs extends WorkerArgs {
   // How many publishes were merged into this job while it sat pending, or
   // null for none. Log correlation only.
   coalescedPublishes: number | null;
-  // URLs a merge left out because the job already carried
-  // `MAX_SHADOW_INDEX_URLS`, or null for none (see
-  // `chooseShadowIndexCoalesceDecision`).
+  // URLs left out because the job would have carried more than
+  // `MAX_SHADOW_INDEX_URLS`, on enqueue or on a merge, or null for none.
   droppedUrls: number | null;
 }
 
@@ -68,36 +72,17 @@ export const SHADOW_INDEX_RETENTION_MS = 28 * 24 * 60 * 60 * 1000;
 // URLs recorded per statement, which bounds the statement's bind parameters.
 const RECORD_CHUNK_SIZE = 500;
 
-// The most URLs, and spawning passes, a merge leaves on one pending job. A
-// realm whose shadow jobs aren't being claimed (the flag on with no
-// shadow-index worker running) otherwise grows one job row without bound.
-// A pass is enqueued only after it commits, so a dropped pass costs the job
-// nothing it waits on; the oldest go first.
-export const MAX_SHADOW_INDEX_URLS = 100_000;
-export const MAX_SHADOW_INDEX_PASSES = 100;
-
 function parseShadowIndexArgs(args: unknown): ShadowIndexArgs | undefined {
   if (!isObjectLike(args)) {
     return undefined;
   }
-  let {
-    realmURL,
-    realmUsername,
-    urls,
-    spawningIndexPasses,
-    coalescedPublishes,
-    droppedUrls,
-  } = args;
-  if (
-    typeof realmURL !== 'string' ||
-    typeof realmUsername !== 'string' ||
-    !Array.isArray(urls)
-  ) {
+  let { realmURL, urls, spawningIndexPasses, coalescedPublishes, droppedUrls } =
+    args;
+  if (typeof realmURL !== 'string' || !Array.isArray(urls)) {
     return undefined;
   }
   return {
     realmURL,
-    realmUsername,
     urls: urls.filter((url): url is string => typeof url === 'string'),
     spawningIndexPasses: parseSpawningIndexPasses(spawningIndexPasses) ?? [],
     coalescedPublishes:
@@ -141,7 +126,6 @@ export function chooseShadowIndexCoalesceDecision(
     let dropped = Math.max(0, urls.length - MAX_SHADOW_INDEX_URLS);
     let merged: ShadowIndexArgs = {
       realmURL: existing.realmURL,
-      realmUsername: incoming.realmUsername,
       urls: urls.slice(0, MAX_SHADOW_INDEX_URLS),
       spawningIndexPasses: unionPasses(
         existing.spawningIndexPasses,

@@ -49,6 +49,14 @@ export function shadowIndexConcurrencyGroup(realmURL: string): string {
 // progress, not how long it runs.
 export const SHADOW_INDEX_JOB_TIMEOUT_SEC = 10 * 60;
 
+// The most URLs, and spawning passes, one job carries, whether a pass enqueues
+// it or a publish merges into it. A realm whose shadow jobs aren't being
+// claimed (the flag on with no shadow-index worker running) otherwise grows
+// one job row without bound. A pass is enqueued only after it commits, so a
+// dropped pass costs the job nothing it waits on; the oldest go first.
+export const MAX_SHADOW_INDEX_URLS = 100_000;
+export const MAX_SHADOW_INDEX_PASSES = 100;
+
 // The union of two URL lists, in first-seen order.
 export function mergeShadowIndexUrls(
   existing: string[],
@@ -66,14 +74,12 @@ export function enqueueShadowIndexJob(
   queuePublisher: QueuePublisher,
   {
     realmURL,
-    realmUsername,
     urls,
     spawningIndexPass,
     jobInfo,
     log,
   }: {
     realmURL: string;
-    realmUsername: string;
     urls: string[];
     spawningIndexPass: SpawningIndexPass | null;
     jobInfo: JobInfo | undefined;
@@ -83,13 +89,16 @@ export function enqueueShadowIndexJob(
   if (!shadowIndexEnabled || urls.length === 0) {
     return Promise.resolve();
   }
+  // A pass bigger than the cap (a from-scratch pass of a large realm) is
+  // capped here as a merge would cap it, and counts what it drops the same
+  // way.
+  let dropped = Math.max(0, urls.length - MAX_SHADOW_INDEX_URLS);
   let args: ShadowIndexArgs = {
     realmURL,
-    realmUsername,
-    urls,
+    urls: urls.slice(0, MAX_SHADOW_INDEX_URLS),
     spawningIndexPasses: spawningIndexPass ? [spawningIndexPass] : [],
     coalescedPublishes: null,
-    droppedUrls: null,
+    droppedUrls: dropped || null,
   };
   let publish: Promise<unknown>;
   try {

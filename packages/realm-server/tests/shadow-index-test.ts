@@ -197,6 +197,10 @@ module(basename(import.meta.filename), function (hooks) {
       'in the realm’s own shadow group',
     );
     assert.deepEqual(job.args.urls, [mango], 'for the indexed URL');
+    assert.notOk(
+      'realmUsername' in job.args,
+      'naming no realm user, which the job never reads',
+    );
     assert.strictEqual(job.args.spawningIndexPasses.length, 1);
     let [pass] = job.args.spawningIndexPasses;
     let commits = (await dbAdapter.execute(
@@ -254,7 +258,6 @@ module(basename(import.meta.filename), function (hooks) {
       timeout: 60,
       args: {
         realmURL: realm.url,
-        realmUsername: 'test_realm',
         urls: [mango, vangogh, `${testRealm}missing.json`],
         spawningIndexPasses: [{ jobId: spawner.id, passId }],
         coalescedPublishes: null,
