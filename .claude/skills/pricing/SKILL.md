@@ -505,17 +505,25 @@ their other runs' checks, and in order:
    **Unsettled batches hold too** (`creditsHeldByUnsettledAIBatches` in
    `runtime-common/ai-batches.ts`). A batch is billed only when the settle job
    settles it, after its run has stopped holding. From then until
-   `settled_at` is set, it holds `ai_batches.reserved_credits`, the
-   reservation it took on its run's `aiCredits` cap, against the person it
-   is billed to (the balance) and, unless a Run now submitted it, against its
-   automation (the caps). While its run's own hold still counts, that hold
+   `settled_at` is set, it holds `ai_batches.held_credits` against the person
+   it is billed to (the balance) and, unless a Run now submitted it, against
+   its automation (the caps). That is a pessimistic estimate of its bill
+   (`aiBatchHoldEstimate`): twice the most any of the automation's last 20
+   billed batches cost per request (`billed_usd / request_count`, leaving out
+   one billed at its estimate), times its request count, and no more than
+   `reserved_credits`, the worst case it reserved on its run's `aiCredits`
+   cap, which it holds when no batch of the automation has been billed yet.
+   Wherever a run's spending and reservations are counted against its
+   estimate or the balance (`runAICommitted` in `automation-runs.ts`), a
+   recorded batch's reservation counts at its `held_credits`; only the cap
+   counts the worst case (ADR 067 §1.1). While its run's own hold still counts, that hold
    covers the batch, so the batch holds nothing then. A run's batches
    together hold no more than its `ai_hold_credits` while what it has spent
    and reserved is within that. The admission of the run's own next pass
    leaves its batches out of the balance check, since the pass holds at
    least what the run has spent and reserved. The credit caps check leaves them out
    (`excludeRunId`): they are part of the run that check already let start
-   (ADR 067 §1.3). A row with no `reserved_credits` holds
+   (ADR 067 §1.3). A row with neither holds
    the reservation its run's row names (`ai_reservations`), or failing that
    twice `estimated_usd` in credits (the estimate is the most the batch can
    be billed, so this covers its own bill with headroom; when the run's next

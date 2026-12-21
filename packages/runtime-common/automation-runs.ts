@@ -748,8 +748,9 @@ export const UNRELEASED_RUN_HOLD_SECONDS = 60 * 60;
 // batch once it ends, and from then the balance shows it (ADR 067 §1.2).
 // What its admission recorded covers its AI with an estimate from its
 // automation's past runs (`ai_hold_credits`, 0 with no history). It also
-// holds what it has spent and reserved past that estimate, since each
-// reservation that goes past it is checked against the balance
+// holds what it has spent and reserved past that estimate, each batch at
+// what it holds (`runAICommitted`), since each reservation that goes past it
+// is checked against the balance
 // (`reserveRunAICreditsWithinBalance`); a request whose cost couldn't be
 // learned adds its reservation to `ai_credits_spent` but charges nothing, so
 // the hold keeps covering it. A run admitted before runs recorded an estimate
@@ -770,8 +771,34 @@ export async function creditsHeldByRunsInFlight(
 // What a run aliased `r`, joined to its ledger AI charges as `ai`, holds
 // before the floor at 0 (see `creditsHeldByRunsInFlight`).
 const RUN_HOLD = [
-  '(r.cost_ceiling_credits + CASE WHEN r.ai_hold_credits IS NOT NULL THEN GREATEST(r.ai_credits_spent + r.ai_credits_reserved - r.ai_hold_credits, 0) ELSE 0 END - COALESCE(ai.charged, 0))',
+  '(r.cost_ceiling_credits + CASE WHEN r.ai_hold_credits IS NOT NULL THEN GREATEST(',
+  ...runAICommitted('r'),
+  '- r.ai_hold_credits, 0) ELSE 0 END - COALESCE(ai.charged, 0))',
 ] as Expression;
+
+// What the run aliased `alias` has spent and reserved on AI, counting each
+// of its batches' reservations at what the batch holds (`held_credits`, an
+// estimate of its bill) rather than at its worst case. Its AI spending cap
+// counts the worst case; holds and balance checks count this.
+export function runAICommitted(alias: string): Expression {
+  return [
+    `(${alias}.ai_credits_spent + ${alias}.ai_credits_reserved - COALESCE((SELECT SUM(GREATEST(CAST(${alias}.ai_reservations ->> hb.run_ai_reservation AS numeric) - hb.held_credits, 0)) FROM ai_batches hb WHERE hb.run_id = ${alias}.id AND hb.held_credits IS NOT NULL), 0))`,
+  ] as Expression;
+}
+
+// `runAICommitted` for one run, 0 when there is no such run.
+export async function runAICreditsCommitted(
+  querier: Querier,
+  runId: string,
+): Promise<number> {
+  let [row] = await querier([
+    'SELECT',
+    ...runAICommitted('r'),
+    'AS committed FROM automation_runs r WHERE r.id =',
+    param(runId),
+  ] as Expression);
+  return Number(row?.committed ?? 0);
+}
 
 // Credits held, and how many runs hold them.
 export interface CreditHold {

@@ -1,5 +1,7 @@
 import {
   CREDITS_PER_USD,
+  aiBatchHoldEstimate,
+  dbAdapterQuerier,
   getAIBatch,
   getAIBatchRequests,
   isLateAIBatch,
@@ -411,7 +413,7 @@ async function submitAIBatchRun(
   if (isRefusal(reserved)) {
     return reserved;
   }
-  let { reservationId, reservedCredits } = reserved;
+  let { reservationId, reservedCredits, heldCredits } = reserved;
   let release = () =>
     settleAutomationRunAIRequest(dbAdapter, {
       runId: run.id,
@@ -573,6 +575,7 @@ async function submitAIBatchRun(
       estimatedUsd: estimated.estimate.usd,
       runAIReservation: reservationId,
       reservedCredits,
+      heldCredits,
       deadline,
       expiresAt: batch.expiresAt,
       state: batch.status,
@@ -1005,12 +1008,23 @@ async function reserveBatch(
     listedCredits: number;
     requestCount: number;
   },
-): Promise<{ reservationId: string; reservedCredits: number } | Refusal> {
+): Promise<
+  | { reservationId: string; reservedCredits: number; heldCredits: number }
+  | Refusal
+> {
   let credits = batchCredits + listedCredits;
+  // The cap counts the batch's worst case; the balance, its estimate.
+  let held = await aiBatchHoldEstimate(
+    dbAdapterQuerier(dbAdapter),
+    run.automationId,
+    requestCount,
+    credits,
+  );
   let reservation = await reserveRunAICreditsWithinBalance(dbAdapter, {
     runId: run.id,
     credits,
     cap: aiCreditsCap,
+    held,
   });
   switch (reservation.kind) {
     case 'insufficient-credits':
@@ -1018,13 +1032,15 @@ async function reserveBatch(
         requester,
         insufficientCreditsForAIMessage(
           `this batch of ${requestCount} requests`,
-          credits,
+          held,
+          { estimated: held < credits },
         ),
       );
     case 'reserved':
       return {
         reservationId: reservation.reservationId,
         reservedCredits: credits,
+        heldCredits: held,
       };
     case 'over-cap': {
       let { aiCreditsSpent, aiCreditsReserved } = reservation.run;

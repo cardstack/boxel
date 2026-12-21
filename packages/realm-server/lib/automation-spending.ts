@@ -16,6 +16,7 @@ import {
   creditHoldOfUnsettledAIBatches,
   type BatchCreditHold,
   creditsHeldByRunsInFlight,
+  runAICreditsCommitted,
   creditsHeldByUnsettledAIBatches,
   holdAutomationRunCredits,
   type CreditHold,
@@ -317,10 +318,7 @@ async function spendingRefusal(
     let passHold = aiHold;
     let charged = 0;
     if (run) {
-      let current = await getAutomationRun(dbAdapter, run.id);
-      let committed = current
-        ? current.aiCreditsSpent + current.aiCreditsReserved
-        : 0;
+      let committed = await runAICreditsCommitted(querier, run.id);
       if (committed > (passHold ?? 0)) {
         passHold = Math.ceil(committed);
       }
@@ -356,10 +354,8 @@ async function spendingRefusal(
         // What one run is expected to cost, AI included, for the limit a
         // refusal suggests.
         ceiling: Math.ceil(
-          runCostCeiling(
-            { ...ceilingCaps, aiCredits: aiHold ?? ceilingCaps.aiCredits },
-            prices,
-          ).totalCredits,
+          runCostCeiling({ ...ceilingCaps, aiCredits: aiHold ?? 0 }, prices)
+            .totalCredits,
         ),
       });
       if (capRefusal) {
@@ -526,17 +522,17 @@ function capRefusalMessage({
   if (runsHold) {
     holds.push(
       runs.runs === 1
-        ? `1 run in flight has reserved ${creditsText(runs.credits, { roundUp: true })}, the most it can cost`
-        : `${runs.runs} runs in flight have reserved ${creditsText(runs.credits, { roundUp: true })}, the most they can cost`,
+        ? `1 run in flight holds ${creditsText(runs.credits, { roundUp: true })}, what it is likely to cost`
+        : `${runs.runs} runs in flight hold ${creditsText(runs.credits, { roundUp: true })}, what they are likely to cost`,
     );
   }
   if (batchesHold) {
     holds.push(
       `${
         batches.runs === 1
-          ? '1 run waiting for batched AI has'
-          : `${batches.runs} runs waiting for batched AI have`
-      } reserved ${creditsText(batches.credits, { roundUp: true })} (a batch reserves the most its requests could cost, at the batch price and again at the normal price in case it misses its deadline)`,
+          ? '1 run waiting for batched AI holds'
+          : `${batches.runs} runs waiting for batched AI hold`
+      } ${creditsText(batches.credits, { roundUp: true })} (what a batch is likely to be billed, from what the automation’s recent batches billed, or the most it could cost before any has been billed)`,
     );
   }
   let spentText =
@@ -555,8 +551,8 @@ function capRefusalMessage({
     sentences.push(
       `${
         batches.largestRun >= cap
-          ? `The ${period.limit} is below what one waiting run’s batches reserve (about ${creditsText(batches.largestRun, { roundUp: true })})`
-          : `The ${period.limit} is below what the waiting batches reserve`
+          ? `The ${period.limit} is below what one waiting run’s batches hold (about ${creditsText(batches.largestRun, { roundUp: true })})`
+          : `The ${period.limit} is below what the waiting batches hold`
       }, so no run starts until the batches settle. A ${period.limit} of about ${creditsText(fits)} would probably fit better. ${raise}`,
     );
   } else if (spent >= cap || (!runsHold && !batchesHold)) {
@@ -615,7 +611,16 @@ export async function reserveRunAICreditsWithinBalance(
     credits,
     cap,
     attempt,
-  }: { runId: string; credits: number; cap: number; attempt?: number },
+    held = credits,
+  }: {
+    runId: string;
+    credits: number;
+    cap: number;
+    attempt?: number;
+    // What the reservation holds against the balance, no more than
+    // `credits`: a batch's estimate of its bill (`aiBatchHoldEstimate`).
+    held?: number;
+  },
 ): Promise<
   | AutomationRunAIReservation
   | { kind: 'insufficient-credits'; available: number }
@@ -641,10 +646,9 @@ export async function reserveRunAICreditsWithinBalance(
       return await reserve();
     }
     let pastEstimate = Math.min(
-      credits,
-      current.aiCreditsSpent +
-        current.aiCreditsReserved +
-        credits -
+      held,
+      (await runAICreditsCommitted(querier, runId)) +
+        held -
         current.aiHoldCredits,
     );
     if (pastEstimate <= 0) {
@@ -679,8 +683,12 @@ async function aiCreditsChargedToRun(
 export function insufficientCreditsForAIMessage(
   what: string,
   credits: number,
+  { estimated = false }: { estimated?: boolean } = {},
 ): string {
-  return `The credits available to the person the run acts as, after their automation runs in flight and unsettled AI batches, don’t cover ${what}, which could cost up to ${creditsText(credits, { roundUp: true })}.`;
+  let cost = estimated
+    ? `which its automation’s recent batches put at about ${creditsText(credits, { roundUp: true })}`
+    : `which could cost up to ${creditsText(credits, { roundUp: true })}`;
+  return `The credits available to the person the run acts as, after their automation runs in flight and unsettled AI batches, don’t cover ${what}, ${cost}.`;
 }
 
 // How many of an automation's latest finished runs its AI estimate is taken

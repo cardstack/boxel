@@ -13,8 +13,11 @@ import { BYTES_PER_GB, type Pricing } from './pricing.ts';
 // Each run is priced at what it is likely to cost (`expectedPerRun`): the
 // most its caps let it spend on compute and network, and for AI, the same
 // pessimistic estimate from the automation's past runs that its admission
-// holds (`aiHoldEstimate` in `automation-spending.ts`, ADR 067 §1.2), or its
-// AI spending cap before any run has spent on AI. The most a run can cost
+// holds (`aiHoldEstimate` in `automation-spending.ts`, ADR 067 §1.2). Before
+// any run has spent on AI there is nothing to estimate from, so the estimate
+// leaves AI out and says so (`aiUnmeasured`): the AI spending cap is a limit,
+// not what runs spend, and pricing AI at it overstated a month hundreds of
+// times over. A Run now or a Preview measures it. The most a run can cost
 // under its caps (`runCostCeiling`) is reported beside it as `perRun`. Two charges the
 // payer also pays are outside the estimate, listed in `uncountedChargeKinds`:
 // the indexing a run's writes cause, which no cap bounds and which ADR 029
@@ -173,10 +176,10 @@ export interface AutomationEstimateInput {
   runState?: Readonly<Record<string, TriggerRunState | undefined>>;
   // Credits the person's recent Preview runs of this automation cost.
   recentPreviewCredits?: number;
-  // The estimate of one run's AI from the automation's past runs, which
-  // prices its AI in place of its AI spending cap. Null or absent when no
-  // past run spent on AI.
-  aiHold?: number | null;
+  // The estimate of one run's AI from the automation's past runs
+  // (`aiHoldEstimate`), which prices its AI. Null when no past run spent on
+  // AI.
+  aiHold: number | null;
 }
 
 export interface AutomationEstimate {
@@ -185,8 +188,11 @@ export interface AutomationEstimate {
   // The most one run can cost under its caps.
   perRun: RunCostCeiling;
   // What one run is likely to cost: `perRun` with its AI at the estimate
-  // from the automation's past runs, when there is one.
+  // from the automation's past runs, or with no AI when there is none.
   expectedPerRun: RunCostCeiling;
+  // True when no past run has spent on AI, so `expectedPerRun` and
+  // `credits` leave AI out although the caps allow it.
+  aiUnmeasured: boolean;
   // Runs in a month across cron triggers without `until` or `count`.
   unboundedRunsPerMonth: number;
   // Runs in a month across cron triggers with `until` or `count`.
@@ -264,7 +270,7 @@ export function estimateAutomationCost(
 
   let perRun = runCostCeiling(input.caps, pricing);
   let expectedPerRun = runCostCeiling(
-    { ...input.caps, aiCredits: input.aiHold ?? input.caps.aiCredits },
+    { ...input.caps, aiCredits: input.aiHold ?? 0 },
     pricing,
   );
   let runs = unboundedRunsPerMonth + boundedRunsPerMonth + onceRuns;
@@ -272,6 +278,7 @@ export function estimateAutomationCost(
     pricingVersion: pricing.version,
     perRun,
     expectedPerRun,
+    aiUnmeasured: input.aiHold === null && input.caps.aiCredits > 0,
     unboundedRunsPerMonth,
     boundedRunsPerMonth,
     onceRuns,

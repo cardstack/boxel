@@ -39,6 +39,17 @@ the requests at the normal price, the batch MUST keep no more than its worst
 case at the batch price, since the requests reserve their own. The
 reservation bounds spending and MUST NOT be charged.
 
+A batch MUST hold against its payer's balance a pessimistic estimate of its
+bill, not its reservation: `AI_BATCH_HOLD_FACTOR` (2) times the most any of
+its automation's last `AI_BATCH_HOLD_HISTORY` (20) billed batches cost per
+request, times its request count, and no more than its reservation. A batch
+billed at its estimate because it expired without a reported cost MUST NOT
+count. With no billed batch to learn from, the batch MUST hold its
+reservation. The batch MUST record what it holds. Wherever this ADR counts
+what a run has spent and reserved against an estimate or a balance, a
+recorded batch's reservation MUST count at what the batch holds; only the AI
+spending cap counts the reservation itself.
+
 ### 1.2. A run holds a pessimistic estimate of its AI, not its AI spending cap
 
 A run's admission MUST hold, for its AI, a pessimistic estimate from its
@@ -56,9 +67,10 @@ request or batch whose reservation takes the run's spending and
 reservations past its estimate MUST, under the cost lock of the person the
 run acts as, read the run and check that their balance, less what their
 runs in flight and unsettled batches hold, covers the part past the
-estimate, and MUST be refused when it doesn't. The run's hold MUST count
-what it has spent and reserved past the estimate, and its batches MUST then
-hold their whole reservations. A later pass of the run MUST hold at least
+estimate, and MUST be refused when it doesn't. A batch's reservation counts
+here at what the batch holds (§1.1). The run's hold MUST count what it has
+spent and reserved past the estimate, and its batches MUST then hold all of
+what they hold. A later pass of the run MUST hold at least
 what the run has already spent and reserved on AI, less what the ledger has
 charged it, even when its estimate is lower.
 
@@ -67,7 +79,8 @@ and batched. A run admitted before runs recorded an estimate MUST keep the
 hold it was admitted with, which covers its AI spending cap, with no balance
 check on its reservations. The AI spending cap still bounds what a run's AI
 may cost. The switch-on estimate MUST price each run's AI at the same
-estimate, or at the cap before any run has spent on AI.
+estimate. Before any run has spent on AI it MUST leave AI out and say so,
+rather than price AI at the cap.
 
 ### 1.3. A run's own batches hold once
 
@@ -128,6 +141,17 @@ the balance, so a run that outgrows its history, through a loop or a batch
 far larger than usual, stops at the balance rather than at its cap. With no
 history the estimate is 0, so every reservation is checked and the first run
 doesn't front the whole cap.
+
+A batch's reservation is the same kind of bound, so checking it against the
+balance brought the worst case back: a forecasting batch of 19 to 24
+requests reserved 10,000 to 16,000 credits and billed about 140. So a batch
+holds an estimate of its bill from what its automation's recent batches
+billed per request, twice the most, which for those batches is 400 to 2,700
+credits. A run whose batches bill more than their history still stops at
+its balance as each later reservation is checked, and the AI spending cap
+still counts every batch's worst case. The switch-on estimate leaves AI out
+before any run has spent on it, since the cap would price a month at
+hundreds of times what it costs.
 
 ## 3. Considered options
 

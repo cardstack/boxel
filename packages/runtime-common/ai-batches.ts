@@ -5,7 +5,11 @@
 // row, to the person its run acted as, by the settle job once it ends.
 
 import { MANUAL_RUN_TRIGGER } from './automation-declaration.ts';
-import { runCreditHoldCounts, type CreditHold } from './automation-runs.ts';
+import {
+  runAICommitted,
+  runCreditHoldCounts,
+  type CreditHold,
+} from './automation-runs.ts';
 import { CREDITS_PER_USD } from './constants.ts';
 import type { DBAdapter } from './db.ts';
 import {
@@ -138,6 +142,9 @@ export interface NewAIBatch {
   estimatedUsd: number;
   runAIReservation: string;
   reservedCredits: number;
+  // What the batch holds against its payer's balance (`aiBatchHoldEstimate`),
+  // no more than `reservedCredits`. Its whole reservation when absent.
+  heldCredits?: number;
   deadline: Date;
   expiresAt: Date | null;
   state: string;
@@ -185,15 +192,17 @@ export interface AIBatchSettlementResult {
 // balance check), or those of `automationId` that runs other than Previews
 // and Run nows submitted (the credit caps), other than `excludeRunId`'s
 // when one is named. A batch is billed only once it ends, so from submit
-// until the settle job bills it, a batch holds what it reserved on its run's
-// AI spending cap: its requests' worst case at the batch price, plus their
-// worst case at the normal price for the requests the run's next pass sends
-// when it misses its deadline (ADR 067 §1.1). A run's batches together hold
+// until the settle job bills it, a batch holds a pessimistic estimate of its
+// bill (`held_credits`, `aiBatchHoldEstimate`), not what it reserved on its
+// run's AI spending cap: its requests' worst case at the batch price, plus
+// their worst case at the normal price for the requests the run's next pass
+// sends when it misses its deadline (ADR 067 §1.1). A batch recorded without
+// `held_credits` holds what it reserved. A run's batches together hold
 // no more than the estimate of its AI its admission held
 // (`ai_hold_credits`), while what the run has spent and reserved is within
 // that estimate (ADR 067 §1.2).
 //
-// A row recorded without `reserved_credits` holds the reservation its run's
+// A row recorded without either holds the reservation its run's
 // row still names (`ai_reservations`). A row whose reservation is gone too
 // holds twice its estimate. The estimate is the most the batch can be
 // billed, so twice it covers the batch's own bill with headroom.
@@ -250,9 +259,11 @@ export async function creditHoldOfUnsettledAIBatches(
     // spent and reserved is within it. LEAST ignores a null, so a run with
     // no estimate, or one past it (whose reservations past it were checked
     // against the balance), holds its batches' whole reservations.
-    'SELECT b.run_id, LEAST(SUM(COALESCE(b.reserved_credits, CAST(r.ai_reservations ->> b.run_ai_reservation AS numeric), b.estimated_usd *',
+    'SELECT b.run_id, LEAST(SUM(COALESCE(b.held_credits, b.reserved_credits, CAST(r.ai_reservations ->> b.run_ai_reservation AS numeric), b.estimated_usd *',
     param(2 * CREDITS_PER_USD),
-    ')), MAX(CASE WHEN r.ai_hold_credits > 0 AND r.ai_credits_spent + r.ai_credits_reserved <= r.ai_hold_credits THEN r.ai_hold_credits END)) AS held FROM ai_batches b LEFT JOIN automation_runs r ON r.id = b.run_id',
+    ')), MAX(CASE WHEN r.ai_hold_credits > 0 AND',
+    ...runAICommitted('r'),
+    '<= r.ai_hold_credits THEN r.ai_hold_credits END)) AS held FROM ai_batches b LEFT JOIN automation_runs r ON r.id = b.run_id',
     'WHERE b.settled_at IS NULL',
     'AND b.submitted_at > now() - make_interval(secs =>',
     param(AI_BATCH_HOLD_SECONDS),
@@ -277,6 +288,46 @@ export async function creditHoldOfUnsettledAIBatches(
     runs: Number(row?.runs ?? 0),
     largestRun: Number(row?.largest ?? 0),
   };
+}
+
+// How many of an automation's latest billed batches a batch's hold is
+// estimated from, and how far above the most any of them billed per request.
+export const AI_BATCH_HOLD_HISTORY = 20;
+export const AI_BATCH_HOLD_FACTOR = 2;
+
+// A pessimistic estimate of what a batch of `requestCount` requests will be
+// billed, held against its payer's balance in place of `reserved`, its worst
+// case (ADR 067 §1.2): `AI_BATCH_HOLD_FACTOR` times the most any of the
+// automation's last `AI_BATCH_HOLD_HISTORY` billed batches cost per request,
+// whoever's run sent them, times `requestCount`, and no more than
+// `reserved`. A batch billed at its estimate because it expired without a
+// reported cost isn't read. `reserved` when no batch of the automation has
+// been billed yet.
+//
+// A request's worst case counts its whole output limit, which for a request
+// that may write 128,000 tokens is about a hundred times what it is billed.
+export async function aiBatchHoldEstimate(
+  querier: Querier,
+  automationId: RealmResourceIdentifier,
+  requestCount: number,
+  reserved: number,
+): Promise<number> {
+  let [row] = await querier([
+    'SELECT MAX(per_request) AS largest, COUNT(*) AS billed FROM (SELECT billed_usd / request_count AS per_request FROM ai_batches WHERE automation_id =',
+    param(automationId),
+    'AND settled_at IS NOT NULL AND billed_usd IS NOT NULL AND billed_at_estimate IS NOT TRUE',
+    'ORDER BY settled_at DESC LIMIT',
+    param(AI_BATCH_HOLD_HISTORY),
+    ') recent',
+  ] as Expression);
+  if (!(Number(row?.billed ?? 0) > 0)) {
+    return reserved;
+  }
+  let largest = Number(row?.largest ?? 0);
+  return Math.min(
+    Math.ceil(largest * AI_BATCH_HOLD_FACTOR * requestCount * CREDITS_PER_USD),
+    reserved,
+  );
 }
 
 export function isFinalAIBatchState(state: string): boolean {
@@ -313,7 +364,7 @@ export async function recordAIBatch(
     );
   }
   let [created] = await query(dbAdapter, [
-    'WITH created AS (INSERT INTO ai_batches (batch_id, run_id, acts_as, realm, automation_id, model, request_count, milestone, estimated_usd, run_ai_reservation, reserved_credits, deadline, expires_at, state, submitted_at) VALUES (',
+    'WITH created AS (INSERT INTO ai_batches (batch_id, run_id, acts_as, realm, automation_id, model, request_count, milestone, estimated_usd, run_ai_reservation, reserved_credits, held_credits, deadline, expires_at, state, submitted_at) VALUES (',
     param(batch.batchId),
     ',',
     param(batch.runId),
@@ -335,6 +386,8 @@ export async function recordAIBatch(
     param(batch.runAIReservation),
     ',',
     param(batch.reservedCredits),
+    ',',
+    param(batch.heldCredits ?? null),
     ',',
     param(batch.deadline.toISOString()),
     ',',

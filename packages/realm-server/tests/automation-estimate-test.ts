@@ -80,6 +80,8 @@ function estimate(
     caps: CAPS,
     pricing: testPricing(),
     now: NOW,
+    // Past runs put a run's AI at its whole cap.
+    aiHold: 500,
     ...extra,
   });
 }
@@ -175,6 +177,33 @@ module(basename(import.meta.filename), function () {
       assert.strictEqual(result.boundedRunsPerMonth, 0);
       assert.strictEqual(result.onceRuns, 0);
       assert.strictEqual(result.pricingVersion, testPricing().version);
+    });
+
+    test('with no past run that spent on AI, leaves AI out of what a run is likely to cost, not priced at its cap', function (assert) {
+      let daily: AutomationTrigger[] = [
+        {
+          kind: 'cron',
+          label: 'daily',
+          expression: '30 5 * * *',
+          timeZone: CHICAGO,
+        },
+      ];
+      let result = estimate(daily, { aiHold: null });
+      assert.strictEqual(result.expectedPerRun.aiCredits, 0);
+      assert.true(result.aiUnmeasured);
+      assert.strictEqual(result.perRun.aiCredits, 500, 'the most stays');
+      assert.strictEqual(
+        result.credits,
+        Math.ceil((COMPUTE_CREDITS + NETWORK_CREDITS) * 30),
+      );
+      let none = estimate(daily, {
+        aiHold: null,
+        caps: { ...CAPS, aiCredits: 0 },
+      });
+      assert.false(
+        none.aiUnmeasured,
+        'an automation with no AI has none to measure',
+      );
     });
 
     test('names the charges it leaves out', function (assert) {

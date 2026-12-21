@@ -708,7 +708,7 @@ module(basename(import.meta.filename), function (hooks) {
       assert.deepEqual(batched.perRun, plain.perRun);
     });
 
-    test('the estimate prices a run’s AI at twice the most its automation’s recent runs spent, and reports the most a run can cost beside it', async function (assert) {
+    test('the estimate prices a run’s AI at twice the most its automation’s recent runs spent, leaves AI out before any run has spent on it, and reports the most a run can cost beside it', async function (assert) {
       let estimateOf = async () => {
         let response = await request
           .get(AUTOMATION_SWITCH_ON_PATH)
@@ -718,11 +718,13 @@ module(basename(import.meta.filename), function (hooks) {
         return response.body.data.attributes.estimate;
       };
       let before = await estimateOf();
-      assert.deepEqual(
-        before.expectedPerRun,
-        before.perRun,
-        'with no run to learn from, a run is priced at its AI cap',
+      assert.strictEqual(
+        before.expectedPerRun.aiCredits,
+        0,
+        'with no run to learn from, AI is left out, not priced at its cap',
       );
+      assert.true(before.aiUnmeasured, 'and the estimate says so');
+      assert.true(before.perRun.aiCredits > 0, 'the cap still allows AI');
 
       let earlier = await createAutomationRun(dbAdapter, {
         automationId: automationId(DAILY),
@@ -738,6 +740,7 @@ module(basename(import.meta.filename), function (hooks) {
       ]);
       let after = await estimateOf();
       assert.strictEqual(after.expectedPerRun.aiCredits, 14, 'twice the 7');
+      assert.false(after.aiUnmeasured);
       assert.deepEqual(after.perRun, before.perRun, 'the most a run can cost');
       let runs =
         after.unboundedRunsPerMonth +
@@ -748,7 +751,7 @@ module(basename(import.meta.filename), function (hooks) {
         after.credits,
         Math.ceil(after.expectedPerRun.totalCredits * runs),
       );
-      assert.true(after.credits < before.credits);
+      assert.true(after.credits > before.credits);
     });
 
     test('a caller who is not a direct writer is refused', async function (assert) {
