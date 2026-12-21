@@ -25,11 +25,17 @@ export function readOperationDeclaration(
   return new OperationEvaluator(ctx, node.start!).evaluate(value);
 }
 
+// Far more than any declaration written by hand: the largest in the
+// repository's realms evaluates a few hundred.
+const MAX_NODES = 10_000;
+
 class OperationEvaluator {
   #ctx: ReaderContext;
   // Consts being read, so a cycle of them stops.
   #reading = new Set<string>();
 
+  // Nodes evaluated so far, against MAX_NODES.
+  #evaluated = 0;
   // Where the member being read starts.
   #before: number;
 
@@ -40,6 +46,11 @@ class OperationEvaluator {
 
   evaluate(input: t.Node): { value: JsonLike } | { unreadable: t.Node } {
     let node = unwrap(input);
+    // A const is copied at each use, so consts that each use the one before
+    // twice double the declaration per level. The budget bounds the IR.
+    if (++this.#evaluated > MAX_NODES) {
+      return { unreadable: node };
+    }
     switch (node.type) {
       case 'StringLiteral':
       case 'NumericLiteral':

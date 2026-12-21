@@ -865,6 +865,19 @@ export class Broken extends CardDef {
     });
     assert.deepEqual(ir.classes, []);
     assert.deepEqual(ir.imports, []);
+
+    // The parser lets a type-only import share a class's name; the scope the
+    // module is read in does not.
+    let duplicate = `import { CardDef } from '@cardstack/base/card-api';
+import { type Twice } from './twice';
+export class Twice extends CardDef {}
+`;
+    ir = await parseModuleIR('https://realm/twice.gts', duplicate);
+    assert.deepEqual(ir.parseError, {
+      message: 'Duplicate declaration "Twice"',
+      span: at(duplicate, 'Twice', 'export class'),
+    });
+    assert.deepEqual(ir.classes, []);
   },
 
   'reads string-named exports and re-exports': async (assert) => {
@@ -1157,7 +1170,8 @@ import * as bxlNs from '@cardstack/bxl';
 import NumberField from '@cardstack/base/number';
 import { StatusTag } from './status';
 import * as tags from './tags';
-import netOf, { clampMin } from './money';
+import { netOf, clampMin } from './money';
+import total from './totals';
 import * as tax from './tax';
 
 function fx(strings) { return strings; }
@@ -1174,6 +1188,7 @@ export class Order extends CardDef {
   });
   @field f = contains(NumberField, { computeVia: bxlNs.bxl(bxlNs.fx\`1\`) });
   @field g = contains(NumberField, { computeVia: b(fx\`1\`) });
+  @field h = contains(NumberField, { computeVia: b.with({ total })\`total(1)\` });
 }
 `;
     let ir = await parseModuleIR('https://realm/order.gts', source);
@@ -1181,7 +1196,7 @@ export class Order extends CardDef {
     let netOf: Ref = {
       kind: 'import',
       specifier: './money',
-      imported: 'default',
+      imported: 'netOf',
     };
     assert.deepEqual(computeVia, [
       {
@@ -1236,6 +1251,9 @@ export class Order extends CardDef {
       },
       // A local \`fx\` isn't BXL's, so the call has no formula literal.
       unread('bxl-string-form', at(source, 'fx`1`', '@field g')),
+      // A helper is exported under its def name, so a default import can't
+      // name one.
+      unread('with-not-literal', at(source, '{ total }', '@field h')),
     ]);
   },
 
@@ -1422,6 +1440,8 @@ const schema = buildDeclaration();
 let changing = { a: 1 };
 const first = second;
 const second = first;
+const e0 = 'x';
+${Array.from({ length: 30 }, (_, i) => `const e${i + 1} = [e${i}, e${i}];`).join('\n')}
 
 export class Ops extends CardDef {
   @operation static built = buildDeclaration();
@@ -1433,6 +1453,7 @@ export class Ops extends CardDef {
   @operation static mutable = { base: 'transform', params: { a: changing } };
   @operation static cycle = { base: 'transform', params: { a: first } };
   @operation static early = { base: 'transform', set: { a: LATER } };
+  @operation static huge = { base: 'transform', set: { a: e30 } };
 }
 const LATER = 'later';
 `;
@@ -1450,6 +1471,8 @@ const LATER = 'later';
       at(source, 'first', 'static cycle'),
       // Declared after the class: not yet initialized when the static runs.
       at(source, 'LATER', 'static early'),
+      // A value bigger than the evaluation budget isn't read.
+      at(source, 'e30', 'static huge'),
     ].map((span) => unread('operation-form', span));
     assert.deepEqual(
       ir.classes[0].operations.map((o) => [o.name, o.declaration]),
@@ -1463,6 +1486,7 @@ const LATER = 'later';
         ['mutable', marks[6]],
         ['cycle', marks[7]],
         ['early', marks[8]],
+        ['huge', marks[9]],
       ],
     );
     assert.deepEqual(ir.unread, marks);
@@ -1581,14 +1605,51 @@ export class F extends FieldDef {
     );
   },
 
+  'reads a platform module by the platform names it declares': async (
+    assert,
+  ) => {
+    // The card API defines `field` and `contains` rather than importing
+    // them, and its own definitions use them.
+    let source = `import { primitive } from '@cardstack/runtime-common';
+export function field() {}
+export function contains() {}
+export class FieldDef {
+  static [primitive]: unknown;
+}
+export class StringField extends FieldDef {}
+export class CardDef extends FieldDef {
+  @field title = contains(StringField);
+}
+`;
+    let url = `${BASE_URL}card-api.gts`;
+    let ir = await parseModuleIR(url, source);
+    assert.deepEqual(ir.classes.find((c) => c.local === 'CardDef')?.fields, [
+      fieldIR(
+        'title',
+        'contains',
+        { kind: 'local', name: 'StringField' },
+        at(source, '@field title = contains(StringField);'),
+      ),
+    ]);
+    assert.deepEqual(ir.unread, []);
+
+    // Anywhere else, the same declarations are ordinary functions.
+    ir = await parseModuleIR('https://realm/card-api.gts', source);
+    assert.deepEqual(ir.classes.find((c) => c.local === 'CardDef')?.fields, []);
+  },
+
   'marks platform functions used outside static forms': async (assert) => {
     let source = `import { CardDef, field, contains, linksTo } from '@cardstack/base/card-api';
 import * as api from '@cardstack/base/card-api';
 import { bxl } from '@cardstack/bxl';
+import enumField from '@cardstack/base/enum';
 import StringField from '@cardstack/base/string';
 import { wrap } from './wrap';
+import { audited } from './audit';
 
 const has = contains;
+function make() { return enumField(StringField); }
+const text = () => contains(StringField);
 const wrapped = wrap(linksTo);
 const withBound = bxl.with;
 const { containsMany: many } = api;
@@ -1608,11 +1669,18 @@ export class Doc extends CardDef {
   label() { return api['CardDef'].name; }
   // An ignored member: no index row depends on it.
   get kinds() { return [contains, api].length; }
+  // A wrapped decorator isn't \`@field\`, so the member is ignored, but the
+  // field is lost: passing \`field\` along is not a static form.
+  @audited(field) audit = contains(StringField);
 }
 `;
     let ir = await parseModuleIR('https://realm/doc.gts', source);
     assert.deepEqual(ir.unread, [
       unread('platform-name-not-static', at(source, 'contains', 'const has')),
+      // A field function or enumField call in a function runs when the
+      // function does, not when the module is evaluated.
+      unread('platform-name-not-static', at(source, 'enumField', 'return ')),
+      unread('platform-name-not-static', at(source, 'contains', '() => ')),
       unread('platform-name-not-static', at(source, 'linksTo', 'wrap(')),
       unread('platform-name-not-static', at(source, 'bxl', 'withBound')),
       unread(
@@ -1631,6 +1699,7 @@ export class Doc extends CardDef {
       // reported again.
       unread('field-initializer', at(source, "api['contains'](StringField)")),
       unread('platform-name-not-static', at(source, 'bxl', 'computeVia: ')),
+      unread('platform-name-not-static', at(source, 'field', '@audited(')),
     ]);
     assert.deepEqual(
       ir.classes[0].fields.map((f) => [f.name, f.options.computeVia]),

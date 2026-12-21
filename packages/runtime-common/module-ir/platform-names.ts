@@ -81,7 +81,16 @@ export class PlatformNames {
   // `baseModuleURL` is the module's URL when the base realm serves it, as
   // its `https://cardstack.com/base/` spelling. Base realm modules import one
   // another by relative specifiers, which name a platform module there.
-  constructor(imports: ImportBinding[], baseModuleURL?: string) {
+  //
+  // A platform module declares its own platform names rather than importing
+  // them: `card-api.gts` defines `field` and `contains`. When the module
+  // parsed is one, each of its top-level `declared` names that is one of its
+  // platform names counts as that name.
+  constructor(
+    imports: ImportBinding[],
+    baseModuleURL?: string,
+    declared?: Set<string>,
+  ) {
     for (let binding of imports) {
       let specifier = binding.specifier;
       if (
@@ -98,6 +107,21 @@ export class PlatformNames {
         this.#namespaces.set(binding.local, module);
       } else {
         this.#named.set(binding.local, { module, name: binding.imported });
+      }
+    }
+    let self = baseModuleURL ? platformModuleOf(baseModuleURL) : undefined;
+    if (self && declared) {
+      let own = [
+        ...(PLATFORM_FUNCTIONS[self] ?? []),
+        ...(Object.keys(SERIALIZATION_SYMBOLS) as SerializationSymbol[]).filter(
+          (name) =>
+            (SERIALIZATION_SYMBOLS[name] as PlatformModule[]).includes(self),
+        ),
+      ];
+      for (let name of own) {
+        if (declared.has(name)) {
+          this.#named.set(name, { module: self, name });
+        }
       }
     }
   }

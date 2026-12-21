@@ -1,4 +1,5 @@
 import { parse as babelParse } from '@babel/parser';
+import type { NodePath } from '@babel/traverse';
 import type * as t from '@babel/types';
 
 import { getBabelOptions } from '../babel-options.ts';
@@ -11,7 +12,11 @@ import { baseRealmAliasURL } from '../realm-prefixes.ts';
 import { readHelperLiteral, type HelperLiteral } from './formula.ts';
 import { readClassMembers } from './members.ts';
 import { PlatformNames } from './platform-names.ts';
-import { findNonStaticPlatformNames } from './static-names.ts';
+import {
+  findNonStaticPlatformNames,
+  programPath,
+  ScopeError,
+} from './static-names.ts';
 import { keyName, spanOf, unwrap, type ReaderContext } from './syntax.ts';
 import type {
   ClassIR,
@@ -52,6 +57,7 @@ export async function parseModuleIR(
     await loadContentTag();
   }
   let file: t.File;
+  let program: NodePath<t.Program>;
   let templateStarts = new Set<number>();
   try {
     let js = hasTemplates ? blankTemplates(source, templateStarts) : source;
@@ -59,6 +65,7 @@ export async function parseModuleIR(
       ...getBabelOptions(),
       tokens: false,
     });
+    program = programPath(file);
   } catch (error) {
     let parseError = parseErrorOf(error, source);
     if (!parseError) {
@@ -79,7 +86,7 @@ export async function parseModuleIR(
     };
   }
   let reader = new ModuleReader(
-    file,
+    program,
     templateStarts,
     baseRealmModuleURL(moduleURL),
   );
@@ -142,6 +149,12 @@ function parseErrorOf(
     pos?: number;
     source_code?: string;
   };
+  if (error instanceof ScopeError) {
+    return {
+      message: error.message,
+      span: { start: error.node.start!, end: error.node.end! },
+    };
+  }
   // Babel reports a UTF-16 offset.
   if (typeof e?.pos === 'number') {
     return {
@@ -218,11 +231,11 @@ class ModuleReader {
   #helperLiterals = new Map<string, HelperLiteral>();
 
   constructor(
-    file: t.File,
+    programPath: NodePath<t.Program>,
     templateStarts: Set<number>,
     baseModuleURL: string | undefined,
   ) {
-    let program = file.program;
+    let program = programPath.node;
     this.#templateStarts = templateStarts;
     // Imports are hoisted, so a class can extend a binding imported below
     // it: read every import before anything that refers to one.
@@ -231,7 +244,11 @@ class ModuleReader {
         this.#readImport(statement);
       }
     }
-    this.#platform = new PlatformNames(this.imports, baseModuleURL);
+    this.#platform = new PlatformNames(
+      this.imports,
+      baseModuleURL,
+      topLevelNames(program),
+    );
     // Class declarations are hoisted and a class may extend a binding
     // declared below it, so every class-bound name is known before any
     // `extends` is read.
@@ -253,7 +270,7 @@ class ModuleReader {
     // A use inside a form that already has a marker isn't reported again:
     // each form gets one reason code (ADR 066 §1.9).
     let marked = [...this.unread];
-    findNonStaticPlatformNames(file, this.#platform, (node) => {
+    findNonStaticPlatformNames(programPath, this.#platform, (node) => {
       let span = spanOf(node);
       if (
         !marked.some(
@@ -745,6 +762,30 @@ function moduleConsts(program: t.Program): ReaderContext['consts'] {
     }
   }
   return consts;
+}
+
+// The names the module declares at its top level, exported or not.
+function topLevelNames(program: t.Program): Set<string> {
+  let names = new Set<string>();
+  for (let statement of program.body) {
+    let declaration =
+      statement.type === 'ExportNamedDeclaration' ||
+      statement.type === 'ExportDefaultDeclaration'
+        ? statement.declaration
+        : statement;
+    if (
+      (declaration?.type === 'FunctionDeclaration' ||
+        declaration?.type === 'ClassDeclaration') &&
+      declaration.id
+    ) {
+      names.add(declaration.id.name);
+    } else if (declaration?.type === 'VariableDeclaration') {
+      for (let declarator of declaration.declarations) {
+        bindingNames(declarator.id).forEach((name) => names.add(name));
+      }
+    }
+  }
+  return names;
 }
 
 // The names a declaration binds, destructuring included, in source order.

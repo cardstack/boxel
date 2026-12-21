@@ -1,13 +1,45 @@
-import _traverse, { type NodePath } from '@babel/traverse';
+import { NodePath } from '@babel/traverse';
 import type * as t from '@babel/types';
 
 import type { PlatformName, PlatformNames } from './platform-names.ts';
 
-// Babel's traverse is a CommonJS module, whose default export arrives wrapped
-// under some loaders.
-type Traverse = (typeof import('@babel/traverse'))['default'];
-const traverse = ((_traverse as unknown as { default?: Traverse }).default ??
-  _traverse) as unknown as Traverse;
+// A scope error Babel raises while it tracks bindings, such as a duplicate
+// declaration. The compiler refuses such a module too, so it is a parse error.
+export class ScopeError extends Error {
+  node: t.Node;
+  constructor(message: string, node: t.Node) {
+    super(message);
+    this.node = node;
+  }
+}
+
+// The module's program as a path with its scope tracked. Babel builds a scope
+// error through the path's hub, and a bare file has none, so one is given
+// here. Throws a ScopeError when the bindings don't hold together.
+export function programPath(file: t.File): NodePath<t.Program> {
+  let hub = {
+    buildError: (node: t.Node, message: string) =>
+      new ScopeError(message, node),
+    getCode: () => undefined,
+    getScope: () => undefined,
+    addHelper: () => {
+      throw new Error('the module IR parser adds no helpers');
+    },
+  };
+  return (
+    NodePath as unknown as {
+      get(options: object): NodePath<t.Program>;
+    }
+  )
+    .get({
+      hub,
+      parentPath: null,
+      parent: file,
+      container: file,
+      key: 'program',
+    })
+    .setContext() as NodePath<t.Program>;
+}
 
 const FIELD_FUNCTIONS = [
   'contains',
@@ -23,11 +55,11 @@ const FIELD_FUNCTIONS = [
 // depends on it is rejected. A use is found by the import binding it refers
 // to, so a local of the same name that shadows the import is not one.
 export function findNonStaticPlatformNames(
-  file: t.File,
+  program: NodePath<t.Program>,
   platform: PlatformNames,
   report: (node: t.Node) => void,
 ) {
-  traverse(file, {
+  program.traverse({
     Identifier(path) {
       if (
         !path.isReferencedIdentifier() ||
@@ -110,6 +142,10 @@ function inIgnoredMember(path: NodePath, platform: PlatformNames): boolean {
   if (!member) {
     return false;
   }
+  // A name in the member's own decorators decides whether it is read at all.
+  if (path.findParent((p) => p.isDecorator())?.parentPath === member) {
+    return false;
+  }
   let decorators =
     'decorators' in member.node
       ? ((member.node.decorators as t.Decorator[] | null | undefined) ?? [])
@@ -133,13 +169,22 @@ function isStaticUse(path: NodePath, name: PlatformName) {
     case 'Decorator':
       return fn === 'field' || fn === 'operation';
     case 'CallExpression':
-      return (
-        parent.callee === node &&
-        ((name.module === 'card-api' &&
+      if (parent.callee !== node) {
+        return false;
+      }
+      // A field function or `enumField` is called where the parser reads it:
+      // in a class body or at module level, never wrapped in a function.
+      if (
+        (name.module === 'card-api' &&
           (FIELD_FUNCTIONS as readonly string[]).includes(fn)) ||
-          name.module === 'enum' ||
-          name.module === 'mark-definition' ||
-          (name.module === 'bxl' && fn !== 'fx' && fn !== 'jq'))
+        name.module === 'enum'
+      ) {
+        let scope = path.findParent((p) => p.isFunction() || p.isClassBody());
+        return !scope || scope.isClassBody();
+      }
+      return (
+        name.module === 'mark-definition' ||
+        (name.module === 'bxl' && fn !== 'fx' && fn !== 'jq')
       );
     case 'TaggedTemplateExpression':
       return (

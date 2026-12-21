@@ -154,9 +154,15 @@ function withOf(
       key !== undefined && property.type === 'ObjectProperty'
         ? ctx.refOf(unwrap(property.value))
         : undefined;
-    // Only an imported helper is in scope: a named or default import, or
-    // ns.name on a namespace import.
-    if (key === undefined || !ref || ref.kind === 'local') {
+    // Only an imported helper is in scope: a named import, or ns.name on a
+    // namespace import (ADR 066 §1.8). A helper is exported under its def
+    // name, so a default import can't name one.
+    if (
+      key === undefined ||
+      !ref ||
+      ref.kind === 'local' ||
+      (ref.kind === 'import' && ref.imported === 'default')
+    ) {
       return ctx.marker('with-not-literal', object);
     }
     refs[key] = ref;
