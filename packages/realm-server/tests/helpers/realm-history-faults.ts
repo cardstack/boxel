@@ -19,6 +19,7 @@ import {
   SupportedMimeType,
   type Realm,
 } from '@cardstack/runtime-common';
+import { commitBatch } from '@cardstack/runtime-common/card-operations';
 import { Historian } from '@cardstack/realm-historian/src/historian';
 import { Heartbeat } from '@cardstack/realm-historian/src/health';
 import {
@@ -150,11 +151,14 @@ export class RecordingRealm {
 
   // Starts a historian, as a new task would: from Postgres and the repos,
   // with no background work, so only the realm's events change its history.
-  // `limits` replace the harness's short grouping limits.
+  // `limits` replace the harness's short grouping limits, and
+  // `sizeOnlyThresholdBytes` the size above which an appended change is
+  // recorded as a size-only entry.
   start(
     controls: {
       before?: Partial<Record<RecorderStep, StepHook>>;
       limits?: Partial<GroupingLimits>;
+      sizeOnlyThresholdBytes?: number;
     } = {},
   ): Historian {
     let historian = new Historian({
@@ -178,6 +182,7 @@ export class RecordingRealm {
           ...controls.limits,
         },
         clockGraceMs: 0,
+        sizeOnlyThresholdBytes: controls.sizeOnlyThresholdBytes,
       },
       background: { kinds: [] },
       retention: false,
@@ -275,6 +280,22 @@ export class RecordingRealm {
         `writing a batch answered ${response.status}: ${response.text}`,
       );
     }
+  }
+
+  // Adds `line` to the end of `path` through the card operations' batch,
+  // the only way a realm appends, which records one appended change.
+  async append(path: string, line: string, { author = WRITER } = {}) {
+    await commitBatch(
+      this.realm.batchCore,
+      [
+        {
+          op: 'appendLine',
+          href: `${this.realm.url}${path}`,
+          params: { line },
+        },
+      ],
+      { actor: author },
+    );
   }
 
   // Moves the running historian's clock `ms` further ahead of the database's.
