@@ -14,11 +14,6 @@ import {
   startAutomationRunAttempt,
 } from '@cardstack/runtime-common';
 import { CLIENT_IP_HEADER } from '@cardstack/runtime-common/anonymous-access';
-import type { TaskArgs } from '@cardstack/runtime-common/tasks';
-import {
-  LINT_THREAD_START_TIMEOUT_MS,
-  lintSource,
-} from '@cardstack/runtime-common/tasks/lint';
 import { CardError } from '@cardstack/runtime-common/error';
 import { carriesRunToken } from '@cardstack/runtime-common/run-token';
 import { AuthorizationError } from '@cardstack/runtime-common/router';
@@ -70,6 +65,7 @@ import { resourcePath } from '../../lib/oauth-provider/resource.ts';
 import { requesterFromOAuthCaller } from '../../realm-procedures/requester.ts';
 import { insertBoxelApiAccessToken } from '../server-endpoints/helpers.ts';
 import { inProcessHostFor } from '../helpers/workspace-list.ts';
+import { warmLintThread } from '../helpers/lint-thread.ts';
 import {
   credentials,
   mintTokens,
@@ -3270,17 +3266,7 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function (hooks) {
   });
 
   module('linting through /mcp', function (hooks) {
-    // The first lint in this process starts the shared lint thread, which
-    // loads every engine before it lints, and has taken longer than a test's
-    // timeout on a busy runner. Starting it here, under the start limit
-    // lint-source itself allows, leaves the test to measure only its lints.
-    hooks.before(async function (assert) {
-      assert.timeout(LINT_THREAD_START_TIMEOUT_MS + 30_000);
-      await lintSource({
-        reportStatus() {},
-        log: { debug() {}, info() {}, warn() {} },
-      } as unknown as TaskArgs)({ source: '', filename: 'start.gts' });
-    });
+    warmLintThread(hooks);
 
     // The route and the connector's call run the one procedure under the
     // realm's Clear, so for each OAuth caller and realm kind they give one
@@ -3358,6 +3344,16 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function (hooks) {
               route = JSON.parse(await response.text());
               reports++;
             } else if (response.status === 400) {
+              assert.strictEqual(
+                response.headers.get('content-type'),
+                SupportedMimeType.JSON,
+                `${kind} | ${label} | ${shape}: the route's own content type`,
+              );
+              assert.strictEqual(
+                await response.text(),
+                JSON.stringify({ error: 'Empty source code provided' }),
+                `${kind} | ${label} | ${shape}: the route's own body`,
+              );
               route = { refused: 'invalid-input' };
               rejected++;
             } else if (response.status === 404) {

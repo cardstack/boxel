@@ -10,6 +10,7 @@
 
 import type { Clearance } from '../clearance.ts';
 import { defineProcedure } from '../contract.ts';
+import { cleanLintFilename } from '../../lint-headers.ts';
 import type {
   RealmDescriptor,
   RealmProcedure,
@@ -22,13 +23,14 @@ import type { LintResult } from '../../tasks/lint.ts';
 export interface LintInput {
   // The text to lint.
   source: string;
-  // The name of the file the text is for, which picks the parser. A call
-  // that names none is linted as a `.gts` module.
+  // The name of the file the text is for, which picks the parser. Its
+  // control characters are dropped, whichever way the call came in, and a
+  // call that names none is linted as a `.gts` module.
   filename: string | undefined;
 }
 
 // The file name a call that names none is linted under.
-export const DEFAULT_LINT_FILENAME = 'input.gts';
+const DEFAULT_LINT_FILENAME = 'input.gts';
 
 // Lint analyzes the realm's modules for code mode, which a caller works in
 // only with the realm's own read, so the realm ACL alone decides who may lint
@@ -58,6 +60,6 @@ async function run(
   }
   return await host.lint({
     source,
-    filename: filename ?? DEFAULT_LINT_FILENAME,
+    filename: cleanLintFilename(filename) ?? DEFAULT_LINT_FILENAME,
   });
 }
