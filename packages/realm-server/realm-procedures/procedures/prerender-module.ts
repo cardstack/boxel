@@ -98,6 +98,7 @@ async function prerenderModuleRun(
   }
   let args = await prerenderTabArgs(
     prerenderModuleDescriptor.name,
+    'none',
     input,
     clearance,
     reads,

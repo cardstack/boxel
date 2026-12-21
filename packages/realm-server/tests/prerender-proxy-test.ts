@@ -6,6 +6,7 @@ import supertest from 'supertest';
 import { basename } from 'path';
 import {
   query,
+  rri,
   VirtualNetwork,
   type DBAdapter,
   type ExecuteOptions,
@@ -657,7 +658,7 @@ module(basename(import.meta.filename), function () {
         { user: '@someone:localhost', sessionRoom: '!room:localhost' },
         realmSecretSeed,
       );
-      async function check(route: PrerenderRoute, url: string) {
+      async function check(route: PrerenderRoute, url: unknown) {
         return await supertest(app.callback())
           .post(`/_prerender-${route}`)
           .set('Authorization', `Bearer ${token}`)
@@ -665,6 +666,19 @@ module(basename(import.meta.filename), function () {
       }
 
       for (let route of PRERENDER_ROUTES) {
+        for (let url of [[`${realm}module.gts`], 42]) {
+          let notAString = await check(route, url);
+          assert.strictEqual(
+            notAString.status,
+            400,
+            `${route}: a url of ${JSON.stringify(url)} is not a string`,
+          );
+          assert.true(
+            notAString.text.includes('url must be a string'),
+            notAString.text,
+          );
+        }
+
         let notAURL = await check(route, 'module.gts');
         assert.strictEqual(
           notAURL.status,
@@ -772,7 +786,7 @@ module(basename(import.meta.filename), function () {
       }
     });
 
-    test('drops a caller-supplied loaderEpoch and clearCache before it reaches the prerenderer', async function (assert) {
+    test('passes on only the render options a caller may set', async function (assert) {
       let { prerenderer, renderCalls } = makePrerenderer();
       let realm = 'http://example.test/';
       // The stub answers every query with these rows, so the one row serves
@@ -806,55 +820,58 @@ module(basename(import.meta.filename), function () {
         { user: '@someone:localhost', sessionRoom: '!room:localhost' },
         realmSecretSeed,
       );
-      let callerOptions = { clearCache: true, loaderEpoch: 'caller-epoch' };
-      for (let [kind, path] of [
-        ['card', 'card'],
-        ['file-extract', 'notes.txt'],
-        ['module', 'module.gts'],
-      ] as const) {
+      let fileHints = {
+        fileDefCodeRef: { module: rri(`${realm}notes-def`), name: 'NotesDef' },
+        fileContentHash: 'content-hash',
+        fileContentSize: 12,
+        fileLastModified: 1700000000,
+        fileCreatedAt: 1690000000,
+      };
+      // Every option the prerenderer owns, and the file hints.
+      let callerOptions = {
+        clearCache: true,
+        resetStore: true,
+        loaderEpoch: 'caller-epoch',
+        cardRender: true,
+        fileExtract: true,
+        fileRender: true,
+        prerenderDefaultIndex: true,
+        ...fileHints,
+      };
+      let send = async (route: PrerenderRoute, renderOptions: object) =>
         await supertest(app.callback())
-          .post(`/_prerender-${kind}`)
+          .post(`/_prerender-${route}`)
           .set('Authorization', `Bearer ${token}`)
           .send({
             data: {
-              attributes: {
-                realm,
-                url: `${realm}${path}`,
-                renderOptions: callerOptions,
-              },
+              attributes: { realm, url: urlFor(route, realm), renderOptions },
             },
           })
           .expect(201);
+      for (let route of PRERENDER_ROUTES) {
+        await send(route, callerOptions);
       }
+      // File hints of the wrong type.
+      await send('file-extract', {
+        fileDefCodeRef: 'NotesDef',
+        fileContentHash: 5,
+        fileContentSize: '12',
+      });
+      await send('file-extract', {
+        fileDefCodeRef: { module: 5, name: 'NotesDef' },
+      });
 
-      assert.strictEqual(
-        renderCalls.length,
-        3,
-        'invokes prerenderer for each kind',
+      assert.deepEqual(
+        renderCalls.map(({ args }) => args.renderOptions),
+        [
+          { cardRender: true, loaderEpoch: 'realm-epoch' },
+          { ...fileHints, fileExtract: true, loaderEpoch: 'realm-epoch' },
+          { loaderEpoch: 'realm-epoch' },
+          { fileExtract: true, loaderEpoch: 'realm-epoch' },
+          { fileExtract: true, loaderEpoch: 'realm-epoch' },
+        ],
+        "each route sends its own pass and the realm's loader epoch, and only the file extract keeps the caller's file hints",
       );
-      for (let { kind, args } of renderCalls) {
-        assert.notOk(
-          args.renderOptions?.clearCache,
-          `${kind} render does not carry the caller's clearCache`,
-        );
-        assert.notStrictEqual(
-          args.renderOptions?.loaderEpoch,
-          'caller-epoch',
-          `${kind} render does not carry the caller's loaderEpoch`,
-        );
-      }
-      let [cardCall, fileExtractCall, moduleCall] = renderCalls;
-      for (let [kind, call] of [
-        ['card', cardCall],
-        ['file-extract', fileExtractCall],
-        ['module', moduleCall],
-      ] as const) {
-        assert.strictEqual(
-          call?.args.renderOptions?.loaderEpoch,
-          'realm-epoch',
-          `${kind} render carries the realm's own loaderEpoch`,
-        );
-      }
     });
 
     // The realm verifies a session token by comparing its permissions claim

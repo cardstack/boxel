@@ -33,6 +33,7 @@ import type { ServerDescriptor, ServerProcedure } from '../procedure.ts';
 import type { RealmServerDeps } from '../server.ts';
 import {
   prerenderTabArgs,
+  type CallerOptions,
   type PrerenderTabInput,
   type PrerenderTabReads,
 } from './prerender-tab.ts';
@@ -53,13 +54,15 @@ export type PrerenderVisitInput = PrerenderTabInput;
 type Reads = Pick<RealmServerDeps, 'prerenderer'> & PrerenderTabReads;
 
 // What tells one visit from the other: the procedure's name, the visit pass
-// it asks for and reads its answer from, the JSON:API type it answers with,
-// and its failure, worded to the caller and named in the log line.
+// it asks for and reads its answer from, which of the caller's render options
+// it passes on, the JSON:API type it answers with, and its failure, worded to
+// the caller and named in the log line.
 const VISITS = {
   card: {
     name: 'prerenderCard',
     pass: 'cardRender',
     payload: 'card',
+    options: 'none',
     type: 'prerender-result',
     failure: {
       answer: 'The card could not be rendered. Try again.',
@@ -70,6 +73,7 @@ const VISITS = {
     name: 'prerenderFileExtract',
     pass: 'fileExtract',
     payload: 'fileExtract',
+    options: 'file',
     type: 'prerender-file-extract-result',
     failure: {
       answer: 'The file could not be extracted. Try again.',
@@ -82,6 +86,7 @@ const VISITS = {
     name: string;
     pass: 'cardRender' | 'fileExtract';
     payload: keyof RenderVisitResponse;
+    options: CallerOptions;
     type: string;
     failure: { answer: string; log: string };
   }
@@ -133,7 +138,7 @@ export const prerenderFileExtractDescriptor: ServerDescriptor<'user'> = {
 };
 
 function visitRun<K extends PrerenderVisitKind>(kind: K) {
-  let { name, pass, payload } = VISITS[kind];
+  let { name, pass, payload, options } = VISITS[kind];
   return async function (
     input: PrerenderVisitInput,
     clearance: ServerClearance<UserRequester>,
@@ -145,7 +150,7 @@ function visitRun<K extends PrerenderVisitKind>(kind: K) {
         'Prerender proxy is not configured on this realm server',
       );
     }
-    let args = await prerenderTabArgs(name, input, clearance, reads);
+    let args = await prerenderTabArgs(name, options, input, clearance, reads);
     if (isRefusal(args)) {
       return args;
     }

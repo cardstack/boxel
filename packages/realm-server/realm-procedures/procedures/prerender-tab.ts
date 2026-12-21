@@ -8,6 +8,7 @@
 import {
   readRealmLoaderEpoch,
   type RenderRouteOptions,
+  type ResolvedCodeRef,
 } from '@cardstack/runtime-common';
 import { RealmPaths } from '@cardstack/runtime-common/paths';
 import type { Refusal } from '@cardstack/runtime-common/realm-procedures/refusal';
@@ -20,9 +21,57 @@ import { invalidInput } from '../work-refusals.ts';
 export interface PrerenderTabInput {
   // What to load, in the target realm.
   url: string;
-  // The caller's render options, which are passed on without the ones a
-  // caller may never set (`clearCache`, `loaderEpoch`).
+  // The caller's render options, as the caller sent them. Only the ones
+  // the procedure lets a caller set are passed on (`callerRenderOptions`).
   renderOptions?: RenderRouteOptions;
+}
+
+// The render options a caller may set, by what the procedure loads. A card
+// render and a module check take none. A file extract takes what names the
+// FileDef to extract with and what the extract copies into the resource it
+// answers about the file. Every other option is the prerenderer's own: one
+// that drops what the warm tab holds (`clearCache`, `resetStore`), the
+// realm's loader epoch, which the work reads from the database, a visit pass
+// the route never answers, or a render the route doesn't ask for
+// (`prerenderDefaultIndex`). A caller's is dropped without an error.
+export type CallerOptions = 'none' | 'file';
+
+export function callerRenderOptions(
+  allowed: CallerOptions,
+  raw: unknown,
+): RenderRouteOptions {
+  let options: RenderRouteOptions = {};
+  if (allowed === 'none' || !raw || typeof raw !== 'object') {
+    return options;
+  }
+  let sent = raw as Record<string, unknown>;
+  // A code ref of two strings, and nothing else it carries.
+  let ref = sent.fileDefCodeRef as Record<string, unknown> | null | undefined;
+  if (
+    ref &&
+    typeof ref === 'object' &&
+    typeof ref.module === 'string' &&
+    typeof ref.name === 'string'
+  ) {
+    options.fileDefCodeRef = {
+      module: ref.module as ResolvedCodeRef['module'],
+      name: ref.name,
+    };
+  }
+  if (typeof sent.fileContentHash === 'string') {
+    options.fileContentHash = sent.fileContentHash;
+  }
+  for (let key of [
+    'fileContentSize',
+    'fileLastModified',
+    'fileCreatedAt',
+  ] as const) {
+    let value = sent[key];
+    if (typeof value === 'number') {
+      options[key] = value;
+    }
+  }
+  return options;
 }
 
 // What the tab's arguments read: the database, for the realm's loader epoch,
@@ -45,9 +94,11 @@ export interface PrerenderTabArgs {
 
 // The prerenderer's arguments for the call Clear admitted, or the refusal for
 // a URL the call can't name. `procedure` names the caller in the error thrown
-// for a clearance of the wrong kind, a wiring fault.
+// for a clearance of the wrong kind, a wiring fault; `allowed` is which of the
+// caller's render options it passes on.
 export async function prerenderTabArgs(
   procedure: string,
+  allowed: CallerOptions,
   { url, renderOptions }: PrerenderTabInput,
   { subject, requester }: ServerClearance<UserRequester>,
   { dbAdapter, createPrerenderAuth }: PrerenderTabReads,
@@ -75,10 +126,10 @@ export async function prerenderTabArgs(
   // the caller's row alone is not a mintable set.
   let auth = createPrerenderAuth(requester.bearer, { [realm]: actions });
   // A user's prerender must never force the prerenderer to clear its warm
-  // loader, so a caller's `clearCache` is dropped. A caller's `loaderEpoch` is
-  // dropped too: the tab resets its loader whenever the epoch it is given
-  // differs from the one it holds, so alternating epochs would wipe it on
-  // every request.
+  // loader or its store, so only the options a caller may set are passed on
+  // (`callerRenderOptions`). A caller's `loaderEpoch` is never one of them:
+  // the tab resets its loader whenever the epoch it is given differs from the
+  // one it holds, so alternating epochs would wipe it on every request.
   //
   // The realm's own epoch, from the database, is sent instead. It changes
   // whenever one of the realm's modules is written or reindexed, so a module
@@ -96,7 +147,7 @@ export async function prerenderTabArgs(
     url,
     auth,
     renderOptions: {
-      ...(renderOptions ? { ...renderOptions, clearCache: undefined } : {}),
+      ...callerRenderOptions(allowed, renderOptions),
       loaderEpoch,
     },
   };

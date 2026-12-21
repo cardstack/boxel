@@ -39,7 +39,9 @@ import type { PrerenderTabInput } from '../realm-procedures/procedures/prerender
 // `input` and `encode` to read once Clear admits the call.
 interface PrerenderAttributes {
   realm: string;
-  url?: string;
+  // As the caller sent them: `input` checks the URL, and the work passes on
+  // only the render options a caller may set.
+  url?: unknown;
   renderOptions?: RenderRouteOptions;
 }
 
@@ -56,7 +58,7 @@ function attributesFor(ctxt: Koa.Context): PrerenderAttributes {
 // The URL, which `input` checked before the work ran.
 function answeredURL(ctxt: Koa.Context): string {
   let { url } = attributesFor(ctxt);
-  if (!url) {
+  if (typeof url !== 'string') {
     throw new Error('a prerender request was answered without its url');
   }
   return url;
@@ -110,6 +112,13 @@ const prerenderRequest: Pick<
         ctxt,
         { code: 'invalid-input' },
         'Missing url in attributes',
+      );
+    }
+    if (typeof url !== 'string') {
+      return targetRefusal(
+        ctxt,
+        { code: 'invalid-input' },
+        'url must be a string',
       );
     }
     return { url, ...(renderOptions ? { renderOptions } : {}) };
