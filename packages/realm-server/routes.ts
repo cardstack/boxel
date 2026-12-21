@@ -138,10 +138,15 @@ import {
   connectStatusCodec,
 } from './handlers/handle-host-urls.ts';
 import handleUnlistedRealmPathRequest from './handlers/handle-unlisted-realm-path.ts';
-import handlePrerenderProxy, {
+import {
   prerenderModuleCodec,
+  prerenderVisitCodec,
 } from './handlers/handle-prerender-proxy.ts';
 import { prerenderModule } from './realm-procedures/procedures/prerender-module.ts';
+import {
+  prerenderCard,
+  prerenderFileExtract,
+} from './realm-procedures/procedures/prerender-visit.ts';
 import searchCodec from './handlers/handle-search.ts';
 import type { JobScopedSearchCache } from './job-scoped-search-cache.ts';
 import type { LiveSearchCache } from './live-search-cache.ts';
@@ -1023,20 +1028,14 @@ export function createRoutes(args: CreateRoutesArgs) {
     identifyFederatedCaller(federatedDeps),
     serve(readCardTypeSummaries, server, cardTypeSummariesCodec),
   );
+  // The card render, the module check and the file extract: procedures whose
+  // Clear refuses every credential with a ceiling, since the code each runs
+  // in its tab is the caller's choice (ADR 021 §1.5).
   router.post(
     '/_prerender-card',
     jwtMiddleware(args.realmSecretSeed, args.dbAdapter),
-    handlePrerenderProxy({
-      kind: 'card',
-      prerenderer: args.prerenderer,
-      dbAdapter: args.dbAdapter,
-      matrixServerName: args.matrixClient.serverName,
-      createPrerenderAuth,
-    }),
+    serve(prerenderCard, server, prerenderVisitCodec('card')),
   );
-  // The module check: a procedure whose Clear refuses every credential with
-  // a ceiling, since the module it loads is the caller's choice (ADR 021
-  // §1.5).
   router.post(
     '/_prerender-module',
     jwtMiddleware(args.realmSecretSeed, args.dbAdapter),
@@ -1045,13 +1044,7 @@ export function createRoutes(args: CreateRoutesArgs) {
   router.post(
     '/_prerender-file-extract',
     jwtMiddleware(args.realmSecretSeed, args.dbAdapter),
-    handlePrerenderProxy({
-      kind: 'file-extract',
-      prerenderer: args.prerenderer,
-      dbAdapter: args.dbAdapter,
-      matrixServerName: args.matrixClient.serverName,
-      createPrerenderAuth,
-    }),
+    serve(prerenderFileExtract, server, prerenderVisitCodec('file-extract')),
   );
   // Captures a card or a file in a realm (the `capture` procedure). The
   // endpoint's former names answer through the same procedure: `boxel-cli` is
