@@ -144,6 +144,41 @@ export function authErrorEventMiddleware(
   };
 }
 
+// Reports a 401 to the render only when the session behind the request had
+// expired. It is for a request a render can do without, whose other refusals
+// say something about the realms it names and leave the render to carry on. An
+// expired session says nothing about them, and a render that carried on would
+// record the missing answer as the card's own.
+//
+// `heldSessionExpired` answers for a caller that leaves an expired session off
+// the request: the server then sees no session, and its refusal can't say that
+// one expired.
+export function expiredSessionEventMiddleware(
+  heldSessionExpired: () => boolean,
+): FetcherMiddlewareHandler {
+  return async (req, next) => {
+    let expiredBeforeSend = heldSessionExpired();
+    let response = await next(req);
+    if (response.status !== 401) {
+      return response;
+    }
+    if (expiredBeforeSend) {
+      let error = new CardError(
+        `unable to fetch ${req.url}: the session for this request has expired`,
+        { id: req.url, title: response.statusText, status: response.status },
+      );
+      error.sessionExpired = true;
+      dispatchAuthError(error);
+      return response;
+    }
+    let error = await CardError.fromFetchResponse(req.url, response.clone());
+    if (isCardError(error) && error.sessionExpired) {
+      dispatchAuthError(error);
+    }
+    return response;
+  };
+}
+
 export function dispatchAuthError(
   detail: unknown,
   target: EventTarget | undefined = typeof window !== 'undefined'

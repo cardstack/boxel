@@ -320,6 +320,48 @@ export function installFlakyRealmFetchPatch(
 }
 
 /**
+ * Send the realm server's response bodies for the matched URLs no sooner than a
+ * point in time. The server handles each request as it arrives, so a session
+ * that expires during the hold has already been accepted for it.
+ */
+export function installHeldRealmResponsePatch(
+  server: RealmHttpServer,
+  opts: { matcher: (url: string) => boolean; until: number },
+): { restore: () => void } {
+  let originalListeners = server.listeners('request') as RequestListener[];
+  let listener: RequestListener = (req, res) => {
+    if (req.method !== 'OPTIONS' && opts.matcher(req.url ?? '')) {
+      let released = new Promise<void>((resolve) =>
+        setTimeout(resolve, Math.max(0, opts.until - Date.now())),
+      );
+      let write = res.write.bind(res) as (...args: unknown[]) => boolean;
+      let end = res.end.bind(res) as (...args: unknown[]) => typeof res;
+      res.write = ((...args: unknown[]) => {
+        void released.then(() => write(...args));
+        return true;
+      }) as typeof res.write;
+      res.end = ((...args: unknown[]) => {
+        void released.then(() => end(...args));
+        return res;
+      }) as typeof res.end;
+    }
+    for (let original of originalListeners) {
+      original.call(server, req, res);
+    }
+  };
+  server.removeAllListeners('request');
+  server.on('request', listener);
+  return {
+    restore: () => {
+      server.removeListener('request', listener);
+      for (let original of originalListeners) {
+        server.on('request', original);
+      }
+    },
+  };
+}
+
+/**
  * Simulate the background-tab RAF throttling that causes the render-ready
  * stability loop to stall. This replaces `requestAnimationFrame` inside
  * prerender pages with a version that delays each callback by `delayMs`.

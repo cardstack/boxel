@@ -56,6 +56,7 @@ import {
   installDelayedRuntimeRealmSearchPatch,
   installFlakyRealmFetchPatch,
   installRealmServerAssertOwnRealmServerBypassPatch,
+  installHeldRealmResponsePatch,
   installSearchRequestObserverPatch,
   installThrottledRAFPatch,
 } from './helpers/prerender-page-patches.ts';
@@ -5525,6 +5526,7 @@ module(basename(import.meta.filename), function () {
       let testUserId = '@user1:localhost';
       let permissions: RealmPermissions = {};
       let prerenderer: Prerenderer;
+      let realmHttpServer: RealmHttpServer;
       let auth = () => testCreatePrerenderAuth(testUserId, permissions);
 
       hooks.before(async () => {
@@ -5623,6 +5625,33 @@ module(basename(import.meta.filename), function () {
             },
           },
         },
+        'roster.gts': `
+          import { contains, field, CardDef, linksToMany } from "@cardstack/base/card-api";
+          import StringField from "@cardstack/base/string";
+          import { Person } from "./person";
+
+          export class Roster extends CardDef {
+            @field people = linksToMany(() => Person, {
+              query: { filter: { eq: { name: "Beta" } } },
+            });
+            @field names = contains(StringField, {
+              computeVia: function (this: Roster) {
+                return (this.people ?? []).map((person) => person.name).join();
+              },
+            });
+          }
+        `,
+        'roster-1.json': {
+          data: {
+            attributes: {},
+            meta: {
+              adoptsFrom: {
+                module: rri('./roster'),
+                name: 'Roster',
+              },
+            },
+          },
+        },
         'query-directory-proxy.gts': `
           import { field, CardDef, Component, linksTo } from "@cardstack/base/card-api";
           import { QueryDirectory } from "./query-directory";
@@ -5670,7 +5699,8 @@ module(basename(import.meta.filename), function () {
             },
           },
         ],
-        onRealmSetup() {
+        onRealmSetup({ realms }) {
+          ({ realmHttpServer } = realms[0]);
           permissions = {
             [privateRealmURL]: ['read', 'write', 'realm-owner'],
           };
@@ -5729,6 +5759,58 @@ module(basename(import.meta.filename), function () {
           );
         } finally {
           delayedSearchPatch.restore();
+          searchRequestObserverPatch.restore();
+          await realmServerPatch.restore();
+        }
+      });
+
+      test('an index visit whose session expires before its query field searches fails as an expired session', async function (assert) {
+        let visit = (path: string, lifetimeSeconds: number) =>
+          prerenderer.prerenderVisit({
+            affinityType: 'realm',
+            affinityValue: privateRealmURL,
+            realm: privateRealmURL,
+            url: `${privateRealmURL}${path}`,
+            auth: buildCreatePrerenderAuth(
+              realmSecretSeed,
+              undefined,
+              undefined,
+              { renderSessionLifetimeSeconds: () => lifetimeSeconds },
+            )(testUserId, permissions, { realmAuthority: true }),
+            visitType: 'index',
+            renderOptions: { cardRender: true },
+          });
+        // Leaves the tab holding everything the next visit reads but the
+        // card itself and its module.
+        let warm = await visit('person-1.json', 600);
+        assert.notOk(warm.response.card?.error, 'the tab is warm');
+
+        // The realm accepts the session for the card's module, then holds the
+        // module's body until the session has expired. The query field's
+        // search is what comes next.
+        let lifetimeSeconds = 15;
+        let realmServerPatch =
+          installRealmServerAssertOwnRealmServerBypassPatch();
+        let searchRequestObserverPatch = installSearchRequestObserverPatch();
+        let holdPatch = installHeldRealmResponsePatch(realmHttpServer, {
+          matcher: (url) => /\/roster(\.gts)?$/.test(url),
+          until: Date.now() + (lifetimeSeconds + 1) * 1000,
+        });
+        try {
+          let { response } = await visit('roster-1.json', lifetimeSeconds);
+
+          assert.deepEqual(
+            searchRequestObserverPatch
+              .getRequests()
+              .filter((request) => request.method === 'QUERY')
+              .map((request) => request.hasAuthorization),
+            [false],
+            'the search went out without the expired session',
+          );
+          assert.strictEqual(response.card?.error?.error.status, 401);
+          assert.true(response.card?.error?.error.sessionExpired);
+        } finally {
+          holdPatch.restore();
           searchRequestObserverPatch.restore();
           await realmServerPatch.restore();
         }
