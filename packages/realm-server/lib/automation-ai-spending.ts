@@ -21,12 +21,8 @@ import {
 // and reserves it on the run row against the automation's `aiCredits` cap.
 // The reservation counts against the cap until the request's actual cost
 // replaces it, so requests in flight at once can't between them pass the cap.
-//
-// A batched request reserves twice its worst case (ADR 030 §1.4): once for
-// the batch and once for the normal-price request it falls back to when the
-// batch misses its deadline. The factor bounds spending; the charge is still
-// what each was actually billed.
-export const BATCHED_AI_RESERVE_FACTOR = 2;
+// A batch reserves on the same cap when it is submitted
+// (`realm-procedures/procedures/ai-batches.ts`).
 
 // A request that's admitted must be settled exactly once, whatever happens
 // to it: with its cost once the AI provider reports it, with 0 when it was
@@ -64,7 +60,6 @@ export async function admitAutomationRunAIRequest(
     aiCreditsCap,
     body,
     price,
-    batched = false,
   }: {
     runId: string;
     // The attempt the request was admitted for. A run a retry has taken over
@@ -75,8 +70,6 @@ export async function admitAutomationRunAIRequest(
     // The request body as it will be sent.
     body: string;
     price: AIModelPrice;
-    // Sent as part of a batch (the automation's `batchedAI`).
-    batched?: boolean;
   },
 ): Promise<AutomationRunAIAdmission> {
   let priced = aiRequestCostCeiling(body, price);
@@ -84,9 +77,7 @@ export async function admitAutomationRunAIRequest(
     return { kind: 'refused', reason: priced.reason, message: priced.message };
   }
   let { ceiling } = priced;
-  let credits = batched
-    ? ceiling.credits * BATCHED_AI_RESERVE_FACTOR
-    : ceiling.credits;
+  let credits = ceiling.credits;
   let reservation = await reserveAutomationRunAICredits(
     dbAdapter,
     runId,
@@ -109,7 +100,7 @@ export async function admitAutomationRunAIRequest(
         reason: 'over-cap',
         message:
           `This run will reach its AI spending limit of ${boxelCreditsText(aiCreditsCap)}. ` +
-          `This AI request could cost up to ${creditsText(credits, { roundUp: true })}${batched ? ' (twice its most, since it is batched)' : ''}, ` +
+          `This AI request could cost up to ${creditsText(credits, { roundUp: true })}, ` +
           `which would bring the run’s AI spending to ${creditsText(aiCreditsSpent + aiCreditsReserved + credits, { roundUp: true })}.`,
       };
     }

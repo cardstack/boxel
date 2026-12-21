@@ -1,4 +1,5 @@
 import {
+  CREDITS_PER_USD,
   getAIBatch,
   getAIBatchRequests,
   isLateAIBatch,
@@ -32,10 +33,7 @@ import { outboundLogContext } from '../../lib/proxy-forward.ts';
 import { outboundSettings } from '../../lib/outbound/client.ts';
 import { currentPricing } from '../../lib/pricing.ts';
 import { checkAutomationModel } from '../../lib/automation-models.ts';
-import {
-  BATCHED_AI_RESERVE_FACTOR,
-  settleAutomationRunAIRequest,
-} from '../../lib/automation-ai-spending.ts';
+import { settleAutomationRunAIRequest } from '../../lib/automation-ai-spending.ts';
 import {
   estimateAIBatch,
   openRouterModelsRealmURL,
@@ -402,6 +400,7 @@ async function submitAIBatchRun(
     // The caps admission recorded for the run, or the caps snapshot for a
     // run with none recorded.
     aiCreditsCap: run.heldCaps?.aiCredits ?? automation.capsSnapshot.aiCredits,
+    batchCredits: estimated.estimate.usd * CREDITS_PER_USD,
     listedCredits: estimated.listedCredits,
     requestCount: requests.length,
   });
@@ -764,11 +763,13 @@ async function readRunJournalRun(
     let firstFallback = !isLateAIBatch(current);
     await recordAIBatchFallback(dbAdapter, batch.batchId);
     if (firstFallback) {
+      // The requests reserve their own normal-price cost as the pass sends
+      // them, so the batch keeps only what it can still be billed.
       await shrinkAutomationRunAIReservation(
         dbAdapter,
         run.id,
         batch.runAIReservation,
-        0.5,
+        batch.estimatedUsd * CREDITS_PER_USD,
       );
       await giveBackAIBatchRequestCalls(dbAdapter, run.id, batch.requestCount);
     }
@@ -978,28 +979,30 @@ async function batchCaller(
   return { run, automation, attempt };
 }
 
-// Reserves the batch on the run's AI spending cap, in one statement, at twice
-// its requests' worst case at the model's listed price: once for the batch,
-// and once for the normal-price requests it falls back to when it misses its
-// deadline. Returns the reservation's id and the credits it holds, or the
-// refusal when the batch would pass the cap or the run can no longer make AI
-// requests.
+// Reserves the batch on the run's AI spending cap, in one statement, at its
+// requests' worst case at the batch price plus their worst case at the
+// model's listed price: once for the batch, and once for the normal-price
+// requests it falls back to when it misses its deadline (ADR 067 §1.1).
+// Returns the reservation's id and the credits it holds, or the refusal when
+// the batch would pass the cap or the run can no longer make AI requests.
 async function reserveBatch(
   requester: RunRequester,
   dbAdapter: DBAdapter,
   {
     run,
     aiCreditsCap,
+    batchCredits,
     listedCredits,
     requestCount,
   }: {
     run: AutomationRun;
     aiCreditsCap: number;
+    batchCredits: number;
     listedCredits: number;
     requestCount: number;
   },
 ): Promise<{ reservationId: string; reservedCredits: number } | Refusal> {
-  let credits = listedCredits * BATCHED_AI_RESERVE_FACTOR;
+  let credits = batchCredits + listedCredits;
   let reservation = await reserveAutomationRunAICredits(
     dbAdapter,
     run.id,
@@ -1017,7 +1020,7 @@ async function reserveBatch(
       return forbidden(
         requester,
         `This run will reach its AI spending limit of ${boxelCreditsText(aiCreditsCap)}. ` +
-          `This batch of ${requestCount} requests could cost up to ${creditsText(credits, { roundUp: true })} (twice its most at the listed price, since it is batched), ` +
+          `This batch of ${requestCount} requests could cost up to ${creditsText(credits, { roundUp: true })} (its most at the batch price, plus its most at the normal price in case the batch misses its deadline), ` +
           `which would bring the run’s AI spending to ${creditsText(aiCreditsSpent + aiCreditsReserved + credits, { roundUp: true })}. ` +
           `A realm administrator can raise the AI spending limit in this automation.`,
       );

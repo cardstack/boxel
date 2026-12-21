@@ -44,9 +44,12 @@ import { currentPricing, type Pricing } from './pricing.ts';
 //    never below the configured floor. The minimum covers the whole run
 //    because `spendCredits` charges only what the balance holds. A batch is
 //    billed only when it ends, after its run has stopped holding, so until
-//    then it holds what it reserved (`creditsHeldByUnsettledAIBatches`). This
-//    check comes first, so a refusal for a cap means the balance was enough,
-//    and admission can tell the automation is no longer waiting for credits.
+//    then it holds what it reserved (`creditsHeldByUnsettledAIBatches`). The
+//    run's own batches are left out: the run's AI spending cap, which its
+//    minimum covers, counts them already, so a run resuming after its batch
+//    isn't held to the batch twice. This check comes first, so a refusal for
+//    a cap means the balance was enough, and admission can tell the
+//    automation is no longer waiting for credits.
 // 2. The automation's credit caps. For a run of the automation's own (a
 //    run its triggers started, not a Preview or a Run now, which are
 //    charged to whoever clicked), what the automation was charged this UTC
@@ -64,8 +67,7 @@ import { currentPricing, type Pricing } from './pricing.ts';
 //
 // The ceiling is priced from the caps snapshot where the automation is
 // switched on, and from the run's caps otherwise. It counts the run's AI
-// twice when the payer turned on `batchedAI` and the run isn't a Preview,
-// which never submits a batch (ADR 030 §1.1, §1.4). It leaves out the
+// spending cap once, batched or not (ADR 067 §1.2). It leaves out the
 // indexing a run's writes cause, as ADR 029 §1.5 requires.
 //
 // A resume asks the same of the person it would make the payer
@@ -99,7 +101,7 @@ export function buildAdmitSpending({
       // writer of the realm reads, so the refusal names no one (ADR 011
       // §1.2).
       who: { name: 'the person the run acts as', possessive: "that person's" },
-      ceilingCaps: ceilingCaps(run, caps, automation),
+      ceilingCaps: ceilingCaps(caps, automation),
       // A scheduled run is held to the lower of each credit cap the card
       // sets and the one its payer agreed to, so a lowered cap holds at
       // once, and the cap enforced is never above the ceiling an automation
@@ -139,8 +141,7 @@ export function buildAdmitSpending({
 // credits. A cap is held to only when the automation's first run after the
 // resume (`firstRunAt`, unix seconds, null when nothing would run) falls in
 // the day or month it counts, since a run in a later one starts that cap
-// afresh. `batchedAI` is whether the card turns on batched AI, which the
-// resume also agrees to. Nothing is held, since no run is admitted.
+// afresh. Nothing is held, since no run is admitted.
 export function buildAdmitPayerSpending({
   dbAdapter,
   pricing = currentPricing,
@@ -149,10 +150,9 @@ export function buildAdmitPayerSpending({
   payer: string;
   automationId: RealmResourceIdentifier;
   caps: AutomationCaps;
-  batchedAI?: boolean;
   firstRunAt: number | null;
 }) => Promise<AdmissionRefusal | undefined> {
-  return async ({ payer, automationId, caps, batchedAI, firstRunAt }) =>
+  return async ({ payer, automationId, caps, firstRunAt }) =>
     await spendingRefusal(dbAdapter, {
       prices: pricing(),
       now: now(),
@@ -164,7 +164,6 @@ export function buildAdmitPayerSpending({
         seconds: caps.seconds,
         responseBytes: caps.responseBytes,
         aiCredits: caps.aiCredits,
-        batchedAI: batchedAI === true,
       },
       creditCaps: {
         automationId,
@@ -205,8 +204,7 @@ export function buildEndCreditWaits({
         (await creditsHeldByRunsInFlight(querier, { actsAs: payer })) -
         (await creditsHeldByUnsettledAIBatches(querier, { actsAs: payer }));
       for (let automation of automations) {
-        let { seconds, responseBytes, aiCredits, batchedAI } =
-          automation.capsSnapshot;
+        let { seconds, responseBytes, aiCredits } = automation.capsSnapshot;
         if (
           typeof seconds !== 'number' ||
           typeof responseBytes !== 'number' ||
@@ -215,7 +213,7 @@ export function buildEndCreditWaits({
           continue;
         }
         let { minimum } = minimumBalance(
-          { seconds, responseBytes, aiCredits, batchedAI: batchedAI === true },
+          { seconds, responseBytes, aiCredits },
           prices,
         );
         if (available < minimum) {
@@ -245,7 +243,8 @@ function minimumBalance(
 // The check both share, under `actsAs`'s cost lock: the balance, then the
 // credit caps when `creditCaps` names them, then `hold`, which is given the
 // run's ceiling once both pass. `run`, when there is one, is left out of
-// what runs in flight hold. `who` is how a refusal names `actsAs`.
+// what runs in flight and unsettled batches hold. `who` is how a refusal
+// names `actsAs`.
 async function spendingRefusal(
   dbAdapter: DBAdapter,
   {
@@ -284,7 +283,11 @@ async function spendingRefusal(
       (await creditsHeldByRunsInFlight(querier, {
         actsAs,
         excludeRunId: run?.id,
-      })) + (await creditsHeldByUnsettledAIBatches(querier, { actsAs }));
+      })) +
+      (await creditsHeldByUnsettledAIBatches(querier, {
+        actsAs,
+        excludeRunId: run?.id,
+      }));
     if (balance - held < minimum) {
       // A run's message reaches the run's row and log, which every direct
       // writer of the realm reads, so it never says what the person holds.
@@ -310,12 +313,8 @@ async function spendingRefusal(
 
 // The caps one run's cost ceiling is priced from: the payer's caps snapshot
 // once the automation is switched on, falling back to the run's caps for a
-// cap the snapshot predates; the run's caps when it has no row. A run batches
-// AI requests only when the snapshot turned on `batchedAI` (the batch path
-// refuses a submit otherwise) and it isn't a Preview (the batch path refuses
-// a Preview's submit too).
+// cap the snapshot predates; the run's caps when it has no row.
 function ceilingCaps(
-  run: AutomationRun,
   caps: AutomationCaps,
   automation: AutomationRow | undefined,
 ): RunCostCaps {
@@ -324,7 +323,6 @@ function ceilingCaps(
     seconds: snapshot?.seconds ?? caps.seconds,
     responseBytes: snapshot?.responseBytes ?? caps.responseBytes,
     aiCredits: snapshot?.aiCredits ?? caps.aiCredits,
-    batchedAI: !run.dryRun && snapshot?.batchedAI === true,
   };
 }
 
@@ -357,6 +355,7 @@ async function checkCreditCaps(
   });
   let batches = await creditHoldOfUnsettledAIBatches(querier, {
     automationId,
+    excludeRunId,
   });
   let caps: [
     SpendingRefusalReason,
@@ -426,11 +425,12 @@ const MONTHLY_CAP: CapPeriod = {
 //
 // Holds are what stop a run while nothing has been spent, so the refusal
 // names them: runs in flight reserve the most each can cost until Boxel
-// charges them, and runs waiting for batched AI reserve twice the most their
-// batches can cost (`BATCHED_AI_RESERVE_FACTOR`) until Boxel bills the
-// batches. A hold that clears turns into a charge, which can itself use up
-// the rest of the limit, so the refusal says runs start again then only if
-// the charge leaves room.
+// charges them, and runs waiting for batched AI reserve the most their
+// batches can cost, plus the most their requests cost at the normal price in
+// case a batch misses its deadline, until Boxel bills the batches. A hold
+// that clears turns into a charge, which can itself use up the rest of the
+// limit, so the refusal says runs start again then only if the charge leaves
+// room.
 //
 // When the batches' reservations alone reach the limit, waiting for the next
 // day or month doesn't help, since a batch holds across them, so the refusal
@@ -476,7 +476,7 @@ function capRefusalMessage({
         batches.runs === 1
           ? '1 run waiting for batched AI has'
           : `${batches.runs} runs waiting for batched AI have`
-      } reserved ${creditsText(batches.credits, { roundUp: true })} (a batch reserves twice the most its requests could cost)`,
+      } reserved ${creditsText(batches.credits, { roundUp: true })} (a batch reserves the most its requests could cost, at the batch price and again at the normal price in case it misses its deadline)`,
     );
   }
   let spentText =

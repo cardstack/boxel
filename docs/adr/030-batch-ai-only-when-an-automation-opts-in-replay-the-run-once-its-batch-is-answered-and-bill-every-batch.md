@@ -1,5 +1,6 @@
 ---
 status: accepted
+superseded-by: 067
 date: 2026-11-10
 scope:
   - packages/host/app/lib/realm-runner/research.ts

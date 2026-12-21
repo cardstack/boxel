@@ -5,19 +5,18 @@ import {
   type AutomationTrigger,
   type TriggerRunState,
 } from '@cardstack/runtime-common/automation-schedule';
-import { BATCHED_AI_RESERVE_FACTOR } from './automation-ai-spending.ts';
 import { BYTES_PER_GB, type Pricing } from './pricing.ts';
 
 // What switching an automation on is likely to cost a month, shown on the
 // switch-on screen beside the monthly cap it asks for.
 //
 // Each run is priced at the most its caps let it spend on compute, network
-// and AI, the charges a run's caps bound, with AI doubled for an automation
-// that turns on `batchedAI` (`runCostCeiling`). Two charges the payer also pays
-// are outside the estimate, listed in `uncountedChargeKinds`: the indexing a
-// run's writes cause, which no cap bounds and which ADR 029 §1.5 keeps out of
-// the per-run cost, and the daily storage of the files its runs create, which
-// depends on what the realm keeps rather than on any one run.
+// and AI, the charges a run's caps bound (`runCostCeiling`). Two charges the
+// payer also pays are outside the estimate, listed in `uncountedChargeKinds`:
+// the indexing a run's writes cause, which no cap bounds and which ADR 029
+// §1.5 keeps out of the per-run cost, and the daily storage of the files its
+// runs create, which depends on what the realm keeps rather than on any one
+// run.
 //
 // The runs counted in a month are:
 //
@@ -47,12 +46,11 @@ export const UNCOUNTED_CHARGE_KINDS = ['run_indexing', 'storage'] as const;
 // The caps that bound what one run can cost. A run's compute is bounded by
 // its time limit, its network by the bytes its `callApi` calls may download,
 // and its AI by its AI spending cap (ADR 029 §1.5), which is already in
-// credits. `batchedAI` is whether the run's automation batches AI requests.
+// credits.
 export interface RunCostCaps {
   seconds: number;
   responseBytes: number;
   aiCredits: number;
-  batchedAI?: boolean;
 }
 
 // The most one run's compute, network and AI can cost under its caps, in
@@ -62,15 +60,13 @@ export interface RunCostCaps {
 // the balance a run is admitted against and the estimate shown at switch-on
 // can't drift apart.
 //
-// For an automation that batches AI requests, the AI part is
-// `BATCHED_AI_RESERVE_FACTOR` times the AI spending cap (ADR 030 §1.4). The
-// first `aiCredits` bounds the run's own AI, its batches included: each batch
-// reserves twice its worst case at the normal price against that cap, and
-// gives back half when a later pass of the run sends the same requests at the
-// normal price after the batch misses its deadline. The second is headroom
-// for a run whose batch is billed after a later pass's admission, when the
-// run's own credit hold no longer covers it. The factor bounds spending and
-// is never charged.
+// The AI part is the AI spending cap once, whether or not the automation
+// batches AI requests (ADR 067 §1.2). The cap already bounds the run's
+// batches and their fallbacks: each batch reserves its worst case at the
+// batch price plus its worst case at the normal price against it. Between
+// passes, the run's unsettled batches hold what they reserved
+// (`creditsHeldByUnsettledAIBatches`), and the admission of the run's next
+// pass leaves them out, since its own hold covers them again.
 //
 // The ceiling leaves out the indexing the run's writes cause (ADR 029 §1.5).
 // That time depends on how many cards link to what the run wrote, which no
@@ -97,9 +93,7 @@ export function runCostCeiling(
     margin *
     CREDITS_PER_USD;
   // AI carries no margin (ADR 029 §1.1), and the cap is already in credits.
-  let aiCredits = caps.batchedAI
-    ? caps.aiCredits * BATCHED_AI_RESERVE_FACTOR
-    : caps.aiCredits;
+  let { aiCredits } = caps;
   return {
     computeCredits,
     networkCredits,

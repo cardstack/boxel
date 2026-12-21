@@ -734,9 +734,11 @@ export const UNRELEASED_RUN_HOLD_SECONDS = 60 * 60;
 // than `excludeRunId` when one is named: those of `actsAs` (the balance check), or those of
 // `automationId`'s runs that aren't Previews or Run nows (the credit caps).
 //
-// A run holds its cost ceiling, less what the ledger has charged it for AI
-// (each AI request is charged as it finishes, so the balance already shows
-// it). Only ledger charges count: a request whose cost couldn't be learned
+// A run holds its cost ceiling, less what the ledger has charged it for AI,
+// plain and batched (each AI request is charged as it finishes and each
+// batch once it ends, so the balance already shows them, and the run's AI
+// spending cap, which the ceiling covers, counts both). Only ledger charges
+// count: a request whose cost couldn't be learned
 // adds its reservation to `ai_credits_spent` but charges nothing, so the
 // hold keeps covering it. A run holds from its admission until its hold is
 // released (`releaseAutomationRunCreditHold`), or for at most
@@ -772,7 +774,7 @@ export async function creditHoldOfRunsInFlight(
     // isn't one of the runs a refusal says hold credits.
     'COALESCE(SUM(CASE WHEN r.cost_ceiling_credits - COALESCE(ai.charged, 0) > 0 THEN 1 ELSE 0 END), 0) AS runs',
     'FROM automation_runs r LEFT JOIN LATERAL (',
-    "SELECT -SUM(l.credit_amount) AS charged FROM credits_ledger l WHERE l.run_id = r.id AND l.charge_kind = 'ai'",
+    "SELECT -SUM(l.credit_amount) AS charged FROM credits_ledger l WHERE l.run_id = r.id AND l.charge_kind IN ('ai', 'batched_ai')",
     ') ai ON true',
     'WHERE',
     ...runCreditHoldCounts('r'),
@@ -1881,40 +1883,38 @@ export async function settleAutomationRunAICredits(
   return rows.length > 0;
 }
 
-// Gives back part of the reservation `reservationId` holds, keeping
-// `keep` (0 to 1) of it, in any state. A batch reserves twice its requests'
-// worst case at the normal price on its run's AI spending cap, once for the
-// batch and once for sending the same requests at the normal price when it
-// misses its deadline (ADR 030 §1.4). When a later pass of the run sends
-// them, the requests reserve on the same cap, so the batch gives back the
-// half it held for them. Returns false when the reservation is gone, as one
-// the settle job already settled is.
+// Gives back part of the reservation `reservationId` holds, keeping at most
+// `keepCredits` of it, in any state. A batch reserves its requests' worst
+// case at the batch price plus their worst case at the normal price on its
+// run's AI spending cap, once for the batch and once for sending the same
+// requests at the normal price when it misses its deadline (ADR 067 §1.1).
+// When a later pass of the run sends them, the requests reserve on the same
+// cap, so the batch keeps only its own worst case, what it can still be
+// billed. Returns false when the reservation is gone, as one the settle job
+// already settled is.
 export async function shrinkAutomationRunAIReservation(
   dbAdapter: DBAdapter,
   id: string,
   reservationId: string,
-  keep: number,
+  keepCredits: number,
 ): Promise<boolean> {
-  if (!Number.isFinite(keep) || keep < 0 || keep > 1) {
-    throw new Error(`a reservation keeps 0 to 1 of itself, not ${keep}`);
-  }
+  assertCredits('keep', keepCredits);
   let held = [
     'CAST(ai_reservations ->> CAST(',
     param(reservationId),
     'AS text) AS numeric)',
   ];
+  let kept = ['LEAST(', ...held, ', CAST(', param(keepCredits), 'AS numeric))'];
   let rows = await query(dbAdapter, [
     'UPDATE automation_runs SET ai_credits_reserved = ai_credits_reserved - (',
     ...held,
-    '* (1 - CAST(',
-    param(keep),
-    'AS numeric))), ai_reservations = jsonb_set(ai_reservations, ARRAY[CAST(',
+    '-',
+    ...kept,
+    '), ai_reservations = jsonb_set(ai_reservations, ARRAY[CAST(',
     param(reservationId),
     'AS text)], to_jsonb(',
-    ...held,
-    '* CAST(',
-    param(keep),
-    'AS numeric))) WHERE id =',
+    ...kept,
+    ')) WHERE id =',
     param(id),
     'AND jsonb_exists(ai_reservations, CAST(',
     param(reservationId),

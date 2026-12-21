@@ -78,7 +78,6 @@ import { serve } from '../realm-procedures/http.ts';
 import { notARun, runTokenMiddleware } from '../middleware/index.ts';
 import { setSecretOpenFailureSink } from '../lib/secrets-at-rest/index.ts';
 import { logLinesDuring } from './helpers/log-capture.ts';
-import { BATCHED_AI_RESERVE_FACTOR } from '../lib/automation-ai-spending.ts';
 import { OPENROUTER_MODELS_REALM } from '../lib/ai-batch-estimate.ts';
 import {
   aiBatchSettlementFor,
@@ -593,22 +592,20 @@ module(basename(import.meta.filename), function () {
         'the batch holds a reservation on the run’s AI cap',
       );
       let reservedCredits =
-        (requestCeilingUsd(
-          chatBody('Classify ticket one'),
-          PROMPT_USD,
-          COMPLETION_USD,
-        ) +
-          requestCeilingUsd(
-            chatBody('Classify ticket two'),
-            PROMPT_USD,
-            COMPLETION_USD,
-          )) *
-        1000 *
-        BATCHED_AI_RESERVE_FACTOR;
+        ['Classify ticket one', 'Classify ticket two']
+          .map(
+            (text) =>
+              requestCeilingUsd(
+                chatBody(text),
+                BATCH_PROMPT_USD,
+                BATCH_COMPLETION_USD,
+              ) + requestCeilingUsd(chatBody(text), PROMPT_USD, COMPLETION_USD),
+          )
+          .reduce((sum, usd) => sum + usd, 0) * 1000;
       let held = (await getAutomationRun(dbAdapter, run.id))!.aiCreditsReserved;
       assert.ok(
         Math.abs(held - reservedCredits) < 1e-9,
-        `the run holds twice its requests' worst case at the listed price (${held} vs ${reservedCredits})`,
+        `the run holds its requests' worst case at the batch price and again at the listed price (${held} vs ${reservedCredits})`,
       );
 
       assert.strictEqual(
@@ -1001,8 +998,9 @@ module(basename(import.meta.filename), function () {
 
     test('a batch that would pass the run’s AI cap is refused before anything is sent', async function (assert) {
       // Each request's worst case at the listed price is about 1.2 credits,
-      // so two of them, reserved at twice that, pass a 4-credit cap.
-      await switchOn(AUTOMATION, true, 4);
+      // and at the batch price about 0.6, so two of them, reserved at both,
+      // pass a 3-credit cap that their listed price alone fits under.
+      await switchOn(AUTOMATION, true, 3);
       let { run, token } = await runningRun();
 
       let response = await submit(token, twoRequests());
@@ -1010,7 +1008,7 @@ module(basename(import.meta.filename), function () {
       assert.strictEqual(response.status, 403);
       assert.ok(
         response.body.errors[0].startsWith(
-          'This run will reach its AI spending limit of 4 Boxel credits. This batch of 2 requests could cost up to',
+          'This run will reach its AI spending limit of 3 Boxel credits. This batch of 2 requests could cost up to',
         ),
         response.body.errors[0],
       );
@@ -1070,15 +1068,15 @@ module(basename(import.meta.filename), function () {
     });
 
     test('a batch is held to the AI credit cap admission recorded for the run, below the caps snapshot', async function (assert) {
-      // Two requests reserve about 4.8 credits, within the snapshot's 100
-      // and past the 4 the run was admitted under.
+      // Two requests reserve about 3.6 credits, within the snapshot's 100
+      // and past the 3 the run was admitted under.
       await switchOn(AUTOMATION, true, 100, 5);
       let { run, token } = await runningRun();
       await recordAutomationRunAdmitted(
         dbAdapter,
         run.id,
         1,
-        heldCaps({ aiCredits: 4 }),
+        heldCaps({ aiCredits: 3 }),
       );
 
       let response = await submit(token, twoRequests());
@@ -1086,7 +1084,7 @@ module(basename(import.meta.filename), function () {
       assert.strictEqual(response.status, 403);
       assert.ok(
         response.body.errors[0].startsWith(
-          'This run will reach its AI spending limit of 4 Boxel credits. This batch of 2 requests',
+          'This run will reach its AI spending limit of 3 Boxel credits. This batch of 2 requests',
         ),
         response.body.errors[0],
       );
@@ -1704,7 +1702,7 @@ module(basename(import.meta.filename), function () {
       );
     });
 
-    test('the journal of a run whose batch is still open past its deadline gives its requests to send at the normal price, the batch is late from then on, and gives back half its reservation', async function (assert) {
+    test('the journal of a run whose batch is still open past its deadline gives its requests to send at the normal price, the batch is late from then on, and keeps only its own worst case reserved', async function (assert) {
       let { run, token } = await submitted();
       await deadlinePassed();
       let reservedBefore = (await getAutomationRun(dbAdapter, run.id))!
@@ -1729,9 +1727,15 @@ module(basename(import.meta.filename), function () {
       );
       let reservedAfter = (await getAutomationRun(dbAdapter, run.id))!
         .aiCreditsReserved;
+      let batchCredits =
+        (await getAIBatch(dbAdapter, 'batch_123'))!.estimatedUsd * 1000;
+      assert.true(
+        batchCredits < reservedBefore,
+        'the batch reserved its fallback too',
+      );
       assert.ok(
-        Math.abs(reservedAfter - reservedBefore / 2) < 1e-9,
-        `the batch keeps half its reservation, for itself (${reservedAfter} of ${reservedBefore})`,
+        Math.abs(reservedAfter - batchCredits) < 1e-9,
+        `the batch keeps its own worst case at the batch price, what it can still be billed (${reservedAfter} of ${reservedBefore})`,
       );
       assert.strictEqual(
         (await getAutomationRun(dbAdapter, run.id))!.resolveCalls,

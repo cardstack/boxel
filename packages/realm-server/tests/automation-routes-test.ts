@@ -111,7 +111,6 @@ import { shareKey } from '../lib/key-shares.ts';
 import { fillSlots } from '../lib/key-bindings.ts';
 import { createJWT as createRealmServerJWT } from '../utils/jwt.ts';
 import { checkPricingAtStartup, currentPricing } from '../lib/pricing.ts';
-import { runCostCeiling } from '../lib/automation-estimate.ts';
 
 // The realm-server routes a direct writer drives an automation with: the
 // switch-on estimate, switch-on, Preview, Run now, pause, resume, remove and
@@ -690,7 +689,7 @@ module(basename(import.meta.filename), function (hooks) {
       );
     });
 
-    test('a card that turns on batched AI is estimated with each run’s AI counted twice', async function (assert) {
+    test('a card that turns on batched AI is estimated with each run’s AI cap counted once, as one that doesn’t', async function (assert) {
       let estimateOf = async (path: string) => {
         let response = await request
           .get(AUTOMATION_SWITCH_ON_PATH)
@@ -702,21 +701,11 @@ module(basename(import.meta.filename), function (hooks) {
       let plain = await estimateOf(DAILY);
       let batched = await estimateOf(BATCHED);
       assert.strictEqual(
-        plain.perRun.aiCredits,
-        ROOMY_AUTOMATION_CAPS.aiCredits,
-        'a card that doesn’t batch counts its AI cap once',
-      );
-      assert.strictEqual(
         batched.perRun.aiCredits,
-        ROOMY_AUTOMATION_CAPS.aiCredits * 2,
-        'a card that batches counts it twice',
+        ROOMY_AUTOMATION_CAPS.aiCredits,
+        'the AI cap already bounds each batch and its fallback',
       );
-      assert.strictEqual(
-        batched.perRun.computeCredits,
-        plain.perRun.computeCredits,
-        'only the AI part changes',
-      );
-      assert.true(batched.credits > plain.credits);
+      assert.deepEqual(batched.perRun, plain.perRun);
     });
 
     test('a caller who is not a direct writer is refused', async function (assert) {
@@ -4715,50 +4704,6 @@ module(basename(import.meta.filename), function (hooks) {
         (await getAutomation(dbAdapter, automationId()))?.payer,
         WRITER,
         'once the balance covers a run, the resume makes them the payer',
-      );
-    });
-
-    test('a resume prices a card that turns on batched AI with its AI counted twice', async function (assert) {
-      await switchOn(OWNER, BATCHED);
-      assert.strictEqual(
-        (await post(AUTOMATION_PAUSE_PATH, OWNER, {}, { id: cardURL(BATCHED) }))
-          .status,
-        200,
-      );
-      let pricing = currentPricing()!;
-      let minimum = (batchedAI: boolean) =>
-        Math.max(
-          Math.ceil(
-            runCostCeiling({ ...ROOMY_AUTOMATION_CAPS, batchedAI }, pricing)
-              .totalCredits,
-          ),
-          pricing.values.minimumBalanceFloorCredits,
-        );
-      assert.true(
-        minimum(true) > minimum(false),
-        'the doubled minimum is above the single one',
-      );
-      // Enough for a run that counts its AI once, short of one that counts
-      // it twice.
-      await fund(WRITER, minimum(false));
-
-      let refused = await resume(WRITER, BATCHED);
-      assert.strictEqual(refused.status, 422, refused.text);
-      assert.strictEqual(refused.body.meta.code, 'insufficient-credits');
-      assert.true(
-        refused.body.errors[0].includes(
-          `${minimum(true).toLocaleString('en-US')} credits`,
-        ),
-        'the refusal names the doubled minimum',
-      );
-      await assertStillPaused(assert, BATCHED, OWNER);
-
-      await fund(WRITER, minimum(true) - minimum(false));
-      let resumed = await resume(WRITER, BATCHED);
-      assert.strictEqual(resumed.status, 200, resumed.text);
-      assert.strictEqual(
-        (await getAutomation(dbAdapter, automationId(BATCHED)))?.payer,
-        WRITER,
       );
     });
 

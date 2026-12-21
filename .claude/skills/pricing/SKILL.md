@@ -1,6 +1,6 @@
 ---
 name: pricing
-description: The cost model metered usage is charged by (hosting unit cost times one margin, at 1,000 credits to the dollar, ADR 029), the `PRICING_*` environment variables that carry the unit rates, task shapes, margin and minimum-balance floor to the realm-server, worker and prerender processes, the startup check and pricing version each process logs on the `pricing` log channel, how to change a price (an SSM edit under `/${env}/boxel/` and a redeploy for the margin, the floor and our own task shapes; an infra apply and a redeploy for a unit rate or the worker's shape), and how to read the credits ledger by charge kind (run, run indexing, storage, AI, batched AI, grant, purchase, expiry) and reference (realm, run, batch, automation and day), including entries with no kind and the write-once rule for a charge, auditing the usage each charge priced (tab-seconds, worker-seconds, GB downloaded, GB-months, AI cost and tokens), the record of each pricing version's values and unit rates (`pricing_versions`), and the cost coverage report that compares, for a period, the credits each charge kind drew with the hosting cost of the usage it priced, by pricing version (`getCostCoverage` and the `credit_charge_costs` view). Use when asking whether the margin covers our cost, which charge kind under-charges, or what prices a pricing version stands for, when changing a price, the margin or the floor, when a process logs `pricing check failed`, when a pricing alert fires, when asking which prices a charge used or why two processes report different pricing versions, when adding a pricing value, when working on the monthly estimate the switch-on screen shows (the per-run ceiling under an automation's caps times the runs its triggers start in a month), when asking why that ceiling and the minimum balance leave out the indexing a run's writes cause or how much of a run's indexing went unpaid, when an automation run was refused for its balance or a credit cap (`insufficient-credits`, `daily-credit-cap-reached`, `monthly-credit-cap-reached`, `pricing-unavailable`), when asking how a run's minimum balance is computed, what runs in flight and unsettled batches hold against a balance, why an automation that turns on `batchedAI` counts its AI twice in its minimum balance and estimate (the 2× reserve), or which charges count toward an automation's daily and monthly caps, when asking how a run's AI requests (its `resolve` calls) are billed, to whom and against which cap, when asking how a batch of AI requests is recorded before it is billed (the `ai_batches` row, its estimate at the model's listed batch price, and the batch path that writes it), how and when the settle job bills a batch that has ended (its reported cost, or its estimate for an expired batch with no reported cost), why a batch's cost reads as pending, why a late batch's results are discarded, when an operator handles a batch the settle job reports (one whose charge drew nothing because the payer's balance was empty or the payer has no `users` row, or one a submit may have left with no `ai_batches` row, found from its `ai-batch-submit` Sentry event), meaning how to find each, check it against both environments (staging and production share one OpenRouter workspace, so the settle job never reads OpenRouter's batch list), and bill it later, write it off or record it with the `/_grafana-*-ai-batch` endpoints and the Automations dashboard's Batches panels, when asking how a run's own compute (its prerender tab time) and network (the bytes its `callApi` calls downloaded) are charged, to whom and when, including failed and canceled runs, when asking what a user, run, realm or automation was charged or how much it used or why a charge didn't write twice, or where an operator sees a user's or realm's charges and automations (the Grafana Users and Realms dashboards), when asking why an automation's storage was or wasn't charged, which files it counts or how big they are, or when changing `packages/realm-server/lib/pricing.ts`, `packages/realm-server/lib/automation-estimate.ts`, `packages/realm-server/lib/automation-spending.ts`, `packages/realm-server/lib/ai-batch-estimate.ts`, `packages/realm-server/lib/ai-batch-settle.ts`, `packages/realm-server/handlers/handle-ai-batch-operator.ts`, `packages/runtime-common/automation-spend.ts`, `packages/runtime-common/automation-files.ts`, `packages/runtime-common/automation-storage-charge.ts`, `packages/runtime-common/automation-run-charge.ts` or the ledger functions in `packages/billing/billing-queries.ts`.
+description: The cost model metered usage is charged by (hosting unit cost times one margin, at 1,000 credits to the dollar, ADR 029), the `PRICING_*` environment variables that carry the unit rates, task shapes, margin and minimum-balance floor to the realm-server, worker and prerender processes, the startup check and pricing version each process logs on the `pricing` log channel, how to change a price (an SSM edit under `/${env}/boxel/` and a redeploy for the margin, the floor and our own task shapes; an infra apply and a redeploy for a unit rate or the worker's shape), and how to read the credits ledger by charge kind (run, run indexing, storage, AI, batched AI, grant, purchase, expiry) and reference (realm, run, batch, automation and day), including entries with no kind and the write-once rule for a charge, auditing the usage each charge priced (tab-seconds, worker-seconds, GB downloaded, GB-months, AI cost and tokens), the record of each pricing version's values and unit rates (`pricing_versions`), and the cost coverage report that compares, for a period, the credits each charge kind drew with the hosting cost of the usage it priced, by pricing version (`getCostCoverage` and the `credit_charge_costs` view). Use when asking whether the margin covers our cost, which charge kind under-charges, or what prices a pricing version stands for, when changing a price, the margin or the floor, when a process logs `pricing check failed`, when a pricing alert fires, when asking which prices a charge used or why two processes report different pricing versions, when adding a pricing value, when working on the monthly estimate the switch-on screen shows (the per-run ceiling under an automation's caps times the runs its triggers start in a month), when asking why that ceiling and the minimum balance leave out the indexing a run's writes cause or how much of a run's indexing went unpaid, when an automation run was refused for its balance or a credit cap (`insufficient-credits`, `daily-credit-cap-reached`, `monthly-credit-cap-reached`, `pricing-unavailable`), when asking how a run's minimum balance is computed, what runs in flight and unsettled batches hold against a balance, what a batch reserves on its run's AI spending cap (its batch price plus one normal-price fallback) and why the minimum balance counts that cap once, or which charges count toward an automation's daily and monthly caps, when asking how a run's AI requests (its `resolve` calls) are billed, to whom and against which cap, when asking how a batch of AI requests is recorded before it is billed (the `ai_batches` row, its estimate at the model's listed batch price, and the batch path that writes it), how and when the settle job bills a batch that has ended (its reported cost, or its estimate for an expired batch with no reported cost), why a batch's cost reads as pending, why a late batch's results are discarded, when an operator handles a batch the settle job reports (one whose charge drew nothing because the payer's balance was empty or the payer has no `users` row, or one a submit may have left with no `ai_batches` row, found from its `ai-batch-submit` Sentry event), meaning how to find each, check it against both environments (staging and production share one OpenRouter workspace, so the settle job never reads OpenRouter's batch list), and bill it later, write it off or record it with the `/_grafana-*-ai-batch` endpoints and the Automations dashboard's Batches panels, when asking how a run's own compute (its prerender tab time) and network (the bytes its `callApi` calls downloaded) are charged, to whom and when, including failed and canceled runs, when asking what a user, run, realm or automation was charged or how much it used or why a charge didn't write twice, or where an operator sees a user's or realm's charges and automations (the Grafana Users and Realms dashboards), when asking why an automation's storage was or wasn't charged, which files it counts or how big they are, or when changing `packages/realm-server/lib/pricing.ts`, `packages/realm-server/lib/automation-estimate.ts`, `packages/realm-server/lib/automation-spending.ts`, `packages/realm-server/lib/ai-batch-estimate.ts`, `packages/realm-server/lib/ai-batch-settle.ts`, `packages/realm-server/handlers/handle-ai-batch-operator.ts`, `packages/runtime-common/automation-spend.ts`, `packages/runtime-common/automation-files.ts`, `packages/runtime-common/automation-storage-charge.ts`, `packages/runtime-common/automation-run-charge.ts` or the ledger functions in `packages/billing/billing-queries.ts`.
 ---
 
 # Pricing (operators and boxel developers)
@@ -342,26 +342,16 @@ network and AI can cost under its caps, each part in credits:
 compute = seconds cap × prerenderTabUsdPerSecond × PRICING_MARGIN × 1000
 network = response-bytes cap / 2^30 × PRICING_USD_PER_DOWNLOADED_GB × PRICING_MARGIN × 1000
 AI      = the run's AI spending cap, already in credits, no margin
-          × 2 (BATCHED_AI_RESERVE_FACTOR) when the automation turns on batchedAI
 ```
 
-**The 2× reserve for batched AI** (ADR 030 §1.4). A batch costs at most the
+**Batched AI counts the cap once** (ADR 067). A batch costs at most the
 normal price, and a batch that misses its deadline is paid for along with the
-same requests sent again at the normal price by its run's next pass. So
-wherever spending is bounded before a request is sent, each batched request
-counts at twice the most it can cost at the normal price: the run's
-`aiCredits` cap (each batch reserves twice its worst case, below), the
-minimum balance and this estimate (the AI part counts twice for an automation
-whose card turns on `batchedAI`), and the balance and caps a run is admitted
-under while a batch is unsettled (_The minimum balance and the credit caps_).
-The factor only reserves headroom and is never charged: each charge is what
-OpenRouter billed. An automation that doesn't opt in counts its AI once, and
-so does a Preview, which never submits a batch.
-
-The estimate reads `batchedAI` from the card, which is what a switch-on
-agrees to. A card that turns `batchedAI` on after switch-on pauses the
-automation until the payer confirms it (the `automations` skill), and the
-estimate the payer confirms against counts the AI twice.
+same requests sent again at the normal price by its run's next pass. The
+run's `aiCredits` cap covers both: each batch reserves its worst case at the
+batch price plus its worst case at the normal price on that cap (below). So
+the minimum balance and this estimate count the cap once, batched or not.
+The reservation only bounds spending and is never charged: each charge is
+what OpenRouter billed.
 
 A GB is 2^30 bytes (`BYTES_PER_GB` in `runtime-common/metered-charges.ts`), the unit AWS bills
 transfer and storage in. Every per-GB quantity in this skill, `downloaded_gb`
@@ -447,9 +437,8 @@ their other runs' checks, and in order:
    ```
 
    `caps` is the caps snapshot once the automation is switched on, and the
-   run's caps for a run with no row. The AI part counts twice when the
-   snapshot turned on `batchedAI` and the run isn't a Preview (the 2×
-   reserve above). The minimum covers a whole run because `spendCredits`
+   run's caps for a run with no row. The AI part counts the run's AI
+   spending cap once, batched or not (ADR 067 §1.2). The minimum covers a whole run because `spendCredits`
    charges only what the balance holds. Like the estimate, it leaves out the
    run's indexing.
 
@@ -477,8 +466,8 @@ their other runs' checks, and in order:
    `automation_runs.cost_ceiling_credits` (`holdAutomationRunCredits`), so the
    next check counts it. `creditsHeldByRunsInFlight` sums the holds:
    - a run holds its ceiling less the AI the ledger has charged it (its `ai`
-     rows), since each AI request is charged as it finishes and is already
-     out of the balance. `ai_credits_spent` isn't used: a request whose cost
+     and `batched_ai` rows), since each AI request is charged as it finishes
+     and each batch once it ends, and both are already out of the balance. `ai_credits_spent` isn't used: a request whose cost
      couldn't be learned adds its reservation there but charges nothing;
    - a hold counts from admission until `chargeAutomationRun` releases it
      (`credit_hold_released_at`, `releaseAutomationRunCreditHold`) once the
@@ -493,17 +482,20 @@ their other runs' checks, and in order:
    **Unsettled batches hold too** (`creditsHeldByUnsettledAIBatches` in
    `runtime-common/ai-batches.ts`). A batch is billed only when the settle job
    settles it, after its run has stopped holding. From then until
-   `settled_at` is set, it holds `ai_batches.reserved_credits`, the 2×
+   `settled_at` is set, it holds `ai_batches.reserved_credits`, the
    reservation it took on its run's `aiCredits` cap, against the person it
    is billed to (the balance) and, unless a Run now submitted it, against its
    automation (the caps). While its run's own hold still counts, that hold
    covers the batch, since the run's ceiling includes its AI cap, so the
-   batch holds nothing then. A row with no `reserved_credits` holds
+   batch holds nothing then. The admission of the run's own next pass leaves
+   the run's batches out too (`excludeRunId`), for the same reason: a run
+   resuming after its batch isn't held to it on top of its minimum
+   (ADR 067 §1.3). A row with no `reserved_credits` holds
    the reservation its run's row names (`ai_reservations`), or failing that
    twice `estimated_usd` in credits (the estimate is the most the batch can
    be billed, so this covers its own bill with headroom; when the run's next
-   pass sends a late batch's requests at the normal price, the batch gives
-   back half its reservation and the requests reserve on their own). A batch stops
+   pass sends a late batch's requests at the normal price, the batch keeps
+   only its estimate reserved and the requests reserve on their own). A batch stops
    holding 31 days after `submitted_at` (`AI_BATCH_HOLD_SECONDS`): a `410`
    settles it at 30 days, so one still unsettled then is a `404` or a batch
    OpenRouter won't answer for, which the settle job keeps reading and the
@@ -692,11 +684,12 @@ which a batch never costs more than. A request whose worst case can't be
 priced, or a model with no listing, is refused before anything is sent. The
 estimate is what a batch that ends with no reported cost is billed at.
 
-**The run's AI spending cap.** Before a batch is sent, it reserves twice its
-requests' worst case at the model's listed (normal) price on the submitting
-run's `aiCredits` cap, in one statement (`reserveAutomationRunAICredits`,
-ADR 030 §1.4): once for the batch, and once for the normal-price requests it
-falls back to when the batch misses its deadline. A batch that would pass the
+**The run's AI spending cap.** Before a batch is sent, it reserves its
+requests' worst case at the batch price plus their worst case at the model's
+listed (normal) price on the submitting run's `aiCredits` cap, in one
+statement (`reserveAutomationRunAICredits`, ADR 067 §1.1): once for the
+batch, and once for the normal-price requests it falls back to when the batch
+misses its deadline. A batch that would pass the
 cap is refused whole, with a 403. When the batch isn't submitted (OpenRouter
 refuses it with a 4xx, or no key covers the URL), the reservation is
 released. Otherwise it stays held, named by `run_ai_reservation` and

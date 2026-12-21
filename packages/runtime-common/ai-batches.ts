@@ -182,20 +182,22 @@ export interface AIBatchSettlementResult {
 
 // The credits held by unsettled batches: those billed to `actsAs` (the
 // balance check), or those of `automationId` that runs other than Previews
-// and Run nows submitted (the credit caps). A batch is billed only once it
-// ends, so from submit until the settle job bills it, a batch holds what it
-// reserved on its run's AI spending cap: twice its requests' worst case at
-// the normal price, once for the batch and once for the requests the run's
-// next pass sends at the normal price when it misses its deadline (ADR 030
-// §1.4).
+// and Run nows submitted (the credit caps), other than `excludeRunId`'s
+// when one is named. A batch is billed only once it ends, so from submit
+// until the settle job bills it, a batch holds what it reserved on its run's
+// AI spending cap: its requests' worst case at the batch price, plus their
+// worst case at the normal price for the requests the run's next pass sends
+// when it misses its deadline (ADR 067 §1.1).
 //
 // A row recorded without `reserved_credits` holds the reservation its run's
 // row still names (`ai_reservations`). A row whose reservation is gone too
 // holds twice its estimate. The estimate is the most the batch can be
-// billed, so twice it covers the batch's own bill with headroom. When the
-// run's next pass sends the requests at the normal price, the batch gives
-// back the half it held for them, and the requests hold their own
-// reservations on the run's AI spending cap.
+// billed, so twice it covers the batch's own bill with headroom.
+//
+// The admission of a run's next pass names that run in `excludeRunId`: the
+// run's AI spending cap counts its batches' reservations, and the minimum
+// balance the pass is admitted against covers that cap, so counting the
+// run's batches too would hold them twice.
 //
 // A batch stops holding `AI_BATCH_HOLD_SECONDS` after it was submitted. By
 // then OpenRouter has deleted its results (a `410`, 30 days after submit),
@@ -215,9 +217,10 @@ export const AI_BATCH_HOLD_SECONDS = 31 * 24 * 60 * 60;
 
 export async function creditsHeldByUnsettledAIBatches(
   querier: Querier,
-  filter:
+  filter: (
     | { actsAs: string; automationId?: undefined }
-    | { automationId: RealmResourceIdentifier; actsAs?: undefined },
+    | { automationId: RealmResourceIdentifier; actsAs?: undefined }
+  ) & { excludeRunId?: string },
 ): Promise<number> {
   return (await creditHoldOfUnsettledAIBatches(querier, filter)).credits;
 }
@@ -231,9 +234,10 @@ export interface BatchCreditHold extends CreditHold {
 
 export async function creditHoldOfUnsettledAIBatches(
   querier: Querier,
-  filter:
+  filter: (
     | { actsAs: string; automationId?: undefined }
-    | { automationId: RealmResourceIdentifier; actsAs?: undefined },
+    | { automationId: RealmResourceIdentifier; actsAs?: undefined }
+  ) & { excludeRunId?: string },
 ): Promise<BatchCreditHold> {
   let [row] = await querier([
     'SELECT COALESCE(SUM(held), 0) AS held, COUNT(run_id) AS runs, COALESCE(MAX(held), 0) AS largest FROM (',
@@ -252,6 +256,9 @@ export async function creditHoldOfUnsettledAIBatches(
           'AND r.trigger IS DISTINCT FROM',
           param(MANUAL_RUN_TRIGGER),
         ]) as Expression),
+    ...((filter.excludeRunId !== undefined
+      ? ['AND b.run_id IS DISTINCT FROM', param(filter.excludeRunId)]
+      : []) as Expression),
     'AND NOT',
     ...runCreditHoldCounts('r'),
     'GROUP BY b.run_id) per_run',

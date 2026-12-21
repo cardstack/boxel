@@ -242,9 +242,10 @@ const SPENDING_CAPS = {
 const SPENDING = 'automation/spending';
 const DAILY = 'automation/daily';
 const NO_DAILY_CREDITS = 'automation/no-daily-credits';
-// The spending card with `batchedAI` on: its AI counts twice, so one run's
-// cost ceiling (1,005 credits) is above the floor.
+// The spending card with `batchedAI` on, with an AI spending cap large enough
+// that one run's cost ceiling (1,005 credits) is above the floor.
 const BATCHED = 'automation/batched';
+const BATCHED_CAPS = { ...SPENDING_CAPS, aiCredits: 1_000 };
 
 // What a stub tab answers for the script input it is given.
 type TabAnswer = (
@@ -294,7 +295,7 @@ module(basename(import.meta.filename), function (hooks) {
       ...automationCard(NO_DAILY_CREDITS, {
         caps: { ...SPENDING_CAPS, dailyCredits: 0 },
       }),
-      ...automationCard(BATCHED, { caps: SPENDING_CAPS, batchedAI: true }),
+      ...automationCard(BATCHED, { caps: BATCHED_CAPS, batchedAI: true }),
       ...automationCard(READS_ROSTER, { realms: [ROSTER_URL] }),
       ...automationCard(WRITES_ROSTER, {
         realms: [{ realm: ROSTER_URL, access: 'write' }],
@@ -1779,7 +1780,7 @@ module(basename(import.meta.filename), function (hooks) {
     await realm.write(
       `${BATCHED}.json`,
       automationCard(BATCHED, {
-        caps: { ...SPENDING_CAPS, responseBytes: 1024 },
+        caps: { ...BATCHED_CAPS, responseBytes: 1024 },
         batchedAI: true,
       })[`${BATCHED}.json`],
     );
@@ -1846,7 +1847,7 @@ module(basename(import.meta.filename), function (hooks) {
     await realm.write(
       `${BATCHED}.json`,
       automationCard(BATCHED, {
-        caps: { ...SPENDING_CAPS, monthlyCredits: 1_500 },
+        caps: { ...BATCHED_CAPS, monthlyCredits: 1_500 },
         batchedAI: true,
       })[`${BATCHED}.json`],
     );
@@ -3428,14 +3429,14 @@ module(basename(import.meta.filename), function (hooks) {
         ')',
       ]);
       let minimumOf = async (id: typeof older) => {
-        let { seconds, responseBytes, aiCredits, batchedAI } =
-          (await getAutomation(dbAdapter, id))!.capsSnapshot;
+        let { seconds, responseBytes, aiCredits } = (await getAutomation(
+          dbAdapter,
+          id,
+        ))!.capsSnapshot;
         return Math.max(
           Math.ceil(
-            runCostCeiling(
-              { seconds, responseBytes, aiCredits, batchedAI },
-              testPricing(),
-            ).totalCredits,
+            runCostCeiling({ seconds, responseBytes, aiCredits }, testPricing())
+              .totalCredits,
           ),
           testPricing().values.minimumBalanceFloorCredits,
         );
@@ -3911,15 +3912,9 @@ module(basename(import.meta.filename), function (hooks) {
       });
     }
 
-    test('an automation that batches AI counts its AI twice in the minimum balance, and a Preview of it counts it once', async function (assert) {
+    test('an automation that batches AI counts its AI spending cap once in the minimum balance, as a Preview of it does', async function (assert) {
       let batchedCeiling = Math.ceil(
-        runCostCeiling({ ...SPENDING_CAPS, batchedAI: true }, testPricing())
-          .totalCredits,
-      );
-      assert.strictEqual(
-        batchedCeiling,
-        ceiling + SPENDING_CAPS.aiCredits,
-        'the AI spending cap is counted a second time',
+        runCostCeiling(BATCHED_CAPS, testPricing()).totalCredits,
       );
       assert.true(
         batchedCeiling > testPricing().values.minimumBalanceFloorCredits,
@@ -3936,7 +3931,7 @@ module(basename(import.meta.filename), function (hooks) {
         (await getAutomationRun(dbAdapter, short.id))?.errorMessage?.includes(
           `${batchedCeiling.toLocaleString('en-US')} credits`,
         ),
-        'the refusal names the doubled minimum',
+        'the refusal names the minimum',
       );
 
       await fund(OWNER, 1);
@@ -3946,7 +3941,7 @@ module(basename(import.meta.filename), function (hooks) {
       assert.strictEqual(
         (await getAutomationRun(dbAdapter, run.id))?.costCeilingCredits,
         batchedCeiling,
-        'the admitted run holds the doubled ceiling',
+        'the admitted run holds its ceiling, with its AI spending cap counted once',
       );
 
       await fund(OWNER, 10_000);
@@ -3955,8 +3950,56 @@ module(basename(import.meta.filename), function (hooks) {
       assert.strictEqual(result.state, 'complete');
       assert.strictEqual(
         (await getAutomationRun(dbAdapter, preview.id))?.costCeilingCredits,
-        ceiling,
-        'a Preview never submits a batch, so it holds its AI once',
+        batchedCeiling,
+        'a Preview holds the same ceiling',
+      );
+    });
+
+    test('a run resuming after its own batch isn’t held to that batch again, while another run’s batch still counts', async function (assert) {
+      let batchedCeiling = Math.ceil(
+        runCostCeiling(BATCHED_CAPS, testPricing()).totalCredits,
+      );
+      await switchOn(BATCHED);
+      // The run's first pass submitted a batch that reserved 900 credits on
+      // its AI spending cap, and the run waits on it, holding nothing itself.
+      let waiting = await waitOnBatch(
+        await newRun(BATCHED, { trigger: 'nightly' }),
+      );
+      await query(dbAdapter, [
+        'UPDATE ai_batches SET reserved_credits = 900 WHERE run_id =',
+        param(waiting.id),
+      ]);
+      assert.strictEqual(
+        await creditsHeldByUnsettledAIBatches(dbAdapterQuerier(dbAdapter), {
+          actsAs: OWNER,
+        }),
+        900,
+        'between passes, the batch holds what it reserved',
+      );
+
+      // Exactly one run's minimum: the batch's 900 is within the run's AI
+      // spending cap, which that minimum covers.
+      await fund(OWNER, batchedCeiling);
+      let result = await attempt(await pendAgain(waiting), {
+        reservationId: 8,
+        checks: spending(),
+      });
+      assert.strictEqual(
+        result.state,
+        'complete',
+        `the resuming run is admitted on one minimum: ${JSON.stringify(result)}`,
+      );
+
+      // A batch of another run of the same payer still holds against a new
+      // run.
+      let other = await newRun(BATCHED, { trigger: 'nightly' });
+      await submittedBatch(other, 900);
+      let next = await newRun(BATCHED, { trigger: 'nightly' });
+      result = await attempt(next, { checks: spending() });
+      assert.strictEqual(
+        result.reason,
+        'insufficient-credits',
+        'another run’s unsettled batch counts against a run’s minimum',
       );
     });
 
@@ -4118,7 +4161,7 @@ module(basename(import.meta.filename), function (hooks) {
       );
       assert.strictEqual(
         (await getAutomationRun(dbAdapter, over.id))?.errorMessage,
-        'This automation will reach its monthly limit of 2,000 Boxel credits. Its runs have spent no credits yet this month, but 1 run in flight has reserved 1,005 credits, the most it can cost, and 1 run waiting for batched AI has reserved 1,500 credits (a batch reserves twice the most its requests could cost). Runs start again once Boxel charges that run and the batches settle, if what they cost leaves room under the limit, or else once the next UTC month begins. A realm administrator can also raise the limit in this automation and then resume the automation.',
+        'This automation will reach its monthly limit of 2,000 Boxel credits. Its runs have spent no credits yet this month, but 1 run in flight has reserved 1,005 credits, the most it can cost, and 1 run waiting for batched AI has reserved 1,500 credits (a batch reserves the most its requests could cost, at the batch price and again at the normal price in case it misses its deadline). Runs start again once Boxel charges that run and the batches settle, if what they cost leaves room under the limit, or else once the next UTC month begins. A realm administrator can also raise the limit in this automation and then resume the automation.',
         'the refusal names both the run in flight and the waiting batch',
       );
     });
@@ -4168,7 +4211,7 @@ module(basename(import.meta.filename), function (hooks) {
       assert.strictEqual(result.reason, 'monthly-credit-cap-reached');
       assert.strictEqual(
         (await getAutomationRun(dbAdapter, capped.id))?.errorMessage,
-        'This automation will reach its monthly limit of 2,000 Boxel credits. Its runs have spent 600 credits this month, but 1 run waiting for batched AI has reserved 1,500 credits (a batch reserves twice the most its requests could cost). Runs start again once the batches settle, if what they cost leaves room under the limit, or else once the next UTC month begins. A realm administrator can also raise the limit in this automation and then resume the automation.',
+        'This automation will reach its monthly limit of 2,000 Boxel credits. Its runs have spent 600 credits this month, but 1 run waiting for batched AI has reserved 1,500 credits (a batch reserves the most its requests could cost, at the batch price and again at the normal price in case it misses its deadline). Runs start again once the batches settle, if what they cost leaves room under the limit, or else once the next UTC month begins. A realm administrator can also raise the limit in this automation and then resume the automation.',
         'a batch below the limit clears when it settles',
       );
     });
@@ -4190,7 +4233,7 @@ module(basename(import.meta.filename), function (hooks) {
       assert.strictEqual(result.reason, 'monthly-credit-cap-reached');
       assert.strictEqual(
         (await getAutomationRun(dbAdapter, refused.id))?.errorMessage,
-        'This automation will reach its monthly limit of 2,000 Boxel credits. Its runs have spent no credits yet this month, but 2 runs waiting for batched AI have reserved 3,829 credits (a batch reserves twice the most its requests could cost). The monthly limit is below what the waiting batches reserve, so no run starts until the batches settle. A monthly limit of about 4,900 credits would probably fit better. A realm administrator should raise the limit in this automation and then resume the automation.',
+        'This automation will reach its monthly limit of 2,000 Boxel credits. Its runs have spent no credits yet this month, but 2 runs waiting for batched AI have reserved 3,829 credits (a batch reserves the most its requests could cost, at the batch price and again at the normal price in case it misses its deadline). The monthly limit is below what the waiting batches reserve, so no run starts until the batches settle. A monthly limit of about 4,900 credits would probably fit better. A realm administrator should raise the limit in this automation and then resume the automation.',
         'whole credits, what reserves them and why, and a limit that fits: 3,829 reserved (rounded up) and one 1,005-credit run, rounded up to a hundred',
       );
 
@@ -4211,7 +4254,7 @@ module(basename(import.meta.filename), function (hooks) {
       assert.strictEqual(result.reason, 'monthly-credit-cap-reached');
       assert.strictEqual(
         (await getAutomationRun(dbAdapter, again.id))?.errorMessage,
-        'This automation will reach its monthly limit of 2,000 Boxel credits. Its runs have spent no credits yet this month, but 2 runs waiting for batched AI have reserved 2,401 credits (a batch reserves twice the most its requests could cost). The monthly limit is below what one waiting run’s batches reserve (about 2,101 credits), so no run starts until the batches settle. A monthly limit of about 3,500 credits would probably fit better. A realm administrator should raise the limit in this automation and then resume the automation.',
+        'This automation will reach its monthly limit of 2,000 Boxel credits. Its runs have spent no credits yet this month, but 2 runs waiting for batched AI have reserved 2,401 credits (a batch reserves the most its requests could cost, at the batch price and again at the normal price in case it misses its deadline). The monthly limit is below what one waiting run’s batches reserve (about 2,101 credits), so no run starts until the batches settle. A monthly limit of about 3,500 credits would probably fit better. A realm administrator should raise the limit in this automation and then resume the automation.',
       );
     });
 
@@ -4367,6 +4410,17 @@ module(basename(import.meta.filename), function (hooks) {
         385,
         'AI the ledger charged is out of the balance already, so it isn’t held twice',
       );
+      await charge(OWNER, 85, Math.floor(Date.now() / 1000), {
+        kind: 'batched_ai',
+        realm: ri(realm.url),
+        runId: run.id,
+        batchId: `batch_${randomUUID()}`,
+      });
+      assert.strictEqual(
+        await held(),
+        300,
+        'and neither is a batch of the run that the ledger charged',
+      );
 
       // Canceled while its tab still runs: no tab time is on the row yet.
       await query(dbAdapter, [
@@ -4375,7 +4429,7 @@ module(basename(import.meta.filename), function (hooks) {
       ]);
       assert.strictEqual(
         await held(),
-        385,
+        300,
         'a run that ended keeps its hold until its charge releases it',
       );
       await query(dbAdapter, [
