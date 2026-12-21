@@ -26,23 +26,35 @@ export interface RowParityOptions extends CompareIndexResultsOptions {
 // tests call it on their fixtures, so a parity gap fails in CI before the
 // shadow sees it. The Node producer's output carries, beside the visit's
 // output, what only it reports. Both producers visit the same realm state, so
-// no cross-realm read can be stale and the helper takes none. The failure
+// no read can be stale and the helper takes none. The failure
 // message lists each difference's row, column, path and code, never a value.
 // Returns the comparison, file-row differences included.
 export function assertRowParity(
   assert: Assert,
   browser: IndexVisitOutput,
-  node: IndexVisitOutput & Omit<NodeIndexResultFacts, 'crossRealmReads'>,
+  node: IndexVisitOutput &
+    Omit<NodeIndexResultFacts, 'crossRealmReads' | 'sameRealmReads'>,
   { expectedCodes = [], ...options }: RowParityOptions,
 ): IndexResultComparison {
-  let { renderEdgeModules, nulledFields, offSnapshotReads } = node;
+  let {
+    renderEdgeModules,
+    nulledFields,
+    offSnapshotReads,
+    unreadableUnderPolicyReads,
+  } = node;
   let browserCard = comparedResult(browser);
   let nodeCard = comparedResult(node);
   let comparison: IndexResultComparison =
     browserCard && nodeCard
       ? compareIndexResults(
           browserCard,
-          { ...nodeCard, renderEdgeModules, nulledFields, offSnapshotReads },
+          {
+            ...nodeCard,
+            renderEdgeModules,
+            nulledFields,
+            offSnapshotReads,
+            unreadableUnderPolicyReads,
+          },
           options,
         )
       : browserCard || nodeCard
