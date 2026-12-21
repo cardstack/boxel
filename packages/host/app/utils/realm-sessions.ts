@@ -27,7 +27,28 @@ export function readRealmSessions(): Record<string, string> | undefined {
   return sessionsString ? JSON.parse(sessionsString) : undefined;
 }
 
-// Replaces the tab's realm sessions where the tab holds them.
+// Once another tab has switched this browser to another account (ADR 060
+// §1.3), the sessions this browser shares between its tabs, in local storage
+// and the auth service worker, are the new account's. This tab still holds the
+// old account's in memory, so it must make no request with them and must
+// never write over the new account's: a refresh or sign-in that fails here
+// would otherwise remove them, and sign the other tab out.
+let sharedSessionsHeld = false;
+
+export function holdSharedSessions(): void {
+  sharedSessionsHeld = true;
+}
+
+export function releaseSharedSessions(): void {
+  sharedSessionsHeld = false;
+}
+
+export function areSharedSessionsHeld(): boolean {
+  return sharedSessionsHeld;
+}
+
+// Replaces the tab's realm sessions where the tab holds them. A tab whose
+// shared sessions are held (`holdSharedSessions`) writes nothing.
 export function writeRealmSessions(sessions: Record<string, string>): void {
   let held = inMemorySessions();
   if (held) {
@@ -35,6 +56,9 @@ export function writeRealmSessions(sessions: Record<string, string>): void {
       delete held[realmURL];
     }
     Object.assign(held, sessions);
+    return;
+  }
+  if (sharedSessionsHeld) {
     return;
   }
   window.localStorage.setItem(SessionLocalStorageKey, JSON.stringify(sessions));

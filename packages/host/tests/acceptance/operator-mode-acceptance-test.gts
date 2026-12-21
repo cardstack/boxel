@@ -2,6 +2,7 @@ import {
   visit,
   currentURL,
   click,
+  triggerKeyEvent,
   waitFor,
   fillIn,
   waitUntil,
@@ -38,6 +39,7 @@ import {
   ScrollPositions,
   SessionLocalStorageKey,
 } from '@cardstack/host/utils/local-storage-keys';
+import { releaseSharedSessions } from '@cardstack/host/utils/realm-sessions';
 
 import {
   withCachedRealmSetup,
@@ -57,6 +59,7 @@ import {
   setupRealmServerEndpoints,
   realmConfigCardJSON,
 } from '../helpers';
+import { setupFeatureFlag } from '../helpers/feature-flags';
 import { setupMockMatrix } from '../helpers/mock-matrix';
 import {
   getPlaygroundSelections,
@@ -1789,6 +1792,183 @@ module('Acceptance | operator mode tests', function (hooks) {
       );
 
       assert.dom('[data-test-secure-sign-in-landing]').exists();
+    });
+
+    module('with the account switcher on', function (hooks) {
+      setupFeatureFlag(hooks, 'ACCOUNT_SWITCHER');
+
+      test('the profile button opens the account menu', async function (assert) {
+        await visitOperatorMode({
+          submode: 'interact',
+          codePath: `${testRealmURL}employee.gts`,
+        });
+        await click('[data-test-profile-icon-button]');
+
+        assert.dom('[data-test-account-menu]').exists();
+        assert.dom('[data-test-account-box-id]').hasText('@testuser:localhost');
+        assert.dom('[data-test-subscription-data="plan"]').hasText('Starter');
+        assert.dom('[data-test-monthly-credit-meter]').exists();
+        assert.dom('[data-test-settings-button]').exists();
+        assert.dom('[data-test-signout-button]').hasText('Sign out');
+
+        await click('[data-test-upgrade-plan-button]');
+        assert.dom('[data-test-account-menu]').doesNotExist();
+        assert.dom('[data-test-choose-subscription-plan-modal]').exists();
+      });
+
+      test('Add another account sends the user to the secure origin to add one, coming back to this page', async function (assert) {
+        await visitOperatorMode({
+          stacks: [
+            [{ id: `${testRealmURL}Person/fadhlan`, format: 'isolated' }],
+          ],
+        });
+        // The page to come back to, as the app names it: its query rewritten
+        // by URLSearchParams, and no fragment.
+        let page = new URL(window.location.href);
+        page.searchParams.delete('loginToken');
+        page.hash = '';
+        await click('[data-test-profile-icon-button]');
+        await click('[data-test-add-account-button]');
+
+        let url = new URL(window.location.href);
+        assert.strictEqual(
+          `${url.origin}${url.pathname}`,
+          new URL('sign-in', `${ENV.secureOriginURL.replace(/\/?$/, '/')}`)
+            .href,
+        );
+        let fragment = new URLSearchParams(url.hash.slice(1));
+        assert.strictEqual(fragment.get('switch'), 'add');
+        assert.strictEqual(fragment.get('return'), page.href);
+      });
+
+      test('a tab another tab switched to another account holds still, keeps its text, and offers to reload', async function (assert) {
+        await visitOperatorMode({
+          stacks: [
+            [{ id: `${testRealmURL}Person/fadhlan`, format: 'isolated' }],
+          ],
+        });
+        assert.dom('[data-test-other-tab-switched]').doesNotExist();
+
+        globalThis.dispatchEvent(
+          new StorageEvent('storage', {
+            key: 'auth',
+            newValue: JSON.stringify({ user_id: '@testuser:localhost' }),
+          }),
+        );
+        await settled();
+        assert
+          .dom('[data-test-other-tab-switched]')
+          .doesNotExist('the same account in another tab changes nothing');
+
+        globalThis.dispatchEvent(
+          new StorageEvent('storage', {
+            key: 'auth',
+            newValue: JSON.stringify({ user_id: '@someone-else:localhost' }),
+          }),
+        );
+        await waitFor('[data-test-other-tab-switched]');
+        assert
+          .dom('[data-test-other-tab-account]')
+          .hasText('@someone-else:localhost');
+        assert.dom('[data-test-other-tab-switched]').isFocused();
+        assert
+          .dom('[data-test-stack-card]')
+          .exists('the page stays on screen behind the alert');
+
+        let clicked = false;
+        let button = document.createElement('button');
+        button.addEventListener('click', () => (clicked = true));
+        document.querySelector('[data-test-stack-card]')!.append(button);
+        await click(button);
+        assert.false(clicked, 'nothing on the page acts any more');
+
+        let input = document.createElement('input');
+        input.value = 'typed before the switch';
+        document.querySelector('[data-test-stack-card]')!.append(input);
+        let typed = new InputEvent('beforeinput', {
+          inputType: 'insertText',
+          data: 'x',
+          bubbles: true,
+          cancelable: true,
+        });
+        input.dispatchEvent(typed);
+        assert.true(typed.defaultPrevented, 'its fields take no typing');
+        let press = new MouseEvent('mousedown', {
+          bubbles: true,
+          cancelable: true,
+        });
+        input.dispatchEvent(press);
+        assert.false(
+          press.defaultPrevented,
+          'pressing on it still selects, so what was typed can be copied',
+        );
+        button.remove();
+        input.remove();
+
+        await assert.rejects(
+          getService('network').fetch(`${testRealmURL}Person/fadhlan`, {
+            headers: { Authorization: 'Bearer old-account-session' },
+          }),
+          /another tab switched accounts/,
+          'no request goes out with the old account’s session',
+        );
+
+        let newAccountSessions = JSON.stringify({
+          [testRealmURL]: 'new-account-session',
+        });
+        window.localStorage.setItem(SessionLocalStorageKey, newAccountSessions);
+        getService('realm').removeRealm(testRealmURL);
+        assert.strictEqual(
+          window.localStorage.getItem(SessionLocalStorageKey),
+          newAccountSessions,
+          'dropping a session here leaves the new account’s stored ones',
+        );
+        // The module's teardown makes requests of its own.
+        releaseSharedSessions();
+      });
+
+      test('a refused card opens the account menu from its Switch account', async function (assert) {
+        let realm = getService('realm');
+        let original = realm.admitsOnlyThroughPolicy;
+        // The realm judges the account by its policy, so its 404 for a card
+        // is a refusal.
+        realm.admitsOnlyThroughPolicy = (url) => url === testRealmURL;
+        try {
+          await visitOperatorMode({
+            stacks: [
+              [{ id: `${testRealmURL}Person/not-there`, format: 'isolated' }],
+            ],
+          });
+          await waitFor('[data-test-refused-card-switch-account]');
+          assert
+            .dom('[data-test-profile-icon-button]')
+            .hasAttribute('aria-expanded', 'false');
+
+          await click('[data-test-refused-card-switch-account]');
+          assert.dom('[data-test-account-menu]').exists();
+          assert
+            .dom('[data-test-account-menu] button:focus')
+            .exists('focus moves into the menu');
+          assert
+            .dom('[data-test-profile-icon-button]')
+            .hasAttribute('aria-expanded', 'true');
+
+          await click('[data-test-refused-card-switch-account]');
+          assert
+            .dom('[data-test-account-menu]')
+            .exists('clicking Switch account again leaves the menu open');
+
+          await triggerKeyEvent(
+            '[data-test-settings-button]',
+            'keydown',
+            'Escape',
+          );
+          assert.dom('[data-test-account-menu]').doesNotExist();
+          assert.dom('[data-test-refused-card-switch-account]').isFocused();
+        } finally {
+          realm.admitsOnlyThroughPolicy = original;
+        }
+      });
     });
   });
 

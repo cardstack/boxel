@@ -173,8 +173,9 @@ export interface ListDirectoryInput {
   url: string;
 }
 
-// The definition route: a card or field definition by its module URL
-// and exported name.
+// `GET <realm>/_definition`: a card, field or file type's definition, by its
+// module, as an absolute URL or in prefix form (`@cardstack/base/string`, as a
+// definition names a field's type), and the name the module exports it under.
 export interface ReadDefinitionInput {
   module: string;
   name: string;
@@ -319,9 +320,18 @@ export interface GrantedPathsAnswer {
 }
 
 // `_indexing-errors`: what is wrong in the workspace's index. `touchedBy`
-// (a write's client request id) narrows it to what that write's index pass
-// touched, waiting on the pass for at most `waitMs`; an implementation that
-// doesn't filter refuses either `not-implemented`.
+// (a write's client request id) narrows it to what that write's indexing
+// rewrote, its dependents included, waiting on it for at most `waitMs` (0 to
+// 50 000; 10 000 when absent). The answer then carries `meta.write`:
+// `{ touchedBy, outcome, indexedURLs?, complete?, failure? }`, where
+// `outcome` is `clean`, `errors` (the findings are in `data`), `incomplete`
+// (the write's indexing took more jobs than one report follows, with no
+// finding in the part it followed; `complete: false` marks such a partial
+// report, `errors` included), `pending` (not indexed within the wait),
+// `index-failed` (`failure` says why) or `no-index-pass`
+// (no indexing carries that id: the write changed nothing, or the id names no
+// write of this workspace). `waitMs` without `touchedBy`, or out of range, is
+// refused `invalid-input`.
 export interface IndexingErrorsInput {
   realm: string;
   touchedBy?: string;
@@ -339,17 +349,23 @@ export interface CreateWorkspaceInput {
 
 // `/_capture`: a card, or a file, rendered to an image or a document, by the
 // route's `data.attributes` (`realm` is its `realmURL`), with `format`
-// `isolated` where the call names none. The result is the capture's bytes: a
-// batch's first, as the route's top-level `base64` is. A capture of a card or
-// file that isn't there is `not-found`.
+// `isolated` where the call names none. A call that names no `realm` is
+// about the workspace on this server that holds the card or file it names:
+// a name that is no URL is `invalid-input`, and one no workspace here holds
+// is `not-found`. The result is the capture's bytes: a batch's first, as the
+// route's top-level `base64` is. A capture of a card or file that isn't
+// there is `not-found`.
 export interface CaptureInput {
-  realm: string;
+  realm?: string;
   cardId?: string;
   fileURL?: string;
   format?: string;
   includeBase64?: boolean;
   captureSpec?: {
     viewport?: { width: number; height: number };
+    // The box a `fitted` capture is laid out in, which it requires and no
+    // other format takes; the capture's viewport is this box.
+    envelope?: { width: number; height: number };
     deviceScaleFactor?: number;
     fullPage?: boolean;
     clip?: { x: number; y: number; width: number; height: number };

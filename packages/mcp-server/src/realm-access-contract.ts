@@ -55,17 +55,19 @@ export interface RealmAccessHarness<C extends McpCaller> {
   // The workspace the read cases read, holding what `READ_WORKSPACE`
   // describes, with a caller who may read it and one who may not. Where an
   // implementation serves `readCard`, `readFile`, `listDirectory`,
-  // `prerenderModule` or `capture`, it supplies one.
+  // `prerenderModule`, `capture` or `readDefinition`, it supplies one.
   readWorkspace?(): Promise<ReadWorkspace<C>>;
 }
 
 // What the read workspace holds, which the harness seeds however its
 // implementation stores a realm's files: one card, stored as
-// `<card>.json` and adopting from a definition whose field `firstName` it
-// sets, and one directory holding one Markdown file, which holds
-// `fileContent`.
+// `<card>.json` and adopting from the card type `typeName` that the module
+// `typeModule` exports, whose field `firstName` it sets, and one directory
+// holding one Markdown file, which holds `fileContent`.
 export const READ_WORKSPACE = {
   card: 'person-1',
+  typeModule: 'person',
+  typeName: 'Person',
   firstName: 'Mango',
   directory: 'notes',
   file: 'readme.md',
@@ -235,29 +237,53 @@ export function realmAccessContract<C extends McpCaller>(
 
   // A workspace's indexing errors, where the implementation serves them. The
   // findings are the route's to test; these hold whatever a workspace
-  // stores. The filter to one write's index pass is refused until an
-  // implementation serves it, so a caller is never answered unfiltered when
-  // it asked for one write.
+  // stores. A filter to one write is answered as a report on that write
+  // (`meta.write`), never as the whole workspace's, and a filter that isn't
+  // well formed is refused.
   if (served.has('indexingErrors')) {
-    tests['indexingErrors: a filter to one write is refused not-implemented'] =
-      async (assert) => {
-        let at = unique();
-        let realm = workspaceURL(at, 'own');
-        let caller = await harness.userWith([
-          { url: realm, permission: 'read' },
-        ]);
-        for (let filter of [{ touchedBy: 'client-request-1' }, { waitMs: 1 }]) {
-          let outcome = await harness
-            .access()
-            .indexingErrors({ realm, ...filter }, caller);
-          assert.ok(isRealmRefusal(outcome), JSON.stringify(outcome));
-          assert.strictEqual(
-            (outcome as { refused: string }).refused,
-            'not-implemented',
-            `${Object.keys(filter)[0]} is refused not-implemented`,
-          );
-        }
+    tests[
+      'indexingErrors: a filter to one write is answered as a report on that write'
+    ] = async (assert) => {
+      let { url, reader } = await readWorkspace();
+      let outcome = await harness
+        .access()
+        .indexingErrors(
+          { realm: url, touchedBy: `no-such-write-${unique()}`, waitMs: 0 },
+          reader,
+        );
+      assert.ok(!isRealmRefusal(outcome), JSON.stringify(outcome));
+      let document = outcome as {
+        data: unknown[];
+        meta?: { write?: { outcome?: string } };
       };
+      assert.deepEqual(document.data, [], 'no findings for an unknown write');
+      assert.strictEqual(
+        document.meta?.write?.outcome,
+        'no-index-pass',
+        'a write no index pass carries is reported as such',
+      );
+    };
+    tests[
+      'indexingErrors: a filter that is not well formed is refused invalid-input'
+    ] = async (assert) => {
+      let { url, reader } = await readWorkspace();
+      for (let filter of [
+        { waitMs: 1 },
+        { touchedBy: 'client-request-1', waitMs: -1 },
+        { touchedBy: 'client-request-1', waitMs: 50_001 },
+        { touchedBy: '' },
+      ]) {
+        let outcome = await harness
+          .access()
+          .indexingErrors({ realm: url, ...filter }, reader);
+        assert.ok(isRealmRefusal(outcome), JSON.stringify(outcome));
+        assert.strictEqual(
+          (outcome as { refused: string }).refused,
+          'invalid-input',
+          `${JSON.stringify(filter)} is refused invalid-input`,
+        );
+      }
+    };
     tests["indexingErrors: a workspace this server doesn't hold is not found"] =
       async (assert) => {
         let caller = await harness.userWith([]);
@@ -804,6 +830,141 @@ export function realmAccessContract<C extends McpCaller>(
           assert,
           captureOf(reader, url, { cardId: undefined }),
           'invalid-input',
+        );
+      };
+
+    // A call that names no realm is about the workspace that holds the card
+    // or file it names, and is refused as a call naming that workspace is.
+    let captureAlone = (caller: C, attributes: Partial<CaptureInput>) =>
+      harness.access().capture({ format: 'isolated', ...attributes }, caller);
+    tests[
+      'capture: a card named alone by a value that is not a URL is invalid input'
+    ] = async (assert) => {
+      let { reader } = await readWorkspace();
+      await refusedAs(
+        assert,
+        captureAlone(reader, { cardId: 'not a url' }),
+        'invalid-input',
+      );
+    };
+    tests[
+      'capture: a card named alone that no workspace here holds is not found'
+    ] = async (assert) => {
+      let { reader } = await readWorkspace();
+      await refusedAs(
+        assert,
+        captureAlone(reader, {
+          cardId: `${unique()}nowhere/${READ_WORKSPACE.card}`,
+        }),
+        'not-found',
+      );
+    };
+    tests[
+      'capture: a card named alone, in a workspace the caller may not read, is refused'
+    ] = async (assert) => {
+      let { url, stranger } = await readWorkspace();
+      await refusedAs(
+        assert,
+        captureAlone(stranger, { cardId: `${url}${READ_WORKSPACE.card}` }),
+        'forbidden',
+      );
+    };
+    tests[
+      'capture: a file named alone, in a workspace the caller may not read, is refused'
+    ] = async (assert) => {
+      let { url, stranger } = await readWorkspace();
+      await refusedAs(
+        assert,
+        captureAlone(stranger, {
+          fileURL: `${url}${READ_WORKSPACE.directory}/${READ_WORKSPACE.file}`,
+        }),
+        'forbidden',
+      );
+    };
+    tests[
+      'capture: a call naming no realm and neither a card nor a file is invalid input'
+    ] = async (assert) => {
+      let { reader } = await readWorkspace();
+      await refusedAs(assert, captureAlone(reader, {}), 'invalid-input');
+    };
+  }
+
+  // A type's definition, where the implementation serves it. The module is
+  // named by its absolute URL, so a name that is no URL is invalid and one no
+  // workspace here holds is not found, before any permission is asked.
+  if (served.has('readDefinition')) {
+    let readType = (caller: C, module: string, name: string) =>
+      harness.access().readDefinition({ module, name }, caller);
+    tests['readDefinition: a module that is not a URL is invalid input'] =
+      async (assert) => {
+        let { reader } = await readWorkspace();
+        await refusedAs(
+          assert,
+          readType(reader, READ_WORKSPACE.typeModule, READ_WORKSPACE.typeName),
+          'invalid-input',
+        );
+      };
+    tests['readDefinition: a module no workspace here holds is not found'] =
+      async (assert) => {
+        let { reader } = await readWorkspace();
+        await refusedAs(
+          assert,
+          readType(
+            reader,
+            `${unique()}nowhere/${READ_WORKSPACE.typeModule}`,
+            READ_WORKSPACE.typeName,
+          ),
+          'not-found',
+        );
+      };
+    tests[
+      'readDefinition: a caller who may not read the workspace is refused'
+    ] = async (assert) => {
+      let { url, stranger } = await readWorkspace();
+      await refusedAs(
+        assert,
+        readType(
+          stranger,
+          `${url}${READ_WORKSPACE.typeModule}`,
+          READ_WORKSPACE.typeName,
+        ),
+        'forbidden',
+      );
+    };
+    tests[
+      "readDefinition: a type the caller may read is its definition, with the fields the workspace's card sets"
+    ] = async (assert) => {
+      let { url, reader } = await readWorkspace();
+      let module = `${url}${READ_WORKSPACE.typeModule}`;
+      let outcome = await readType(reader, module, READ_WORKSPACE.typeName);
+      assert.ok(!isRealmRefusal(outcome), JSON.stringify(outcome));
+      let { data } = outcome as {
+        data: {
+          type: string;
+          attributes: {
+            module: string;
+            name: string;
+            kind: string;
+            fields: { name: string }[];
+          };
+        };
+      };
+      assert.strictEqual(data.type, 'definition');
+      assert.strictEqual(data.attributes.module, module);
+      assert.strictEqual(data.attributes.name, READ_WORKSPACE.typeName);
+      assert.strictEqual(data.attributes.kind, 'card-def');
+      assert.ok(
+        data.attributes.fields.some(({ name }) => name === 'firstName'),
+        'the definition has the field the card sets',
+      );
+    };
+    tests['readDefinition: a name the module does not export is not found'] =
+      async (assert) => {
+        let { url, reader } = await readWorkspace();
+        await refusedAs(
+          assert,
+          readType(reader, `${url}${READ_WORKSPACE.typeModule}`, 'NoSuchType'),
+          'not-found',
         );
       };
   }
