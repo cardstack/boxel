@@ -40,7 +40,12 @@ export function platformModuleOf(
   if (!BASE_MODULES.has(name)) {
     return undefined;
   }
-  if (name === 'mark-definition' && !prefixSpelling) {
+  // The compiler takes `markDefinition` from exactly this specifier, with no
+  // extension, and refuses any other spelling of the base module.
+  if (
+    name === 'mark-definition' &&
+    !(prefixSpelling && path === 'mark-definition')
+  ) {
     return undefined;
   }
   return name;

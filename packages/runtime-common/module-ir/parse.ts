@@ -38,16 +38,27 @@ export async function parseModuleIR(
   source: string,
 ): Promise<ModuleIR> {
   let contentHash = computeContentHash(source);
+  let hasTemplates = source.includes('<template');
+  // Outside the try: content-tag failing to load says nothing about the
+  // module, and must not be stored as its parse error.
+  if (hasTemplates) {
+    await loadContentTag();
+  }
   let program: t.Program;
+  let templateStarts = new Set<number>();
   try {
-    let js = source.includes('<template')
-      ? await blankTemplates(source)
-      : source;
+    let js = hasTemplates ? blankTemplates(source, templateStarts) : source;
     program = babelParse(js, {
       ...getBabelOptions(),
       tokens: false,
     }).program;
   } catch (error) {
+    let parseError = parseErrorOf(error, source);
+    if (!parseError) {
+      // Not a syntax error, such as running out of stack on deep nesting:
+      // the result would depend on the machine rather than the bytes.
+      throw error;
+    }
     return {
       moduleURL,
       contentHash,
@@ -57,10 +68,10 @@ export async function parseModuleIR(
       helpers: [],
       icons: {},
       unread: [],
-      parseError: parseErrorOf(error, source),
+      parseError,
     };
   }
-  let reader = new ModuleReader(program);
+  let reader = new ModuleReader(program, templateStarts);
   return {
     moduleURL,
     contentHash,
@@ -78,17 +89,23 @@ export async function parseModuleIR(
 // Replaces each `<template>` with JavaScript of exactly the same UTF-16
 // length, so Babel can parse the module and every offset it reports is an
 // offset into the authored source. A template in expression position becomes
-// a blank template literal; one in a class body becomes an empty static block.
-// Line breaks are kept, so line numbers in a parse error stay right too.
-async function blankTemplates(source: string): Promise<string> {
-  await loadContentTag();
+// `void` and a blank template literal; `void` can't continue the expression
+// before it, so a template after a statement with no semicolon still starts a
+// statement of its own, as it does for content-tag. One in a class body
+// becomes an empty static block. Line breaks are kept, so line numbers in a
+// parse error stay right too. The offset of each expression template is added
+// to `templateStarts`.
+function blankTemplates(source: string, templateStarts: Set<number>): string {
   let templates = contentTagPreprocessor().parse(source);
   let output = '';
   let offset = 0;
   for (let template of templates) {
     let { startUtf16Codepoint: start, endUtf16Codepoint: end } = template.range;
     let [open, close] =
-      template.type === 'class-member' ? ['static{', '}'] : ['`', '`'];
+      template.type === 'class-member' ? ['static{', '}'] : ['void`', '`'];
+    if (template.type === 'expression') {
+      templateStarts.add(start);
+    }
     let filler = source
       .slice(start + open.length, end - close.length)
       .replace(/[^\r\n]/g, ' ');
@@ -98,10 +115,12 @@ async function blankTemplates(source: string): Promise<string> {
   return output + source.slice(offset);
 }
 
+// The parse error a syntax error from Babel or content-tag gives, or undefined
+// for any other error.
 function parseErrorOf(
   error: unknown,
   source: string,
-): { message: string; span: Span } {
+): { message: string; span: Span } | undefined {
   let e = error as {
     message?: string;
     pos?: number;
@@ -116,9 +135,12 @@ function parseErrorOf(
   }
   // content-tag reports `Parse Error at <anon>:line:column: …` and explains
   // the problem on the line of its `source_code` that starts with `×`.
-  let message = String(e?.message ?? error);
-  let reason = e?.source_code
-    ?.split('\n')
+  if (typeof e?.source_code !== 'string') {
+    return undefined;
+  }
+  let message = String(e.message);
+  let reason = e.source_code
+    .split('\n')
     .find((line) => line.trim().startsWith('×'))
     ?.trim()
     .slice(1)
@@ -172,8 +194,10 @@ class ModuleReader {
   unread: Unread[] = [];
   #importsByLocal = new Map<string, ImportBinding>();
   #platform: PlatformNames;
+  #templateStarts: Set<number>;
 
-  constructor(program: t.Program) {
+  constructor(program: t.Program, templateStarts: Set<number>) {
+    this.#templateStarts = templateStarts;
     // Imports are hoisted, so a class can extend a binding imported below
     // it: read every import before anything that refers to one.
     for (let statement of program.body) {
@@ -213,10 +237,23 @@ class ModuleReader {
   #readStatement(node: t.Statement) {
     switch (node.type) {
       case 'ClassDeclaration':
-        this.#readClass(node, node.id?.name ?? 'default');
+        if (!node.declare) {
+          this.#readClass(node, node.id?.name ?? 'default');
+        }
         return;
       case 'VariableDeclaration':
         this.#readVariables(node);
+        return;
+      case 'ExpressionStatement':
+        // A template on its own at the top level is the module's default
+        // export, a template-only component.
+        if (
+          node.expression.type === 'UnaryExpression' &&
+          node.expression.operator === 'void' &&
+          this.#templateStarts.has(node.expression.start!)
+        ) {
+          this.exports.push({ exported: 'default', local: 'default' });
+        }
         return;
       case 'ExportNamedDeclaration':
         this.#readExportNamed(node);
@@ -249,8 +286,12 @@ class ModuleReader {
       switch (declaration.type) {
         case 'ClassDeclaration':
         case 'FunctionDeclaration':
-        case 'TSEnumDeclaration': {
-          let local = declaration.id!.name;
+        case 'TSEnumDeclaration':
+        case 'TSModuleDeclaration': {
+          if (declaration.id?.type !== 'Identifier') {
+            return;
+          }
+          let local = declaration.id.name;
           if (declaration.type === 'ClassDeclaration') {
             this.#readClass(declaration, local);
           }
@@ -279,7 +320,7 @@ class ModuleReader {
         if (node.source) {
           this.exports.push({
             exported,
-            from: { specifier: node.source.value, imported: s.local.name },
+            from: { specifier: node.source.value, imported: nameOf(s.local) },
           });
         } else {
           this.exports.push({ exported, local: s.local.name });
@@ -287,7 +328,7 @@ class ModuleReader {
       } else if (node.source) {
         // `export * as ns from './x'`, and `export v from './x'`.
         this.exports.push({
-          exported: s.exported.name,
+          exported: nameOf(s.exported as t.Identifier | t.StringLiteral),
           from: {
             specifier: node.source.value,
             imported: s.type === 'ExportNamespaceSpecifier' ? '*' : 'default',
@@ -312,6 +353,10 @@ class ModuleReader {
       case 'TSDeclareFunction':
         return;
       default: {
+        // An interface, which Babel's types leave out here.
+        if ((declaration.type as string) === 'TSInterfaceDeclaration') {
+          return;
+        }
         let expression = unwrap(declaration);
         if (expression.type === 'Identifier') {
           this.exports.push({ exported: 'default', local: expression.name });
@@ -339,13 +384,22 @@ class ModuleReader {
     }
   }
 
-  // A binding whose value a call builds. Only `enumField(Base, { … })` is
-  // read, alone or inside `markDefinition(…)`. The parser sees through
-  // `markDefinition` and judges the call inside: anything else there is a
-  // class built by a function, which no definition can depend on and still be
-  // read. Any other call is ordinary code and passed over quietly, since the
-  // compiler requires `markDefinition` around every export built by a call.
+  // A binding whose value a call or a class expression builds. Only
+  // `enumField(Base, { … })` is read, alone or inside `markDefinition(…)`.
+  // The parser sees through `markDefinition` and judges what is inside:
+  // anything else there is a class built by a function, which no definition
+  // can depend on and still be read. A class expression is not read either,
+  // though the compiler gives it an identity, so it gets the same marker. Any
+  // other call is ordinary code and passed over quietly, since the compiler
+  // requires `markDefinition` around every export built by a call.
   #readBuilt(expression: t.Node, local: string, span: Span) {
+    if (expression.type === 'ClassExpression') {
+      // A class with no `extends` is never a definition (see #readClass).
+      if (expression.superClass) {
+        this.#pushFactory(local, expression, span);
+      }
+      return;
+    }
     if (expression.type !== 'CallExpression') {
       return;
     }
@@ -357,21 +411,28 @@ class ModuleReader {
       if (unwrapped && this.#isEnumField(unwrapped)) {
         this.#readEnumField(unwrapped as t.CallExpression, local, span, true);
       } else {
-        this.classes.push({
-          local,
-          form: 'class',
-          extends: this.#marker('class-factory', inner ?? expression),
-          fields: [],
-          operations: [],
-          overrides: [],
-          span,
-        });
+        this.#pushFactory(local, inner ?? expression, span);
       }
       return;
     }
     if (this.#isEnumField(expression)) {
       this.#readEnumField(expression, local, span, false);
     }
+  }
+
+  // A binding the parser can't read as a class: recorded with a
+  // `class-factory` marker in place of `extends`, so a definition that reaches
+  // it is rejected.
+  #pushFactory(local: string, builtBy: t.Node, span: Span) {
+    this.classes.push({
+      local,
+      form: 'class',
+      extends: this.#marker('class-factory', builtBy),
+      fields: [],
+      operations: [],
+      overrides: [],
+      span,
+    });
   }
 
   #isEnumField(node: t.Node): boolean {
@@ -390,19 +451,35 @@ class ModuleReader {
     span: Span,
     marked: boolean,
   ) {
-    let [base, config] = call.arguments;
+    let [base, configArg] = call.arguments;
     let parent = base ? unwrap(base) : undefined;
+    let config = configArg ? unwrap(configArg) : undefined;
     let displayName: string | undefined;
     if (config?.type === 'ObjectExpression') {
+      // A spread or computed key may set `displayName` unless a literal one
+      // follows it.
+      let unknown: t.Node | undefined;
       for (let property of config.properties) {
         if (
           property.type === 'ObjectProperty' &&
           !property.computed &&
           keyName(property.key) === 'displayName'
         ) {
+          unknown = undefined;
           displayName = this.#displayNameOf(property.value);
+        } else if (
+          property.type === 'SpreadElement' ||
+          ('computed' in property && property.computed)
+        ) {
+          unknown = property;
+          displayName = undefined;
         }
       }
+      if (unknown) {
+        this.#marker('non-literal-display-name', unknown);
+      }
+    } else if (config) {
+      this.#marker('non-literal-display-name', config);
     }
     this.classes.push({
       local,
@@ -421,6 +498,9 @@ class ModuleReader {
 
   // A class with no `extends` can never reach a base realm card or field
   // class, so it is never a definition, and is left out.
+  // An `extends` naming an unbound identifier, such as the global `Error`, is
+  // recorded as a local Ref: the resolver finds no class by that name, so it
+  // is not a definition.
   #readClass(node: t.ClassDeclaration, local: string) {
     if (!node.superClass) {
       return;
@@ -437,6 +517,7 @@ class ModuleReader {
           member.type === 'ClassAccessorProperty') &&
         member.static &&
         !member.computed &&
+        !('declare' in member && member.declare) &&
         keyName(member.key) === 'displayName'
       ) {
         if (member.type === 'ClassProperty' && member.value) {

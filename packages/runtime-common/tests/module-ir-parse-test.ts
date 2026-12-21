@@ -301,6 +301,18 @@ export const Wrapped = markDefinition(enumField(StringField, {}));
         [['Bare', 'enumField', undefined]],
       );
       assert.deepEqual(ir.unread, []);
+
+      // The compiler refuses markDefinition from a spelling with an
+      // extension, so the parser doesn't recognize it there either.
+      ir = await parseModuleIR(
+        'https://realm/extension.gts',
+        `import enumField from '@cardstack/base/enum';
+import { markDefinition } from '@cardstack/base/mark-definition.ts';
+import StringField from '@cardstack/base/string';
+export const Wrapped = markDefinition(enumField(StringField, {}));
+`,
+      );
+      assert.deepEqual(ir.classes, []);
     },
 
   'reads extends through a namespace import': async (assert) => {
@@ -587,6 +599,122 @@ export class Broken extends CardDef {
     });
     assert.deepEqual(ir.classes, []);
     assert.deepEqual(ir.imports, []);
+  },
+
+  'reads string-named exports and re-exports': async (assert) => {
+    let source = `const value = 1;
+export { value as "a-b" };
+export { "c-d" } from './x';
+export { "e-f" as g } from './x';
+export * as "h i" from './y';
+`;
+    let ir = await parseModuleIR('https://realm/strings.ts', source);
+    assert.deepEqual(ir.exports, [
+      { exported: 'a-b', local: 'value' },
+      { exported: 'c-d', from: { specifier: './x', imported: 'c-d' } },
+      { exported: 'g', from: { specifier: './x', imported: 'e-f' } },
+      { exported: 'h i', from: { specifier: './y', imported: '*' } },
+    ]);
+  },
+
+  'reads a top-level template as a statement of its own and the default export':
+    async (assert) => {
+      // No semicolon before the template: it must not continue the
+      // expression before it.
+      let source = `import { markDefinition } from '@cardstack/base/mark-definition';
+import enumField from '@cardstack/base/enum';
+import StringField from '@cardstack/base/string';
+export const Status = markDefinition(enumField(StringField, { displayName: 'Status' }))
+<template>hi</template>
+`;
+      let ir = await parseModuleIR('https://realm/template-only.gts', source);
+      assert.deepEqual(
+        ir.classes.map((c) => [c.local, c.form, c.marked, c.displayName]),
+        [['Status', 'enumField', true, 'Status']],
+      );
+      assert.deepEqual(ir.exports, [
+        { exported: 'Status', local: 'Status' },
+        { exported: 'default', local: 'default' },
+      ]);
+
+      ir = await parseModuleIR(
+        'https://realm/component.gts',
+        `const Label = <template>label</template>;\nexport default Label;\n`,
+      );
+      assert.deepEqual(ir.exports, [{ exported: 'default', local: 'Label' }]);
+    },
+
+  'marks a class expression binding as class-factory': async (assert) => {
+    let source = `import { CardDef } from '@cardstack/base/card-api';
+export const Inline = class extends CardDef {};
+export default (class extends CardDef {});
+const Plain = class {};
+`;
+    let ir = await parseModuleIR('https://realm/class-expression.gts', source);
+    let first = at(source, 'class extends CardDef {}');
+    let second = at(source, 'class extends CardDef {}', 'export default');
+    assert.deepEqual(
+      ir.classes.map((c) => [c.local, c.extends]),
+      [
+        ['Inline', unread('class-factory', first)],
+        ['default', unread('class-factory', second)],
+      ],
+    );
+    assert.deepEqual(ir.exports, [
+      { exported: 'Inline', local: 'Inline' },
+      { exported: 'default', local: 'default' },
+    ]);
+  },
+
+  'reads an enumField displayName only from a literal config': async (
+    assert,
+  ) => {
+    let source = `import enumField from '@cardstack/base/enum';
+import StringField from '@cardstack/base/string';
+import { config, extra } from './config';
+export const Named = enumField(StringField, { ...extra, displayName: 'Named' });
+export const Spread = enumField(StringField, { displayName: 'Lost', ...extra });
+export const Shared = enumField(StringField, config);
+export const Bare = enumField(StringField);
+`;
+    let ir = await parseModuleIR('https://realm/enum-config.gts', source);
+    assert.deepEqual(
+      ir.classes.map((c) => [c.local, c.displayName]),
+      [
+        ['Named', 'Named'],
+        ['Spread', undefined],
+        ['Shared', undefined],
+        ['Bare', undefined],
+      ],
+    );
+    assert.deepEqual(ir.unread, [
+      unread('non-literal-display-name', at(source, '...extra', 'Spread')),
+      unread('non-literal-display-name', at(source, 'config', 'Shared')),
+    ]);
+  },
+
+  'passes over TypeScript declarations that have no value': async (assert) => {
+    let source = `import { CardDef } from '@cardstack/base/card-api';
+declare class Ambient extends CardDef {}
+export default interface Shape { x: number }
+export enum Color { Red }
+export namespace Tools { export const x = 1; }
+export declare const declared: number;
+export abstract class Base extends CardDef {
+  declare static displayName: string;
+}
+`;
+    let ir = await parseModuleIR('https://realm/declarations.ts', source);
+    assert.deepEqual(ir.exports, [
+      { exported: 'Color', local: 'Color' },
+      { exported: 'Tools', local: 'Tools' },
+      { exported: 'Base', local: 'Base' },
+    ]);
+    assert.deepEqual(
+      ir.classes.map((c) => [c.local, c.displayName]),
+      [['Base', undefined]],
+    );
+    assert.deepEqual(ir.unread, []);
   },
 
   'gives the same bytes the same IR': async (assert) => {
