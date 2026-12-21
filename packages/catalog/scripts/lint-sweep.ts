@@ -205,7 +205,11 @@ function lintJs(outDir: string): LinterRun {
 
 function lintHbs(outDir: string): LinterRun {
   let reportPath = join(outDir, 'template-lint.json');
+  // contents/ is gitignored, and ember-template-lint skips gitignored files
+  // unless told not to. Passed here too, not only in the script, so the base
+  // branch's lint:hbs is recorded the same way and its errors stay baseline.
   let { status, output } = runScript('lint:hbs', [
+    '--no-ignore-pattern',
     '--format',
     'json',
     '--output-file',
