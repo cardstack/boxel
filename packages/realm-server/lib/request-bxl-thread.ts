@@ -9,6 +9,12 @@
 // only the realm on the pool's thread can resolve a link. The thread asks for
 // each one with `resolve` and blocks on `Atomics.wait` until the pool posts
 // the answer on the thread's own port, which it then reads synchronously.
+//
+// The thread keeps a clock for the job it is running in shared memory (see
+// `RequestBxlClock`), so the pool charges a program only for the time the
+// thread spent on it: not the time before the thread took it, not the time
+// it waited on the pool's thread for a link, and not the time its answer
+// waited for the pool's thread to read it.
 import {
   parentPort,
   receiveMessageOnPort,
@@ -30,9 +36,10 @@ import {
   type BxlMutationReadEvent,
 } from '@cardstack/bxl/mutation';
 
+import { RequestBxlClock } from './request-bxl-clock.ts';
+
 export interface RequestBxlThreadData {
-  // Where the thread waits for the answer to a `resolve`: the pool sets the
-  // first slot to 1 once the answer is on `port`.
+  // A buffer laid out as `RequestBxlClock` says.
   signal: SharedArrayBuffer;
   port: MessagePort;
 }
@@ -101,7 +108,8 @@ export type RequestBxlThreadResponse =
 export type RequestBxlResolveAnswer = { resolved: string } | { error: string };
 
 const { signal, port } = workerData as RequestBxlThreadData;
-const flag = new Int32Array(signal);
+const flag = new Int32Array(signal, 0, 3);
+const times = new Float64Array(signal, RequestBxlClock.float64Offset, 3);
 
 // Programs this thread has prepared, by source, so a predicate that judges
 // many cards is parsed once here. Oldest out first past the cap.
@@ -123,6 +131,9 @@ function preparedFor(source: string): PreparedBxlTransform {
 }
 
 function post(response: RequestBxlThreadResponse) {
+  if (response.type === 'result' || response.type === 'error') {
+    Atomics.store(flag, RequestBxlClock.state, RequestBxlClock.done);
+  }
   parentPort!.postMessage(response);
 }
 
@@ -146,9 +157,14 @@ function describe(e: unknown): RequestBxlThreadError {
 }
 
 function resolveOnPool(jobId: number, reference: string): string {
-  Atomics.store(flag, 0, 0);
+  Atomics.store(flag, RequestBxlClock.answered, 0);
+  times[RequestBxlClock.waitingSince] = Date.now();
+  Atomics.store(flag, RequestBxlClock.state, RequestBxlClock.waiting);
   post({ type: 'resolve', jobId, reference });
-  Atomics.wait(flag, 0, 0);
+  Atomics.wait(flag, RequestBxlClock.answered, 0);
+  times[RequestBxlClock.waited] +=
+    Date.now() - times[RequestBxlClock.waitingSince];
+  Atomics.store(flag, RequestBxlClock.state, RequestBxlClock.running);
   let answer = receiveMessageOnPort(port)!.message as RequestBxlResolveAnswer;
   if ('error' in answer) {
     throw new Error(answer.error);
@@ -158,6 +174,10 @@ function resolveOnPool(jobId: number, reference: string): string {
 
 function run(request: RequestBxlThreadRequest) {
   let { jobId } = request;
+  times[RequestBxlClock.startedAt] = Date.now();
+  times[RequestBxlClock.waited] = 0;
+  Atomics.store(flag, RequestBxlClock.state, RequestBxlClock.running);
+  Atomics.store(flag, RequestBxlClock.job, jobId);
   let trail: RequestBxlMutationTrail | undefined;
   try {
     switch (request.type) {

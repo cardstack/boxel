@@ -10,6 +10,7 @@ import {
   type GrantExpressionParser,
 } from '@cardstack/runtime-common/card-operations/grant-expressions';
 import {
+  RequestBxlFault,
   requestBxl,
   setRequestBxlRunner,
 } from '@cardstack/runtime-common/card-operations/request-bxl';
@@ -27,6 +28,9 @@ const RUNAWAY_INPUT = { name: 'a'.repeat(40) + 'b' };
 // which no thread heap in this pool holds.
 const ALLOCATES = '[range(0;30)] | map("x" * 40000000) | length';
 
+const REALM_A = 'https://realm-a.example/';
+const REALM_B = 'https://realm-b.example/';
+
 function failure(e: unknown): string {
   if (isBxlTransformError(e)) {
     return `${e.name} (${e.phase}): ${e.message}`;
@@ -36,15 +40,12 @@ function failure(e: unknown): string {
 
 module(basename(import.meta.filename), function (hooks) {
   let pool: RequestBxlPool;
-  let tenant: string | undefined;
 
   hooks.beforeEach(function () {
-    tenant = undefined;
     pool = new RequestBxlPool({
       threads: 2,
       timeBudgetMs: 300,
       heapLimitMb: 64,
-      tenantOf: () => tenant,
     });
   });
 
@@ -57,16 +58,15 @@ module(basename(import.meta.filename), function (hooks) {
       await pool.runTransform(
         '.a + params("b")',
         { a: 2 },
-        {
-          params: { b: 3 },
-        },
+        { params: { b: 3 } },
+        REALM_A,
       ),
       5,
     );
-    let program = await pool.prepareTransform('.name | ascii_upcase');
-    assert.strictEqual(await program.run({ name: 'ada' }), 'ADA');
+    let program = await pool.prepareTransform('.name | ascii_upcase', REALM_A);
+    assert.strictEqual(await program.run({ name: 'ada' }, {}, REALM_A), 'ADA');
     await assert.rejects(
-      pool.runTransform('.a +', {}, {}),
+      pool.runTransform('.a +', {}, {}, REALM_A),
       (e: unknown) => isBxlTransformError(e) && e.phase !== 'evaluate',
       "a program that doesn't parse fails as BXL's own error",
     );
@@ -74,7 +74,7 @@ module(basename(import.meta.filename), function (hooks) {
 
   test('a program past its time budget fails as the program, and the calling thread keeps serving', async function (assert) {
     let started = performance.now();
-    let runaway = pool.runTransform(RUNAWAY, RUNAWAY_INPUT, {});
+    let runaway = pool.runTransform(RUNAWAY, RUNAWAY_INPUT, {}, REALM_A);
     // A timer on this thread fires on time while the program runs.
     let lateBy = await new Promise<number>((resolve) => {
       let due = performance.now() + 20;
@@ -100,7 +100,7 @@ module(basename(import.meta.filename), function (hooks) {
       `stopped near its budget, not when the match ends (${Math.round(elapsed)} ms)`,
     );
     assert.strictEqual(
-      await pool.runTransform('.n * 2', { n: 21 }, {}),
+      await pool.runTransform('.n * 2', { n: 21 }, {}, REALM_A),
       42,
       'the pool answers the next program',
     );
@@ -108,7 +108,14 @@ module(basename(import.meta.filename), function (hooks) {
   });
 
   test('a program past its memory budget fails as the program, and the pool keeps answering', async function (assert) {
-    let error = await pool.runTransform(ALLOCATES, null, {}).then(
+    // Time enough that only the memory budget can stop it.
+    await pool.close();
+    pool = new RequestBxlPool({
+      threads: 2,
+      timeBudgetMs: 30_000,
+      heapLimitMb: 64,
+    });
+    let error = await pool.runTransform(ALLOCATES, null, {}, REALM_A).then(
       () => undefined,
       (e: unknown) => e,
     );
@@ -121,28 +128,29 @@ module(basename(import.meta.filename), function (hooks) {
       /memory budget of 64 MB/.test((error as Error).message),
       'names the budget it ran out of',
     );
-    assert.strictEqual(await pool.runTransform('.n + 1', { n: 1 }, {}), 2);
+    assert.strictEqual(
+      await pool.runTransform('.n + 1', { n: 1 }, {}, REALM_A),
+      2,
+    );
     assert.strictEqual(pool.stats().overBudget['bxl-memory-budget'], 1);
   });
 
-  test("one tenant's runaway programs leave a thread for another tenant", async function (assert) {
+  test("one realm's runaway programs leave a thread for another realm", async function (assert) {
     // Both threads started, so the wait below measures the queue alone.
     await Promise.all([
-      pool.runTransform('1', null, {}),
-      pool.runTransform('1', null, {}),
+      pool.runTransform('1', null, {}, REALM_A),
+      pool.runTransform('1', null, {}, REALM_B),
     ]);
     assert.strictEqual(pool.stats().threads, 2);
-    tenant = 'https://realm-a.example/';
     let runaways = [
-      pool.runTransform(RUNAWAY, RUNAWAY_INPUT, {}).catch((e) => e),
-      pool.runTransform(RUNAWAY, RUNAWAY_INPUT, {}).catch((e) => e),
+      pool.runTransform(RUNAWAY, RUNAWAY_INPUT, {}, REALM_A).catch((e) => e),
+      pool.runTransform(RUNAWAY, RUNAWAY_INPUT, {}, REALM_A).catch((e) => e),
     ];
-    tenant = 'https://realm-b.example/';
     let started = performance.now();
     assert.strictEqual(
-      await pool.runTransform('.n', { n: 7 }, {}),
+      await pool.runTransform('.n', { n: 7 }, {}, REALM_B),
       7,
-      "the other tenant's program is answered",
+      "the other realm's program is answered",
     );
     let waited = performance.now() - started;
     assert.ok(
@@ -171,7 +179,7 @@ module(basename(import.meta.filename), function (hooks) {
     try {
       let traffic = await settleTraffic(
         { blocklist: compiled },
-        { realmConfig: { blocked: 'a'.repeat(40) + 'b' } },
+        { realmURL: REALM_A, realmConfig: { blocked: 'a'.repeat(40) + 'b' } },
         { requests: 300, windowSeconds: 60 },
       );
       assert.deepEqual(
@@ -181,6 +189,47 @@ module(basename(import.meta.filename), function (hooks) {
       );
     } finally {
       setRequestBxlRunner(previous);
+    }
+  });
+
+  test("a stall of the calling thread isn't charged to a program that already answered", async function (assert) {
+    // Started, so the program runs as soon as it is sent.
+    await pool.runTransform('1', null, {}, REALM_A);
+    let answer = pool.runTransform('.n * 2', { n: 21 }, {}, REALM_A);
+    // Hold this thread past the budget while the program answers on its own.
+    let until = Date.now() + 500;
+    while (Date.now() < until) {
+      // spin
+    }
+    assert.strictEqual(await answer, 42);
+    assert.strictEqual(pool.stats().overBudget['bxl-time-budget'], 0);
+    assert.strictEqual(pool.stats().restarts, 0);
+  });
+
+  test("a thread that can't start fails the programs waiting for it, and isn't restarted in a loop", async function (assert) {
+    // A heap too small to load BXL in.
+    let starved = new RequestBxlPool({ threads: 1, heapLimitMb: 6 });
+    try {
+      let error = await starved.runTransform('1', null, {}, REALM_A).then(
+        () => undefined,
+        (e: unknown) => e,
+      );
+      assert.true(
+        error instanceof RequestBxlFault,
+        `fails as the runner's own fault: ${failure(error)}`,
+      );
+      assert.strictEqual(starved.stats().threads, 0, 'no thread is left');
+      assert.strictEqual(starved.stats().restarts, 0, 'nothing restarted it');
+      let again = await starved.runTransform('1', null, {}, REALM_A).then(
+        () => undefined,
+        (e: unknown) => e,
+      );
+      assert.true(
+        again instanceof RequestBxlFault,
+        'a program queued right after fails without another start',
+      );
+    } finally {
+      await starved.close();
     }
   });
 });

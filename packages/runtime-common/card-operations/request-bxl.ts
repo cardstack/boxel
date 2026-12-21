@@ -25,7 +25,7 @@ import type {
 // `setRequestBxlRunner`.
 //
 // Anywhere no runner is installed, such as the browser and the host's tests,
-// the programs run inline on the calling thread, as they always have.
+// the programs run inline on the calling thread.
 //
 // A runner answers a program's failure with BXL's own error, the one the
 // program would have thrown inline: a `BxlTransformError` for a transform
@@ -43,12 +43,21 @@ export class RequestBxlFault extends Error {
   }
 }
 
+// Every program names the realm it is evaluated for: the realm whose policy or
+// operation declared it. A runner shares its capacity out by realm, so one
+// realm's programs can't take all of it.
+
 // A transform program parsed and checked once, then run over many values.
 export interface RequestTransformProgram {
-  run(input: unknown, context?: TransformProgramContext): Promise<unknown>;
+  run(
+    input: unknown,
+    context: TransformProgramContext,
+    realm: string,
+  ): Promise<unknown>;
 }
 
 export interface RequestMutationOptions {
+  realm: string;
   schema: unknown;
   syntax: 'readable' | 'solidified';
   programId: string;
@@ -66,11 +75,15 @@ export interface RequestMutationOptions {
 }
 
 export interface RequestBxlRunner {
-  prepareTransform(source: string): Promise<RequestTransformProgram>;
+  prepareTransform(
+    source: string,
+    realm: string,
+  ): Promise<RequestTransformProgram>;
   runTransform(
     source: string,
     input: unknown,
     context: TransformProgramContext,
+    realm: string,
   ): Promise<unknown>;
   mutateCardSource(
     document: { data: CardResource },
@@ -115,8 +128,8 @@ function loadMutation(): Promise<BxlMutationModule> {
   });
 }
 
-// Every program, in the order every caller has always run it: a stored
-// program is already canonical, so it is parsed as solidified BXL.
+// Every program, on the calling thread: a stored program is already
+// canonical, so it is parsed as solidified BXL.
 const inlineRunner: RequestBxlRunner = {
   async prepareTransform(source) {
     let program = (await loadTransform()).prepareBxlTransform(source, {
@@ -130,7 +143,7 @@ const inlineRunner: RequestBxlRunner = {
     });
   },
   async mutateCardSource(document, source, options) {
-    let { onLink, ...rest } = options;
+    let { onLink, realm: _realm, ...rest } = options;
     return (await loadMutation()).mutateBxlCardSource(document, source, {
       ...rest,
       resolveCard: (id) => {

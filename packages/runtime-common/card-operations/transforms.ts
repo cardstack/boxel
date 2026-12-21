@@ -134,6 +134,9 @@ export interface TransformContext {
   // and refused on a write; requiring it makes that a compile error rather
   // than a case someone has to think to test for.
   realmConfig: () => Promise<Record<string, JsonValue>>;
+  // The realm the operation runs in, which the stage's evaluation is charged
+  // to.
+  realmURL: string;
   // The target this operation runs against, for the refusal's `id`.
   id?: string;
   // The name the operation was invoked under, for the refusal's `meta`.
@@ -205,12 +208,17 @@ async function runStage(
   // A stored program is already canonical: lowering canonicalizes whichever
   // spelling the author wrote, so the runner parses one program shape.
   try {
-    return await requestBxl().runTransform(source, input, {
-      ...(ctx.actor === undefined ? {} : { actor: ctx.actor }),
-      ...(ctx.params === undefined ? {} : { params: ctx.params }),
-      ...(ctx.instance === undefined ? {} : { instance: ctx.instance }),
-      ...(realmConfig === undefined ? {} : { realmConfig }),
-    });
+    return await requestBxl().runTransform(
+      source,
+      input,
+      {
+        ...(ctx.actor === undefined ? {} : { actor: ctx.actor }),
+        ...(ctx.params === undefined ? {} : { params: ctx.params }),
+        ...(ctx.instance === undefined ? {} : { instance: ctx.instance }),
+        ...(realmConfig === undefined ? {} : { realmConfig }),
+      },
+      ctx.realmURL,
+    );
   } catch (err: unknown) {
     if (!bxl.isBxlTransformError(err)) {
       // Not the program's failure — the evaluator itself, or the module load.

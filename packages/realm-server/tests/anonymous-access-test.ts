@@ -223,6 +223,7 @@ module(basename(import.meta.filename), function () {
 
   module("a grant's blocklist and rate limit", function () {
     const PLATFORM = { requests: 50, windowSeconds: 10 };
+    const REALM = 'https://realm.example/';
 
     function compiled(
       name: GrantExpressionName,
@@ -320,7 +321,7 @@ module(basename(import.meta.filename), function () {
     });
 
     test('a grant with neither blocks nobody and counts against the platform limit', async function (assert) {
-      let traffic = await settleTraffic({}, {}, PLATFORM);
+      let traffic = await settleTraffic({}, { realmURL: REALM }, PLATFORM);
       assert.deepEqual(traffic.blocklist, { ranges: [], invalid: [] });
       assert.false(blocklistCloses(traffic));
       assert.deepEqual(traffic.limit, {
@@ -341,7 +342,7 @@ module(basename(import.meta.filename), function () {
       ] as const) {
         let fromConfig = await settleTraffic(
           { blocklist: compiled('blocklist', 'realmConfig("blockedIps")') },
-          { realmConfig: { blockedIps } },
+          { realmURL: REALM, realmConfig: { blockedIps } },
           PLATFORM,
         );
         assert.false(blocklistCloses(fromConfig), `${label}: is a blocklist`);
@@ -360,7 +361,7 @@ module(basename(import.meta.filename), function () {
       }
       let fromPolicy = await settleTraffic(
         { blocklist: compiled('blocklist', 'policy("blockedIps")') },
-        { realmConfig: {}, policy: { blockedIps: CALLER } },
+        { realmURL: REALM, realmConfig: {}, policy: { blockedIps: CALLER } },
         PLATFORM,
       );
       assert.true(
@@ -369,7 +370,7 @@ module(basename(import.meta.filename), function () {
       );
       let written = await settleTraffic(
         { blocklist: compiled('blocklist', `"${CALLER}"`) },
-        {},
+        { realmURL: REALM },
         PLATFORM,
       );
       assert.true(blocksAddress(written, CALLER), 'or written out');
@@ -387,14 +388,14 @@ module(basename(import.meta.filename), function () {
       ] as const) {
         let traffic = await settleTraffic(
           { blocklist },
-          { realmConfig: config },
+          { realmURL: REALM, realmConfig: config },
           PLATFORM,
         );
         assert.true(blocklistCloses(traffic), `${label}: closes the grant`);
       }
       let thrown = await settleTraffic(
         { blocklist },
-        { realmConfig: {} },
+        { realmURL: REALM, realmConfig: {} },
         PLATFORM,
       );
       assert.strictEqual(
@@ -404,7 +405,10 @@ module(basename(import.meta.filename), function () {
       );
       let invalid = await settleTraffic(
         { blocklist },
-        { realmConfig: { blockedIps: `${CALLER}, the spammer` } },
+        {
+          realmURL: REALM,
+          realmConfig: { blockedIps: `${CALLER}, the spammer` },
+        },
         PLATFORM,
       );
       assert.deepEqual(
@@ -422,7 +426,7 @@ module(basename(import.meta.filename), function () {
             'realmConfig("requests")',
           ),
         },
-        { realmConfig: { requests: 5 } },
+        { realmURL: REALM, realmConfig: { requests: 5 } },
         PLATFORM,
       );
       assert.deepEqual(requestsOnly.limit, {
@@ -439,7 +443,7 @@ module(basename(import.meta.filename), function () {
             'policy("windowSeconds")',
           ),
         },
-        { realmConfig: {}, policy: { windowSeconds: 600 } },
+        { realmURL: REALM, realmConfig: {}, policy: { windowSeconds: 600 } },
         PLATFORM,
       );
       assert.deepEqual(windowOnly.limit, {
@@ -454,7 +458,7 @@ module(basename(import.meta.filename), function () {
           rateLimitRequests: compiled('rateLimitRequests', '20'),
           rateLimitWindowSeconds: compiled('rateLimitWindowSeconds', '600'),
         },
-        {},
+        { realmURL: REALM },
         PLATFORM,
       );
       assert.deepEqual(both.limit, {
@@ -478,6 +482,7 @@ module(basename(import.meta.filename), function () {
           await settleTraffic(
             grant,
             {
+              realmURL: REALM,
               realmConfig: { blockedIps: `192.0.2.${requests}` },
               policy: { requests },
             },
@@ -505,7 +510,7 @@ module(basename(import.meta.filename), function () {
       let beforeFailing = grantExpressionPreparations();
       let unset = await settleTraffic(
         { blocklist: failing },
-        { realmConfig: {} },
+        { realmURL: REALM, realmConfig: {} },
         PLATFORM,
       );
       assert.strictEqual(
@@ -515,7 +520,7 @@ module(basename(import.meta.filename), function () {
       );
       let fixed = await settleTraffic(
         { blocklist: failing },
-        { realmConfig: { blockedIps: CALLER } },
+        { realmURL: REALM, realmConfig: { blockedIps: CALLER } },
         PLATFORM,
       );
       assert.strictEqual(
@@ -545,7 +550,7 @@ module(basename(import.meta.filename), function () {
       ] as const) {
         let traffic = await settleTraffic(
           grant,
-          { realmConfig: config },
+          { realmURL: REALM, realmConfig: config },
           PLATFORM,
         );
         assert.deepEqual(
@@ -561,7 +566,10 @@ module(basename(import.meta.filename), function () {
       }
       let mixed = await settleTraffic(
         grant,
-        { realmConfig: { requests: 5, windowSeconds: 'a minute' } },
+        {
+          realmURL: REALM,
+          realmConfig: { requests: 5, windowSeconds: 'a minute' },
+        },
         PLATFORM,
       );
       assert.deepEqual(

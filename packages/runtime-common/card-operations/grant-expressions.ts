@@ -55,7 +55,10 @@ export interface CompiledGrantExpression {
 
 // What an expression is evaluated against. A slot left out is one the
 // expression may not read, and reading it is an evaluation failure.
+// `realmURL` is the realm the expression is evaluated for, which its
+// evaluation is charged to; the expression can't read it.
 export interface GrantExpressionContext {
+  realmURL: string;
   realmConfig?: Record<string, unknown>;
   policy?: Record<string, unknown>;
   instance?: Record<string, unknown>;
@@ -72,12 +75,16 @@ async function evaluateGrantExpression(
   context: GrantExpressionContext,
 ): Promise<GrantExpressionValue> {
   try {
-    let program = await preparedExpression(expression);
-    let value = await program.run(null, {
-      ...(context.realmConfig ? { realmConfig: context.realmConfig } : {}),
-      ...(context.policy ? { policy: context.policy } : {}),
-      ...(context.instance ? { instance: context.instance } : {}),
-    });
+    let program = await preparedExpression(expression, context.realmURL);
+    let value = await program.run(
+      null,
+      {
+        ...(context.realmConfig ? { realmConfig: context.realmConfig } : {}),
+        ...(context.policy ? { policy: context.policy } : {}),
+        ...(context.instance ? { instance: context.instance } : {}),
+      },
+      context.realmURL,
+    );
     return { value };
   } catch (e: unknown) {
     return { failed: errorKind(e) };
@@ -105,10 +112,14 @@ export function grantExpressionPreparations(): number {
 
 function preparedExpression(
   expression: CompiledGrantExpression,
+  realmURL: string,
 ): Promise<RequestTransformProgram> {
   let program = preparedExpressions.get(expression);
   if (!program) {
-    let preparing = requestBxl().prepareTransform(expression.canonical);
+    let preparing = requestBxl().prepareTransform(
+      expression.canonical,
+      realmURL,
+    );
     program = preparing;
     preparedExpressions.set(expression, preparing);
     preparations++;
@@ -240,7 +251,7 @@ export async function settleGrants<
   G extends { anonymous?: TrafficExpressions },
 >(
   grants: readonly G[],
-  context: Pick<GrantExpressionContext, 'realmConfig' | 'policy'>,
+  context: Pick<GrantExpressionContext, 'realmURL' | 'realmConfig' | 'policy'>,
   platformLimit: AnonymousRateLimit,
 ): Promise<
   {
@@ -265,7 +276,7 @@ export async function settleGrants<
 // platform's.
 export async function settleTraffic(
   grant: TrafficExpressions,
-  context: Pick<GrantExpressionContext, 'realmConfig' | 'policy'>,
+  context: Pick<GrantExpressionContext, 'realmURL' | 'realmConfig' | 'policy'>,
   platformLimit: AnonymousRateLimit,
 ): Promise<GrantTraffic> {
   let blocklist: GrantTraffic['blocklist'] = { ranges: [], invalid: [] };

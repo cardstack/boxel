@@ -325,7 +325,11 @@ export class AnonymousAdmission {
     // never the target's.
     let settled = await settleGrants(
       candidates,
-      { realmConfig: await this.#env.realmConfig(), policy: opened.fields },
+      {
+        realmURL: this.#env.realmURL,
+        realmConfig: await this.#env.realmConfig(),
+        policy: opened.fields,
+      },
       this.#env.platformLimit(),
     );
     let grants: AdmittingGrant[] = [];

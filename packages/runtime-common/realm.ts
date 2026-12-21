@@ -10831,6 +10831,7 @@ export class Realm {
       // has to be answerable on both — otherwise the same program projects a
       // read and refuses a write.
       realmConfig: () => this.getRealmConfig(),
+      realmURL: this.url,
       ...(entry.href ? { id: entry.href } : {}),
       ...(caller.actor ? { actor: caller.actor } : {}),
     };

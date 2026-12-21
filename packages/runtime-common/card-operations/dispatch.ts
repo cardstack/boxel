@@ -1868,6 +1868,7 @@ function transformContext(
   return {
     name: request.name,
     realmConfig: () => core.realmConfig(),
+    realmURL: core.realmURL,
     ...(request.actor ? { actor: request.actor } : {}),
     ...(request.params ? { params: request.params } : {}),
     ...(request.target.kind === 'instance' ? { id: request.target.url } : {}),

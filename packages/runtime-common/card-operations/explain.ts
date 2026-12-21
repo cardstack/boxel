@@ -509,7 +509,11 @@ async function anonymousAdmission(
     core.policy?.platformAnonymousRateLimit?.() ?? DEFAULT_ANONYMOUS_RATE_LIMIT;
   let settled = await settleGrants(
     (policy?.rules ?? []).flatMap((policyRule) => policyRule.grants),
-    { realmConfig: await core.realmConfig(), policy: policy?.fields ?? {} },
+    {
+      realmURL: core.realmURL,
+      realmConfig: await core.realmConfig(),
+      policy: policy?.fields ?? {},
+    },
     platformLimit,
   );
   return {

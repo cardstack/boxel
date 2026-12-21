@@ -1649,6 +1649,7 @@ async function transform(
       { data: resource },
       program.source,
       {
+        realm: ctx.realmURL,
         schema,
         syntax: program.syntax,
         programId: `${name}:${uuidV4()}`,

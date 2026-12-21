@@ -618,6 +618,7 @@ module(basename(import.meta.filename), function () {
       // same values in the end.
       let ctx = {
         name: 'read',
+        realmURL: REALM,
         realmConfig: () => {
           throw new Error('an operation with no stages read the settings');
         },
@@ -643,6 +644,7 @@ module(basename(import.meta.filename), function () {
         { data: { id: CARD } },
         {
           name: 'read',
+          realmURL: REALM,
           realmConfig: async () => {
             reads++;
             return {};
@@ -715,6 +717,7 @@ module(basename(import.meta.filename), function () {
         },
         {
           name: 'draft',
+          realmURL: REALM,
           params: paramsFor(createEntry(sent)),
           actor: ACTOR,
           realmConfig,
@@ -752,7 +755,13 @@ module(basename(import.meta.filename), function () {
           decision: { kind: 'coarse' },
           scope: newOperationScope(stub(), { caller: scopeCallerFor(ACTOR) }),
         },
-        { name: 'create', params: {}, actor: ACTOR, realmConfig },
+        {
+          name: 'create',
+          realmURL: REALM,
+          params: {},
+          actor: ACTOR,
+          realmConfig,
+        },
       );
       assert.deepEqual(
         staged.entry.data,
@@ -772,7 +781,7 @@ module(basename(import.meta.filename), function () {
             decision: { kind: 'coarse' },
             scope: newOperationScope(stub()),
           },
-          { name: 'draft', params: {}, realmConfig },
+          { name: 'draft', realmURL: REALM, params: {}, realmConfig },
         ),
       );
       assert.strictEqual(error.code, 'invalid-params');

@@ -1647,6 +1647,7 @@ export function actingUserResolver(core: OperationCore): ActingUserResolver {
     return await settleActingUser(
       expression,
       {
+        realmURL: core.realmURL,
         realmConfig: await core.realmConfig(),
         policy: policy?.fields ?? {},
         ...(instance ? { instance } : {}),
@@ -2953,12 +2954,16 @@ async function evaluate(
     : undefined;
   try {
     let program = await preparedPredicate(core, where);
-    let answer = await program.run(subject.input, {
-      ...(actor === undefined ? {} : { actor }),
-      ...(subject.instance ? { instance: subject.instance } : {}),
-      ...(realmConfig === undefined ? {} : { realmConfig }),
-      ...(policy === undefined ? {} : { policy }),
-    });
+    let answer = await program.run(
+      subject.input,
+      {
+        ...(actor === undefined ? {} : { actor }),
+        ...(subject.instance ? { instance: subject.instance } : {}),
+        ...(realmConfig === undefined ? {} : { realmConfig }),
+        ...(policy === undefined ? {} : { policy }),
+      },
+      core.realmURL,
+    );
     return answer === true ? 'holds' : 'fails';
   } catch (e: unknown) {
     // The runner couldn't run the predicate at all, which is the gate's
@@ -3029,7 +3034,10 @@ function preparedPredicate(
 ): Promise<RequestTransformProgram> {
   let program = preparedPredicates.get(where);
   if (!program) {
-    let preparing = requestBxl().prepareTransform(where.canonical);
+    let preparing = requestBxl().prepareTransform(
+      where.canonical,
+      core.realmURL,
+    );
     program = preparing;
     preparedPredicates.set(where, preparing);
     preparationsByCore.set(core, policyPredicatePreparations(core) + 1);

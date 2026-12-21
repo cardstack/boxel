@@ -8,10 +8,12 @@
 // can stop synchronous code running on it. The pool can: it terminates the
 // thread.
 //
-// - **Time.** A program may run for `timeBudgetMs` of wall time from when a
-//   thread takes it. A job never waits on anything but the realm's link
-//   resolution, which answers from memory, so its wall time is its compute.
-//   When the budget runs out the thread is terminated and replaced.
+// - **Time.** A program may run for `timeBudgetMs` on its thread. The thread
+//   keeps the job's clock in shared memory (`RequestBxlClock`), so the time
+//   before it takes the job, the time it waits on this thread to resolve a
+//   link, and the time its answer waits to be read are not charged: a stall
+//   of this thread's event loop never counts against a program. When the
+//   budget runs out the thread is terminated and replaced.
 // - **Memory.** Each thread has a heap limit of `heapLimitMb`. A thread that
 //   exceeds it dies with the program running on it, and the pool starts a
 //   replacement.
@@ -22,12 +24,16 @@
 // exceeds BXL's own limits.
 //
 // A thread runs one program at a time, so terminating it fails only that
-// program. No tenant, which is the realm a request names (see
-// `currentConnectionTenant`), holds more than all but one of the threads at
-// once, so one realm's runaway programs leave a thread for every other realm.
+// program. No realm, the one each program is evaluated for, holds more than
+// all but one of the threads at once, so one realm's runaway programs leave a
+// thread for every other realm.
+//
+// A thread that can't start, because it dies before BXL has loaded, fails the
+// programs waiting for it with a `RequestBxlFault`, and the pool waits
+// `START_RETRY_MS` before it starts another.
 //
 // Each program stopped over budget logs a warning to `boxel:request-bxl`,
-// with the tenant, the kind of program and the budget it ran out of. The line
+// with the realm, the kind of program and the budget it ran out of. The line
 // carries no program source and no values, which can quote a stored card.
 
 import { MessageChannel, Worker, type MessagePort } from 'node:worker_threads';
@@ -38,7 +44,6 @@ import {
   type BxlMutationErrorDetails,
   type BxlMutationErrorPhase,
 } from '@cardstack/bxl/mutation';
-import { currentConnectionTenant } from '@cardstack/postgres';
 import { logger, type CardResource } from '@cardstack/runtime-common';
 import {
   RequestBxlFault,
@@ -56,6 +61,7 @@ import type {
   RequestBxlThreadRequest,
   RequestBxlThreadResponse,
 } from './request-bxl-thread.ts';
+import { RequestBxlClock } from './request-bxl-clock.ts';
 
 export const REQUEST_BXL_CHANNEL = 'boxel:request-bxl';
 
@@ -70,6 +76,10 @@ export const REQUEST_BXL_TIME_BUDGET_MS = 1_000;
 // for one program and the documents it is handed.
 export const REQUEST_BXL_HEAP_LIMIT_MB = 128;
 
+// How long the pool waits after a thread fails to start before it starts
+// another, so a thread that can't start isn't restarted in a loop.
+const START_RETRY_MS = 1_000;
+
 export type RequestBxlOverBudgetReason =
   | 'bxl-time-budget'
   | 'bxl-memory-budget';
@@ -78,8 +88,6 @@ export interface RequestBxlPoolOptions {
   threads?: number;
   timeBudgetMs?: number;
   heapLimitMb?: number;
-  // The tenant a program is charged to, read when it is queued.
-  tenantOf?: () => string | undefined;
 }
 
 export interface RequestBxlPoolStats {
@@ -101,7 +109,7 @@ type JobRequest = RequestBxlThreadRequest extends infer R
 
 interface Job {
   id: number;
-  tenant: string;
+  realm: string;
   request: JobRequest;
   resolveReference?: (reference: string) => string;
   resolve: (value: unknown, trail?: RequestBxlMutationTrail) => void;
@@ -114,6 +122,7 @@ interface Thread {
   worker: Worker;
   port: MessagePort;
   signal: Int32Array;
+  times: Float64Array;
   ready: boolean;
   job?: Job;
 }
@@ -124,13 +133,16 @@ export class RequestBxlPool implements RequestBxlRunner {
   readonly size: number;
   readonly timeBudgetMs: number;
   readonly heapLimitMb: number;
-  // How many threads one tenant may hold at once.
-  readonly perTenant: number;
-  #tenantOf: () => string | undefined;
+  // How many threads one realm may hold at once.
+  readonly perRealm: number;
   #threads = new Set<Thread>();
   #queue: Job[] = [];
   #nextJobId = 0;
   #closed = false;
+  // Until when no thread is started, after one failed to start, and why it
+  // failed.
+  #startBlockedUntil = 0;
+  #startFailure: Error | undefined;
   #jobs = 0;
   #restarts = 0;
   #overBudgetCounts: Record<RequestBxlOverBudgetReason, number> = {
@@ -142,7 +154,6 @@ export class RequestBxlPool implements RequestBxlRunner {
     threads = REQUEST_BXL_DEFAULT_THREADS,
     timeBudgetMs = REQUEST_BXL_TIME_BUDGET_MS,
     heapLimitMb = REQUEST_BXL_HEAP_LIMIT_MB,
-    tenantOf = currentConnectionTenant,
   }: RequestBxlPoolOptions = {}) {
     if (!(threads >= 1)) {
       throw new Error(`a request BXL pool needs at least one thread`);
@@ -150,14 +161,17 @@ export class RequestBxlPool implements RequestBxlRunner {
     this.size = threads;
     this.timeBudgetMs = timeBudgetMs;
     this.heapLimitMb = heapLimitMb;
-    this.perTenant = Math.max(1, threads - 1);
-    this.#tenantOf = tenantOf;
+    this.perRealm = Math.max(1, threads - 1);
   }
 
-  async prepareTransform(source: string): Promise<RequestTransformProgram> {
-    await this.#enqueue({ type: 'prepare', source });
+  async prepareTransform(
+    source: string,
+    realm: string,
+  ): Promise<RequestTransformProgram> {
+    await this.#enqueue({ type: 'prepare', source }, realm);
     return {
-      run: (input, context) => this.runTransform(source, input, context ?? {}),
+      run: (input, context, realm) =>
+        this.runTransform(source, input, context, realm),
     };
   }
 
@@ -165,8 +179,12 @@ export class RequestBxlPool implements RequestBxlRunner {
     source: string,
     input: unknown,
     context: TransformProgramContext,
+    realm: string,
   ): Promise<unknown> {
-    return await this.#enqueue({ type: 'transform', source, input, context });
+    return await this.#enqueue(
+      { type: 'transform', source, input, context },
+      realm,
+    );
   }
 
   async mutateCardSource(
@@ -174,7 +192,7 @@ export class RequestBxlPool implements RequestBxlRunner {
     source: string,
     options: RequestMutationOptions,
   ): Promise<{ document: { data: CardResource } }> {
-    let { resolveReference, onLink, onRead, ...rest } = options;
+    let { realm, resolveReference, onLink, onRead, ...rest } = options;
     // The trail is replayed before the program's answer or failure reaches
     // the caller, as the callbacks would have run inline.
     let replay = (trail: RequestBxlMutationTrail | undefined) => {
@@ -197,6 +215,7 @@ export class RequestBxlPool implements RequestBxlRunner {
         source,
         options: rest as Extract<JobRequest, { type: 'mutate' }>['options'],
       },
+      realm,
       resolveReference,
       replay,
     )) as { document: { data: CardResource } };
@@ -232,6 +251,7 @@ export class RequestBxlPool implements RequestBxlRunner {
 
   #enqueue(
     request: JobRequest,
+    realm: string,
     resolveReference?: (reference: string) => string,
     replay?: (trail: RequestBxlMutationTrail | undefined) => void,
   ): Promise<unknown> {
@@ -243,7 +263,7 @@ export class RequestBxlPool implements RequestBxlRunner {
     return new Promise((resolve, reject) => {
       this.#queue.push({
         id: this.#nextJobId++,
-        tenant: this.#tenantOf() ?? '',
+        realm,
         request,
         resolveReference,
         resolve: (value, trail) => {
@@ -262,7 +282,7 @@ export class RequestBxlPool implements RequestBxlRunner {
   #dispatch() {
     while (this.#queue.length > 0) {
       let index = this.#queue.findIndex(
-        (job) => this.#held(job.tenant) < this.perTenant,
+        (job) => this.#held(job.realm) < this.perRealm,
       );
       if (index === -1) {
         return;
@@ -273,6 +293,13 @@ export class RequestBxlPool implements RequestBxlRunner {
         // only start another when the starting ones can't cover the queue.
         let starting = [...this.#threads].filter((t) => !t.ready).length;
         if (this.#threads.size < this.size && starting < this.#queue.length) {
+          if (Date.now() < this.#startBlockedUntil) {
+            // With no thread to wait for, nothing will run what's queued.
+            if (this.#threads.size === 0) {
+              this.#failQueue(this.#startFailure!);
+            }
+            return;
+          }
           if (!this.#start()) {
             return;
           }
@@ -285,10 +312,10 @@ export class RequestBxlPool implements RequestBxlRunner {
     }
   }
 
-  #held(tenant: string): number {
+  #held(realm: string): number {
     let held = 0;
     for (let thread of this.#threads) {
-      if (thread.job?.tenant === tenant) {
+      if (thread.job?.realm === realm) {
         held++;
       }
     }
@@ -314,16 +341,63 @@ export class RequestBxlPool implements RequestBxlRunner {
       );
       return;
     }
-    job.timer = setTimeout(
-      () => this.#overBudget(thread, job, 'bxl-time-budget'),
-      this.timeBudgetMs,
-    );
+    this.#timeAfter(thread, job, this.timeBudgetMs);
+  }
+
+  #timeAfter(thread: Thread, job: Job, ms: number) {
+    job.timer = setTimeout(() => this.#checkTime(thread, job), ms);
+  }
+
+  // Charges the job for the time its thread has spent on it, and stops it
+  // once that reaches the budget. The timer runs on this thread, so it can
+  // fire late, but never early: it only ever asks again for what is left.
+  #checkTime(thread: Thread, job: Job) {
+    if (thread.job !== job) {
+      return;
+    }
+    let charged = this.#charged(thread, job);
+    if (charged === undefined) {
+      // The thread has answered; reading its answer settles the job.
+      return;
+    }
+    if (charged >= this.timeBudgetMs) {
+      this.#overBudget(thread, job, 'bxl-time-budget');
+    } else {
+      this.#timeAfter(thread, job, Math.max(1, this.timeBudgetMs - charged));
+    }
+  }
+
+  // The time `job` has run on `thread`, or undefined once it has answered.
+  #charged(thread: Thread, job: Job): number | undefined {
+    let { signal, times } = thread;
+    if (Atomics.load(signal, RequestBxlClock.job) !== job.id) {
+      return 0;
+    }
+    let state = Atomics.load(signal, RequestBxlClock.state);
+    if (state === RequestBxlClock.done) {
+      return undefined;
+    }
+    let now = Date.now();
+    let charged =
+      now - times[RequestBxlClock.startedAt] - times[RequestBxlClock.waited];
+    if (state === RequestBxlClock.waiting) {
+      charged -= now - times[RequestBxlClock.waitingSince];
+    }
+    return charged;
+  }
+
+  #failQueue(cause: Error) {
+    for (let job of this.#queue.splice(0)) {
+      job.reject(cause);
+    }
   }
 
   // Starts a thread, or answers false when one can't be started, failing the
   // programs waiting for it.
   #start(): boolean {
-    let signal = new SharedArrayBuffer(4);
+    let signal = new SharedArrayBuffer(RequestBxlClock.bytes);
+    let flags = new Int32Array(signal, 0, 3);
+    Atomics.store(flags, RequestBxlClock.job, -1);
     let { port1, port2 } = new MessageChannel();
     let worker: Worker;
     try {
@@ -336,12 +410,11 @@ export class RequestBxlPool implements RequestBxlRunner {
         execArgv: [],
       });
     } catch (e: unknown) {
-      let fault = new RequestBxlFault('a request BXL thread could not start', {
-        cause: e,
-      });
-      for (let job of this.#queue.splice(0)) {
-        job.reject(fault);
-      }
+      this.#failQueue(
+        new RequestBxlFault('a request BXL thread could not start', {
+          cause: e,
+        }),
+      );
       return false;
     }
     worker.unref();
@@ -349,7 +422,8 @@ export class RequestBxlPool implements RequestBxlRunner {
     let thread: Thread = {
       worker,
       port: port1,
-      signal: new Int32Array(signal),
+      signal: flags,
+      times: new Float64Array(signal, RequestBxlClock.float64Offset, 3),
       ready: false,
     };
     this.#threads.add(thread);
@@ -417,23 +491,30 @@ export class RequestBxlPool implements RequestBxlRunner {
         event: 'bxl-over-budget',
         reason,
         program: job.request.type,
-        tenant: job.tenant,
+        realm: job.realm,
         ...(reason === 'bxl-time-budget'
           ? { budgetMs: this.timeBudgetMs }
           : { heapLimitMb: this.heapLimitMb }),
       }),
     );
+    // Retired first, so the job's settling doesn't hand the next program to
+    // the thread being terminated.
+    this.#retire(thread);
     this.#settle(job, (j) =>
       j.reject(overBudgetError(j.request, reason, this)),
     );
-    this.#replace(thread);
   }
 
   #die(thread: Thread, cause: Error) {
     if (!this.#threads.has(thread)) {
       return;
     }
+    if (!thread.ready) {
+      this.#startFailed(thread, cause);
+      return;
+    }
     let job = thread.job;
+    this.#retire(thread);
     if (job) {
       this.#settle(job, (j) =>
         j.reject(
@@ -445,20 +526,37 @@ export class RequestBxlPool implements RequestBxlRunner {
           ),
         ),
       );
+    } else {
+      this.#dispatch();
     }
-    this.#replace(thread);
   }
 
-  #replace(thread: Thread) {
+  // A thread that died before it was ready runs nothing, so it is removed
+  // without a replacement. What's queued waits for the threads still
+  // starting or running, or fails when there are none.
+  #startFailed(thread: Thread, cause: Error) {
+    this.#threads.delete(thread);
+    void thread.worker.terminate();
+    thread.port.close();
+    this.#startBlockedUntil = Date.now() + START_RETRY_MS;
+    this.#startFailure = new RequestBxlFault(
+      `a request BXL thread could not start: ${cause.message}`,
+      { cause },
+    );
+    if (this.#threads.size === 0) {
+      this.#failQueue(this.#startFailure);
+    }
+  }
+
+  // Takes a thread out of the pool and terminates it. The next dispatch
+  // starts its replacement.
+  #retire(thread: Thread) {
     if (!this.#threads.delete(thread)) {
       return;
     }
     this.#restarts++;
     void thread.worker.terminate();
     thread.port.close();
-    if (!this.#closed) {
-      this.#dispatch();
-    }
   }
 
   #settle(job: Job, finish: (job: Job) => void) {
