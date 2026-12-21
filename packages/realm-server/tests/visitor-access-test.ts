@@ -10,6 +10,7 @@ import {
   type Realm,
   type RealmPermissions,
 } from '@cardstack/runtime-common';
+import { CLIENT_IP_HEADER } from '@cardstack/runtime-common/anonymous-access';
 import type { PgAdapter } from '@cardstack/postgres';
 import { resetCatalogRealms } from '../handlers/handle-fetch-catalog-realms.ts';
 import {
@@ -57,6 +58,9 @@ const OPENED = 'http://127.0.0.1:4444/visitor-opened/';
 const ROUTED = 'http://127.0.0.1:4444/visitor-routed/';
 const ROUTED_OPENED = 'http://127.0.0.1:4444/visitor-routed-opened/';
 const OWNER = '@owner:localhost';
+// The address the realm server sets on a visitor's request. The realm refuses
+// a visitor who isn't signed in when the request has no address.
+const VISITOR_HEADERS = { [CLIENT_IP_HEADER]: '192.0.2.10' };
 
 const REALM_POLICY = {
   module: rri('@cardstack/catalog/realm-policy/realm-policy'),
@@ -446,7 +450,7 @@ module(basename(import.meta.filename), function (hooks) {
     let post = { module: rri(`${ROUTED_OPENED}post`), name: 'Post' };
     let { search } = visitorHostRouteLookups({
       realm: realm(ROUTED_OPENED),
-      visitorHeaders: {},
+      visitorHeaders: VISITOR_HEADERS,
     });
     let found = await search({
       type: post,
@@ -501,7 +505,7 @@ module(basename(import.meta.filename), function (hooks) {
 
     let response = await opened.handle(
       new Request(`${OPENED}drafts/wip`, {
-        headers: { Accept: SupportedMimeType.CardJson },
+        headers: { ...VISITOR_HEADERS, Accept: SupportedMimeType.CardJson },
       }),
     );
     assert.strictEqual(response?.status, 200, 'the hand-opened draft');
