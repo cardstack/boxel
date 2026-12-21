@@ -37,6 +37,7 @@ import {
   BXL_DERIVE_DENIED_CALLS,
   bxl,
   evaluateBxl,
+  expr,
   expression,
   fx,
   jq,
@@ -216,6 +217,17 @@ check('a JavaScript ${…} in the bxl tag throws', () => {
     message.includes('does not accept JavaScript ${…} interpolation'),
     `expected an interpolation throw, got: ${message || '(no throw)'}`,
   );
+});
+
+check('expression and expr take only the call form', () => {
+  shows(
+    '`expression` and `expr` are older aliases of `bxl` that take only the call form',
+  );
+  // Only the types refuse the tag form, so `lint:types` is what holds this.
+  // @ts-expect-error -- the alias is typed without the tag overload
+  void expression`Subtotal * 2`;
+  // @ts-expect-error -- the alias is typed without the tag overload
+  void expr`Subtotal * 2`;
 });
 
 check('IF is the Excel function, if/then/end is the jq construct', () => {
