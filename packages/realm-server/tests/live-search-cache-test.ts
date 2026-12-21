@@ -159,6 +159,101 @@ module(basename(import.meta.filename), function () {
     assert.strictEqual(calls, 2);
   });
 
+  test('a body read from another realm as its reader is served only to that reader', async function (assert) {
+    let cache = new LiveSearchCache({ ttlMs: 60_000 });
+    let realms = ['http://a/'];
+    // Each request computes its own body, and says whether that computation
+    // read another realm as its reader.
+    let request = (
+      reader: string,
+      populate: () => Promise<string>,
+      readOtherRealm = true,
+    ) => {
+      let decided: string[] = [];
+      let slotsReacquired = 0;
+      let result = cache.getOrPopulate({
+        realms,
+        query: personQuery(),
+        opts: undefined,
+        populate,
+        reader: { key: reader, readOtherRealm: () => readOtherRealm },
+        reacquireSlot: async () => {
+          slotsReacquired++;
+        },
+        onOutcome: (outcome) => decided.push(outcome),
+      });
+      return {
+        result,
+        decided,
+        get slotsReacquired() {
+          return slotsReacquired;
+        },
+      };
+    };
+
+    // The owner computes first, and the reader joins before anyone knows the
+    // owner's body read another realm.
+    let ownerCompute = deferredPopulate('{"for":"owner"}');
+    let owner = request('owner', ownerCompute.populate);
+    let reader = request('reader', async () => '{"for":"reader"}');
+    ownerCompute.resolve();
+
+    assert.strictEqual((await owner.result).body, '{"for":"owner"}');
+    let readerResult = await reader.result;
+    assert.strictEqual(
+      readerResult.body,
+      '{"for":"reader"}',
+      'the joiner is not handed the body made for the owner',
+    );
+    assert.deepEqual(
+      reader.decided,
+      ['join', 'miss'],
+      'the joiner reports the computation it then made',
+    );
+    assert.strictEqual(readerResult.outcome, 'miss');
+    assert.strictEqual(
+      reader.slotsReacquired,
+      1,
+      'it takes an admission slot again before computing',
+    );
+    assert.strictEqual(owner.slotsReacquired, 0);
+
+    // Now the query is known to read another realm, so each reader looks up
+    // their own body from the start.
+    let other = request('other', async () => '{"for":"other"}');
+    assert.strictEqual((await other.result).body, '{"for":"other"}');
+    assert.deepEqual(other.decided, ['miss'], 'no join to unwind');
+    let ownerAgain = request('owner', async () => '{"stale":true}');
+    let ownerAgainResult = await ownerAgain.result;
+    assert.strictEqual(ownerAgainResult.outcome, 'miss');
+    assert.strictEqual(
+      ownerAgainResult.body,
+      '{"stale":true}',
+      'a body kept under the shared key while it was unknown is not served',
+    );
+    let readerAgain = request('reader', async () => '{"recomputed":true}');
+    let readerAgainResult = await readerAgain.result;
+    assert.strictEqual(readerAgainResult.outcome, 'hit');
+    assert.strictEqual(readerAgainResult.body, '{"for":"reader"}');
+  });
+
+  test('a body that read no other realm is shared across readers', async function (assert) {
+    let cache = new LiveSearchCache({ ttlMs: 60_000 });
+    let lookup = (reader: string, body: string) =>
+      cache.getOrPopulate({
+        realms: ['http://a/'],
+        query: personQuery(),
+        opts: undefined,
+        populate: async () => body,
+        reader: { key: reader, readOtherRealm: () => false },
+      });
+
+    await lookup('owner', '{"shared":true}');
+    let second = await lookup('reader', '{"recomputed":true}');
+    assert.strictEqual(second.outcome, 'hit');
+    assert.strictEqual(second.body, '{"shared":true}');
+  });
+
   test('ttl 0 disables retention but still coalesces in-flight requests', async function (assert) {
     let cache = new LiveSearchCache({ ttlMs: 0 });
     let realms = ['http://a/'];

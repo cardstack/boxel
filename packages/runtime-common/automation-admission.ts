@@ -75,8 +75,10 @@
 //    payer is refused for its balance (`insufficient-credits`), the
 //    automation moves to *waiting for credits*; the tick still enqueues its
 //    due runs, and the first one whose balance passes (admitted, or refused
-//    only for a credit cap) moves it back to active, so it continues at its
-//    next due time once the balance recovers.
+//    only for a credit cap) moves it back to active. The tick also ends the
+//    wait within a minute of the payer's available credits covering a run
+//    again (`AutomationAdmissionChecks.endCreditWaits`), whether or not a run
+//    is due.
 //
 // A refused run finishes as an error whose `error_reason` is the refusal's
 // code. An admitted run records `admitted_at`. Either way the run's log gets
@@ -87,6 +89,7 @@ import {
   type RunAdmissionAnswer,
 } from './automation-admission-route.ts';
 import {
+  actAsPayerFromResume,
   runActsAsDirectWriter,
   type AutomationRun,
 } from './automation-runs.ts';
@@ -143,6 +146,18 @@ export interface AutomationAdmissionChecks {
     caps: AutomationCaps;
     kind: AdmittedRunKind;
   }): Promise<AdmissionRefusal | undefined>;
+  // Ends the waits for credits of `payer`'s `automations`, which come oldest
+  // wait first: under the payer's cost lock, it calls `end` for each in
+  // order while the payer's available credits (balance less what their runs
+  // in flight and unsettled batches hold) cover that automation's minimum
+  // balance on top of the ones it already ended. The tick asks it each
+  // minute (`endCoveredCreditWaits`). Absent, each wait ends only at its
+  // automation's next admitted run.
+  endCreditWaits?(
+    payer: string,
+    automations: AutomationRow[],
+    end: (automation: AutomationRow) => Promise<boolean>,
+  ): Promise<void>;
 }
 
 export interface AdmissionRefusal {
@@ -217,7 +232,9 @@ export async function admitRunIdentity(
     waited?: boolean;
   },
 ): Promise<
-  | { ok: true; automation: AutomationRow | undefined }
+  // `run` as admitted: a run that waited through a pause acts as whoever
+  // resumed its automation from here on.
+  | { ok: true; automation: AutomationRow | undefined; run: AutomationRun }
   | ({
       ok: false;
       pause?: () => Promise<unknown>;
@@ -274,12 +291,29 @@ export async function admitRunIdentity(
     // a resume made someone else the payer doesn't start as the old one; the
     // automation's next run acts as the new payer. A run that waited on a
     // batch through a pause acts as whoever resumed the automation (ADR 030
-    // §1.5), who is the payer from then on.
+    // §1.5), who is the payer from then on. The resume made it so for each
+    // run that was waiting; a run whose pass was still going at the resume,
+    // which the pause let finish or end on another batch, takes the payer
+    // here, at its next pass. Only a resume changes the payer, and only of
+    // a paused automation, so a waited run that acts as someone else went
+    // through that pause.
     if (kind === 'trigger' && automation.payer !== actsAs) {
-      return refuse(
-        'payer-changed',
-        "A resume changed the automation's payer after the trigger enqueued the run, so the run doesn't start acting as the previous payer",
-      );
+      let reassigned = waited
+        ? await actAsPayerFromResume(
+            dbAdapter,
+            run.id,
+            actsAs,
+            automation.payer,
+          )
+        : undefined;
+      if (!reassigned) {
+        return refuse(
+          'payer-changed',
+          "A resume changed the automation's payer after the trigger enqueued the run, so the run doesn't start acting as the previous payer",
+        );
+      }
+      run = reassigned;
+      actsAs = reassigned.actsAs;
     }
   }
   // Whether a refusal of the identity is the payer losing access, which
@@ -419,7 +453,7 @@ export async function admitRunIdentity(
       ),
     );
   }
-  return { ok: true, automation };
+  return { ok: true, automation, run };
 }
 
 // Why the script at `scriptURL`, whose text is `code`, can't run (step 3):
@@ -457,6 +491,8 @@ export function scriptRefusal(
 // compiled and never called, so none of it runs here.
 export function scriptParseError(code: string): string | undefined {
   try {
+    // A known gap of ADR 064 §1.2, listed in docs/adr/remediation/064.md.
+    // eslint-disable-next-line no-new-func
     new Function(`return ${wrapRealmRunnerScript(code)}`);
     return undefined;
   } catch (e: any) {

@@ -39,7 +39,7 @@ import {
   urlDisplayText,
 } from '@cardstack/host/lib/realm-utils';
 import { publishedRealmURLsFromInfo } from '@cardstack/host/lib/utils';
-import { wallpaperImage } from '@cardstack/host/lib/workspace-list';
+import { siteURLs, wallpaperImage } from '@cardstack/host/lib/workspace-list';
 import type MatrixService from '@cardstack/host/services/matrix-service';
 import type NetworkService from '@cardstack/host/services/network';
 import type OperatorModeStateService from '@cardstack/host/services/operator-mode-state-service';
@@ -324,23 +324,30 @@ export class WorkspaceActions {
     }
   }
 
+  // The published copies, which go with the workspace when it is deleted.
   get publishedRealmURLs() {
     return publishedRealmURLsFromInfo(this.realmInfo);
   }
 
-  get hasPublishedRealms() {
-    return this.publishedRealmURLs.length > 0;
+  // Where the workspace is on the web: its host URLs, the canonical one
+  // first, then its published copies.
+  get siteURLs() {
+    return siteURLs(this.realmInfo);
   }
 
-  get primaryPublishedURL() {
-    return this.publishedRealmURLs[0] ?? '';
+  get isHosted() {
+    return this.siteURLs.length > 0;
   }
 
-  get displayPublishedURL() {
-    return urlDisplayText(this.primaryPublishedURL);
+  get primarySiteURL() {
+    return this.siteURLs[0] ?? '';
   }
 
-  @action openPublishedRealm(url: string) {
+  get displaySiteURL() {
+    return urlDisplayText(this.primarySiteURL);
+  }
+
+  @action openSite(url: string) {
     window.open(url, '_blank', 'noopener,noreferrer');
   }
 

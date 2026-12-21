@@ -62,7 +62,7 @@ import {
   setupProcessPricing,
 } from './helpers/index.ts';
 import { createJWT as createRealmServerJWT } from '../utils/jwt.ts';
-import { resolveLogLine } from '../handlers/handle-request-forward.ts';
+import { resolveLogLine } from '../realm-procedures/procedures/request-forward.ts';
 import { exactMeteredCredits, recordPricing } from '../lib/metered-charge.ts';
 import { BYTES_PER_GB, currentPricing } from '../lib/pricing.ts';
 

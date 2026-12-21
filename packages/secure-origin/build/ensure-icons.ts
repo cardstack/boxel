@@ -8,25 +8,26 @@
 // when there is no build, and writes a stamp into `dist/` holding a hash of
 // what that build was made from: boxel-icons' own inputs and what decides
 // the versions of the tools that build it (the lockfile and the dependency
-// fetch's other inputs), the same inputs CI's cache of its build is keyed
-// on (`.github/actions/restore-icons-cache`). It builds again
+// fetch's other inputs), the inputs boxel-icons' `bin/build-inputs.mjs`
+// names, which CI's cache of its build is keyed on too
+// (`.github/actions/restore-icons-cache`). It builds again
 // when the stamp no longer matches. A build with no stamp was made by
 // something else: CI's cache or test-assets artifact, the realm-server image's
 // boxel-icons stage, or boxel-icons' own `pnpm build`. That build is kept, as
 // each of those already decides when to build. boxel-ui isn't built: the
 // origin compiles it from its source.
 import { spawnSync } from 'node:child_process';
-import { createHash } from 'node:crypto';
-import {
-  existsSync,
-  readdirSync,
-  readFileSync,
-  statSync,
-  writeFileSync,
-} from 'node:fs';
-import { join, relative } from 'node:path';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 
+import {
+  DEPENDENCY_INPUTS,
+  ICON_INPUTS,
+  iconsInputsHash,
+} from '../../boxel-icons/bin/build-inputs.mjs';
 import { PACKAGE_ROOT } from './module-package.ts';
+
+export { DEPENDENCY_INPUTS, ICON_INPUTS, iconsInputsHash };
 
 export const ICONS_ROOT = join(PACKAGE_ROOT, '..', 'boxel-icons');
 export const REPO_ROOT = join(PACKAGE_ROOT, '..', '..');
@@ -43,64 +44,6 @@ const BUILT = join(
   'boxel-icons-meta.js',
 );
 const DECLARATIONS = 'declarations';
-
-// What boxel-icons' build is made from, relative to boxel-icons, and what
-// decides the tools that build it, relative to the repository.
-export const ICON_INPUTS = [
-  'src',
-  'unpublished-development-types',
-  'package.json',
-  'rollup.config.mjs',
-  'tsconfig.json',
-  'babel.config.json',
-];
-export const DEPENDENCY_INPUTS = [
-  'package.json',
-  'pnpm-lock.yaml',
-  'pnpm-workspace.yaml',
-  '.pnpmfile.cjs',
-  'patches',
-];
-
-function filesIn(path: string): string[] {
-  let stat;
-  try {
-    stat = statSync(path);
-  } catch {
-    return [];
-  }
-  if (stat.isFile()) {
-    return [path];
-  }
-  if (!stat.isDirectory()) {
-    return [];
-  }
-  return readdirSync(path)
-    .sort()
-    .flatMap((name) => filesIn(join(path, name)));
-}
-
-// A hash of every input, each named by its path, so a file that moves counts
-// as a change too.
-export function iconsInputsHash(
-  root: string = ICONS_ROOT,
-  repo: string = REPO_ROOT,
-): string {
-  let hash = createHash('sha256');
-  for (let [base, inputs] of [
-    [root, ICON_INPUTS],
-    [repo, DEPENDENCY_INPUTS],
-  ] as const) {
-    for (let input of inputs) {
-      for (let file of filesIn(join(base, input))) {
-        hash.update(`${relative(repo, file)}\0`);
-        hash.update(readFileSync(file));
-        hash.update('\0');
-      }
-    }
-  }
-  return hash.digest('hex');
-}
 
 // Why boxel-icons needs building, or undefined when its build is kept.
 export function iconsStale(
@@ -130,7 +73,9 @@ if (import.meta.main) {
   }
   console.log(`secure origin: building boxel-icons, because ${reason}`);
   let inputs = iconsInputsHash();
-  let { status, error } = spawnSync('pnpm', ['build'], {
+  // Through the cache of boxel-icons' build that checkouts on this machine
+  // share, which builds only when no checkout has built these inputs.
+  let { status, error } = spawnSync('pnpm', ['build-cached'], {
     cwd: ICONS_ROOT,
     stdio: 'inherit',
   });

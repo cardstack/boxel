@@ -28,6 +28,7 @@ import {
 import { nodeStreamToBuffer } from '../stream.ts';
 import { FakeMediaCacheAdapter } from './helpers/fake-media-cache-adapter.ts';
 import { setupDB } from './helpers/index.ts';
+import { withDisclosure } from '@cardstack/runtime-common/realm-procedures/disclose';
 
 const REALM_URL = 'http://test-realm/a/';
 const BYTES = new TextEncoder().encode('png-bytes');
@@ -35,10 +36,10 @@ const BYTES = new TextEncoder().encode('png-bytes');
 function requestContext(
   permissions: Record<string, string[]> = {},
 ): RequestContext {
-  return {
+  return withDisclosure({
     realm: { url: REALM_URL } as unknown as Realm,
     permissions,
-  } as RequestContext;
+  } as RequestContext);
 }
 
 module(basename(import.meta.filename), function (hooks) {

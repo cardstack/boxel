@@ -1,6 +1,8 @@
 import {
   param,
+  query,
   type ChangedAutomation,
+  type DBAdapter,
   type Expression,
   type Querier,
   type RealmIdentifier,
@@ -36,7 +38,7 @@ export async function writeAutomationKeyApprovalsIn(
   let key = await versionKeyOf(version);
   for (let bindingId of bindingIds) {
     await txQuery([
-      'INSERT INTO automation_key_approvals (automation_id, binding_id, approved_by, version, capability_key, caps) VALUES (',
+      'INSERT INTO automation_key_approvals (automation_id, binding_id, approved_by, version, scope_key, capability_key, caps) VALUES (',
       param(automationId),
       ',',
       param(bindingId),
@@ -47,8 +49,10 @@ export async function writeAutomationKeyApprovalsIn(
       '::jsonb,',
       param(key.capability.key),
       ',',
+      param(key.legacyCapabilityKey),
+      ',',
       param(JSON.stringify(key.capability.caps)),
-      '::jsonb) ON CONFLICT (automation_id, binding_id) DO UPDATE SET approved_by = EXCLUDED.approved_by, version = EXCLUDED.version, capability_key = EXCLUDED.capability_key, caps = EXCLUDED.caps, updated_at = now()',
+      '::jsonb) ON CONFLICT (automation_id, binding_id) DO UPDATE SET approved_by = EXCLUDED.approved_by, version = EXCLUDED.version, scope_key = EXCLUDED.scope_key, capability_key = EXCLUDED.capability_key, caps = EXCLUDED.caps, updated_at = now()',
     ]);
   }
 }
@@ -124,4 +128,51 @@ function bindingIdList(bindingIds: string[]): Expression {
     param(id),
     '::uuid',
   ]);
+}
+
+// The version `approver` last approved the automation at, across the
+// bindings they approved it to use, or undefined when they never approved
+// it. What an approval asks about is shown as the changes since then.
+export async function approvedVersionOf(
+  dbAdapter: DBAdapter,
+  automationId: string,
+  approver: string,
+): Promise<AutomationVersion | undefined> {
+  let [row] = await query(dbAdapter, [
+    'SELECT version, caps FROM automation_key_approvals WHERE automation_id =',
+    param(automationId),
+    'AND approved_by =',
+    param(approver),
+    'ORDER BY updated_at DESC LIMIT 1',
+  ]);
+  if (!row) {
+    return undefined;
+  }
+  let parse = (value: unknown) =>
+    typeof value === 'string' ? JSON.parse(value) : value;
+  let version = parse(row.version) as AutomationVersion;
+  let caps = parse(row.caps) as AutomationVersion['caps'] | null;
+  // The caps are the ceilings from the column the approval is matched on
+  // (`readApprovedVersions`). An approval recorded before caps entered
+  // `version` has them only there.
+  return caps ? { ...version, caps } : version;
+}
+
+// The automation card's title as indexed, or null when the index has none.
+export async function automationTitleOf(
+  dbAdapter: DBAdapter,
+  automationURL: string,
+): Promise<string | null> {
+  let [row] = await query(dbAdapter, [
+    `SELECT NULLIF(COALESCE(i.pristine_doc -> 'attributes' ->> 'cardTitle', i.pristine_doc -> 'attributes' -> 'cardInfo' ->> 'name'), '') AS title
+       FROM boxel_index i
+      WHERE (i.url = `,
+    param(automationURL),
+    ' OR i.url = ',
+    param(`${automationURL}.json`),
+    ' OR i.file_alias = ',
+    param(automationURL),
+    `) AND i.type = 'instance' AND (i.is_deleted = FALSE OR i.is_deleted IS NULL) LIMIT 1`,
+  ]);
+  return (row?.title as string | null | undefined) ?? null;
 }

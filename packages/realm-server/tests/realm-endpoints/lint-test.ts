@@ -15,6 +15,7 @@ import type { TaskArgs } from '@cardstack/runtime-common/tasks';
 import {
   lintArgs,
   lintSource,
+  LINT_THREAD_START_TIMEOUT_MS,
   LintThread,
   type LintProgress,
 } from '@cardstack/runtime-common/tasks/lint';
@@ -49,6 +50,19 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function () {
         '@node-test_realm:localhost': ['read', 'realm-owner'],
       },
       onRealmSetup,
+    });
+
+    // The first lint in this process starts the shared lint thread, which
+    // loads every engine before it lints. On a busy CI runner that load has
+    // taken over 100 s, longer than a test's 60 s timeout but within the
+    // start limit lint-source itself allows. Starting the thread here, under
+    // that same limit, leaves each test below to measure only its own lints.
+    hooks.before(async function (assert) {
+      assert.timeout(LINT_THREAD_START_TIMEOUT_MS + 30_000);
+      await lintSource({
+        reportStatus() {},
+        log: { debug() {}, info() {}, warn() {} },
+      } as unknown as TaskArgs)({ source: '', filename: 'start.gts' });
     });
 
     test('parser inference logic is correct', function (assert) {
@@ -1392,6 +1406,59 @@ export default class Sample extends Component {
       );
     });
 
+    test('flags a value in a plain `<style>` that the fix pass auto-scopes (no-dynamic-style-content)', async function (assert) {
+      // `require-scoped-style` adds `scoped` during the fix pass, so a value
+      // rendered into a card's plain `<style>` reaches this rule inside a
+      // `<style scoped>`. Card lint must still fail it.
+      let response = await request
+        .post('/_lint')
+        .set(
+          'Authorization',
+          `Bearer ${createJWT(testRealm, 'john', ['read', 'write'])}`,
+        )
+        .set('X-HTTP-Method-Override', 'QUERY')
+        .set('Accept', 'application/json')
+        .set('X-Filename', 'dynamic-style.gts').send(`<template>
+  <div class="my-card">Hello</div>
+  <style>
+    {{this.themeStyle}}
+  </style>
+</template>
+`);
+      assert.strictEqual(response.status, 200);
+      let body = JSON.parse(response.text);
+      let messages = body.messages as {
+        source: string;
+        ruleId: string | null;
+        severity: number;
+        message: string;
+      }[];
+      let hit = messages.find(
+        (m) =>
+          m.source === 'template-lint' &&
+          m.ruleId === 'no-dynamic-style-content',
+      );
+      assert.ok(
+        hit,
+        `a value in a <style> should be flagged by template-lint: ${JSON.stringify(
+          messages,
+        )}`,
+      );
+      assert.strictEqual(
+        hit?.severity,
+        2,
+        'no-dynamic-style-content is error severity, so card lint fails',
+      );
+      assert.ok(
+        hit?.message.includes('cardInfo.theme'),
+        `the message points to linking a Theme card: ${hit?.message}`,
+      );
+      assert.ok(
+        (body.output as string).includes('<style scoped>'),
+        `the fix pass auto-scopes the style: ${body.output}`,
+      );
+    });
+
     test('lints .gjs files with the gts parser (host config has no .gjs override)', async function (assert) {
       let response = await request
         .post('/_lint')
@@ -1715,6 +1782,16 @@ export class MyCard${i} extends CardDef {
         assert.true(
           (startup.readyAt ?? -1) >= lastLoadedAt,
           'the thread is ready once the last engine has loaded',
+        );
+        let ioOnlyMovesForward =
+          startup.ioAtReady!.fsRead >= startup.ioAtStart!.fsRead &&
+          startup.ioAtReady!.majorPageFault >=
+            startup.ioAtStart!.majorPageFault;
+        assert.true(
+          ioOnlyMovesForward,
+          `the start records what the process read and faulted on: ${JSON.stringify(
+            { start: startup.ioAtStart, ready: startup.ioAtReady },
+          )}`,
         );
         for (let [name, progress] of [
           ['.gts', gts],

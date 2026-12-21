@@ -391,7 +391,7 @@ module(basename(import.meta.filename), function () {
         'the bytes are the ones the source route serves',
       );
       assert.true(
-        response.headers['etag'].startsWith(source.version!),
+        response.headers['etag'].startsWith(`"${source.version!}`),
         `the source ETag is built from the version the read reports: ${response.headers['etag']} / ${source.version}`,
       );
     });

@@ -25,6 +25,7 @@ import {
   realmURL,
   clickScopeOption,
   markHosted,
+  markMounted,
   nameFromTip,
   descriptionOf,
   pressKey,
@@ -331,6 +332,29 @@ module('Acceptance | dashboard', function (hooks) {
       .exists('a hosted workspace stays');
   });
 
+  test('Hosted keeps a workspace mounted at a host URL that was never published', async function (assert) {
+    let matrixService = getService('matrix-service') as MatrixService;
+    await visitOperatorMode({ workspaceChooserOpened: true });
+    matrixService.workspaceFavorites = [realmURL];
+    markMounted(realmURL, [
+      { url: 'https://workspace-a.boxel.site/', isCanonical: true },
+    ]);
+    await settled();
+
+    await clickScopeOption('hosted');
+
+    let tile = '[data-test-workspace-list] [data-test-workspace="Workspace A"]';
+    assert.dom(tile).exists('a mounted workspace is hosted');
+    assert
+      .dom(`${tile} [data-test-host-trigger]`)
+      .hasAttribute('aria-label', 'Hosted at workspace-a.boxel.site');
+    let desk = '[data-test-favorites-list] [data-test-workspace="Workspace A"]';
+    assert.dom(`${desk} [data-test-workspace-hosted]`).exists();
+    assert
+      .dom(`${desk} [data-test-desk-host-link]`)
+      .hasAttribute('href', 'https://workspace-a.boxel.site/');
+  });
+
   test('under Hosted, a section with nothing in it at all says so instead of pointing at All', async function (assert) {
     await visitOperatorMode({ workspaceChooserOpened: true });
     let realmServer = getService('realm-server') as any;
@@ -484,6 +508,59 @@ module('Acceptance | dashboard', function (hooks) {
       assert.deepEqual(windowOpen.calls, [
         {
           url: 'https://older.example.com/',
+          target: '_blank',
+          features: 'noopener,noreferrer',
+        },
+      ]);
+    } finally {
+      windowOpen.restore();
+    }
+  });
+
+  test("a hosted tile's site menu leads with its canonical host URL, then its other host URLs, then its published copies", async function (assert) {
+    await visitOperatorMode({ workspaceChooserOpened: true });
+    markHosted(realmURL, {
+      'https://published.example.com/': String(Date.now()),
+    });
+    markMounted(realmURL, [
+      { url: 'https://other.boxel.site/', isCanonical: false },
+      { url: 'https://canonical.boxel.site/', isCanonical: true },
+    ]);
+    await settled();
+
+    let tile =
+      '[data-test-workspace-recent-list] [data-test-workspace="Workspace A"]';
+    let menuItems = `${tile} [data-test-pretui-menu-panel] [role="menuitem"]`;
+    assert
+      .dom(`${tile} [data-test-host-trigger]`)
+      .hasText(/canonical\.boxel\.site\s*\+2/);
+
+    await click(`${tile} [data-test-host-trigger]`);
+    assert.deepEqual(
+      findAll(menuItems).map((item) => item.textContent?.trim()),
+      ['canonical.boxel.site', 'other.boxel.site', 'published.example.com'],
+    );
+    await click(`${tile} [data-test-host-trigger]`);
+
+    // Another host URL marked canonical leads once the info says so.
+    markMounted(realmURL, [
+      { url: 'https://other.boxel.site/', isCanonical: true },
+      { url: 'https://canonical.boxel.site/', isCanonical: false },
+    ]);
+    await settled();
+
+    let windowOpen = stubWindowOpen(window);
+    try {
+      await click(`${tile} [data-test-host-trigger]`);
+      assert.deepEqual(
+        findAll(menuItems).map((item) => item.textContent?.trim()),
+        ['other.boxel.site', 'canonical.boxel.site', 'published.example.com'],
+      );
+
+      await click(findAll(menuItems)[0]);
+      assert.deepEqual(windowOpen.calls, [
+        {
+          url: 'https://other.boxel.site/',
           target: '_blank',
           features: 'noopener,noreferrer',
         },

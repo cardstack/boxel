@@ -5,7 +5,8 @@ Pret UI is a Boxel UI kit: typed Glimmer components with Pret UI's own visual la
 This directory is both a pnpm workspace package and a realm.
 
 - **Host**: a workspace dependency on `@cardstack/pretui`. `package.json#exports` maps every subpath to its `.gts` source, so `import { Button } from '@cardstack/pretui/components/button'` compiles into the host bundle per file and only imported components ship.
-- **Cards**: the same spelling through the realm-server, which serves this directory as the realm `@cardstack/pretui/`. The loader fetches and compiles the source, and the index tracks the dependency so importers reindex when a component changes.
+- **Cards**: the same spelling, `@cardstack/pretui/…`. Host serves the library modules to card code from its own bundle, as it serves base, so host, base, card code, and Pret UI's relative imports share one copy of each module. A library change reaches cards with a host deploy, and reaches stored HTML when the card is prerendered again.
+- **Realm**: the realm-server also serves this directory as the realm `@cardstack/pretui/`: the library source for `boxel parse` and code mode, and the realm-only showcase, usage pages, examples, demos, and their fixtures, which the loader fetches and compiles. `packages/host/scripts/check-bundled-pretui.mjs` lists which modules are realm-only and why.
 
 ## Layout
 
@@ -24,7 +25,7 @@ pretui-component.gts           PretUISpec, the kit's Spec card
 docs/catalog-taxonomy.md       how each component is classified: category, tier, tags
 ```
 
-Names are kebab-case, and every component has exactly one module, named after it. Aliases (`Callout`, `PinInput`, …) are one-line modules re-exporting their target. Imports name the file itself: the realm loader resolves file extensions only and has no directory-implies-index fallback, so there are no barrels. A component file reaches the package root with `../`; a sibling component is `./select`.
+Names are kebab-case, and every component has exactly one module, named after it. Aliases (`Callout`, `PinInput`, …) are one-line modules re-exporting their target. Imports name the file itself: the realm loader resolves file extensions only and has no directory-implies-index fallback, so there are no barrels. A component file reaches the package root with `../`; a sibling component is `./select`. Files here, tests and realm pages included, never import each other through `@cardstack/pretui/`: `boxel test` loads that spelling from the copy the CLI ships, not this source, so lint rejects it.
 
 Spec instances for these components live in the catalog realm, not here.
 

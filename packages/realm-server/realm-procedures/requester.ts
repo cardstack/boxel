@@ -20,19 +20,24 @@ import {
 import type {
   AnonymousRequester,
   RequesterLimits,
+  RunRequester,
+  UnidentifiedRequester,
   UserRequester,
 } from '@cardstack/runtime-common/realm-procedures/requester';
+import type { RunTokenContext } from '@cardstack/runtime-common/run-token';
 import type { RealmServerTokenClaim } from '../utils/jwt.ts';
 
 // The requester an OAuth access token's verified caller is, or a tab token's,
 // which is the OAuth caller its grant names. The ceiling is what the
 // resource's scopes let a token holding the caller's scopes do in a realm:
-// the Boxel API's scopes for its routes, `/mcp`'s own for the connector. A
+// the Boxel API's scopes for its routes, `/mcp`'s own for the connector. The
+// requester carries those scopes, which a realm's Clear holds it to. A
 // tab token's ceiling is held to its tab's purpose as well: a capture reads
 // only (ADR 021 §1.5), as the realm itself holds it. The issue time is the
 // grant's creation: the caller's revocation is its grant's, applied by the
 // provider's lookup on every request (ADR 021 §1.9), never the session
-// cutoff.
+// cutoff. The grant is the one the lookup found: a capture's tab tokens are
+// bound to it.
 export function requesterFromOAuthCaller(
   caller: OAuthCaller,
   resource: { scopes: readonly OAuthScope[] },
@@ -51,7 +56,12 @@ export function requesterFromOAuthCaller(
     bearer: caller.user,
     via: tab ? 'tab' : 'oauth',
     issuedAt: caller.grantCreatedAt,
-    oauth: { clientId: caller.clientId, scopes: caller.scopes },
+    oauth: {
+      clientId: caller.clientId,
+      scopes: caller.scopes,
+      grant: { id: caller.grantId, userId: caller.userId },
+      resourceScopes: resource.scopes,
+    },
     limits,
   };
 }
@@ -108,4 +118,24 @@ export function requesterFromSessionClaim(
 // not known here: a realm records it when its policy admits the caller.
 export function anonymousRequester(): AnonymousRequester {
   return { kind: 'anonymous' };
+}
+
+// The requester a verified run token is: the run it names, acting as the
+// person the token names, with the token's claims for Clear to check against
+// the run's row (`clear.ts`, the run's admission). The token's signature and
+// expiry are the middleware's to have checked (`runTokenMiddleware`).
+export function requesterFromRunToken(token: RunTokenContext): RunRequester {
+  return {
+    kind: 'run',
+    bearer: token.actsAs,
+    run: { id: token.runId, attempt: token.attempt },
+    token,
+  };
+}
+
+// The requester a request is whose credential nobody verified, on a route
+// that admits only a run: what it presented is no run token, so whatever it
+// is, it is nobody the route admits, and Clear refuses it.
+export function unidentifiedRequester(): UnidentifiedRequester {
+  return { kind: 'unidentified' };
 }

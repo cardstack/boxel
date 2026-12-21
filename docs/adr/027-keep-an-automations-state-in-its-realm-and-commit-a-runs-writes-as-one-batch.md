@@ -1,5 +1,5 @@
 ---
-status: proposed
+status: accepted
 date: 2026-11-10
 scope:
   - packages/runtime-common/**/*run-overlay*
@@ -109,7 +109,3 @@ created in this run keeps it in memory.
   from a place it doesn't trust, and the stage would be lost with the tab.
 - **Index staged cards so that search sees them.** Each staged card costs a
   render, and the index would hold cards that may never commit.
-
-## 4. Remediation
-
-Known gaps are listed in [remediation/027.md](remediation/027.md).

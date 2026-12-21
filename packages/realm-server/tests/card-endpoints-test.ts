@@ -1001,8 +1001,8 @@ module(basename(import.meta.filename), function () {
           let etag = response.get('etag') ?? '';
           assert.ok(etag, 'response carries an ETag');
           assert.true(
-            /^"\d+(?:-[0-9a-f]+)?:card-srcver-lb\d+"$/.test(etag),
-            `ETag matches "<indexed_at>(-<realmInfoHash>)?:card-srcver-lb<budget>" pattern (got ${etag})`,
+            /^"\d+(?:-[0-9a-f]+)?:card-srcver-lb\d+~r[0-9a-f]{16}"$/.test(etag),
+            `ETag matches "<indexed_at>(-<realmInfoHash>)?:card-srcver-lb<budget>~r<reader>" pattern (got ${etag})`,
           );
           assert.strictEqual(
             response.get('cache-control'),
@@ -4439,7 +4439,7 @@ module(basename(import.meta.filename), function () {
             'old ETag no longer matches → fresh 200',
           );
           assert.true(
-            /^"\d+(?:-[0-9a-f]+)?:card-srcver-lb\d+"$/.test(
+            /^"\d+(?:-[0-9a-f]+)?:card-srcver-lb\d+~r[0-9a-f]{16}"$/.test(
               staleResponse.get('etag') ?? '',
             ),
             `GET reports a validator for the read shape (got ${staleResponse.get('etag')})`,
@@ -4525,7 +4525,7 @@ module(basename(import.meta.filename), function () {
           assert.strictEqual(
             patchResponse.get('etag'),
             (initialEtag ?? '').replace(
-              /:card-srcver-lb\d+"$/,
+              /:card-srcver-lb\d+~r[0-9a-f]{16}"$/,
               ':card-srcver-write-echo"',
             ),
             'no-op PATCH validates the unchanged state under the write-echo shape',
@@ -7073,10 +7073,10 @@ module(basename(import.meta.filename), function () {
           );
         });
 
-        test('the incremental index event carries no client request id, even when the request sends one', async function (assert) {
-          // Delete never reads `X-Boxel-Client-Request-Id`, so a client cannot
-          // recognize its own delete event the way it recognizes its own
-          // create or update.
+        test('the incremental index event carries the client request id the request sends', async function (assert) {
+          // The delete's index pass records the id, as a create's or an
+          // update's does, so a report on the write
+          // (`_indexing-errors?touchedBy=`) finds it and the event names it.
           let realmEventTimestampStart = Date.now();
 
           let response = await request
@@ -7093,7 +7093,7 @@ module(basename(import.meta.filename), function () {
               assert,
               getMessagesSince,
               realm: testRealmHref,
-              clientRequestId: ABSENT_OR_NULL_CLIENT_REQUEST_ID,
+              clientRequestId: 'delete-client-request-id',
               versions: 'absent',
             },
           );

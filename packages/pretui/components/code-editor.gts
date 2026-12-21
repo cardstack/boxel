@@ -3,13 +3,12 @@
 // CodeMirror is not a dependency of this module. The host loads it on demand
 // and hands it over through `globalThis.__loadCodeMirror`, as base's markdown
 // editor does, so a card that renders a CodeEditor ships no editor code of its
-// own. Until CodeMirror arrives, and wherever it doesn't (a prerender, which
-// never loads it, or a page with no loader), the code is shown read-only
+// own. Until CodeMirror arrives, and wherever it doesn't (the indexer's render,
+// which never loads it, or a page with no loader), the code is shown read-only
 // through CodeBlock, so the content is never blank.
 import Component from '@glimmer/component';
 import { tracked } from '@glimmer/tracking';
 import { isDestroyed, isDestroying } from '@ember/destroyable';
-import type Owner from '@ember/owner';
 import { modifier } from 'ember-modifier';
 import { waitForPromise } from '@cardstack/runtime-common';
 import { CodeBlock } from './code-block';
@@ -265,6 +264,27 @@ function lineCount(value: number | undefined, fallback: number): string {
   );
 }
 
+// Whether the editor renders for someone looking at it rather than for the
+// indexer, which captures the read-only fallback instead of racing the
+// editor's load. A prerender tab sets `__boxelRenderContext` for its whole
+// page. A host tab that renders a card for its own index sets it only while
+// that render runs, and names the element the render mounts into in
+// `__boxelRenderContextScope`; an editor anywhere else in the tab is live.
+// This is runtime-common's `isLiveRender`, which this module can't import:
+// its tests run in the boxel-cli test harness, whose pinned release doesn't
+// provide `@cardstack/runtime-common/render-context`.
+function isLiveRender(element: Element): boolean {
+  let context = globalThis as {
+    __boxelRenderContext?: unknown;
+    __boxelRenderContextScope?: unknown;
+  };
+  if (!context.__boxelRenderContext) {
+    return true;
+  }
+  let scope = context.__boxelRenderContextScope;
+  return typeof scope === 'string' && !element.closest(`#${scope}`);
+}
+
 export class CodeEditor extends Component<CodeEditorSignature> {
   @tracked private cm: CodeMirrorLike | null = null;
   private view: EditorViewLike | null = null;
@@ -282,23 +302,25 @@ export class CodeEditor extends Component<CodeEditorSignature> {
   // outside; the same one, passed again, is not.
   private seenValue: string | undefined;
 
-  constructor(owner: Owner, args: CodeEditorSignature['Args']) {
-    super(owner, args);
-    // A test waiter (a no-op outside tests) holds `settled()` until the
-    // editor has either mounted or settled on the fallback, so a test that
-    // renders a CodeEditor finds the editor rather than racing its load.
+  private loadStarted = false;
+
+  // Starts the load once the root is on the page, since whether this editor
+  // is live depends on where it renders. A test waiter (a no-op outside
+  // tests) holds `settled()` until the editor has either mounted or settled
+  // on the fallback, so a test that renders a CodeEditor finds the editor
+  // rather than racing its load.
+  private startLoad = modifier((element: HTMLElement) => {
+    if (this.loadStarted || !isLiveRender(element)) {
+      return;
+    }
+    this.loadStarted = true;
     waitForPromise(this.loadCodeMirror(), 'pretui-code-editor:load');
-  }
+  });
 
   private async loadCodeMirror() {
     let load = (globalThis as { __loadCodeMirror?: () => Promise<unknown> })
       .__loadCodeMirror;
-    // A prerender captures the read-only fallback rather than racing the
-    // editor's load.
-    if (
-      typeof load !== 'function' ||
-      (globalThis as { __boxelRenderContext?: unknown }).__boxelRenderContext
-    ) {
+    if (typeof load !== 'function') {
       return;
     }
     try {
@@ -446,6 +468,7 @@ export class CodeEditor extends Component<CodeEditorSignature> {
       data-dark={{if @dark 'true' 'false'}}
       data-loaded={{if this.cm 'true' 'false'}}
       {{keepStyle this.keptStyle}}
+      {{this.startLoad}}
       data-test-pretui-code-editor
       ...attributes
     >

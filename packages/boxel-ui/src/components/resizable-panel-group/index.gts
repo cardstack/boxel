@@ -113,7 +113,6 @@ export default class ResizablePanelGroup extends Component<Signature> {
         display: flex;
         height: 100%;
         width: 100%;
-        overflow: 'hidden';
       }
       .vertical {
         flex-direction: column;

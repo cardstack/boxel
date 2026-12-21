@@ -1,5 +1,10 @@
 import type Koa from 'koa';
-import { logger, SupportedMimeType } from '@cardstack/runtime-common';
+import {
+  CLIENT_IP_HEADER,
+  DBRateLimitStore,
+  logger,
+  SupportedMimeType,
+} from '@cardstack/runtime-common';
 import type { SignInLimiter } from '../lib/sign-in-limiter.ts';
 import {
   isOAuthRequest,
@@ -10,6 +15,7 @@ import {
 import type { CreateRoutesArgs } from '../routes.ts';
 import type { CreateRealmDeps } from './create-realm.ts';
 import type { RealmServerTokenClaim } from '../utils/jwt.ts';
+import { mintHandoffToken } from '../lib/handoff-tokens.ts';
 import {
   accountContact,
   changePassword,
@@ -52,8 +58,17 @@ const CLIENTS = new Set<SecureSessionClient>(['window', 'cli']);
 function deps(
   args: CreateRoutesArgs,
   createRealm?: CreateRealmDeps,
+  ctxt?: Koa.Context,
 ): SecureSessionDeps {
+  let address = ctxt?.req.headers[CLIENT_IP_HEADER];
   return {
+    accountSetupLimit: ctxt
+      ? {
+          store: new DBRateLimitStore(args.dbAdapter),
+          clientAddress: typeof address === 'string' ? address : undefined,
+          limit: args.accountSetupCallerLimit,
+        }
+      : undefined,
     dbAdapter: args.dbAdapter,
     matrixClient: args.matrixClient,
     realmSecretSeed: args.realmSecretSeed,
@@ -231,7 +246,9 @@ function optionalTextOf(
 // and the account's password. Failed sign-ins are limited per account, with the
 // Matrix server's default limit on failed logins to the app, by `limiter`. An
 // account's first sign-in to Boxel makes its personal realm, hence the realm
-// deps, and records the invite code it registered with (`registrationToken`).
+// deps, and is limited per client network. `registrationToken`, an invite
+// code, is still read, from pages built before registration opened, and
+// recorded when sent; nothing needs it.
 export function handlePasswordSignIn(
   args: CreateRoutesArgs,
   createRealm: CreateRealmDeps,
@@ -243,7 +260,7 @@ export function handlePasswordSignIn(
     let { username, password } = attributes;
     await sendSession(
       ctxt,
-      await signInWithPassword(deps(args, createRealm), limiter, {
+      await signInWithPassword(deps(args, createRealm, ctxt), limiter, {
         username: typeof username === 'string' ? username : '',
         password: typeof password === 'string' ? password : '',
         client: clientOf(attributes),
@@ -325,7 +342,7 @@ export function handleGoogleSignIn(
     let attributes = await readAttributes(ctxt, 'google-sign-in');
     await sendSession(
       ctxt,
-      await signInWithGoogle(deps(args, createRealm), {
+      await signInWithGoogle(deps(args, createRealm, ctxt), {
         code: textOf(attributes, 'code'),
         codeVerifier: textOf(attributes, 'codeVerifier'),
         nonce: textOf(attributes, 'nonce'),
@@ -391,6 +408,32 @@ export function handleMintLoginToken(args: CreateRoutesArgs): Handler {
         type: 'login-token',
         attributes: await mintLoginToken(
           deps(args),
+          ctxt.state.token as RealmServerTokenClaim | undefined,
+        ),
+      },
+    });
+  });
+}
+
+// POST /_secure-session/handoff-token: a single-use hand-off token for the
+// presented secure session's user, which the secure origin's page hands to the
+// app when it switches accounts (ADR 061 §1.1). Answered only for the secure
+// origin, and only for a session signed in there: 401 `signed-out` otherwise,
+// and 429 `rate-limited` past about 20 a minute. A 404 while the account
+// switcher is off, since the homeserver may not load the module that redeems
+// one (ADR 061 §1.5).
+export function handleMintHandoffToken(args: CreateRoutesArgs): Handler {
+  return secureSessionHandler(async (ctxt) => {
+    if (!args.accountSwitcherEnabled) {
+      await sendResponseForError(ctxt, 404, 'Not Found', 'Not Found');
+      return;
+    }
+    requireSecureOrigin(ctxt, args.secureOriginURL);
+    await sendJSON(ctxt, 201, {
+      data: {
+        type: 'handoff-token',
+        attributes: await mintHandoffToken(
+          args.dbAdapter,
           ctxt.state.token as RealmServerTokenClaim | undefined,
         ),
       },

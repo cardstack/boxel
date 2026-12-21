@@ -22,6 +22,11 @@ scope:
   - packages/postgres/migrations/*key-binding*
   - packages/secure-origin/src/shell/keys/approve-page.gts
   - packages/secure-origin/src/shell/keys/approval-batch.ts
+  - packages/secure-origin/src/shell/keys/key-approval-notices.gts
+  - packages/base/realm-automations.gts
+  - packages/boxel-cli/src/commands/automations.ts
+  - packages/host/app/tools/open-secure-window.ts
+  - packages/host/app/tools/list-waiting-automation-approvals.ts
   - packages/host/app/services/key-notices.ts
   - packages/host/app/lib/key-notices.ts
 ---
@@ -34,9 +39,15 @@ asked for when it is switched on, not discovered when a run comes due. Until
 every approval lands, the automation waits and runs nothing. An approval
 belongs to the automation and lasts for its life, so no run asks again. The
 approval records the version the key's owner approved: who pays, the automation's
-declared operations, its script, its params, the webhooks that can start it,
-and its caps. A change to any of them asks the key's owner again, except that
-lowering a cap doesn't, and the schedule is never asked about. This ADR builds on
+declared operations, the webhooks that can start it, its caps, its script and
+its params. A change to who pays, the operations or the webhooks, or a raised
+cap, asks the key's owner again. An edit to the script or the params keeps the
+automation running without asking or telling anyone. The schedule is never asked about. One confirmation approves every
+automation of a realm that waits on the same key owner, and shows what changed
+in a few short lines on the approve page itself, beside a code that matches
+the one the AI assistant or the CLI quoted. The code proves only that the
+opener read the same summary, so the page shows the lines rather than relying
+on how the opener described them. This ADR builds on
 ADR 005 (approvals happen only in the secure window or the CLI), ADR 011
 (whom a notice may name), ADR 026 (whom a run acts as) and ADR 028 (the card
 holds the definition, and a server row holds the payer and the state).
@@ -47,13 +58,14 @@ In this ADR, a _binding_ is the API Keys record of a key owner's approval for
 one `callApi` operation in one realm to send a chosen key in one credential
 slot. An _automation approval_ is a key owner's approval for one automation,
 named by its card, to use one binding. An automation's _capability_ is its
-payer, its declared operations, the SHA-256 hash of its script file's
-content, its params, and the webhook each webhook trigger names. Its
-_version_ is the capability, its caps, and its schedule (each trigger's
-label, timing and run count). An approval _matches_ when the automation's
-capability equals the approval's and no cap is above the approved one; a cap
-with no limit is above any limit. The schedule MUST NOT be part of what an
-approval matches on. An approval MAY show it.
+payer, its declared operations, and the webhook each webhook trigger names;
+its _scope key_ is the SHA-256 hash of the capability. Its _version_ is the
+capability, its caps, the SHA-256 hash of its script file's content, its
+params, and its schedule (each trigger's label, timing and run count). An
+approval _matches_ when the automation's scope key equals the approval's and
+no cap is above the approved one; a cap with no limit is above any limit. The
+script, the params and the schedule MUST NOT be part of what an approval
+matches on. An approval MAY show them.
 
 ### 1.1. Switching on asks for every approval
 
@@ -107,6 +119,21 @@ automation MUST stay in _waiting for key approval_.
 Every confirmation MUST name the capability and caps it showed, and MUST be
 refused when either differs when the confirmation lands.
 
+One confirmation MAY approve several automations of one realm. It MUST list
+each automation with the version it showed. The page SHOULD lead with what
+changed in them since the key's owner last approved them, in a few short
+lines, and SHOULD show the automations, their calls and their keys only on
+request, unless the key's owner has a key to choose. The realm server MUST
+compute that summary, one wording for every surface, and the confirmation
+MUST name it by its digest; a confirmation whose digest differs from the
+summary of the automations when it lands MUST be refused. The page MUST show
+a short code derived from the digest, and the AI assistant and the CLI MUST
+quote the same code before they open the page, so the person can tell that
+the page shows what the assistant or the CLI described. The AI assistant and
+the CLI MUST NOT approve on a person's word in the chat or the terminal: only
+the confirmation in the secure window approves (ADR 005 §1.1). The summary
+MUST NOT name an operation on a card type the key's owner can't read.
+
 ### 1.4. A notice for every key owner who must approve
 
 Each key owner other than the payer whose approval is missing MUST get a key
@@ -142,6 +169,16 @@ approval_ at once, never at its next run, and MUST send the notices of §1.4.
 When every approval matches again, §1.1 applies. A card that doesn't read as
 a declaration has no version, and MUST leave the automation as it is. A
 resume that changes the payer changes the version, so it asks again too.
+
+When an approval still matches but the script or the params differ from the
+version it recorded, the automation MUST keep running, and the server MUST
+NOT ask or notify the approval's key owner.
+
+An approval given before this rule, on a page that said a script or params
+edit asks again, carries over: it matches later script and params edits like
+any other. An approval of an automation that waited for key approval or was
+paused when the rule arrived may already have stopped matching, and MUST NOT
+match again on its own: the key's owner is asked once more, under this rule.
 
 A change to the vendor request an operation sends is a change to the binding,
 not to the automation. It follows the API Keys rules, which move the binding
@@ -230,9 +267,28 @@ approval keeps the edit-then-run path from spending someone else's key.
 
 ## 3. Considered options
 
-- **Approval at switch-on, recorded per automation and version (chosen).**
+- **Approval at switch-on, recorded per automation and version, matched on
+  its capability and caps (chosen).**
 - **Approval per run.** This is too onerous for the key's owner. A scheduled
   run would stall until someone answered.
+- **Ask again on an edit to the script or the params.** Each tweak to an
+  automation's logic would ask every key owner of every automation that runs
+  the script, and a key owner asked that often stops reading what they
+  approve. The calls, the keys and the ceilings bound what an edit can spend.
+- **Tell the key's owner of an edit to the script or the params afterwards,
+  with a way to revoke.** Notices for edits that need no decision pile up on
+  the key's page and train the owner to dismiss them unread, the same habit
+  that asking again builds. The owner can still revoke the approval
+  (§1.2).
+- **Let the AI assistant or the CLI approve when the person agrees in the
+  chat.** Card code and a compromised assistant can type into the chat, so
+  only a click in the secure window approves (ADR 005 §1.1). The approve page
+  shows the changes itself, with a code the assistant quoted, so the person
+  compares what the page says with what the assistant said.
+- **Show every call of every automation in full on the approve page.** A page
+  that long reads like a licence agreement, and people learn to approve it
+  unread. Leading with what changed keeps the decision in view, and the full
+  list stays one click away.
 - **Approval per realm operation only, as interactive use works.** An edit to
   the script, the caps or the params would change what the key's owner
   agreed to without asking.

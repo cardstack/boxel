@@ -5,8 +5,8 @@ import Component from '@glimmer/component';
 import { tracked } from '@glimmer/tracking';
 import FreestyleUsage from 'ember-freestyle/components/freestyle/usage';
 import {
-  type CSSVariableInfo,
   cssVariable,
+  type CSSVariableInfo,
 } from 'ember-freestyle/decorators/css-variable';
 
 import cssVar from '../../helpers/css-var.ts';
@@ -14,10 +14,10 @@ import CardContainer from '../card-container/index.gts';
 import BoxelContainer from '../container/index.gts';
 import BoxelInput from './index.gts';
 import {
-  type InputValidationState,
   InputBottomTreatments,
   InputSizes,
   InputTypes,
+  type InputValidationState,
   InputValidationStates,
 } from './index.gts';
 

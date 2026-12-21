@@ -410,6 +410,7 @@ export class ModelViewer extends Component<ModelViewerSignature> implements Mode
             class='pretui-model-gate'
             {{on 'click' this.reveal}}
             {{on 'keydown' this.handlePosterKey}}
+            data-test-pretui-model-gate
           >
             <span class='pretui-model-gateInk'>
               <span class='pretui-model-gateGlyph' aria-hidden='true'>◈</span>

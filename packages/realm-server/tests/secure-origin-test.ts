@@ -395,6 +395,120 @@ module(basename(import.meta.filename), function () {
         'the page lists both',
       );
     });
+
+    test('the shell says whether the account switcher is on', async function (assert) {
+      async function shellBody(accountSwitcher: boolean | undefined) {
+        let origin = createSecureOrigin(
+          new URL('https://secure-switcher.example.test/secure'),
+          {
+            matrixURL: new URL(matrixURL),
+            realmServerURL: new URL('https://realms.example.test/'),
+            appOrigins: ['https://app.example.test'],
+          },
+          {
+            realmServerURL: new URL('https://realms.example.test/'),
+            ...(accountSwitcher === undefined ? {} : { accountSwitcher }),
+          },
+        );
+        let ctx = {
+          path: '/secure/',
+          method: 'GET',
+          host: 'secure-switcher.example.test',
+          set() {},
+        } as any;
+        await origin.handle(ctx);
+        return String(ctx.body);
+      }
+      assert.ok(
+        (await shellBody(true)).includes(
+          '<meta name="boxel-account-switcher" content="on" />',
+        ),
+        'on when turned on',
+      );
+      for (let off of [false, undefined]) {
+        assert.ok(
+          (await shellBody(off)).includes(
+            '<meta name="boxel-account-switcher" content="" />',
+          ),
+          `off when ${off}`,
+        );
+      }
+    });
+
+    test('serves the account list, framed by the app alone, only while the switcher is on', async function (assert) {
+      async function get(accountSwitcher: boolean, path = '/secure/accounts') {
+        let origin = createSecureOrigin(
+          new URL('https://secure-accounts.example.test/secure'),
+          {
+            matrixURL: new URL(matrixURL),
+            realmServerURL: new URL('https://realms.example.test/'),
+            appOrigins: ['https://app.example.test'],
+          },
+          {
+            realmServerURL: new URL('https://realms.example.test/'),
+            accountSwitcher,
+          },
+        );
+        let headers: Record<string, string> = {};
+        let ctx = {
+          path,
+          method: 'GET',
+          host: 'secure-accounts.example.test',
+          set(values: Record<string, string>) {
+            Object.assign(headers, values);
+          },
+        } as any;
+        await origin.handle(ctx);
+        return { status: ctx.status, body: String(ctx.body), headers };
+      }
+
+      let off = await get(false);
+      assert.strictEqual(
+        off.status,
+        404,
+        'not served while the switcher is off',
+      );
+
+      let on = await get(true);
+      assert.strictEqual(on.status, 200, 'status');
+      let csp = on.headers['Content-Security-Policy'];
+      assert.ok(
+        csp.includes('frame-ancestors https://app.example.test'),
+        `only the app's origin may frame it (${csp})`,
+      );
+      assert.ok(
+        csp.includes("connect-src 'self' https://realms.example.test;"),
+        `it talks to the realm server and nothing else (${csp})`,
+      );
+      assert.notOk(csp.includes('unsafe-inline'), 'no inline script');
+      assert.strictEqual(
+        on.headers['X-Frame-Options'],
+        undefined,
+        'no X-Frame-Options, which would refuse the framing',
+      );
+      assert.ok(
+        on.body.includes(
+          '<meta name="boxel-app-origins" content="https://app.example.test" />',
+        ),
+        'names the app origins it talks to',
+      );
+      assert.notOk(
+        on.body.includes('boxel-matrix-url'),
+        'names no Matrix server',
+      );
+      assert.ok(
+        entryScript('/secure/account-list.js').test(on.body),
+        "loads the list's entry point",
+      );
+      assert.notOk(
+        /<script(?![^>]*\bsrc=)[^>]*>/.test(on.body),
+        'has no inline script',
+      );
+      for (let name of loadedFiles('accounts.html')) {
+        let file = await get(true, `/secure/${name}`);
+        assert.strictEqual(file.status, 200, `${name}: served`);
+      }
+    });
   });
 
   module('credential fields response redaction', function () {

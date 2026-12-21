@@ -34,8 +34,10 @@ import {
   skipsPrerenderHtml,
   type SpawningIndexPass,
 } from '../jobs/prerender-html.ts';
+import { enqueueShadowIndexJob } from '../jobs/shadow-index.ts';
 import type { JobInfo, Stats, IndexPhaseTimings } from '../worker.ts';
 import { queueClaimOf, type QueueClaim } from '../jobs/queue-claim.ts';
+import { fanOutLaneOf } from '../jobs/lane-family.ts';
 import {
   addRunIndexingUsage,
   chargeRunIndexing,
@@ -94,24 +96,34 @@ export interface CoalescedCaller extends JSONTypes.Object {
   // only of their own writes. No event carries it.
   initiatedBy: string | null;
   // Whether this caller announces the pass to subscribers the moment it
-  // lands. False for a pass that is only a step in a larger write (the
-  // module→instance flush), whose caller announces later, once its closing
-  // pass has run, or never, if that pass fails. The first caller for which
+  // lands. False for a caller that asked for no realm events, and for a pass
+  // that is only a step toward a later one its caller runs and announces;
+  // no write runs such a step now. The first caller for which
   // this is true announces the pass for everyone; see `SharedIndexPass`.
   announcesPass: boolean;
 }
 
 export interface IncrementalArgs extends WorkerArgs {
   changes: IncrementalChange[];
+  // URLs the pass re-indexes because something they depend on changed, not
+  // because their own bytes moved: the dependents an earlier pass left to
+  // this one (see `IndexRunner`'s `dependentsLane`). The pass visits them as
+  // it visits `changes`. They are kept apart from `changes` because a wait
+  // for a file's bytes to be indexed reads `changes` (see
+  // `awaitRealmIndexSettled`'s `changedURLs`), and a pass re-rendering a card
+  // whose file did not move cannot be indexing bytes its row does not
+  // describe. Empty on every other pass; read as empty when absent, as on a
+  // job enqueued before the field existed. Non-optional for the same reason
+  // `deferPrerenderHtml` is.
+  dependents: string[];
   ignoreData: Record<string, string>;
   coalescedCallers: CoalescedCaller[];
   // When true, this pass enqueues no prerender_html job of its own: it
   // returns its invalidation set on `deferredPrerenderHtml` instead, for a
-  // later pass in the same write to carry. Set by the module→instance flush
-  // inside a mixed batch write, whose dependents include the very instances
-  // the write is about to overwrite — rendering them now would render content
-  // that is already stale, and the write's own pass renders them again
-  // moments later. False on every other index path. Non-optional, like
+  // later pass in the same write to carry, for a write whose earlier pass
+  // would render content the write is about to overwrite. No write sets it
+  // now; a worker still honors it for a job an older realm server queued.
+  // Non-optional, like
   // FromScratchArgs's `clearLastModified`, so the args object still satisfies
   // WorkerArgs's JSON-shape index signature (which rejects `undefined`).
   deferPrerenderHtml: boolean;
@@ -343,6 +355,14 @@ function mergeCoalescedCallers(
   return [...callers.values()];
 }
 
+// `IncrementalArgs.dependents`, read loosely: absent, or anything but a list,
+// is none.
+export function parseDependents(dependents: unknown): string[] {
+  return Array.isArray(dependents)
+    ? dependents.filter((url): url is string => typeof url === 'string')
+    : [];
+}
+
 function parseIncrementalArgsForCoalesce(
   args: unknown,
 ): IncrementalArgs | undefined {
@@ -354,6 +374,7 @@ function parseIncrementalArgsForCoalesce(
     realmUsername,
     ignoreData,
     changes,
+    dependents,
     coalescedCallers,
     deferPrerenderHtml,
     carriedPrerenderHtmlChanges,
@@ -376,6 +397,7 @@ function parseIncrementalArgsForCoalesce(
     realmUsername,
     ignoreData: ignoreData as Record<string, string>,
     changes: changes as IncrementalChange[],
+    dependents: parseDependents(dependents),
     coalescedCallers: Array.isArray(coalescedCallers)
       ? (coalescedCallers as CoalescedCaller[])
       : [],
@@ -454,6 +476,12 @@ function chooseIncrementalCoalesceDecision(
             existingArgs.changes,
             incomingArgs.changes,
           ),
+          dependents: [
+            ...new Set([
+              ...existingArgs.dependents,
+              ...incomingArgs.dependents,
+            ]),
+          ],
           coalescedCallers: mergeCoalescedCallers(
             existingArgs.coalescedCallers,
             incomingArgs.coalescedCallers,
@@ -706,6 +734,41 @@ function spawningIndexPassFor(
   return jobInfo && jobInfo.jobId > 0 ? { jobId: jobInfo.jobId, passId } : null;
 }
 
+// Enqueue the shadow check of the URLs a pass indexed, once its commit has
+// published them. Enqueued only after the commit, so a shadow worker never
+// claims a job whose pass is still running and holds the lane waiting on it.
+// The pass's indexed URLs only: render-only dependents, whose index rows the
+// pass leaves alone, are not checked, and a deleted URL has no live row to
+// check. Fire-and-forget: the enqueue never throws, the pass never waits on
+// it, and with the shadow off it does nothing (see jobs/shadow-index.ts).
+function spawnShadowIndex(
+  queuePublisher: TaskArgs['queuePublisher'],
+  log: TaskArgs['log'],
+  {
+    realmURL,
+    jobInfo,
+    run,
+    invalidations,
+  }: {
+    realmURL: string;
+    jobInfo: JobInfo | undefined;
+    run: IndexRunner;
+    invalidations: string[];
+  },
+): void {
+  let { passId } = run;
+  if (run.committedAt === undefined || passId === undefined) {
+    return;
+  }
+  void enqueueShadowIndexJob(queuePublisher, {
+    realmURL,
+    urls: invalidations,
+    spawningIndexPass: spawningIndexPassFor(jobInfo, passId),
+    jobInfo,
+    log,
+  });
+}
+
 // The args of the follow-up job a pass's commit enqueues when peer commits
 // keep leaving its rows stale (see `CommitValidation.followUpJobArgs`). No
 // publisher waits on it, so it carries no callers, and it announces its own
@@ -723,6 +786,7 @@ function followUpIncrementalArgs(
     realmURL,
     realmUsername,
     changes,
+    dependents: [],
     ignoreData,
     coalescedCallers: [],
     deferPrerenderHtml: false,
@@ -754,6 +818,7 @@ const fromScratchIndex: Task<FromScratchArgs, FromScratchResult> = ({
   getReader,
   getAuthedFetch,
   prerenderer,
+  createIndexVisitProducer,
   definitionLookup,
   virtualNetwork,
   queuePublisher,
@@ -762,6 +827,7 @@ const fromScratchIndex: Task<FromScratchArgs, FromScratchResult> = ({
   reportRealmEvent,
 }) =>
   async function (args) {
+    let startedAt = Date.now();
     let { jobInfo, realmUsername, realmURL } = args;
     log.debug(
       `${jobIdentity(args.jobInfo)} starting from-scratch indexing for job: ${JSON.stringify(args)}`,
@@ -851,16 +917,23 @@ const fromScratchIndex: Task<FromScratchArgs, FromScratchResult> = ({
       auth,
       fetch: _fetch,
       prerenderer,
+      createIndexVisitProducer,
       realmOwnerUserId: userId,
     });
-    let {
-      stats,
-      ignoreData,
+    let fromScratch = await IndexRunner.fromScratch(currentRun);
+    let { stats, ignoreData, invalidations, generation, baseGeneration } =
+      fromScratch;
+    spawnShadowIndex(queuePublisher, log, {
+      realmURL,
+      jobInfo,
+      run: currentRun,
       invalidations,
-      generation,
-      baseGeneration,
-      phaseTimings,
-    } = await IndexRunner.fromScratch(currentRun);
+    });
+    let phaseTimings = withEnqueueToCommit(fromScratch.phaseTimings, {
+      jobInfo,
+      startedAt,
+      committedAt: currentRun.committedAt,
+    });
 
     log.debug(
       `${jobIdentity(jobInfo)} completed from-scratch indexing for realm ${
@@ -950,6 +1023,7 @@ const incrementalIndex: Task<
   getReader,
   getAuthedFetch,
   prerenderer,
+  createIndexVisitProducer,
   definitionLookup,
   virtualNetwork,
   queuePublisher,
@@ -1038,6 +1112,7 @@ const incrementalIndex: Task<
       runIndexing || args.receivedHandOff
         ? undefined
         : PassHandoff.for({ dbAdapter, queuePublisher, jobInfo, log });
+    let dependentsLane = fanOutLaneOf(jobInfo);
     let currentRun = new IndexRunner({
       realmURL: new URL(realmURL),
       reader,
@@ -1049,6 +1124,11 @@ const incrementalIndex: Task<
       reportStatus,
       onProgress: reportProgress,
       ...(handoff ? { handoff } : {}),
+      // A pass in the writer's own lane leaves a wide fan-out to the writer's
+      // fan-out lane, so the writer's next save doesn't queue behind it. A
+      // pass indexing a run's commit is charged for its own work, dependents
+      // included, so it keeps them.
+      ...(dependentsLane && !runIndexing ? { dependentsLane } : {}),
       // See fromScratchIndex — same fire-and-forget early enqueue.
       onInvalidationsReady: ({
         changes: htmlChanges,
@@ -1106,10 +1186,12 @@ const incrementalIndex: Task<
       auth,
       fetch: _fetch,
       prerenderer: meter?.prerenderer ?? prerenderer,
+      createIndexVisitProducer,
       ...(meter ? { aroundPeerRevisit: meter.excluding } : {}),
       ignoreData: args.ignoreData,
       realmOwnerUserId: userId,
     });
+    let changed = new Set(changes.map(({ url }) => url));
     let pass: IncrementalResult;
     try {
       pass = await IndexRunner.incremental(currentRun, {
@@ -1117,6 +1199,9 @@ const incrementalIndex: Task<
           operation,
           url: new URL(url),
         })),
+        dependents: parseDependents(args.dependents)
+          .filter((url) => !changed.has(url))
+          .map((url) => new URL(url)),
       });
     } catch (err) {
       if (!(err instanceof PassHandedOff)) {
@@ -1135,8 +1220,18 @@ const incrementalIndex: Task<
       ignoreData,
       generation,
       baseGeneration,
-      phaseTimings,
     } = pass;
+    spawnShadowIndex(queuePublisher, log, {
+      realmURL,
+      jobInfo,
+      run: currentRun,
+      invalidations,
+    });
+    let phaseTimings = withEnqueueToCommit(pass.phaseTimings, {
+      jobInfo,
+      startedAt,
+      committedAt: currentRun.committedAt,
+    });
 
     log.debug(
       `${jobIdentity(jobInfo)} completed incremental indexing for ${changes
@@ -1294,6 +1389,33 @@ const incrementalIndex: Task<
       ...(chargedRunIndexing ? { chargedRunIndexing } : {}),
     };
   };
+
+// Adds `enqueueToCommitMs` to a committed pass's phase timings: the job's
+// queue wait, measured on the database's clock at claim, plus the task's own
+// run from its start to the commit, measured on the worker's. Each part is
+// read on one clock, so no difference crosses the two. Left as is when the
+// job wasn't claimed from a queue or the pass didn't commit.
+function withEnqueueToCommit(
+  phaseTimings: IndexPhaseTimings | undefined,
+  {
+    jobInfo,
+    startedAt,
+    committedAt,
+  }: {
+    jobInfo: JobInfo | undefined;
+    startedAt: number;
+    committedAt: number | undefined;
+  },
+): IndexPhaseTimings | undefined {
+  let queueWaitMs = queueClaimOf(jobInfo)?.queueWaitMs;
+  if (queueWaitMs == null || committedAt === undefined) {
+    return phaseTimings;
+  }
+  return {
+    ...(phaseTimings ?? {}),
+    enqueueToCommitMs: queueWaitMs + Math.max(0, committedAt - startedAt),
+  };
+}
 
 // Reads a realm file's source as text with the pass's authorized fetch, for
 // the automation hook to compare an automation's script with its key

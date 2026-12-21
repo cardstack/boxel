@@ -436,6 +436,13 @@ const RESEARCH_METHODS = new Set<RealmRunnerCallMethod>([
   'web.read',
   'resolve',
 ]);
+const OPERATION_METHODS = new Set<RealmRunnerCallMethod>([
+  'operations.invoke',
+  'operations.invokeBatchOperation',
+]);
+// How many `callApi` operations a run has out at once. Each can hold one of
+// the tab's request slots for as long as its vendor takes to answer.
+const MAX_CALL_APIS_IN_FLIGHT = 8;
 
 // The run's research requests. Each goes through the realm server's proxy,
 // which holds the credentials.
@@ -580,7 +587,14 @@ interface OperationAnswer {
 // Sends operations on cards of a realm in one `_operations` request, which
 // the realm carries out whole or not at all, and answers each in the order it
 // was given.
-type RunOperations = (entries: OperationEntry[]) => Promise<OperationAnswer[]>;
+//
+// `writesNothing` is called, and awaited, before the request is sent when
+// every entry is a `callApi`, which asks a service outside the realm and
+// writes no realm file.
+type RunOperations = (
+  entries: OperationEntry[],
+  writesNothing?: () => Promise<void>,
+) => Promise<OperationAnswer[]>;
 
 // Asks the run's realm whether it would allow each operation now, and answers
 // in the order asked. Runs none of them.
@@ -1031,9 +1045,15 @@ class RealmFsSession {
   private heldByFile = new Map<string, number>();
   private researchSlots: number;
   private researchWaiters: (() => void)[] = [];
+  private callApiSlots = MAX_CALL_APIS_IN_FLIGHT;
+  private callApiWaiters: (() => void)[] = [];
   // Research calls and transforms run outside the queue: they touch no file,
   // so they cannot race one. `idle` still waits for them.
   private unqueuedInFlight = new Set<Promise<unknown>>();
+  // Operation calls not yet answered. A `callApi` among them may have given
+  // its turn in the queue back, and the realm still carries it out, so the end
+  // of a run, Stop included, waits for these as it waits for the queue.
+  private operationsInFlight = new Set<Promise<unknown>>();
   // Each file this run changed: its text before the first change and after
   // the last, in the order of the first change. The transcript shows them
   // as diffs and Undo puts them back.
@@ -1134,8 +1154,16 @@ class RealmFsSession {
   }
 
   // Calls run one at a time, so two unawaited calls cannot race over the same
-  // file. A method the session's surface doesn't list is refused before
-  // anything else, whatever the worker let through.
+  // file. An operation call takes its turn too, so it follows the calls the
+  // script made before it, but one whose entries are all `callApi` gives the
+  // turn back once its declaration says so, before its request is sent: it
+  // writes no realm file, and a vendor can take a minute to answer, so the
+  // calls after it, other `callApi`s among them, go out while it waits. The
+  // realm builds the `callApi` request from the card's fields when it arrives,
+  // so a file call the script makes without awaiting the `callApi` may land
+  // first: a script that needs the request built from the card as it stood
+  // awaits the call. A method the session's surface doesn't list is refused
+  // before anything else, whatever the worker let through.
   call(method: RealmRunnerCallMethod, args: unknown[]): Promise<unknown> {
     if (!this.surface.methods.has(method)) {
       return Promise.reject(
@@ -1176,6 +1204,8 @@ class RealmFsSession {
       tracked.finally(() => this.unqueuedInFlight.delete(tracked));
       return result;
     }
+    let release!: () => void;
+    let turn = new Promise<void>((resolve) => (release = resolve));
     let result = this.queue.then(() => {
       if (this.closed) {
         this.refused += 1;
@@ -1186,9 +1216,15 @@ class RealmFsSession {
         throw new Error(refusal);
       }
       this.refuseConfirmedFileWrite(method, args);
-      return this.dispatch(method, args);
+      return this.dispatch(method, args, release);
     });
-    this.queue = result.catch(() => undefined);
+    result.then(release, release);
+    this.queue = turn;
+    if (OPERATION_METHODS.has(method)) {
+      let tracked = result.catch(() => undefined);
+      this.operationsInFlight.add(tracked);
+      tracked.finally(() => this.operationsInFlight.delete(tracked));
+    }
     return result;
   }
 
@@ -1232,17 +1268,25 @@ class RealmFsSession {
     for (let wake of this.researchWaiters.splice(0)) {
       wake();
     }
+    for (let wake of this.callApiWaiters.splice(0)) {
+      wake();
+    }
   }
 
   // Settles once every call already made has finished or been refused.
   idle(): Promise<unknown> {
-    return Promise.all([this.queue, ...this.unqueuedInFlight]);
+    return Promise.all([
+      this.queue,
+      ...this.operationsInFlight,
+      ...this.unqueuedInFlight,
+    ]);
   }
 
-  // Settles once every queued call (each save and delete among them) has
-  // finished or been refused. Research calls and transforms are not waited on.
+  // Settles once every queued call (each save and delete among them) and
+  // every operation call has finished or been refused. Research calls and
+  // transforms are not waited on.
   queueSettled(): Promise<unknown> {
-    return this.queue;
+    return Promise.all([this.queue, ...this.operationsInFlight]);
   }
 
   // Called with each milestone, count and console line an automation run
@@ -1663,9 +1707,11 @@ class RealmFsSession {
     }
   }
 
+  // `release` gives the call's turn in the queue back early.
   private async dispatch(
     method: RealmRunnerCallMethod,
     args: unknown[],
+    release: () => void,
   ): Promise<unknown> {
     switch (method) {
       case 'fs.readText': {
@@ -1916,7 +1962,7 @@ class RealmFsSession {
           args[2],
           this.invokeOptionsType(args[3]),
         );
-        let [answer] = await this.runOperationEntries([entry]);
+        let [answer] = await this.runOperationEntries([entry], release);
         return answer;
       }
       case 'operations.invokeBatchOperation': {
@@ -1967,7 +2013,7 @@ class RealmFsSession {
               : this.cardType(method, type),
           );
         });
-        return await this.runOperationEntries(entries);
+        return await this.runOperationEntries(entries, release);
       }
       case 'entries.search':
         return await this.searchEntriesFor(args[0], args[1]);
@@ -2639,7 +2685,14 @@ class RealmFsSession {
   // when card 40 of 100 is refused, cards 1 to 39 stay changed. A batch is one
   // request, one commit under one write lock and one indexing pass, and the
   // realm carries out every entry or none.
-  private async runOperationEntries(entries: OperationEntry[]) {
+  //
+  // `release` gives the call's turn in the queue back. A call whose entries
+  // are all `callApi` does so before it waits for one of the run's `callApi`
+  // slots, and holds the slot until its answer arrives.
+  private async runOperationEntries(
+    entries: OperationEntry[],
+    release: () => void,
+  ) {
     if (this.closed) {
       this.refused += 1;
       throw new Error('The run has ended; the operations were not run');
@@ -2655,11 +2708,28 @@ class RealmFsSession {
     }
     this.operationCount += entries.length;
     let answers: OperationAnswer[];
+    let holdsSlot = false;
     try {
-      answers = await this.runOperations(entries);
+      answers = await this.runOperations(entries, async () => {
+        release();
+        while (this.callApiSlots === 0 && !this.closed) {
+          await new Promise<void>((wake) => this.callApiWaiters.push(wake));
+        }
+        if (this.closed) {
+          this.refused += 1;
+          throw new Error('The run has ended; the operations were not run');
+        }
+        this.callApiSlots -= 1;
+        holdsSlot = true;
+      });
     } catch (error) {
       this.operationCount -= entries.length;
       throw error;
+    } finally {
+      if (holdsSlot) {
+        this.callApiSlots += 1;
+        this.callApiWaiters.shift()?.();
+      }
     }
     return entries.map((entry, index) => {
       let answer = answers[index]!;
@@ -4044,8 +4114,9 @@ async function runAutomationPass(
   let result;
   let waitingOn: string | undefined;
   let stop = signal ?? new AbortController().signal;
+  // What the pass replays, read below for a later pass, and what it records.
+  let journal = new RunJournal();
   try {
-    let journal = new RunJournal();
     let clockOffsetMs: number | undefined;
     if (options.replayFrom !== undefined) {
       let read = await withinTimeLimit(
@@ -4144,6 +4215,14 @@ async function runAutomationPass(
       await settle();
     }
     let failure = automationRunError(error, timeoutMs);
+    if (failure instanceof RealmScriptError && journal.untakenEntries > 0) {
+      // The script threw while its journal still held calls it never made:
+      // it took another path from the one its earlier passes took, which is
+      // why the run ends, whatever it threw on that path (ADR 030 §1.6). A
+      // pass its time limit stopped before it reached them took no other
+      // path, and ends at its time limit.
+      failure = divergedError(journal);
+    }
     // The run's log ends with the error it ended with, where the script
     // threw it. A run stopped at its time limit was stopped wherever it was,
     // which names no line of the script's own doing.
@@ -4170,11 +4249,13 @@ async function runAutomationPass(
 }
 
 // The run's journal, read with the run's token before a later pass's script
-// runs. A batch that completed and whose results can't be read yet is asked
-// for again, within at most a third of the pass's time left and ten seconds.
-// A read that never succeeds throws `BatchNotReadableYet`, and the run's tool
-// tells the worker, which puts the run back to waiting for the tick to try
-// again: the batch's results must be used while OpenRouter holds them.
+// runs. A batch that completed and whose results can't be read yet, and a
+// read that never reached the realm server, are asked for again, within at
+// most a third of the pass's time left and ten seconds. A read that never
+// succeeds throws its `BatchNotReadableYet` or `JournalNotReachable`, and the
+// run's tool tells the worker, which puts the run back to waiting for the
+// tick to try again rather than ending it: the script hasn't run, and a
+// completed batch's results must be used while OpenRouter holds them.
 async function readRunJournal(
   io: AutomationRealmIO,
   signal: AbortSignal,
@@ -4194,7 +4275,10 @@ async function readRunJournal(
       return await io.readRunJournal(signal);
     } catch (error) {
       if (
-        !(error instanceof BatchNotReadableYet) ||
+        !(
+          error instanceof BatchNotReadableYet ||
+          error instanceof JournalNotReachable
+        ) ||
         wait === undefined ||
         Date.now() + wait > retryUntil
       ) {
@@ -4205,9 +4289,9 @@ async function readRunJournal(
   }
 }
 
-// How long a pass waits before each retry of a completed batch it couldn't
-// read yet, and the most it spends retrying. The realm server already
-// retries its own read, so the tab asks once more.
+// How long a pass waits before each retry of a journal read that failed, and
+// the most it spends retrying. The realm server already retries its own read
+// of a batch, so the tab asks once more.
 const JOURNAL_READ_BACKOFF_MS = [2_000];
 const JOURNAL_READ_RETRY_LIMIT_MS = 10_000;
 
@@ -4215,6 +4299,11 @@ const JOURNAL_READ_RETRY_LIMIT_MS = 10_000;
 // read from OpenRouter: the pass asks again, and the run goes back to
 // waiting when no try reads it.
 export class BatchNotReadableYet extends Error {}
+
+// A journal read whose request failed before the realm server's answer
+// arrived, as a connection reset fails it: the pass asks again, and the run
+// goes back to waiting when no try gets an answer.
+export class JournalNotReachable extends Error {}
 
 // The realm server's answer for a batch still being answered and not yet
 // due, as for an attempt that took a pass over right after its submit: the
@@ -4786,8 +4875,9 @@ export default class RunRealmCodeTool extends HostBaseTool<
     ]);
   }
   // the session's calls settled, or Stop's grace over. Stop never cuts the
-  // wait for a save or delete already under way, so the result reports
-  // every change the realm got; only research is given up on.
+  // wait for a save, delete or operation already under way, so the result
+  // reports every change the realm got and every operation it ran; only
+  // research is given up on.
   private async idleOrStopped(session: RealmFsSession): Promise<unknown> {
     await Promise.race([session.idle(), this.stopGrace]);
     return session.queueSettled();
@@ -5115,7 +5205,8 @@ export default class RunRealmCodeTool extends HostBaseTool<
         (reference, base) =>
           this.network.virtualNetwork.resolveURL(reference, base).href,
         (id) => this.readCard(id, realmURL),
-        (entries) => this.runOperations(entries, rootURL),
+        (entries, writesNothing) =>
+          this.runOperations(entries, rootURL, writesNothing),
         (query, realms) => this.store.searchEntries(query, realms),
         // Resolved before the search, so the search and its telemetry
         // record name the same realms.
@@ -5864,9 +5955,13 @@ export default class RunRealmCodeTool extends HostBaseTool<
   // sends it through `invoke`, and a batch refuses one. Its class is loaded
   // from the module it names, read from the realm root, and the operation runs
   // in the run's realm.
+  //
+  // `writesNothing` is called, and awaited, once the bases are known and every
+  // one is a `callApi`, before the request is sent.
   private async runOperations(
     entries: OperationEntry[],
     realmURL: string,
+    writesNothing?: () => Promise<void>,
   ): Promise<OperationAnswer[]> {
     let operationsModule = await this.loaderService.loader.import<
       typeof OperationsModule
@@ -5880,6 +5975,7 @@ export default class RunRealmCodeTool extends HostBaseTool<
           first.operation,
           first.payload,
           realmURL,
+          writesNothing,
         ),
       ];
     }
@@ -5954,6 +6050,9 @@ export default class RunRealmCodeTool extends HostBaseTool<
       );
       return base;
     });
+    if (bases.every((base) => base === 'callApi')) {
+      await writesNothing?.();
+    }
     let operations = operationsModule.operations as (
       target: unknown,
       opts?: { clientRequestId?: string },
@@ -6000,6 +6099,7 @@ export default class RunRealmCodeTool extends HostBaseTool<
     operation: string,
     payload: Record<string, unknown> | undefined,
     realmURL: string,
+    writesNothing?: () => Promise<void>,
   ): Promise<OperationAnswer> {
     let Type = await loadOperationType(
       operation,
@@ -6014,6 +6114,11 @@ export default class RunRealmCodeTool extends HostBaseTool<
       payload,
       {
         realm: realmURL,
+        beforeSend: async (base) => {
+          if (base === 'callApi') {
+            await writesNothing?.();
+          }
+        },
         clientRequestId: this.aiWriteClientRequestId(
           'run-realm-code',
           `instance:${uuidv4()}`,
@@ -6242,7 +6347,8 @@ export default class RunRealmCodeTool extends HostBaseTool<
       resolveURL: (reference, base) =>
         this.network.virtualNetwork.resolveURL(reference, base).href,
       readCard: (id) => this.readCard(id, rootURL),
-      runOperations: (entries) => this.runOperations(entries, rootURL),
+      runOperations: (entries, writesNothing) =>
+        this.runOperations(entries, rootURL, writesNothing),
       // The run searches its own realm and the other realms it reads, which
       // `runAutomationScript` holds it to before a search is sent. Each realm
       // answers through its own `_search`, and the answers merge as the

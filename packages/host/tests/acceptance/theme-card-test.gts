@@ -116,6 +116,28 @@ const FOREST_GREEN_THEME_VARS = {
   spacing: '0.25rem',
 };
 
+const PAGE_WIDE_VARS = {
+  primary: '#e11d48',
+  background: '#fff1e6',
+  popover: '#ffd6b3',
+  radius: '0rem',
+  fontSans: "'Comic Sans MS', cursive",
+};
+
+const CONTRACT_TOKENS = [
+  '--primary',
+  '--background',
+  '--popover',
+  '--radius',
+  '--font-sans',
+];
+
+// Variables the stylesheets derive from a contract token, with that token.
+const DERIVED_TOKENS = [
+  ['--boxel-outline-color', '--primary'],
+  ['--boxel-body-font-family', '--font-sans'],
+];
+
 function computedProperty(selector: string, property: string): string {
   let el = document.querySelector(selector);
   if (!el) {
@@ -194,6 +216,41 @@ module('Acceptance | theme-card-test', function (hooks) {
         contents: {
           ...SYSTEM_CARD_FIXTURE_CONTENTS,
           'checkbox-card.gts': { CheckboxCard },
+          // Sets theme variables page-wide from an unscoped <style>.
+          'page-wide-theme.gts': `
+            import { CardDef, Component } from '@cardstack/base/card-api';
+            export class PageWideTheme extends CardDef {
+              static displayName = 'Page-Wide Theme';
+              static isolated = class Isolated extends Component {
+                <template>
+                  <style>
+                    :root {
+                      --primary: ${PAGE_WIDE_VARS.primary};
+                      --background: ${PAGE_WIDE_VARS.background};
+                      --popover: ${PAGE_WIDE_VARS.popover};
+                      --radius: ${PAGE_WIDE_VARS.radius};
+                      --font-sans: ${PAGE_WIDE_VARS.fontSans};
+                    }
+                  </style>
+                  <p data-test-page-wide-theme>Page-wide theme</p>
+                </template>
+              };
+            }
+          `,
+          'page-wide-theme.json': {
+            data: {
+              meta: {
+                adoptsFrom: {
+                  module: `${testRealmURL}page-wide-theme`,
+                  name: 'PageWideTheme',
+                },
+              },
+              type: 'card',
+              attributes: {
+                cardInfo: { name: 'Page-wide theme' },
+              },
+            },
+          },
           'realm.json': realmConfigCardJSON({ name: 'Theme Playground' }),
           'starry-night.json': {
             data: {
@@ -635,7 +692,9 @@ module('Acceptance | theme-card-test', function (hooks) {
         'root variables apply under the default light scheme',
       );
 
-      document.documentElement.setAttribute('data-theme', 'dark');
+      // Operator mode takes its scheme from the stamp on <body>.
+      assert.dom(document.body).hasAttribute('data-theme', 'light');
+      document.body.setAttribute('data-theme', 'dark');
       try {
         assert.strictEqual(
           computedProperty(cardSelector, '--background'),
@@ -648,7 +707,7 @@ module('Acceptance | theme-card-test', function (hooks) {
           'dark mode --primary applies when the ambient scheme is dark',
         );
       } finally {
-        document.documentElement.removeAttribute('data-theme');
+        document.body.setAttribute('data-theme', 'light');
       }
       assert.strictEqual(
         computedProperty(cardSelector, '--background'),
@@ -1225,6 +1284,63 @@ module('Acceptance | theme-card-test', function (hooks) {
         '#2e7d32',
         'the theme stays applied after the active copy is removed',
       );
+    });
+  });
+
+  module('page-wide card styles', () => {
+    test("host chrome keeps Boxel's theme when a card sets theme variables on :root", async function (assert) {
+      await visitOperatorMode({
+        stacks: [
+          [{ id: `${testRealmURL}page-wide-theme`, format: 'isolated' }],
+        ],
+      });
+      assert.dom('[data-test-page-wide-theme]').exists();
+      assert.strictEqual(
+        window
+          .getComputedStyle(document.documentElement)
+          .getPropertyValue('--primary')
+          .trim(),
+        PAGE_WIDE_VARS.primary,
+        "the card's rule sets --primary on :root",
+      );
+
+      // A light data-theme element declares the contract itself, so it holds
+      // theme.css's values whatever a card sets on :root.
+      let boxelTheme = document.createElement('div');
+      boxelTheme.setAttribute('data-theme', 'light');
+      document.body.append(boxelTheme);
+      try {
+        let expected = (name: string) =>
+          window.getComputedStyle(boxelTheme).getPropertyValue(name).trim();
+        let assertChrome = (selector: string) => {
+          for (let name of CONTRACT_TOKENS) {
+            assert.strictEqual(
+              computedProperty(selector, name),
+              expected(name),
+              `${selector} keeps Boxel's ${name}`,
+            );
+          }
+          for (let [name, source] of DERIVED_TOKENS) {
+            assert.strictEqual(
+              computedProperty(selector, name),
+              computedProperty(selector, source),
+              `${selector} derives ${name} from its own ${source}`,
+            );
+          }
+        };
+
+        assertChrome('[data-test-workspace-chooser-toggle]');
+        assertChrome('[data-test-open-search-field]');
+        assertChrome('[data-test-stack-card-header]');
+
+        // the card menu renders outside the operator mode container
+        await click(
+          '[data-test-stack-card-header] [data-test-more-options-button]',
+        );
+        assertChrome('[data-test-boxel-menu-item]');
+      } finally {
+        boxelTheme.remove();
+      }
     });
   });
 });

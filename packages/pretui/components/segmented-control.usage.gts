@@ -49,7 +49,7 @@ export class SegmentedControlUsage extends Component {
         <Args.Object
           @name='options'
           @required={{true}}
-          @description="Items with a value, a label and an optional icon component to render on the selector."
+          @description="Items with a value, a label, an optional icon component to render on the selector, and an optional disabled flag. A disabled option is dimmed, skipped by the arrow keys unless the owner selects it, and announced as unavailable."
           @value={{this.viewOptions}}
         />
         <Args.String

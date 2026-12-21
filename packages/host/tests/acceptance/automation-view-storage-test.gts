@@ -13,6 +13,8 @@ import {
   AUTOMATION,
   ACTIVE,
   run,
+  runCardResponse,
+  runCardURL,
   openIsolated,
   text,
 } from '../helpers/automation-view';
@@ -315,16 +317,23 @@ module('Acceptance | automation view | storage', function (hooks) {
       .doesNotExist('nothing to total');
   });
 
-  test('Show the run opens the Runs section at the page that holds the run', async function (assert) {
+  test('Show the run opens the run that created the file as its own card', async function (assert) {
     view.answer = { status: 200, attributes: ACTIVE };
     let runsAsked: string[] = [];
     getService('network').virtualNetwork.mount(
       async (request: Request) => {
+        let card = runCardResponse(request);
+        if (card) {
+          return card;
+        }
         let url = new URL(request.url);
         if (!url.pathname.endsWith('/_automation-runs')) {
           return null;
         }
-        let page = url.searchParams.get('page') ?? '1';
+        let page =
+          url.searchParams.get('run') === 'oldest'
+            ? '2'
+            : (url.searchParams.get('page') ?? '1');
         runsAsked.push(page);
         let runs =
           page === '2' ? [run('older'), run('oldest')] : [run('newest')];
@@ -377,17 +386,15 @@ module('Acceptance | automation view | storage', function (hooks) {
       )
       .doesNotExist('a run that no longer exists has nothing to show');
     await click('[data-test-automation-storage-show-run="oldest"]');
-    await waitFor('[data-test-automation-run="oldest"]', { timeout: 10000 });
+    let card = `[data-test-stack-card="${runCardURL('oldest')}"]`;
+    await waitFor(`${card} [data-test-automation-run="oldest"]`, {
+      timeout: 10000,
+    });
     assert.strictEqual(
       runsAsked[runsAsked.length - 1],
       '2',
-      'the 22nd run is on the second page of 20',
+      'the run card reads the page that lists the run, wherever it is',
     );
-    assert
-      .dom(
-        '[data-test-automation-runs-section] [data-test-automation-run="oldest"]',
-      )
-      .exists();
   });
 
   test('a status read that changes neither the state nor the last run reads the storage no more', async function (assert) {

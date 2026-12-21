@@ -29,12 +29,54 @@ export function failedResult(): CallToolResult {
 }
 
 // The refusal as the tool's answer, recorded on the call's report by its
-// code (ADR 054 §1.2).
+// code (ADR 054 §1.2). What it tells the model to do next, and when it may
+// call again, are passed on with it.
 export function refusedResult(
   refusal: RealmRefusal,
   report: McpCallReport,
 ): CallToolResult {
   report.refused = refusal.refused;
-  let { refused, message } = refusal;
-  return { isError: true, ...toolResult({ refused, message }) };
+  let { refused, message, next, retryAfterSeconds } = refusal;
+  return {
+    isError: true,
+    ...toolResult({
+      refused,
+      message,
+      ...(next !== undefined ? { next } : {}),
+      ...(retryAfterSeconds !== undefined ? { retryAfterSeconds } : {}),
+    }),
+  };
+}
+
+// The answer to a call the handler's own limits stopped: `timed-out`, for a
+// tool that ran past the time limit and said nothing of what it knows; or
+// `result-too-large`, for a result still over the size limit of its text or
+// of its images (`over`). Each is recorded on the call's report as the
+// refusal it is.
+export function limitResult(
+  refused: 'timed-out' | 'result-too-large',
+  report: McpCallReport,
+  limit: number,
+  over: 'text' | 'images' = 'text',
+): CallToolResult {
+  report.refused = refused;
+  let answer =
+    refused === 'timed-out'
+      ? {
+          refused,
+          message: `The call did not finish within ${Math.round(limit / 1000)} seconds. It was not stopped, and anything it was writing may still be saved.`,
+          next: 'Check what the call was doing before repeating it, or ask for less.',
+        }
+      : over === 'images'
+        ? {
+            refused,
+            message: `The result's images were larger than the connector's limit of ${limit} bytes of base64.`,
+            next: 'Ask for a smaller image.',
+          }
+        : {
+            refused,
+            message: `The result was larger than the connector's limit of ${limit} bytes.`,
+            next: 'Ask for less: a narrower query, a smaller page, or fewer fields.',
+          };
+  return { isError: true, ...toolResult(answer) };
 }

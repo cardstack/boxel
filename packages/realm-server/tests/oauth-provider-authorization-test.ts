@@ -1032,6 +1032,55 @@ module(basename(import.meta.filename), function () {
       assert.true(found.body.returnOffered, '"Return" is offered');
     });
 
+    test("a confirmation-code refusal's event says what was wrong with the code, never the code", async function (assert) {
+      let other = await server.register();
+      let lines = await logLinesDuring(['boxel:oauth-provider'], async () => {
+        for (let params of [
+          boxelCLIParams({ [CONFIRMATION_CODE_PARAM]: undefined }),
+          boxelCLIParams({ [CONFIRMATION_CODE_PARAM]: '' }),
+          boxelCLIParams({ [CONFIRMATION_CODE_PARAM]: 'wdjb-mjht' }),
+          validParams(other, { [CONFIRMATION_CODE_PARAM]: CONFIRMATION_CODE }),
+        ]) {
+          await server.authorize(params);
+        }
+      });
+      let refusals = oauthEvents(lines).filter(
+        ({ event }) => event === 'authorization-refused',
+      );
+      assert.deepEqual(
+        refusals.map(({ reason, client, confirmationCode }) => ({
+          reason,
+          client,
+          confirmationCode,
+        })),
+        [
+          {
+            reason: 'confirmation-code',
+            client: BOXEL_CLI_CLIENT_ID,
+            confirmationCode: 'missing',
+          },
+          {
+            reason: 'confirmation-code',
+            client: BOXEL_CLI_CLIENT_ID,
+            confirmationCode: 'missing',
+          },
+          {
+            reason: 'confirmation-code',
+            client: BOXEL_CLI_CLIENT_ID,
+            confirmationCode: 'malformed',
+          },
+          {
+            reason: 'confirmation-code',
+            client: other,
+            confirmationCode: 'unexpected',
+          },
+        ],
+      );
+      let logged = lines.map(({ message }) => message).join('\n');
+      assert.false(logged.includes('wdjb-mjht'), 'no code is logged');
+      assert.false(logged.includes(CONFIRMATION_CODE), 'no code is logged');
+    });
+
     test("no openly registered client can take boxel-cli's client ID", async function (assert) {
       // Registration gives an ID of its own, whatever the client asks for.
       let clientId = await server.register([REDIRECT_URI], {

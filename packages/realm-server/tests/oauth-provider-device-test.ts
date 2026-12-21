@@ -778,8 +778,8 @@ module(basename(import.meta.filename), function (hooks) {
       assert.strictEqual(refused?.flow, 'device');
     });
 
-    test('a device code exchanged again is a reuse event naming its grant', async function (assert) {
-      let { session } = await user();
+    test('a device code exchanged again is a reuse event naming its grant, its client and its user', async function (assert) {
+      let { session, id: userId } = await user();
       let device = await startDeviceSignIn();
       await decide(device.user_code, session);
       assert.strictEqual((await poll(device.device_code)).status, 200);
@@ -792,6 +792,8 @@ module(basename(import.meta.filename), function (hooks) {
       let [reuse] = eventsNamed(events, 'reuse');
       assert.strictEqual(reuse?.what, 'device code');
       assert.strictEqual(reuse?.grant, pseudonym(id));
+      assert.strictEqual(reuse?.client, BOXEL_CLI_CLIENT_ID);
+      assert.strictEqual(reuse?.user, pseudonym(userId));
       assert.strictEqual(
         eventsNamed(events, 'grant-ended')[0]?.reason,
         'reuse',

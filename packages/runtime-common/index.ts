@@ -1176,7 +1176,10 @@ export interface IndexVisitReadTimings {
 // between server renders. The once-per-job phases (discovery, dependency
 // ordering, module pre-warm, the final swap) and the aggregate row-write time
 // are not attributable to a single row and live on the job result's
-// `phaseTimings` (`jobs.result.phaseTimings`) instead.
+// `phaseTimings` (`jobs.result.phaseTimings`) instead. `indexVisit` is the one
+// bucket that includes the server render: it is the whole index visit as the
+// pass waits on it, so it overlaps `renderRpc` and `totalElapsedMs` rather
+// than adding to them.
 export interface IndexVisitClientTimings {
   // Wall on the pass's critical path before the render request: from the loop
   // asking for the visit's read (the file bytes and the file-metadata
@@ -1184,6 +1187,13 @@ export interface IndexVisitClientTimings {
   // read still in flight plus building the render options.
   // `indexVisitReadMs` says how much of the read itself ran ahead.
   read?: number;
+  // The index visit's round trip as the pass waits on it: from sending the
+  // request to the prerender server to its response, the wait for a tab and
+  // the server's render included. This is the browser indexer's per-card cost.
+  // It covers the index visit alone: in a pass that also renders the HTML
+  // with the index visit (the SQLite index), the prerender-html visit that
+  // follows is not part of it.
+  indexVisit?: number;
   // Render round-trip transport: the client-observed wall of the prerender
   // visit(s) minus the server-observed `totalElapsedMs` — the request/response
   // plumbing between the indexer and the prerender server (serialization,
@@ -2103,6 +2113,7 @@ export * from './realm-operations.ts';
 export * from './published-realm-url.ts';
 export * from './realm-index-card.ts';
 export * from './cached-fetch.ts';
+export * from './definition-builder.ts';
 export * from './definition-lookup.ts';
 export * from './loader-epoch.ts';
 export * from './definitions.ts';
@@ -2218,6 +2229,7 @@ export * from './query.ts';
 export * from './query-signature.ts';
 export * from './instance-filter-matcher.ts';
 export * from './search-utils.ts';
+export type { CrossRealmReader } from './realm-index-query-engine.ts';
 export * from './search-shape.ts';
 export * from './search-resource-helpers.ts';
 import type { SearchEntryScope } from './search-entry.ts';
@@ -2265,7 +2277,10 @@ export * from './pr-manifest.ts';
 export * from './file-def-code-ref.ts';
 export * from './policy-file-def.ts';
 
-import { executableExtensions, trimExecutableExtension } from './constants.ts';
+import {
+  hasExecutableExtension,
+  trimExecutableExtension,
+} from './constants.ts';
 // Extensions covered by the realm-wide pre-warm sweep that primes the
 // modules cache before the visit loop. This is an optimization, not a
 // correctness gate: a `.ts` / `.js` file CAN host a `CardDef`
@@ -2314,6 +2329,7 @@ export type {
   RealmEventDelivery,
   FileRef,
   RealmIndexCounts,
+  RealmHostURL,
   RealmInfo,
   TokenClaims,
   RealmSession,
@@ -2403,6 +2419,7 @@ export type CreateNewCard = (
     isLinkedCard?: boolean;
     doc?: LooseSingleCardDocument;
     realmURL?: URL;
+    localDir?: LocalPath;
   },
 ) => Promise<string | undefined>;
 
@@ -2753,15 +2770,6 @@ export interface CopyCardsWithCodeRef {
 export function passInvalidatesExecutables(urls: Iterable<string>): boolean {
   for (let url of urls) {
     if (hasExecutableExtension(url)) {
-      return true;
-    }
-  }
-  return false;
-}
-
-export function hasExecutableExtension(path: string): boolean {
-  for (let extension of executableExtensions) {
-    if (path.endsWith(extension) && !path.endsWith('.d.ts')) {
       return true;
     }
   }

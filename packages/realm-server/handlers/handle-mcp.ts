@@ -30,13 +30,21 @@ import {
 } from '@cardstack/runtime-common/oauth-route-admission';
 import { createMcpHandler } from '@cardstack/mcp-server/src/handler';
 import type { RealmAccess } from '@cardstack/mcp-server/src/realm-access';
-import type { McpTool } from '@cardstack/mcp-server/src/types';
+import type {
+  Docs,
+  Limits,
+  McpHandlerOptions,
+  McpTool,
+} from '@cardstack/mcp-server/src/types';
 import {
   fetchRequestFromContext,
   setRequestText,
 } from '../middleware/index.ts';
 import { clientIdForLogs } from '../lib/oauth-provider/client-metadata-document.ts';
-import { logCallerRefused } from '../lib/oauth-provider/events.ts';
+import {
+  logCallerRefused,
+  refusedRoute,
+} from '../lib/oauth-provider/events.ts';
 import {
   mcpTelemetry,
   type RealmServerMcpCaller,
@@ -61,19 +69,31 @@ export function mcpHandler({
   issuer,
   resource,
   tools,
+  limits,
+  takeCall,
   realmAccess,
+  docs,
 }: {
   issuer: string;
   resource: OAuthResource;
   tools: readonly McpTool[];
+  // The size, time and rate limits each tool call is held to. The handler
+  // applies the size and time limits, and takes each call's token from its
+  // connection's `call` bucket through `takeCall`; `realmAccess` takes the
+  // prerender pool's buckets.
+  limits: Limits;
+  takeCall: McpHandlerOptions<RealmServerMcpCaller>['takeCall'];
   realmAccess: RealmAccess<RealmServerMcpCaller>;
+  // What `boxel_docs` serves (`lib/mcp-docs.ts`).
+  docs: Docs;
 }): (ctxt: Koa.Context) => Promise<void> {
   let handle = createMcpHandler<RealmServerMcpCaller>({
     realmAccess,
     outcomes: {},
-    limits: {},
+    limits,
+    takeCall,
     telemetry: mcpTelemetry,
-    docs: {},
+    docs,
     tools,
     // A `boxel:write` connection reads too, as its ceiling does.
     scopeIncludes: includedScopes(resource.scopes),
@@ -107,6 +127,7 @@ export function mcpHandler({
         clientIdForLogs(caller.clientId),
         'insufficient-scope',
         resource.id,
+        refusedRoute({ on: 'mcp', tool: result.tool }),
         `token refused: insufficient scope for tool ${result.tool}, resource ${resource.id}, client ${caller.clientId}`,
       );
       ctxt.status = 403;

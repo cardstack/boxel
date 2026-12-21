@@ -50,6 +50,10 @@ module(basename(import.meta.filename), function () {
       await runSharedTest(runCommandTaskTests, assert, {});
     });
 
+    test('holds a session for the innermost realm its command module is served from', async function (assert) {
+      await runSharedTest(runCommandTaskTests, assert, {});
+    });
+
     test('refuses a command that names too many realms', async function (assert) {
       await runSharedTest(runCommandTaskTests, assert, {});
     });

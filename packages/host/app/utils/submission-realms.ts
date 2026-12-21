@@ -37,9 +37,12 @@ const LINKED_FIELDS = ['specs', 'skills', 'examples', 'supportingCards'];
 // hold the whole import graph of every module the card's indexing loaded.
 // A module no such answer reaches, such as one only a spec points at, has
 // its imports walked by the tab's loader, the walk the index records a
-// module's own dependencies with. Realms the submitter's tab doesn't know
-// are left out, and so is the base realm, whose modules a submission never
-// copies.
+// module's own dependencies with. A realm is named only once the tab has
+// read from it: a card, dependency or module in a realm the submitter can't
+// read names nothing, since the command would be refused for naming that
+// realm and could read nothing there anyway. Realms the submitter's tab
+// doesn't know are left out too, and so is the base realm, whose modules a
+// submission never copies.
 export async function realmsASubmissionReads(
   listingId: string,
   {
@@ -50,18 +53,28 @@ export async function realmsASubmissionReads(
 ): Promise<string[]> {
   let listingRealm = await realm.findRealmURLOf(listingId);
   let realms = new Set<string>();
-  let noteRealmOf = async (url: string) => {
+  // `read` asks the tab to read `url` first, for a URL it hasn't read yet;
+  // a realm already named needs no second read.
+  let noteRealmOf = async (
+    url: string,
+    { read = false }: { read?: boolean } = {},
+  ) => {
     if (baseRealm.inRealm(rri(url))) {
       return;
     }
     let realmURL = await realm.findRealmURLOf(url);
     if (
-      realmURL &&
-      realmURL !== listingRealm &&
-      !baseRealm.inRealm(rri(realmURL))
+      !realmURL ||
+      realmURL === listingRealm ||
+      realms.has(realmURL) ||
+      baseRealm.inRealm(rri(realmURL))
     ) {
-      realms.add(realmURL);
+      return;
     }
+    if (read && !(await canRead(network, url))) {
+      return;
+    }
+    realms.add(realmURL);
   };
 
   let listingDoc = await fetchCardDoc(network, listingId);
@@ -95,15 +108,15 @@ export async function realmsASubmissionReads(
     let [deps, doc] = await Promise.all([
       indexedDependencies(network, realm, id),
       fetchCardDoc(network, id),
-      noteRealmOf(id),
     ]);
     for (let dep of deps) {
       reached.add(trimExecutableExtension(dep));
-      await noteRealmOf(dep);
+      await noteRealmOf(dep, { read: true });
     }
     if (!doc) {
       continue;
     }
+    await noteRealmOf(id);
     let baseUrl = doc.data.id ?? id;
     for (let module of modulesOf(doc)) {
       let moduleURL: string;
@@ -113,7 +126,7 @@ export async function realmsASubmissionReads(
         // A module specifier no realm serves names no realm.
         continue;
       }
-      await noteRealmOf(moduleURL);
+      await noteRealmOf(moduleURL, { read: true });
       modules.add(moduleURL);
     }
     for (let relationship of Object.values(doc.data.relationships ?? {})) {
@@ -152,10 +165,23 @@ export async function realmsASubmissionReads(
         continue;
       }
       reached.add(trimExecutableExtension(href));
-      await noteRealmOf(href);
+      await noteRealmOf(href, { read: true });
     }
   }
   return [...realms].sort().slice(0, MAX_SUBMISSION_REALMS);
+}
+
+// Whether the tab can read a module, card or file: its source, which a
+// realm serves for each.
+async function canRead(network: NetworkService, url: string): Promise<boolean> {
+  try {
+    let response = await network.authedFetch(url, {
+      headers: { Accept: SupportedMimeType.CardSource },
+    });
+    return response.ok;
+  } catch {
+    return false;
+  }
 }
 
 interface CardDoc {

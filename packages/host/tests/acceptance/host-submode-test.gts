@@ -2,6 +2,7 @@ import {
   click,
   fillIn,
   find,
+  focus,
   settled,
   triggerEvent,
   waitFor,
@@ -53,6 +54,7 @@ import {
 // resolve to the same value, so one const covers both.
 const publishedSpaceHost = ENV.publishedRealmBoxelSpaceDomain;
 
+import { assertAiToastButtonOnTop } from '../helpers/ai-assistant-toast';
 import { viewCardDemoCardSource } from '../helpers/cards/view-card-demo';
 import { setupMockMatrix } from '../helpers/mock-matrix';
 import { setupApplicationTest } from '../helpers/setup';
@@ -525,6 +527,166 @@ module('Acceptance | host submode', function (hooks) {
       // also be satisfied by realm info that never loaded at all.
       await click('[data-test-default-domain-checkbox]');
       assert.dom('[data-test-publish-button]').isNotDisabled();
+    });
+
+    // Answers `index-pending` until the test says indexing has finished.
+    function stubIndexingReport() {
+      let realm = getService('realm') as RealmService;
+      let original = realm.fetchPrivateDependencyReport;
+      let stub = {
+        indexing: true,
+        checks: 0,
+        restore: () => {
+          realm.fetchPrivateDependencyReport = original;
+        },
+      };
+      realm.fetchPrivateDependencyReport = async (realmURL: string) => {
+        stub.checks++;
+        return {
+          realmURL,
+          violations: [],
+          ...(stub.indexing
+            ? { publishable: false, warningTypes: ['index-pending'] }
+            : { publishable: true, warningTypes: [] }),
+        };
+      };
+      return stub;
+    }
+
+    test('the publish modal warns while the workspace is still indexing and asks again until it finishes', async function (assert) {
+      let stub = stubIndexingReport();
+      try {
+        await visitOperatorMode({
+          submode: 'host',
+          trail: [`${testRealmURL}Person/1.json`],
+        });
+        await click('[data-test-publish-realm-button]');
+        await waitFor('[data-test-index-pending-warning]');
+        assert
+          .dom('[data-test-index-pending-warning]')
+          .containsText('still indexing');
+
+        stub.indexing = false;
+        await waitFor('[data-test-recheck-clean]', { timeout: 5000 });
+        assert
+          .dom('[data-test-index-pending-warning]')
+          .doesNotExist('a report from a settled index clears the warning');
+        assert
+          .dom('[data-test-recheck-clean]')
+          .containsText('Indexing finished', 'the clean result is stated')
+          .isNotFocused('a re-check nobody asked for leaves focus alone');
+        assert.true(stub.checks >= 2, 'the modal asked again by itself');
+      } finally {
+        stub.restore();
+      }
+    });
+
+    test('the publish modal checks again on request while the workspace is still indexing', async function (assert) {
+      let stub = stubIndexingReport();
+      try {
+        await visitOperatorMode({
+          submode: 'host',
+          trail: [`${testRealmURL}Person/1.json`],
+        });
+        await click('[data-test-publish-realm-button]');
+        await waitFor('[data-test-index-pending-warning]');
+
+        stub.indexing = false;
+        await click('[data-test-index-pending-recheck]');
+        assert
+          .dom('[data-test-index-pending-warning]')
+          .doesNotExist('a report from a settled index clears the warning');
+        assert
+          .dom('[data-test-recheck-clean]')
+          .containsText('Indexing finished', 'the clean result is stated')
+          .isFocused('focus moves to the stated result');
+      } finally {
+        stub.restore();
+      }
+    });
+
+    test('a re-check that finishes later leaves focus where the person moved it', async function (assert) {
+      let stub = stubIndexingReport();
+      try {
+        await visitOperatorMode({
+          submode: 'host',
+          trail: [`${testRealmURL}Person/1.json`],
+        });
+        await click('[data-test-publish-realm-button]');
+        await waitFor('[data-test-index-pending-warning]');
+        await click('[data-test-index-pending-recheck]');
+        assert
+          .dom('[data-test-index-pending-warning]')
+          .exists('the re-check the person asked for is still indexing');
+
+        await focus('[data-test-default-domain-checkbox]');
+        stub.indexing = false;
+        await waitFor('[data-test-recheck-clean]', { timeout: 5000 });
+        assert.dom('[data-test-recheck-clean]').isNotFocused();
+        assert
+          .dom('[data-test-default-domain-checkbox]')
+          .isFocused('focus stays where the person moved it');
+      } finally {
+        stub.restore();
+      }
+    });
+
+    test('a re-check that removes the focused Check again button moves focus to the result', async function (assert) {
+      let stub = stubIndexingReport();
+      try {
+        await visitOperatorMode({
+          submode: 'host',
+          trail: [`${testRealmURL}Person/1.json`],
+        });
+        await click('[data-test-publish-realm-button]');
+        await waitFor('[data-test-index-pending-warning]');
+        await focus('[data-test-index-pending-recheck]');
+
+        stub.indexing = false;
+        await waitFor('[data-test-recheck-clean]', { timeout: 5000 });
+        assert
+          .dom('[data-test-recheck-clean]')
+          .isFocused('focus does not fall to the page');
+      } finally {
+        stub.restore();
+      }
+    });
+
+    test('the publish modal asks again only while it is open', async function (assert) {
+      // Longer than the pause between checks, in real time: the pause is not
+      // on the run loop, so settled() does not wait for it.
+      let longerThanAPause = () =>
+        new Promise((resolve) => setTimeout(resolve, 1500));
+      let stub = stubIndexingReport();
+      try {
+        await visitOperatorMode({
+          submode: 'host',
+          trail: [`${testRealmURL}Person/1.json`],
+        });
+        await waitUntil(() => stub.checks >= 1);
+        await longerThanAPause();
+        assert.strictEqual(
+          stub.checks,
+          1,
+          'the closed modal checks once and does not ask again',
+        );
+
+        await click('[data-test-publish-realm-button]');
+        await waitFor('[data-test-index-pending-warning]');
+        await waitUntil(() => stub.checks >= 3, { timeout: 5000 });
+        assert.true(stub.checks >= 3, 'the open modal asks again');
+
+        await click('[data-test-publish-realm-modal] [data-test-close-modal]');
+        let checksWhenClosed = stub.checks;
+        await longerThanAPause();
+        assert.strictEqual(
+          stub.checks,
+          checksWhenClosed,
+          'closing the modal stops the checks',
+        );
+      } finally {
+        stub.restore();
+      }
     });
 
     test('an empty selection reports itself as empty, not as unpublishable', async function (assert) {
@@ -1042,6 +1204,22 @@ module('Acceptance | host submode', function (hooks) {
 
         await click('[data-test-workspace-chooser-toggle]');
         assert.dom('[data-test-ai-assistant-panel]').exists();
+      });
+
+      test("a reply's toast shows over the dashboard", async function (assert) {
+        let roomId = mockMatrixUtils.createAndJoinRoom({
+          sender: '@testuser:localhost',
+          name: 'Background Room',
+        });
+        await openDashboardOverHostSubmode();
+        mockMatrixUtils.simulateRemoteMessage(roomId, '@aibot:localhost', {
+          body: 'A reply that arrived while the dashboard was open.',
+          msgtype: 'm.text',
+          format: 'org.matrix.custom.html',
+          isStreamingFinished: true,
+        });
+
+        await assertAiToastButtonOnTop(assert);
       });
 
       test("a new session from the dashboard's Agents flyout opens the panel on it", async function (assert) {

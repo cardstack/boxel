@@ -45,6 +45,9 @@ import {
   setupAuthEndpoints,
   setupUserSubscription,
   realmConfigCardJSON,
+  setupRealmCacheTeardown,
+  withCachedRealmSetup,
+  type RealmContents,
 } from '../helpers';
 import { viewCardDemoCardSource } from '../helpers/cards/view-card-demo';
 import { setupMockMatrix } from '../helpers/mock-matrix';
@@ -285,9 +288,14 @@ module('Acceptance | host mode tests', function (hooks) {
   hooks.afterEach(function () {
     linkHrefTo = undefined;
   });
+  // Only the `link clicks` module uses the posts and the link page, so only
+  // its realm holds them. That module sets this in its `before` hook. QUnit
+  // runs all `before` hooks ahead of the `beforeEach` that sets up the realm.
+  let withLinkPage = false;
 
   setupApplicationTest(hooks);
   setupLocalIndexing(hooks);
+  setupRealmCacheTeardown(hooks);
   setupOnSave(hooks);
 
   let mockMatrixUtils = setupMockMatrix(hooks, {
@@ -636,7 +644,74 @@ module('Acceptance | host mode tests', function (hooks) {
       };
     }
 
-    await setupAcceptanceTestRealm({
+    let linkPageContents: RealmContents = {
+      'post.gts': { Post },
+      'link-page.gts': { LinkPage },
+      'Post/trail-runner.json': {
+        data: {
+          attributes: { slug: 'trail-runner' },
+          meta: {
+            adoptsFrom: {
+              module: `${testHostModeRealmURL}post`,
+              name: 'Post',
+            },
+          },
+        },
+      },
+      'Post/twin-a.json': {
+        data: {
+          attributes: { slug: 'twin' },
+          meta: {
+            adoptsFrom: {
+              module: `${testHostModeRealmURL}post`,
+              name: 'Post',
+            },
+          },
+        },
+      },
+      'Post/twin-b.json': {
+        data: {
+          attributes: { slug: 'twin' },
+          meta: {
+            adoptsFrom: {
+              module: `${testHostModeRealmURL}post`,
+              name: 'Post',
+            },
+          },
+        },
+      },
+      'Post/jose.json': {
+        data: {
+          attributes: { slug: 'josé' },
+          meta: {
+            adoptsFrom: {
+              module: `${testHostModeRealmURL}post`,
+              name: 'Post',
+            },
+          },
+        },
+      },
+      'LinkPage/index.json': {
+        data: {
+          relationships: {
+            post: {
+              links: { self: `${testHostModeRealmURL}Post/trail-runner` },
+            },
+            twin: {
+              links: { self: `${testHostModeRealmURL}Post/twin-b` },
+            },
+          },
+          meta: {
+            adoptsFrom: {
+              module: `${testHostModeRealmURL}link-page`,
+              name: 'LinkPage',
+            },
+          },
+        },
+      },
+    };
+
+    let realmOptions: Parameters<typeof setupAcceptanceTestRealm>[0] = {
       realmURL: testHostModeRealmURL,
       mockMatrixUtils,
       permissions: {
@@ -644,6 +719,7 @@ module('Acceptance | host mode tests', function (hooks) {
       },
       contents: {
         ...SYSTEM_CARD_FIXTURE_CONTENTS,
+        ...(withLinkPage ? linkPageContents : {}),
         'pet.gts': { Pet },
         'site-not-found.gts': { SiteNotFound },
         'site-error.gts': { SiteError },
@@ -665,70 +741,6 @@ module('Acceptance | host mode tests', function (hooks) {
               adoptsFrom: {
                 module: `${testHostModeRealmURL}site-not-found`,
                 name: 'SiteNotFound',
-              },
-            },
-          },
-        },
-        'post.gts': { Post },
-        'link-page.gts': { LinkPage },
-        'Post/trail-runner.json': {
-          data: {
-            attributes: { slug: 'trail-runner' },
-            meta: {
-              adoptsFrom: {
-                module: `${testHostModeRealmURL}post`,
-                name: 'Post',
-              },
-            },
-          },
-        },
-        'Post/twin-a.json': {
-          data: {
-            attributes: { slug: 'twin' },
-            meta: {
-              adoptsFrom: {
-                module: `${testHostModeRealmURL}post`,
-                name: 'Post',
-              },
-            },
-          },
-        },
-        'Post/twin-b.json': {
-          data: {
-            attributes: { slug: 'twin' },
-            meta: {
-              adoptsFrom: {
-                module: `${testHostModeRealmURL}post`,
-                name: 'Post',
-              },
-            },
-          },
-        },
-        'Post/jose.json': {
-          data: {
-            attributes: { slug: 'josé' },
-            meta: {
-              adoptsFrom: {
-                module: `${testHostModeRealmURL}post`,
-                name: 'Post',
-              },
-            },
-          },
-        },
-        'LinkPage/index.json': {
-          data: {
-            relationships: {
-              post: {
-                links: { self: `${testHostModeRealmURL}Post/trail-runner` },
-              },
-              twin: {
-                links: { self: `${testHostModeRealmURL}Post/twin-b` },
-              },
-            },
-            meta: {
-              adoptsFrom: {
-                module: `${testHostModeRealmURL}link-page`,
-                name: 'LinkPage',
               },
             },
           },
@@ -925,7 +937,15 @@ module('Acceptance | host mode tests', function (hooks) {
           iconURL: '/test-fixtures/realm-images/boxel-logo.png',
         }),
       },
-    });
+    };
+
+    // The realm is indexed once per module and restored from a snapshot for
+    // each later test. A realm that also holds the link page has a cache key
+    // of its own.
+    await withCachedRealmSetup(
+      withLinkPage ? 'with link page' : 'without link page',
+      () => setupAcceptanceTestRealm(realmOptions),
+    );
 
     setActiveRealms([testHostModeRealmURL]);
   });
@@ -991,14 +1011,15 @@ module('Acceptance | host mode tests', function (hooks) {
   });
 
   test('host mode fetches the card head from the search API and injects it', async function (assert) {
-    // The published page talks to its realm server directly (cookie creds), so
-    // the head prefetch goes through the global fetch rather than the virtual
-    // network. Intercept the head query, assert its shape, and answer with a
-    // entry doc whose `html` resource carries the head markup so the
-    // injection path is exercised end-to-end.
+    // The head prefetch goes to the realm server through the global fetch
+    // rather than the virtual network. Intercept the head query, assert where
+    // it went and its shape, and answer with an entry doc whose `html`
+    // resource carries the head markup so the injection path is exercised
+    // end-to-end.
     let cardUrl = `${testHostModeRealmURL}Pet/mango`;
     let htmlId = `${cardUrl}#head#${testHostModeRealmURL}pet/Pet`;
     let capturedHeadQuery: any;
+    let capturedHeadSearchURL: string | undefined;
     let realFetch = globalThis.fetch;
     globalThis.fetch = async (input: any, init?: any) => {
       let url = typeof input === 'string' ? input : (input?.url ?? '');
@@ -1006,6 +1027,7 @@ module('Acceptance | host mode tests', function (hooks) {
         let body = JSON.parse(init.body);
         if (body?.filter?.eq?.htmlQuery) {
           capturedHeadQuery = body;
+          capturedHeadSearchURL = url;
           return new Response(
             JSON.stringify({
               data: [
@@ -1050,6 +1072,15 @@ module('Acceptance | host mode tests', function (hooks) {
 
     try {
       await visit('/test/Pet/mango.json');
+
+      // A realm mounted at `/` on its host URL owns `/_federated-search`
+      // there, so the head search must not go to the host URL's origin.
+      assert.ok(capturedHeadSearchURL, 'the head search was sent');
+      assert.notStrictEqual(
+        new URL(capturedHeadSearchURL ?? 'about:blank').origin,
+        new URL(testHostModeRealmURL).origin,
+        'searches the realm server, not the host URL',
+      );
 
       // The request is the head query: html-only fieldset, the `head`
       // htmlQuery, scoped to the visited card.
@@ -2405,6 +2436,14 @@ module('Acceptance | host mode tests', function (hooks) {
       let mango = `[data-test-host-mode-card="${testHostModeRealmURL}Pet/mango"]`;
       let searches = () => lookups.filter((l) => l.endsWith('_search')).length;
       let pageURL: string;
+
+      hooks.before(function () {
+        withLinkPage = true;
+      });
+
+      hooks.after(function () {
+        withLinkPage = false;
+      });
 
       hooks.beforeEach(async function () {
         leftToBrowser = [];

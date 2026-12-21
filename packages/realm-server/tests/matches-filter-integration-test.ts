@@ -5,6 +5,7 @@ import { basename } from 'path';
 import type { PgAdapter } from '@cardstack/postgres';
 import {
   IndexQueryEngine,
+  MAX_FILTER_DEPTH,
   param,
   query,
   rri,
@@ -171,6 +172,31 @@ module(basename(import.meta.filename), function () {
           } as unknown as Parameters<typeof engine.searchCards>[1]['filter'],
         }),
         /a filter may use only one operator, but found "eq", "contains"/,
+      );
+    });
+
+    test('compiles a filter as deep as a policy-scoped search can nest one, and refuses one deeper', async function (assert) {
+      // A query-backed field's query reaches the engine without `assertQuery`,
+      // and a policy-scoped search composes filters deeper than a request may
+      // send, so the engine holds its own bound of twice `MAX_FILTER_DEPTH`.
+      let nested = (levels: number) => {
+        let filter: Parameters<typeof engine.searchCards>[1]['filter'] = {
+          matches: 'mango',
+        };
+        for (let level = 2; level <= levels; level++) {
+          filter = { every: [filter!] };
+        }
+        return filter;
+      };
+      let { meta } = await engine.searchCards(new URL(testRealmURL), {
+        filter: nested(2 * MAX_FILTER_DEPTH),
+      });
+      assert.strictEqual(meta.page.total, 1, 'a filter 20 levels deep matches');
+      await assert.rejects(
+        engine.searchCards(new URL(testRealmURL), {
+          filter: nested(2 * MAX_FILTER_DEPTH + 1),
+        }),
+        /a filter may nest at most 20 levels deep/,
       );
     });
 

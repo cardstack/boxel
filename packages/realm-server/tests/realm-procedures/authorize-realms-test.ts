@@ -17,12 +17,17 @@ import type {
 } from '@cardstack/runtime-common/realm-procedures/requester';
 import type { PgAdapter } from '@cardstack/postgres';
 import {
-  authorizeRealms,
-  type AdmitAnonymous,
+  admitAnonymousCallers,
+  clearRealms,
+  isAnonymousPending,
   type RealmsClearance,
   type UnreadableRealms,
 } from '../../realm-procedures/authorize-realms.ts';
 import { setupDB } from '../helpers/index.ts';
+import {
+  boxelApiResource,
+  buildRegistry,
+} from '../../lib/oauth-provider/registry.ts';
 
 // ============================================================================
 // The realm server's clearance for a request naming several realms, judged
@@ -48,6 +53,7 @@ const ALL = [PRIVATE, PUBLIC, MEMBERS, OWN, ARCHIVED];
 const OWNER = '@owner:localhost';
 const LEE = '@lee:localhost';
 const ISSUED_AT = 1_700_000_000;
+const BOXEL_API = boxelApiResource(buildRegistry(SERVER), SERVER);
 
 function user(fields: Partial<UserRequester> = {}): UserRequester {
   return {
@@ -103,17 +109,42 @@ module(`realm-procedures/${basename(import.meta.filename)}`, function (hooks) {
     },
   });
 
-  function host(admitAnonymous?: AdmitAnonymous) {
-    return {
-      dbAdapter: db,
-      matrixServerName: 'localhost',
-      ...(admitAnonymous ? { admitAnonymous } : {}),
-    };
-  }
+  // Asks each of the given realms whether its policy admits a caller who
+  // isn't signed in, answering with the caller each admitted.
+  type AdmitAnonymous = (
+    realms: string[],
+  ) => Promise<Map<string, AnonymousCaller>>;
 
   interface Options {
     unreadableRealms?: UnreadableRealms;
+    // Given, a caller who presented no credential is left pending by
+    // `clearRealms` and finished with what these realms' policies admit, as
+    // Clear and the federated search do between them.
     admitAnonymous?: AdmitAnonymous;
+  }
+
+  async function authorize(
+    requester: Requester,
+    realms: string[],
+    { unreadableRealms, admitAnonymous }: Options,
+  ) {
+    let outcome = await clearRealms(
+      requester,
+      realms,
+      { dbAdapter: db, matrixServerName: 'localhost' },
+      {
+        ...(unreadableRealms ? { unreadableRealms } : {}),
+        deferAnonymousAdmission:
+          unreadableRealms === 'carry' && admitAnonymous !== undefined,
+      },
+    );
+    if (isRefusal(outcome) || !isAnonymousPending(outcome)) {
+      return outcome;
+    }
+    return admitAnonymousCallers(
+      outcome,
+      await admitAnonymous!(outcome.askable),
+    );
   }
 
   async function cleared(
@@ -121,12 +152,7 @@ module(`realm-procedures/${basename(import.meta.filename)}`, function (hooks) {
     realms: string[],
     options: Options = {},
   ): Promise<RealmsClearance> {
-    let outcome = await authorizeRealms(
-      requester,
-      realms,
-      host(options.admitAnonymous),
-      { unreadableRealms: options.unreadableRealms },
-    );
+    let outcome = await authorize(requester, realms, options);
     if (isRefusal(outcome)) {
       throw new Error(`refused: ${outcome.kind}: ${outcome.message}`);
     }
@@ -138,20 +164,15 @@ module(`realm-procedures/${basename(import.meta.filename)}`, function (hooks) {
     realms: string[],
     options: Options = {},
   ) {
-    let outcome = await authorizeRealms(
-      requester,
-      realms,
-      host(options.admitAnonymous),
-      { unreadableRealms: options.unreadableRealms },
-    );
+    let outcome = await authorize(requester, realms, options);
     if (!isRefusal(outcome)) {
       throw new Error(
         `not refused: readable ${outcome.readable.join(', ')}; scoped ${outcome.scoped.join(', ')}`,
       );
     }
-    // The reason is what the HTTP mapper answers from, and the middleware
-    // answers an insufficient refusal with 403 and every other with 401, so
-    // the two must agree.
+    // The reason is what the HTTP mapper (`answerRefusal`) answers from:
+    // 403 for a known user whose permission fell short, 401 for every other
+    // refusal, so the two must agree.
     let expectedCode =
       outcome.kind === 'insufficient' ? 'forbidden' : 'authentication-required';
     if (outcome.reason.code !== expectedCode) {
@@ -220,7 +241,11 @@ module(`realm-procedures/${basename(import.meta.filename)}`, function (hooks) {
       let clearance = await cleared(
         user({
           via: 'oauth',
-          oauth: { clientId: 'boxel-cli', scopes: ['boxel:read'] },
+          oauth: {
+            clientId: 'boxel-cli',
+            scopes: ['boxel:read'],
+            resourceScopes: BOXEL_API.scopes,
+          },
           limits: { ceiling: 'read' },
         }),
         [OWN, PRIVATE],
@@ -236,7 +261,11 @@ module(`realm-procedures/${basename(import.meta.filename)}`, function (hooks) {
       let clearance = await cleared(
         user({
           via: 'tab',
-          oauth: { clientId: 'boxel-cli', scopes: ['boxel:write'] },
+          oauth: {
+            clientId: 'boxel-cli',
+            scopes: ['boxel:write'],
+            resourceScopes: BOXEL_API.scopes,
+          },
           limits: { ceiling: 'read', tabPurpose: 'capture' },
         }),
         ALL,

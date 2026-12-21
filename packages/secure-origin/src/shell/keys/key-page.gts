@@ -785,11 +785,18 @@ class Keys extends Component<{ Args: { api: KeysWindowAPI } }> {
     });
   }
 
-  // The approve page for the automation, which gathers every operation the
-  // user's approval is missing for, and comes back here once done.
-  private openApproval = (notice: KeyApprovalNotice) => {
+  // The approve page for the automations, which gathers every operation the
+  // user's approval is missing for, in one confirmation, and comes back here
+  // once done.
+  private openApproval = (notices: KeyApprovalNotice[]) => {
     let fragment = new URLSearchParams({
-      automation: notice.automation,
+      ...(notices.length > 1
+        ? {
+            automations: notices
+              .map((n) => encodeURIComponent(n.automation))
+              .join(','),
+          }
+        : { automation: notices[0].automation }),
       then: 'keys',
     });
     navigation.assign(withWayBack(`${pageURL('approve')}#${fragment}`));

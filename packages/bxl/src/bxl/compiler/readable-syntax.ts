@@ -68,6 +68,9 @@ interface PathCompileResult extends CompileChunk {
   valueScope?: ReadableSchema;
   arrayItemScope?: ReadableSchema;
   openMaterialized?: boolean;
+  // A following `.field` maps over the suffix's items, as it does after
+  // an array-kind field.
+  pendingImplicitArray?: boolean;
 }
 
 interface FieldResolution {
@@ -415,6 +418,11 @@ export const BXL_FORMULA_FUNCTIONS = FORMULA_FUNCTIONS;
 const LOWERCASE_BXL_HELPERS = new Set([
   'between',
   'implies',
+  // The JavaScript-semantics helpers (`bridge/js-semantics-native.ts`).
+  'js_add',
+  'js_round',
+  'js_string',
+  'js_truthy',
   'like',
   'nonempty',
   'overlaps',
@@ -424,6 +432,22 @@ const LOWERCASE_BXL_HELPERS = new Set([
 ]);
 
 export const BXL_COMMA_ARGUMENT_HELPERS = LOWERCASE_BXL_HELPERS;
+
+/**
+ * The card-input builtins (`bridge/card-input-native.ts`), keyed by their
+ * lower-cased name. They dispatch as helpers, so a formula may separate
+ * their arguments with commas as it does an Excel function's, and any
+ * casing reaches the one camelCase name the registry holds.
+ */
+const CARD_INPUT_HELPERS = new Map(
+  [
+    'cardDisplayName',
+    'cardMeta',
+    'formatNumber',
+    'markdownText',
+    'resolveURL',
+  ].map((name) => [name.toLowerCase(), name]),
+);
 
 const REMOVED_STRING_WORD_OPERATORS = new Set([
   'CONTAINS',
@@ -679,6 +703,11 @@ export function dispatchReadableFunctionCall({
   const validationName = canonicalValidationFunctionName(name, explicitArity);
   if (validationName) {
     return { name: validationName, dialect: 'bxl-helper' };
+  }
+
+  const cardInputName = CARD_INPUT_HELPERS.get(lower);
+  if (cardInputName) {
+    return { name: cardInputName, dialect: 'bxl-helper' };
   }
 
   if (LOWERCASE_BXL_HELPERS.has(lower) || lower === 'all' || lower === 'any') {
@@ -1327,6 +1356,17 @@ type SelectorUnionTerm =
       endExpr: string;
     };
 
+// What every slice suffix (`[a:b]`, `[N..M]`, `[#N..#M]`) reports to the
+// path loop. A slice keeps its base's type, since jq slices strings and
+// arrays alike, so it can't open a materialized array: that form iterates
+// the slice with `[]`, which a string refuses. Any open array in the base
+// is closed by the slice, and a following `.field` maps over the slice's
+// items through the implicit-array path, as it does after an array field.
+const SLICE_RESULT = {
+  openMaterialized: false,
+  pendingImplicitArray: true,
+} as const;
+
 function hasUnclosedMaterializedArray(source: string): boolean {
   const opens = [...source].filter((char) => char === '[').length;
   const closes = [...source].filter((char) => char === ']').length;
@@ -1739,7 +1779,7 @@ interface PredicateCompileContext {
   itemScope?: ReadableSchema;
   rootScope?: ReadableSchema;
   rootPathPrefix?: string;
-  bindings?: Iterable<string>;
+  bindings?: Iterable<[string, string]>;
 }
 
 function compileValue(
@@ -2030,7 +2070,7 @@ class Compiler {
       schema?: ReadableSchema;
       rootPathPrefix?: string;
       itemScope?: ReadableSchema;
-      bindings?: Iterable<string>;
+      bindings?: Iterable<[string, string]>;
     },
     start = 0,
     end = tokens.length,
@@ -2041,7 +2081,7 @@ class Compiler {
     this.schema = options.schema;
     this.rootPathPrefix = options.rootPathPrefix;
     this.constructorItemScope = options.itemScope;
-    this.bindings = new Set(options.bindings ?? []);
+    this.bindings = new Map(options.bindings ?? []);
   }
 
   private readonly rootPathPrefix?: string;
@@ -2049,7 +2089,10 @@ class Compiler {
   // (which is the root for bare-ident lookup). Gets mutated during a
   // pipeline: after `|`, `.` points at the prior stream's element scope.
   private readonly constructorItemScope?: ReadableSchema;
-  private readonly bindings: Set<string>;
+  // Names in scope that shadow field labels, mapped to the jq they compile
+  // to: a LET name becomes the variable `$name`, and a `def` parameter
+  // stays the bare filter `name`.
+  private readonly bindings: Map<string, string>;
 
   compile(scope = this.schema): CompileChunk {
     const parts: string[] = [];
@@ -2078,6 +2121,17 @@ class Compiler {
           streamItemScope = undefined;
         }
         continue;
+      }
+
+      if (token.type === 'ident' && token.value === 'def') {
+        const def = this.tryCompileDef(scope, readableRootPrefix, itemScope);
+        if (def) {
+          appendPart(parts, def.source);
+          warnings.push(...def.warnings);
+          changed = changed || def.changed;
+          needsRootBinding = needsRootBinding || Boolean(def.needsRootBinding);
+          continue;
+        }
       }
 
       if (isIdent(token, 'not')) {
@@ -2433,7 +2487,7 @@ class Compiler {
     }
 
     const warnings: ReadableSyntaxWarning[] = [];
-    const nextBindings = new Set(this.bindings);
+    const nextBindings = new Map(this.bindings);
     const compiledBindings: { name: string; value: CompileChunk }[] = [];
     let needsRootBinding = false;
 
@@ -2454,7 +2508,7 @@ class Compiler {
       compiledBindings.push({ name, value });
       warnings.push(...value.warnings);
       needsRootBinding = needsRootBinding || Boolean(value.needsRootBinding);
-      nextBindings.add(name);
+      nextBindings.set(name, `$${name}`);
     }
 
     const bodyRange = ranges[ranges.length - 1];
@@ -2476,6 +2530,11 @@ class Compiler {
     for (const binding of [...compiledBindings].reverse()) {
       source = `(${binding.value.source}) as $${binding.name} | ${source}`;
     }
+    // Parenthesized, the bindings stay inside the LET: `E as $x | body`
+    // binds all of E up to the nearest `,` or `|`, so `1 + LET(...)` would
+    // otherwise bind `1 + ...`, and an operator after the LET would join
+    // its body.
+    source = `(${source})`;
 
     return {
       source,
@@ -2484,6 +2543,131 @@ class Compiler {
       streamItemScope: body.streamItemScope,
       needsRootBinding,
     };
+  }
+
+  // `def name(a; $b): body;` — the head is emitted as written, never as
+  // field paths, and the body is compiled with the parameters bound, so a
+  // parameter shadows a field label of the same name. A helper can't know
+  // the labels of every card that calls it. The parameters go out of scope
+  // at the `;` that ends the definition. Returns null, leaving the tokens to
+  // the ordinary path, when the head isn't a well-formed definition.
+  private tryCompileDef(
+    scope: ReadableSchema | undefined,
+    rootPathPrefix?: string,
+    itemScope?: ReadableSchema,
+  ): CompileChunk | null {
+    const nameToken = this.tokens[this.index + 1];
+    if (nameToken?.type !== 'ident') {
+      return null;
+    }
+    let cursor = this.index + 2;
+    const params: string[] = [];
+    if (this.tokens[cursor]?.value === '(') {
+      const close = findMatching(this.tokens, cursor);
+      if (close >= this.end) {
+        return null;
+      }
+      for (const [start, end] of splitCallArguments(
+        this.tokens,
+        cursor + 1,
+        close,
+        ';',
+      )) {
+        const param = this.tokens[start];
+        if (
+          end - start !== 1 ||
+          (param.type !== 'ident' && param.type !== 'var')
+        ) {
+          return null;
+        }
+        params.push(param.value);
+      }
+      cursor = close + 1;
+    }
+    if (this.tokens[cursor]?.value !== ':') {
+      return null;
+    }
+    const bodyStart = cursor + 1;
+    const bodyEnd = this.findDefEnd(bodyStart);
+    if (bodyEnd === undefined) {
+      return null;
+    }
+
+    // A helper with parameters is spelled the way the function dispatch spells
+    // a call of the same shape (`abs(x)` becomes `ABS`), so the definition and
+    // its calls name the same filter. A zero-arity helper is called as a bare
+    // name, which is bound like a parameter: in its own body, for recursion,
+    // and in the rest of the enclosing expression, where it would otherwise
+    // read a field spelled like it.
+    const name = params.length
+      ? analyzeReadableFunctionCall(this.tokens, this.index + 1)!.dispatch.name
+      : nameToken.value;
+    if (!params.length) {
+      this.bindings.set(name, name);
+    } else if (
+      formatFunctionCallSource(
+        name,
+        params.map((source) => ({ source, changed: false, warnings: [] })),
+      ) !== `${name}(${params.join('; ')})`
+    ) {
+      // Calls to a variadic builtin pack their arguments into one array
+      // (`sum(a; b)` becomes `SUM([a, b])`), so they would reach the builtin
+      // instead of a helper defined with separate parameters.
+      throw new ReadableSyntaxError(
+        `def ${nameToken.value} with ${params.length} parameters would be shadowed by the builtin ${name}, whose calls pack their arguments into one array. Rename the helper.`,
+      );
+    }
+
+    const bindings = new Map(this.bindings);
+    for (const param of params) {
+      // A `$x` parameter binds only the variable `$x` in BXL's evaluator,
+      // which can't collide with a label; a bare `x` is still a field there.
+      if (!param.startsWith('$')) {
+        bindings.set(param, param);
+      }
+    }
+    const body = new Compiler(
+      this.tokens,
+      { schema: this.schema, rootPathPrefix, itemScope, bindings },
+      bodyStart,
+      bodyEnd,
+    ).compile(scope);
+    this.index = bodyEnd + 1;
+
+    const head = params.length ? `${name}(${params.join('; ')})` : name;
+    return {
+      source: `def ${head}: ${body.source};`,
+      changed: body.changed,
+      warnings: body.warnings,
+      needsRootBinding: body.needsRootBinding,
+    };
+  }
+
+  // The `;` that closes a definition whose body starts at `start`: the first
+  // top-level `;` once every `def` nested in the body has taken its own.
+  private findDefEnd(start: number): number | undefined {
+    let depth = 0;
+    let openDefs = 1;
+    for (let index = start; index < this.end; index++) {
+      const token = this.tokens[index];
+      if (token.type === 'punc' && '([{'.includes(token.value)) {
+        depth++;
+      } else if (token.type === 'punc' && ')]}'.includes(token.value)) {
+        depth--;
+      } else if (
+        depth === 0 &&
+        token.type === 'ident' &&
+        token.value === 'def'
+      ) {
+        openDefs++;
+      } else if (depth === 0 && token.type === 'punc' && token.value === ';') {
+        openDefs--;
+        if (openDefs === 0) {
+          return index;
+        }
+      }
+    }
+    return undefined;
   }
 
   private letBindingName(range: [number, number]): string {
@@ -2518,9 +2702,10 @@ class Compiler {
     let needsRootBinding = false;
     // Set by an initial or chained field-resolve whose field is an
     // `array`-kind. A following `.field` suffix will then auto-iterate
-    // — see implicit [all] logic below. Any explicit `[...]` suffix
-    // (including `[all]`, `[row N]`, slices, predicates) clears the
-    // flag since the user has committed to a specific indexing shape.
+    // — see implicit [all] logic below. An explicit `[...]` suffix
+    // (`[all]`, `[row N]`, predicates) clears the flag, since the user
+    // has committed to a specific indexing shape. A slice sets it
+    // instead, so a following `.field` maps over the slice's items.
     let pendingImplicitArray = false;
 
     // `.field` and `?.field` resolve against the current `.` scope
@@ -2573,10 +2758,20 @@ class Compiler {
       arrayItemScope = resolved?.arrayItemScope;
       pendingImplicitArray = Boolean(resolved?.field.kind === 'array');
       changed = true;
-    } else if (first?.type === 'ident' && this.bindings.has(first.value)) {
-      out = `$${first.value}`;
+    } else if (
+      first?.type === 'ident' &&
+      this.bindings.has(first.value) &&
+      // A bound name shadows a field label of the same spelling, but a
+      // multi-word label that merely starts with it (`Discount Percent`
+      // beside a parameter `discount`) is still the field.
+      !this.readsMultiWordLabel(
+        itemScope && itemScope !== scope ? itemScope : scope,
+        scope,
+      )
+    ) {
+      out = this.bindings.get(first.value)!;
       this.index++;
-      changed = true;
+      changed = out !== first.value;
     } else {
       // Once `.` has moved to a nested item (a predicate, map/select
       // argument, or the RHS of a stream-producing pipe), readable bare
@@ -2637,8 +2832,9 @@ class Compiler {
         // `[.lineItems[].lineTotal]`, matching the explicit `[all]` form.
         // `materialized = true` ensures the outer path loop closes the
         // bracket at end-of-path. `pendingImplicitArray` is cleared by
-        // any `[...]` suffix, so `"Line Item"[row 4].Quantity` stays
-        // single-element as the user intended.
+        // any `[...]` suffix other than a slice, so
+        // `"Line Item"[row 4].Quantity` stays single-element as the user
+        // intended, while `"Line Item"[0:2].SKU` maps over the slice.
         if (pendingImplicitArray && !materialized) {
           out = `[${out}[]`;
           materialized = true;
@@ -2689,9 +2885,10 @@ class Compiler {
         arrayItemScope = suffix.arrayItemScope;
         streamItemScope = suffix.streamItemScope ?? streamItemScope;
         materialized = suffix.openMaterialized ?? materialized;
-        // Explicit `[...]` — user committed to an indexing shape, so the
-        // implicit-array flag no longer applies.
-        pendingImplicitArray = false;
+        // An explicit `[...]` commits to an indexing shape, so the
+        // implicit-array flag no longer applies — except after a slice,
+        // whose result maps a following `.field` over its items.
+        pendingImplicitArray = suffix.pendingImplicitArray ?? false;
         continue;
       }
 
@@ -2720,6 +2917,17 @@ class Compiler {
         needsRootBinding ||
         Boolean(rootPathPrefix && out.includes(rootPathPrefix)),
     };
+  }
+
+  private readsMultiWordLabel(
+    scope: ReadableSchema | undefined,
+    fallbackScope?: ReadableSchema,
+  ): boolean {
+    const start = this.index;
+    this.readLabelToken(scope, fallbackScope);
+    const multiWord = this.index - start > 1;
+    this.index = start;
+    return multiWord;
   }
 
   private readLabelToken(
@@ -3039,15 +3247,9 @@ class Compiler {
           );
         }
 
-        // Always route through the `as $__seq` template, even for purely
-        // front-anchored ranges like `[#1..#3]`. The direct form
-        // `arr[a:b][]` is theoretically valid jq but the bundled native-
-        // jq parser mis-handles immediate post-slice iteration when it
-        // appears mid-pipeline (it can mis-bind the trailing `.field`
-        // access as if the iterator emitted a string, producing
-        // "Cannot index string with string"). The seq-binding template
-        // emits one extra `as $__seq | $__seq[...][...]` indirection
-        // that the parser handles reliably, and the cost is one binding.
+        // A range is a slice, so it yields a value the same shape as its
+        // base: a string for a string, an array for an array. The base is
+        // bound to `$__seq` because the endpoints read its length.
         const closedBase = hasUnclosedMaterializedArray(base)
           ? `${base}]`
           : base;
@@ -3055,16 +3257,16 @@ class Compiler {
         const lengthExpr = `(${seqVar} | length)`;
         return {
           source:
-            `[(${closedBase}) as ${seqVar} | ` +
+            `((${closedBase}) as ${seqVar} | ` +
             `${seqVar}[${selectorRangeStartExpr(startEndpoint, lengthExpr)}:` +
-            `${selectorRangeEndExpr(endEndpoint, lengthExpr)}][]`,
+            `${selectorRangeEndExpr(endEndpoint, lengthExpr)}])`,
           changed: true,
           warnings: [],
           next: this.index,
           valueScope: item,
           arrayItemScope: item,
           streamItemScope: item,
-          openMaterialized: true,
+          ...SLICE_RESULT,
         };
       }
     }
@@ -3094,22 +3296,18 @@ class Compiler {
     const humanIndex = indexTextFromHumanIndex(inner);
     if (humanIndex !== undefined) {
       if (humanIndex.includes(':')) {
-        // Same parser hazard as the `[#N..#M]` front-anchored branch
-        // above — emitting `arr[a:b][]` directly trips the bundled
-        // native-jq parser when a trailing `.field` access follows.
-        // Bind the array first, then slice/iterate via $__seq.
         const closedBase = hasUnclosedMaterializedArray(base)
           ? `${base}]`
           : base;
         return {
-          source: `[(${closedBase}) as $__seq | $__seq[${humanIndex}][]`,
+          source: `((${closedBase}) as $__seq | $__seq[${humanIndex}])`,
           changed: true,
           warnings: [],
           next: this.index,
           valueScope: item,
           arrayItemScope: item,
           streamItemScope: item,
-          openMaterialized: true,
+          ...SLICE_RESULT,
         };
       }
 
@@ -3164,20 +3362,16 @@ class Compiler {
         rootPathPrefix,
         bindings: this.bindings,
       }).compile(currentScope);
-      // Bind the base first; emitting `arr[a:b][]` directly trips the
-      // bundled native-jq parser when a trailing `.field` access follows
-      // ("Cannot index string with string"). Same workaround as the
-      // `[#N..#M]` branch above.
       const closedBase = hasUnclosedMaterializedArray(base) ? `${base}]` : base;
       return {
-        source: `[(${closedBase}) as $__seq | $__seq[${compiled.source}][]`,
+        source: `((${closedBase}) as $__seq | $__seq[${compiled.source}])`,
         changed: compiled.changed,
         warnings: compiled.warnings,
         next: this.index,
         valueScope: item,
         arrayItemScope: item,
         streamItemScope: item,
-        openMaterialized: true,
+        ...SLICE_RESULT,
         needsRootBinding: compiled.needsRootBinding,
       };
     }

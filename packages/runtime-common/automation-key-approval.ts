@@ -2,15 +2,17 @@
 // they let one automation use one of their bindings, and how a later version
 // of the automation is compared with it.
 //
-// An automation's *version* is what the key's owner can judge. Its
-// *capability* is who pays, the operations it declares, its script, its
-// params and the webhooks that can start it; its caps bound how much each
-// run, day and month may spend. An approval *matches* the automation when
-// the capability is the same and no cap is higher than the approved one: a
-// lower cap spends less, so it asks nothing again. The schedule (each
-// trigger's label, timing and run count) is part of the version only as
-// information an approval shows, and no change to it asks again. A version
-// that changes back to an approved one matches again.
+// An automation's *version* is what the key's owner can judge. Its *scope*
+// is who pays, the operations it declares and the webhooks that can start
+// it; its caps bound how much each run, day and month may spend. An approval
+// *matches* the automation when the scope is the same and no cap is higher
+// than the approved one: a lower cap spends less, so it asks nothing again.
+// The script and the params are part of the version, but not of the scope:
+// an edit to them stays within the calls, keys and caps the owner approved,
+// so it asks nothing again (ADR 039 §1.6). The schedule (each trigger's
+// label, timing and run count) is part of the version only as information an
+// approval shows, and no change to it asks again. A version that changes back
+// to an approved one matches again.
 //
 // The records live beside the bindings, in `automation_key_approvals`, which
 // the realm server writes and reads (`lib/automation-key-approvals.ts`). This
@@ -62,9 +64,13 @@ export interface AutomationVersionKey {
 }
 
 // A version computed from an automation's card and script, which always
-// carries its capability.
+// carries its capability. `capability.key` is the scope key (`scopeKeyOf`),
+// which approvals match on. `legacyCapabilityKey` (`capabilityKeyOf`) is
+// written beside it into the older `capability_key` columns, which a realm
+// server still running the previous release matches on.
 export type CurrentAutomationVersionKey = {
   capability: { key: string; caps: AutomationCaps };
+  legacyCapabilityKey: string;
 };
 
 // What a confirmation names as the version its approve page was opened on:
@@ -328,15 +334,58 @@ export async function capabilityKeyOf(
   );
 }
 
+// The SHA-256 of the version's scope: who pays, which operations it
+// declares, and which webhooks can start it, sorted. An approval matches on
+// the scope and the caps. The script and the params are left out: a change
+// to them stays within the requests, keys and caps the key's owner approved,
+// so it runs on without asking again.
+// The migration that adds `scope_key` computes the same key from each
+// approval's recorded `version`.
+export async function scopeKeyOf(
+  version: Pick<AutomationVersion, 'payer' | 'operations' | 'triggers'>,
+): Promise<string> {
+  return await sha256Hex(
+    JSON.stringify([
+      version.payer,
+      version.operations,
+      webhookPathsOf(version.triggers),
+    ]),
+  );
+}
+
+function webhookPathsOf(triggers: AutomationVersion['triggers']): string[] {
+  return [
+    ...new Set(
+      triggers
+        .map(({ webhookPath }) => webhookPath)
+        .filter((path): path is string => typeof path === 'string'),
+    ),
+  ].sort();
+}
+
 export async function versionKeyOf(
   version: AutomationVersion,
 ): Promise<CurrentAutomationVersionKey> {
   return {
     capability: {
-      key: await capabilityKeyOf(version),
+      key: await scopeKeyOf(version),
       caps: version.caps,
     },
+    legacyCapabilityKey: await capabilityKeyOf(version),
   };
+}
+
+// Whether a cap is above the ceiling an approval's `caps` column records for
+// it. A ceiling the column doesn't name, or names as no limit, bounds nothing; a cap
+// that is no limit, or missing, is above any ceiling.
+export function capAboveCeiling(
+  cap: number | null | undefined,
+  ceiling: number | null | undefined,
+): boolean {
+  if (ceiling === null || ceiling === undefined) {
+    return false;
+  }
+  return !(typeof cap === 'number' && cap <= ceiling);
 }
 
 // Whether every cap in `current` is at or below its ceiling in `approved`.
@@ -344,14 +393,9 @@ export function capsWithin(
   current: AutomationCapCeilings,
   approved: AutomationCapCeilings,
 ): boolean {
-  return AUTOMATION_CAP_NAMES.every((name) => {
-    let ceiling = approved[name];
-    if (ceiling === null || ceiling === undefined) {
-      return true;
-    }
-    let cap = current[name];
-    return typeof cap === 'number' && cap <= ceiling;
-  });
+  return AUTOMATION_CAP_NAMES.every(
+    (name) => !capAboveCeiling(current[name], approved[name]),
+  );
 }
 
 // Whether an approval of `approved` matches the automation at `current`:
@@ -415,7 +459,7 @@ export async function readApprovedVersions(
     return [];
   }
   let rows = await querier([
-    'SELECT a.capability_key, a.caps FROM automation_key_approvals a JOIN key_bindings b ON b.id = a.binding_id WHERE a.automation_id =',
+    'SELECT a.scope_key, a.caps FROM automation_key_approvals a JOIN key_bindings b ON b.id = a.binding_id WHERE a.automation_id =',
     param(automationId),
     'AND b.realm_url =',
     param(realmURL),
@@ -436,7 +480,7 @@ export async function readApprovedVersions(
   ]);
   return rows.map((row) =>
     recordedVersionKey({
-      capabilityKey: row.capability_key,
+      capabilityKey: row.scope_key,
       caps: row.caps,
     }),
   );

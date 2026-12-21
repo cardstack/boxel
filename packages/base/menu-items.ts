@@ -8,6 +8,7 @@ import {
 import CopyCardAsMarkdownTool from '@cardstack/boxel-host/commands/copy-card-as-markdown';
 import CopyCardCommand from '@cardstack/boxel-host/commands/copy-card';
 import GenerateExampleCardsTool from '@cardstack/boxel-host/commands/generate-example-cards';
+import OpenCardHistoryTool from '@cardstack/boxel-host/commands/open-card-history';
 import OpenCreateListingModalTool from '@cardstack/boxel-host/commands/open-create-listing-modal';
 import OpenInInteractModeTool from '@cardstack/boxel-host/commands/open-in-interact-mode';
 import PopulateWithSampleDataTool from '@cardstack/boxel-host/commands/populate-with-sample-data';
@@ -31,6 +32,7 @@ import { resolveAdoptsFrom } from '@cardstack/runtime-common';
 import ArrowLeft from '@cardstack/boxel-icons/arrow-left';
 import ClipboardCopy from '@cardstack/boxel-icons/clipboard-copy';
 import Eye from '@cardstack/boxel-icons/eye';
+import HistoryIcon from '@cardstack/boxel-icons/history';
 import LinkIcon from '@cardstack/boxel-icons/link';
 import Pin from '@cardstack/boxel-icons/pin';
 import PinOff from '@cardstack/boxel-icons/pin-off';
@@ -69,6 +71,8 @@ export type GetMenuItemParams = {
   useBaseTemplate?: boolean;
   // Set by the host when the user can pin this card to its workspace.
   workspacePin?: { pinned: boolean };
+  // Set by the host when the user may read this card's version history.
+  canReadHistory?: boolean;
 } & MenuContext;
 
 function makeWorkspacePinItem(
@@ -88,6 +92,22 @@ function makeWorkspacePinItem(
         pinned: !pinned,
       }),
     icon: pinned ? PinOff : Pin,
+  };
+}
+
+function makeHistoryItem(
+  card: CardDef,
+  params: GetMenuItemParams,
+): MenuItemOptions | undefined {
+  let cardId = card.id;
+  if (!cardId || !params.canReadHistory) {
+    return undefined;
+  }
+  return {
+    label: 'History',
+    action: () =>
+      new OpenCardHistoryTool(params.toolContext).execute({ cardId }),
+    icon: HistoryIcon,
   };
 }
 
@@ -137,6 +157,10 @@ export function getDefaultCardMenuItems(
       icon: ClipboardCopy,
       disabled: !cardId,
     });
+    let historyItem = makeHistoryItem(card, params);
+    if (historyItem) {
+      menuItems.push(historyItem);
+    }
     if (
       cardId &&
       params.canEdit &&
@@ -220,6 +244,12 @@ export function getDefaultCardMenuItems(
       },
       icon: ArrowLeft,
     });
+  }
+  if (params.menuContext === 'code-mode-preview') {
+    let historyItem = makeHistoryItem(card, params);
+    if (historyItem) {
+      menuItems.push(historyItem);
+    }
   }
   if (
     ['code-mode-preview', 'code-mode-playground'].includes(params.menuContext)

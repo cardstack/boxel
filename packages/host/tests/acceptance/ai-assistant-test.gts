@@ -757,10 +757,10 @@ module('Acceptance | AI Assistant tests', function (hooks) {
     const mxcUrl = attachedCard.url;
 
     assert.ok(mxcUrl, 'Attached card has a URL (mxc)');
-    // The mock matrix server uses http://mock-server/_matrix/media/ for its mxc content
+    // The host stores the homeserver's authenticated media download URL
     assert.ok(
-      mxcUrl.startsWith('http://mock-server/_matrix/media/'),
-      `Card URL "${mxcUrl}" should start with http://mock-server/_matrix/media/`,
+      mxcUrl.startsWith('http://mock-server/_matrix/client/v1/media/download/'),
+      `Card URL "${mxcUrl}" should start with http://mock-server/_matrix/client/v1/media/download/`,
     );
 
     // Download the card file def

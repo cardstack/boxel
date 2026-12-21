@@ -49,7 +49,7 @@ Governing pattern: APG **Disclosure**. The pattern requires a button with `aria-
 
 Consumed directly: `--foreground`, `--muted-foreground` (the caret), `--hover` (trigger hover fill), `--ring` (focus outline), `--radius-chip` (trigger corners), `--track-ui`, and the size scale `--pretui-size-xs` … `--pretui-size-xl` with `--text-ui-xs` … `--text-ui-xl` as the fallbacks.
 
-The component's own knobs: `--pretui-collapsible-h` (minimum trigger height, 2.24em) and `--pretui-collapsible-px` (trigger inline padding, 0.5em — also the negative margin that keeps the label flush with the content edge).
+The component's own knobs: `--pretui-collapsible-h` (minimum trigger height, 2.24em) and `--pretui-collapsible-px` (trigger inline padding, 0.5em — also the negative margin that keeps the label flush with the content edge), and `--pretui-collapsible-caret-align` (how the caret lines up with the label, `center`). The label doesn't wrap, and `center` keeps the caret level with text, an icon, or both. A `<:trigger>` that turns wrapping back on (`white-space: normal`) sets it to `baseline`, so the caret stays beside the first line instead of the middle of the block.
 
 Motion is the kit's: `--pretui-dur-morph` / `--pretui-ease-morph` for the fold, `--pretui-dur-snap` / `--pretui-ease-snap` for the caret. A theme retunes every Collapsible's expand by retuning the morph pair; the reduced-motion branch removes both transitions and the trigger's press scale. The 600 trigger weight, the 0.45em caret and the 0.985 press scale are fixed.
 

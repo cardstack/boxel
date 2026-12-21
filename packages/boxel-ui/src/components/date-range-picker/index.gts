@@ -9,8 +9,8 @@ import { type TPowerCalendarRangeOnSelect } from 'ember-power-calendar/component
 import powerCalendarFormatDate from 'ember-power-calendar/helpers/power-calendar-format-date';
 import type PowerCalendarService from 'ember-power-calendar/services/power-calendar';
 import {
-  type SelectedPowerCalendarRange,
   add,
+  type SelectedPowerCalendarRange,
 } from 'ember-power-calendar/utils';
 
 import TriangleLeftIcon from '../../icons/triangle-left.gts';

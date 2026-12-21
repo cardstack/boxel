@@ -642,6 +642,9 @@ export default class OperatorModeStackItem extends Component<Signature> {
             canDelete: this.url
               ? this.operatorModeStateService.canDeleteCard(this.url as string)
               : false,
+            canReadHistory: this.url
+              ? this.operatorModeStateService.canReadCardHistory(rri(this.url))
+              : false,
             cardCrudFunctions: this.cardCrudFunctions,
             menuContext: 'interact',
             toolContext: this.args.toolContext,

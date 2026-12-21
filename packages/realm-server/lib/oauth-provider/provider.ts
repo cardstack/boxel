@@ -896,12 +896,17 @@ export function createOAuthProvider({
     let network = refresh ? undefined : networkMatchOf(ctx.req);
     let clientId = ctx.oidc.client?.clientId;
     let grantId = ctx.oidc.entities.Grant?.jti;
+    // A code exchange names the grant's user, as its row's `user_id`
+    // (`accountId`, `adapter.ts`), so an alert can count the users whose
+    // exchanges came from another network. A refresh names none.
+    let userId = refresh ? undefined : ctx.oidc.entities.Grant?.accountId;
     logOAuthEvent(
       'info',
       {
         event: refresh ? 'token-refreshed' : 'token-issued',
         client: clientId ? clientIdForLogs(clientId) : 'unknown',
         grant: grantId ? pseudonym(grantId) : undefined,
+        user: userId ? pseudonym(userId) : undefined,
         networkMatch: network,
       },
       `token ${refresh ? 'refreshed' : 'issued'}: client ${clientId}${

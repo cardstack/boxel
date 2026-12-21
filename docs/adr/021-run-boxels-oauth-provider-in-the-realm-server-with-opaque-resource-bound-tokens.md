@@ -7,9 +7,10 @@ scope:
   - packages/realm-server/handlers/handle-oauth-provider-*.ts
   - packages/realm-server/handlers/handle-mcp.ts
   - packages/realm-server/handlers/handle-request-forward.ts
+  - packages/realm-server/realm-procedures/procedures/request-forward.ts
   - packages/realm-server/handlers/handle-openrouter-passthrough.ts
   - packages/realm-server/middleware/index.ts
-  - packages/realm-server/middleware/multi-realm-authorization.ts
+  - packages/realm-server/middleware/identify-federated-caller.ts
   - packages/realm-server/routes.ts
   - packages/realm-server/lib/request-telemetry.ts
   - packages/realm-server/tests/oauth-provider-*
@@ -21,7 +22,9 @@ scope:
   - packages/realm-server/lib/oauth-tab-token.ts
   - packages/realm-server/handlers/handle-run-command.ts
   - packages/realm-server/handlers/handle-capture.ts
+  - packages/realm-server/realm-procedures/procedures/capture.ts
   - packages/realm-server/handlers/handle-search.ts
+  - packages/realm-server/realm-procedures/procedures/search-entries.ts
   - packages/runtime-common/jobs/capture.ts
   - packages/runtime-common/tasks/capture.ts
   - packages/host/app/utils/realm-sessions.ts
@@ -203,7 +206,7 @@ flood within the limit can't reach it.
 A resource MUST check an OAuth token only through the provider's shared
 lookup. Only its controller MAY call the lookup, and it MUST call it at most
 once per request. `/mcp`'s controller is its entry point. The Boxel API's
-controllers are `Realm.#admitOAuthToken`, `multiRealmAuthorization` and
+controllers are `Realm.#admitOAuthToken`, `identifyFederatedCaller` and
 `jwtMiddleware`. A route that checks a session token itself, such as
 `/_download-realm`, MUST refuse an OAuth token. The lookup MUST be called from
 the controller itself, not from a helper that such a route and the controller
@@ -254,7 +257,7 @@ the realm has no map for, or one whose grant fails the grant checks there. Such
 a token gains nothing a request with no credential lacks. A tab token for work that only reads, such as
 a capture, MUST allow reading only, whatever its grant allows. A realm-server
 route MUST refuse a tab token, except the federated reads a tab makes through
-`multiRealmAuthorization`, and the routes that spend AI credits (§1.6), which
+`identifyFederatedCaller`, and the routes that spend AI credits (§1.6), which
 MUST refuse a capture's tab token and judge a command's as above. The tab MUST hold nothing but its tab tokens,
 and those only in memory. It MAY give one to its browser context's auth
 service worker for the one request the worker asks about, so its images draw,
@@ -269,7 +272,11 @@ A verified caller MUST NOT carry `secureSession` (ADR 005 §1.2). An entry
 MUST NOT map a scope to key management, reads included, to a route that needs a
 secure session, to a route that mints a token or a signed URL other than the
 Matrix sign-in route below, or to a route that changes a realm's permissions.
-Creating a realm, which writes only its
+Reading the state of an automation's key approvals, which a realm's
+`_automation-status` shows only to a direct writer (each slot's share label,
+key owner, suspension and approval, never a key's value), is not key
+management: it changes no key or share, and shows the token no more than its
+user sees on the automation's card. Creating a realm, which writes only its
 creator's own permissions on a realm that didn't exist, doesn't change a
 realm's permissions. Nor does publishing one: it writes read for everyone
 only on the published copy, a separate read-only realm it creates, and the

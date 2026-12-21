@@ -166,6 +166,50 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function () {
         'the retry hint is readable cross-origin',
       );
     });
+
+    // An indexed row with no rendered HTML: the state a realm sits in while its
+    // prerender_html job waits behind a long queue. The index gates all pass,
+    // so the HTML gate alone decides the answer, and it must answer within the
+    // request budget like the others. A poller with a per-attempt timeout
+    // shorter than a longer hold never sees the stage it is waiting on.
+    test('HTML behind the index yields 503 naming the prerender-html stage within the request budget', async function (assert) {
+      let cardURL = `${testRealm.url}unrendered-card`;
+      await dbAdapter.execute(
+        `INSERT INTO boxel_index
+           (url, file_alias, realm_url, type, generation, is_deleted, has_error, error_doc)
+         VALUES ($1, $1, $2, 'instance', 1, false, false, NULL)`,
+        { bind: [cardURL, testRealm.url] },
+      );
+
+      let startedAt = Date.now();
+      let response = await request
+        .get('/_readiness-check?awaitPrerenderHtml=true')
+        .set('Accept', SupportedMimeType.RealmInfo);
+      let elapsed = Date.now() - startedAt;
+
+      assert.strictEqual(
+        response.status,
+        503,
+        'reports not-ready rather than a premature 200',
+      );
+      assert.strictEqual(
+        response.get('X-Boxel-Not-Ready'),
+        'prerender-html',
+        'names the prerendered HTML as the outstanding stage',
+      );
+      assert.strictEqual(
+        response.get('Retry-After'),
+        '1',
+        'tells the caller to poll again',
+      );
+      // The request budget is 10s and the HTML wait's own default is 60s.
+      // A ceiling between the two shows that the request budget applies,
+      // with room for a loaded CI box.
+      assert.true(
+        elapsed < 30_000,
+        `answered within the request budget (took ${elapsed}ms)`,
+      );
+    });
   });
 
   // A realm that is mounted but whose start() has not completed. The gate in

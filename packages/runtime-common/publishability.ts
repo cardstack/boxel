@@ -16,9 +16,14 @@ export interface ExternalDependencySummary {
   realmVisibility: RealmVisibility;
 }
 
+// `index-pending` marks a report answered while the realm was still indexing.
+// Its scan read rows a pending pass may yet rewrite, so the report is not
+// `publishable` whatever the scan found: a publish gate asks again once
+// indexing finishes, or is forced.
 export type PublishabilityWarningType =
   | 'has-private-dependencies'
-  | 'has-error-card-documents';
+  | 'has-error-card-documents'
+  | 'index-pending';
 
 export type PublishabilityViolation =
   | PrivateDependencyPublishabilityViolation

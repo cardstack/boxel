@@ -37,6 +37,7 @@ import {
   setupDB,
   setupTestDatabaseTemplate,
   testCreatePrerenderAuth,
+  testRealmServerMatrixUserId,
 } from './helpers/index.ts';
 import { setupCatalogTestSubset } from './helpers/catalog-test-subset.ts';
 import { createJWT as createRealmServerJWT } from '../utils/jwt.ts';
@@ -447,8 +448,13 @@ module(basename(import.meta.filename), function (hooks) {
   // The same question, asked by carrying the operation out. A read is the
   // card+json `GET` a view would make; everything else travels in the
   // envelope, which is where a write and a create are invoked from.
-  async function invocation(auth: string | undefined, pair: Pair) {
-    let withAuth = (req: Test) => (auth ? req.set('Authorization', auth) : req);
+  async function invocation(
+    auth: string | undefined,
+    pair: Pair,
+    headers: Record<string, string> = {},
+  ) {
+    let withAuth = (req: Test) =>
+      auth ? req.set(headers).set('Authorization', auth) : req.set(headers);
     let realm =
       typeof pair.target === 'string' && pair.target.startsWith(LIBRARY)
         ? LIBRARY
@@ -514,8 +520,9 @@ module(basename(import.meta.filename), function (hooks) {
   async function invoke(
     auth: string | undefined,
     pair: Pair,
+    headers: Record<string, string> = {},
   ): Promise<boolean> {
-    return (await invocation(auth, pair)).status === 200;
+    return (await invocation(auth, pair, headers)).status === 200;
   }
 
   module('ordering', function () {
@@ -591,11 +598,16 @@ module(basename(import.meta.filename), function (hooks) {
   });
 
   module('a realm anyone may read', function () {
-    function checkLibrary(auth: string | undefined, checks: Pair[]) {
+    function checkLibrary(
+      auth: string | undefined,
+      checks: Pair[],
+      headers: Record<string, string> = {},
+    ) {
       let req = request
         .post(`${path(LIBRARY)}_capabilities`)
         .set('Accept', SupportedMimeType.JSON)
-        .set('Content-Type', SupportedMimeType.JSON);
+        .set('Content-Type', SupportedMimeType.JSON)
+        .set(headers);
       return (auth ? req.set('Authorization', auth) : req).send({ checks });
     }
 
@@ -621,6 +633,33 @@ module(basename(import.meta.filename), function (hooks) {
       );
     });
 
+    test('a caller assuming a user is recorded as that user', async function (assert) {
+      // The realm's own user may act as another user. The check is admitted
+      // as a read anyone may make, which records nobody for a session acting
+      // as someone else, so its write lane is where the assumed user is
+      // first honoured, and the check is recorded as theirs.
+      let checks: CapabilityCheckEvent[] = [];
+      setCapabilityCheckSink((event) => checks.push(event));
+      let response = await checkLibrary(
+        `Bearer ${createJWT(library, testRealmServerMatrixUserId, ['assume-user'])}`,
+        PAIRS,
+        { 'X-Boxel-Assume-User': LIBRARIAN },
+      );
+      assert.strictEqual(response.status, 200);
+      assert.deepEqual(
+        (response.body as { checks: CapabilityAnswer[] }).checks.map(
+          (answer) => answer.allowed,
+        ),
+        [true, true],
+        'the librarian may read the note and delete it',
+      );
+      assert.strictEqual(
+        checks[0]?.actor,
+        LIBRARIAN,
+        'the check is recorded as the librarian’s',
+      );
+    });
+
     test('anyone else may read and not write', async function (assert) {
       let response = await checkLibrary(undefined, PAIRS);
       assert.strictEqual(
@@ -639,11 +678,16 @@ module(basename(import.meta.filename), function (hooks) {
   });
 
   module('a realm anyone may read, with a policy', function () {
-    function checkLibrary(auth: string | undefined, checks: Pair[]) {
+    function checkLibrary(
+      auth: string | undefined,
+      checks: Pair[],
+      headers: Record<string, string> = {},
+    ) {
       let req = request
         .post(`${path(LIBRARY)}_capabilities`)
         .set('Accept', SupportedMimeType.JSON)
-        .set('Content-Type', SupportedMimeType.JSON);
+        .set('Content-Type', SupportedMimeType.JSON)
+        .set(headers);
       return (auth ? req.set('Authorization', auth) : req).send({ checks });
     }
 
@@ -676,6 +720,35 @@ module(basename(import.meta.filename), function (hooks) {
       assert.true(
         await invoke(stranger, pair),
         'as their delete itself is admitted',
+      );
+    });
+
+    test('a caller assuming a user is answered as that user', async function (assert) {
+      // The realm's own user acts as a colleague the ACL lets read and not
+      // write. The check is admitted as a read anyone may make, which records
+      // nobody for a session acting as someone else; its write lane is where
+      // the colleague is first judged. The policy judges their delete as the
+      // colleague's, as it judges the delete itself.
+      let checks: CapabilityCheckEvent[] = [];
+      setCapabilityCheckSink((event) => checks.push(event));
+      let pair = { target: LIBRARY_NOTE, operation: 'delete' };
+      let realmUser = `Bearer ${createJWT(library, testRealmServerMatrixUserId, ['assume-user'])}`;
+      let asColleague = { 'X-Boxel-Assume-User': COLLEAGUE };
+
+      let response = await checkLibrary(realmUser, [pair], asColleague);
+      assert.deepEqual(
+        (response.body as { checks: CapabilityAnswer[] }).checks,
+        [{ ...pair, allowed: true }],
+        'the policy admits the colleague to the delete',
+      );
+      assert.strictEqual(
+        checks[0]?.actor,
+        COLLEAGUE,
+        'the check is recorded as the colleague’s',
+      );
+      assert.true(
+        await invoke(realmUser, pair, asColleague),
+        'as the delete itself, made as the colleague, is admitted',
       );
     });
   });
@@ -1204,7 +1277,9 @@ module(basename(import.meta.filename), function (hooks) {
 
     test('a body that is not a list of pairs is refused whole', async function (assert) {
       for (let body of [
-        {},
+        [],
+        'null',
+        { grantedPaths: 'read' },
         { checks: 'read' },
         { checks: [{ target: ROOM_204 }] },
       ]) {
@@ -1220,6 +1295,49 @@ module(basename(import.meta.filename), function (hooks) {
           `refused: ${JSON.stringify(body)}`,
         );
       }
+    });
+
+    test('a body that asks neither kind of question is answered with no answers', async function (assert) {
+      let response = await request
+        .post(`${path(EDUCATION)}_capabilities`)
+        .set('Accept', SupportedMimeType.JSON)
+        .set('Content-Type', SupportedMimeType.JSON)
+        .set('Authorization', AUTH.teacher())
+        .send({});
+      assert.strictEqual(response.status, 200);
+      assert.deepEqual(response.body, { checks: [] });
+    });
+
+    test('a body that is not JSON is refused with the error, as the check words its answers', async function (assert) {
+      let response = await request
+        .post(`${path(EDUCATION)}_capabilities`)
+        .set('Accept', SupportedMimeType.JSON)
+        .set('Content-Type', SupportedMimeType.JSON)
+        .set('Authorization', AUTH.teacher())
+        .send('{ not json');
+      assert.strictEqual(response.status, 400);
+      assert.strictEqual(
+        response.headers['content-type'],
+        SupportedMimeType.JSON,
+      );
+      assert.strictEqual(response.headers['cache-control'], 'no-store');
+      assert.strictEqual(
+        response.text,
+        JSON.stringify(
+          {
+            errors: [
+              {
+                status: 400,
+                code: 'invalid-params',
+                title: 'Invalid capability check',
+                detail: 'the request body is not valid JSON',
+              },
+            ],
+          },
+          null,
+          2,
+        ),
+      );
     });
   });
 

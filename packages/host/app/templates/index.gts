@@ -28,6 +28,7 @@ import {
   type Query,
 } from '@cardstack/runtime-common';
 
+import BoxelConnectBar from '@cardstack/host/components/boxel-connect-bar';
 import HostModeContent from '@cardstack/host/components/host-mode/content';
 import OperatorModeContainer from '@cardstack/host/components/operator-mode/container';
 import CardContextSearchResults from '@cardstack/host/components/search/card-context-search-results';
@@ -339,6 +340,7 @@ export class IndexComponent extends Component<IndexComponentComponentSignature> 
         {{this.removeIsolatedMarkup}}
         {{this.followSiteLinks}}
       />
+      <BoxelConnectBar />
     {{else}}
       {{pageTitle this.operatorModeStateService.title}}
       <OperatorModeContainer

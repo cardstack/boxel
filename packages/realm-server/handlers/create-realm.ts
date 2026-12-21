@@ -54,6 +54,7 @@ import {
   deleteSourceRealm,
   type SourceRealmDeletionDeps,
 } from './handle-delete-realm.ts';
+import { withDisclosure } from '@cardstack/runtime-common/realm-procedures/disclose';
 
 const log = logger('realm-server');
 
@@ -505,12 +506,12 @@ export default function handleCreateRealmRequest(
           'content-type': SupportedMimeType.JSONAPI,
         },
       },
-      requestContext: {
+      requestContext: withDisclosure({
         realm,
         permissions: {
           [ownerUserId]: DEFAULT_PERMISSIONS,
         },
-      },
+      }),
     });
     await setContextResponse(ctxt, response);
 

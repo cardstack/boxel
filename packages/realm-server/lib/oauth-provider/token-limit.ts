@@ -76,7 +76,7 @@ import {
 import { browserOriginAllowed } from './client-cors.ts';
 import { clientIdForLogs } from './client-metadata-document.ts';
 import { logOAuthEvent, networkOf, pseudonym } from './events.ts';
-import { endGrant } from './grants.ts';
+import { endGrant, grantParties, logReuse } from './grants.ts';
 import {
   callerNetwork,
   compareNetworks,
@@ -173,6 +173,7 @@ export function tokenLimitFormat(): string {
 export function failureAlert(limit: TokenLimit): CallerLimitAlert {
   return new CallerLimitAlert(
     limit.failures,
+    'failed-token-requests',
     ({ overall, alertAfter }) =>
       `more than ${alertAfter} failed OAuth token or revocation requests within ${overall.windowSeconds} seconds; ` +
       `they are refused for everyone at ${overall.requests}`,
@@ -274,16 +275,11 @@ export function tokenHandler({
       if (!taken.admitted) {
         if (exchange.reused) {
           // What the library does with a reuse it sees.
-          logOAuthEvent(
-            'info',
-            {
-              event: 'reuse',
-              what:
-                exchange.what === 'code' ? 'authorization code' : exchange.what,
-              grant: pseudonym(exchange.grantId),
-              network: networkOf(ctxt),
-            },
-            `${exchange.what} reused`,
+          await logReuse(
+            dbAdapter,
+            exchange.what === 'code' ? 'authorization code' : exchange.what,
+            exchange.grantId,
+            networkOf(ctxt),
           );
           await endGrant(dbAdapter, exchange.grantId, 'reuse');
           return answer(400, {
@@ -313,6 +309,7 @@ export function tokenHandler({
         );
         if (refusesNetworkMatch(networkCheck, match)) {
           let clientId = param('client_id')!;
+          let parties = await grantParties(dbAdapter, exchange.grantId);
           await endGrant(dbAdapter, exchange.grantId, 'network');
           // A caller with no failures left is answered 429 by `charge`,
           // which logs it; its grant is ended all the same.
@@ -327,6 +324,8 @@ export function tokenHandler({
               client: clientIdForLogs(clientId),
               network: networkOf(ctxt),
               networkMatch: match,
+              grant: pseudonym(exchange.grantId),
+              user: parties?.user,
             },
             `token refused: invalid_grant, client ${clientId}, network ${match}`,
           );

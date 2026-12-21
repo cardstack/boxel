@@ -117,7 +117,8 @@ import { MarkdownDef } from './markdown-file-def'; // realm README
 import { MarkdownPreview } from './file-formats/markdown-preview';
 import type { RealmEventContent } from './matrix-event';
 import type { Spec } from './spec';
-import { now as clockNow, nowDate } from './helpers/clock';
+import { now as clockNow } from './helpers/clock';
+import { dayLabelFor, toMs } from './helpers/date-labels';
 
 // Below this Library pane width in px (40rem at the default root size) the
 // filter rail folds away on its own, and at or above it the rail opens again.
@@ -455,41 +456,6 @@ const TYPE_RAIL_EXCLUDED_IDS = [
   `${baseRealmRRI}card-api/FieldDef`,
   `${baseRealmRRI}card-api/FileDef`,
 ];
-
-function toMs(value: unknown): number | undefined {
-  let ms =
-    typeof value === 'number'
-      ? value
-      : typeof value === 'string'
-        ? Date.parse(value)
-        : undefined;
-  if (ms === undefined || Number.isNaN(ms)) {
-    return undefined;
-  }
-  // epoch seconds
-  return ms < 1e12 ? ms * 1000 : ms;
-}
-
-const MONTH_DAY_FORMAT = new Intl.DateTimeFormat(undefined, {
-  month: 'short',
-  day: 'numeric',
-});
-
-function dayLabelFor(ms: number): string {
-  let now = nowDate();
-  let startOfToday = new Date(
-    now.getFullYear(),
-    now.getMonth(),
-    now.getDate(),
-  ).getTime();
-  if (ms >= startOfToday) {
-    return 'Today';
-  }
-  if (ms >= startOfToday - 86400000) {
-    return 'Yesterday';
-  }
-  return MONTH_DAY_FORMAT.format(new Date(ms));
-}
 
 function relativeTime(value: unknown): string | undefined {
   let ms = toMs(value);

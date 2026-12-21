@@ -10,7 +10,6 @@ import { eq } from '@cardstack/pretui/helpers';
 import {
   AwaitingEmail,
   CreatingAccount,
-  InviteCodeForm,
   RegisterForm,
 } from '../../screens/register.gts';
 import { navigation } from '../navigation.js';
@@ -44,17 +43,16 @@ import CliWaitNotice from '../sign-in/cli-wait-notice.gts';
 // itself.
 //
 // Once the account exists, `Registration` signs it in to Boxel with the new
-// password, passing the invite code along. That sign-in is the account's
-// first, so the realm server sets the account up as the app's first sign-in
-// does, and the user ends signed in here, or, when a CLI started the sign-in,
-// with the session handed to the CLI.
+// password. That sign-in is the account's first, so the realm server sets the
+// account up as the app's first sign-in does, and the user ends signed in
+// here, or, when a CLI started the sign-in, with the session handed to the
+// CLI.
 //
-// The password, the invite code and every other field are typed into, and
+// The password and every other field are typed into, and
 // sent from, this page. Nothing goes to the app page.
 
 type Page =
   | 'form'
-  | 'invite-code'
   | 'awaiting-email'
   | 'creating'
   | 'sign-in-failed'
@@ -84,12 +82,10 @@ export default class Register extends Component<Signature> {
     name: '',
     email: '',
     username: '',
-    token: '',
     serverName: '',
     nameError: undefined as string | undefined,
     emailError: undefined as string | undefined,
     usernameError: undefined as string | undefined,
-    tokenError: undefined as string | undefined,
     formError: undefined as string | undefined,
     signInError: undefined as string | undefined,
     checkingUsername: false,
@@ -137,10 +133,6 @@ export default class Register extends Component<Signature> {
     return cli && session ? { callback: cli, session } : undefined;
   }
 
-  private get nextDisabled() {
-    return this.state.registering || !this.state.token;
-  }
-
   private get usernameState(): InputGroupState {
     if (this.state.usernameError) {
       return 'invalid';
@@ -169,7 +161,15 @@ export default class Register extends Component<Signature> {
     this.state.nameError = undefined;
   };
 
-  private checkName = () => {
+  private checkName = (event: Event) => {
+    // The name field has focus as the page loads, so a press on a button
+    // below it blurs it too. Its error line would push that button down
+    // before the press ends, and the click would be lost: only leaving for
+    // another field shows the error. (Safari gives a button press no
+    // `relatedTarget`.)
+    if (!((event as FocusEvent).relatedTarget instanceof HTMLInputElement)) {
+      return;
+    }
     if (!this.state.name) {
       this.state.nameError = 'Your name is missing';
     }
@@ -222,11 +222,6 @@ export default class Register extends Component<Signature> {
     }
   };
 
-  private setToken = (value: string) => {
-    this.state.token = value;
-    this.state.tokenError = undefined;
-  };
-
   private register = async (event: Event) => {
     event.preventDefault();
     if (this.registerDisabled || !this.password.validate()) {
@@ -246,15 +241,6 @@ export default class Register extends Component<Signature> {
     this.state.formError = undefined;
     this.state.registering = true;
     this.show(await this.registration.start());
-  };
-
-  private sendToken = async (event: Event) => {
-    event.preventDefault();
-    if (this.nextDisabled || !this.registration) {
-      return;
-    }
-    this.state.registering = true;
-    this.show(await this.registration.submitInviteCode(this.state.token));
   };
 
   private resendValidation = async () => {
@@ -281,10 +267,6 @@ export default class Register extends Component<Signature> {
       case 'account':
         this.finish(outcome.account);
         return;
-      case 'invite-code':
-        this.state.tokenError = outcome.error;
-        this.state.page = 'invite-code';
-        return;
       case 'form':
         this.state.page = 'form';
         if (outcome.field === 'username') {
@@ -306,9 +288,8 @@ export default class Register extends Component<Signature> {
     await this.signIn();
   }
 
-  // The new account's first sign-in, which records the invite code. When it
-  // fails, it is tried again from here, with the same password and invite
-  // code: the account's first sign-in is the one that records the code.
+  // The new account's first sign-in. When it fails, it is tried again from
+  // here, with the same password.
   private async signIn() {
     let session: Session;
     try {
@@ -372,16 +353,6 @@ export default class Register extends Component<Signature> {
           </AwaitingEmail>
         {{else if (eq this.state.page 'creating')}}
           <CreatingAccount />
-        {{else if (eq this.state.page 'invite-code')}}
-          <InviteCodeForm
-            @token={{this.state.token}}
-            @tokenError={{this.state.tokenError}}
-            @submitDisabled={{this.nextDisabled}}
-            @submitting={{this.state.registering}}
-            @autofocus={{true}}
-            @onTokenInput={{this.setToken}}
-            @onSubmit={{this.sendToken}}
-          />
         {{else}}
           <RegisterForm
             @name={{this.state.name}}

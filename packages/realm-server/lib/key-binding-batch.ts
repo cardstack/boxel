@@ -21,7 +21,23 @@ import { readRunDeclaration } from '@cardstack/runtime-common/automation-run-lim
 import {
   confirmationOf,
   operationKeyOf,
+  type AutomationKeyApprovals,
+  type AutomationVersion,
 } from '@cardstack/runtime-common/automation-key-approval';
+import {
+  changeLines,
+  changesDigest,
+  codeOf,
+  capLimitsOf,
+  versionChanges,
+  type AutomationLimit,
+  type AutomationVersionChanges,
+  type ChangesSummary,
+} from '@cardstack/runtime-common/automation-key-approval-changes';
+import {
+  approvedVersionOf,
+  automationTitleOf,
+} from './automation-key-approval-records.ts';
 import {
   bindingSnapshot,
   canonicalInstance,
@@ -181,10 +197,16 @@ export interface ApprovalBatch {
   card: { name: string; module: string; exportName: string };
   instance: string | null;
   review: boolean;
-  // An automation's batch: the automation card, and the version of the
-  // automation its approver is shown (`confirmationOf`), which the
-  // confirmation names back.
+  // An automation's batch asked for one automation: the automation card,
+  // and the version of the automation its approver is shown
+  // (`confirmationOf`), which the confirmation names back.
   automation?: { id: string; version: string };
+  // An automation's batch, for one automation or several: each automation
+  // the confirmation approves, with its title, its version, its caps and what
+  // changed since the caller last approved it, and what changed across them all
+  // (`changes`), which the confirmation names back by its digest.
+  automations?: BatchAutomation[];
+  changes?: BatchChanges;
   groups: BatchGroup[];
   // How many more operations need approving than one confirmation can take:
   // they are asked for again once these are approved.
@@ -206,6 +228,40 @@ export interface ApprovalBatch {
   fillers: Record<BatchUse, Record<string, string[]>>;
 }
 
+export interface BatchAutomation {
+  id: string;
+  title: string | null;
+  version: string;
+  changes: AutomationVersionChanges;
+  // Each of the automation's caps, which the approval binds as ceilings,
+  // beside the ceiling the approval it replaces recorded.
+  limits: AutomationLimit[];
+}
+
+// What changed across every automation of a batch, as the approve page
+// shows it in one summary: each kind of change once, whichever automations
+// it came from, and how many automations changed that way. `digest` is the
+// SHA-256 of the automations' ids, versions and changes, which a
+// confirmation names back; `code` is the short code a person compares with
+// the one the assistant quoted (`codeOf`).
+export interface BatchChanges {
+  first: number;
+  payer: number;
+  operations: { added: string[]; removed: string[] };
+  webhooks: { added: string[]; removed: string[] };
+  raisedCaps: AutomationVersionChanges['raisedCaps'];
+  script: number;
+  params: string[];
+  requests: ChangesSummary['requests'];
+  // The summary as the lines every surface shows (`changeLines`).
+  lines: string[];
+  digest: string;
+  code: string;
+}
+
+// The most automations one batch approves.
+export const MAX_BATCH_AUTOMATIONS = 50;
+
 // Where the requests a batch approves run: from any card a reader opens, or
 // only from automations.
 export type BatchUse = 'interactive' | 'automations';
@@ -225,15 +281,23 @@ export interface CardBatchRequest {
 }
 
 // An automation's batch (ADR 039): every operation the switched-on
-// automation `automation` (its card) declares whose key approval is missing
-// and is the caller's to give, across the card definitions the operations are
-// on. A slot is the caller's to give when it takes the caller's own key and
-// the caller is the automation's payer, or it takes a share and the caller
-// owns the share that fills it, or, with none bound, owns an active share in
-// the realm. Slots already approved for the automation are left out.
+// automations `automations` (their cards, all in one realm) declare whose key
+// approval is missing and is the caller's to give, across the card
+// definitions the operations are on. A slot is the caller's to give when it
+// takes the caller's own key and the caller is the automation's payer, or it
+// takes a share and the caller owns the share that fills it, or, with none
+// bound, owns an active share in the realm. Slots already approved for an
+// automation are left out, and an operation several automations declare is
+// shown once.
 export interface AutomationBatchRequest {
-  automation: string;
+  automations: string[];
   operations?: string[];
+  // Asked for the realm's waiting automations (`GET /_key-bindings/waiting`),
+  // not by the approve page: an automation whose card or script can't be
+  // read is left out rather than refusing the batch, and the most one
+  // confirmation takes are counted among the automations the caller has
+  // something to give, so any number may be named.
+  waiting?: true;
 }
 
 // What a binding is read as here, with the snapshot of its last approval.
@@ -299,7 +363,7 @@ export async function approvalBatch(
   user: string,
   request: ApprovalBatchRequest,
 ): Promise<ApprovalBatch> {
-  if ('automation' in request) {
+  if ('automations' in request) {
     return await automationApprovalBatch(deps, user, request);
   }
   let { target, review = false, interactive = false, operations } = request;
@@ -406,58 +470,98 @@ export async function approvalBatch(
 }
 
 // An automation's batch (`AutomationBatchRequest`). The window is opened on
-// the automation card, which the caller must be able to read, and the
-// automation must be switched on in the card's realm: an approval for an
-// automation is given to the automation as its row names its payer.
+// the automation cards, which the caller must be able to read, and each
+// automation must be switched on in its card's realm, the same realm for
+// all of them: an approval for an automation is given to the automation as
+// its row names its payer.
 async function automationApprovalBatch(
   deps: Deps,
   user: string,
-  { automation, operations }: AutomationBatchRequest,
+  { automations: named, operations, waiting }: AutomationBatchRequest,
 ): Promise<ApprovalBatch> {
   let { dbAdapter, definitionLookup, virtualNetwork } = deps;
-  // The automation is found by its row, and the caller must be able to read
-  // the realm the row names. An automation that isn't switched on, and one in
-  // a realm the caller can't read, answer alike. The card's own definition
-  // isn't read: the batch is the operations the automation declares.
-  let notFound = () =>
-    new UserKeyError(404, 'no switched-on automation by that name');
-  let cardURL = virtualNetwork
-    .toURLHref(automation as RealmResourceIdentifier)
-    .replace(/\.json$/, '');
-  let automationId = rri(virtualNetwork.unresolveURL(cardURL));
-  let row = await getAutomation(dbAdapter, automationId);
-  if (!row) {
-    throw notFound();
-  }
-  let { realm, realmName } = await resolveWindowRequest(deps, user, {
-    realm: row.realm as unknown as RealmResourceIdentifier,
-  }).catch((e) => {
-    throw e instanceof UserKeyError && e.status === 404 ? notFound() : e;
-  });
-  let realmURL = new URL(realm.url);
-  if (virtualNetwork.toURLHref(row.realm) !== realmURL.href) {
-    throw notFound();
-  }
-  let read = await readRunDeclaration({
-    dbAdapter,
-    definitionLookup,
-    virtualNetwork,
-    automationId,
-  });
-  let approvals = read.ok
-    ? await realm.checkAutomationKeyApprovals({
-        automationId,
-        declaration: read.declaration,
-        payer: row.payer,
-      })
-    : undefined;
-  if (!approvals) {
+  if (
+    named.length === 0 ||
+    (!waiting && named.length > MAX_BATCH_AUTOMATIONS)
+  ) {
     throw new UserKeyError(
-      409,
-      "the automation's card or script can't be read, so its key approvals can't be given now",
+      400,
+      `a batch names between 1 and ${MAX_BATCH_AUTOMATIONS} automations`,
     );
   }
-
+  // Each automation is found by its row, and the caller must be able to
+  // read the realm the row names. An automation that isn't switched on, and
+  // one in a realm the caller can't read, answer alike. The card's own
+  // definition isn't read: the batch is the operations the automation
+  // declares.
+  let notFound = () =>
+    new UserKeyError(404, 'no switched-on automation by that name');
+  let resolvedRealm:
+    | Awaited<ReturnType<typeof resolveWindowRequest>>
+    | undefined;
+  let checked: {
+    automationId: RealmResourceIdentifier;
+    cardURL: string;
+    approvals: AutomationKeyApprovals;
+    current: AutomationVersion;
+  }[] = [];
+  for (let automation of [...new Set(named)]) {
+    let cardURL = virtualNetwork
+      .toURLHref(automation as RealmResourceIdentifier)
+      .replace(/\.json$/, '');
+    let automationId = rri(virtualNetwork.unresolveURL(cardURL));
+    let row = await getAutomation(dbAdapter, automationId);
+    if (!row) {
+      throw notFound();
+    }
+    if (!resolvedRealm) {
+      resolvedRealm = await resolveWindowRequest(deps, user, {
+        realm: row.realm as unknown as RealmResourceIdentifier,
+      }).catch((e) => {
+        throw e instanceof UserKeyError && e.status === 404 ? notFound() : e;
+      });
+    }
+    if (virtualNetwork.toURLHref(row.realm) !== resolvedRealm.realm.url) {
+      throw new UserKeyError(
+        400,
+        'the automations of one batch are all switched on in one realm',
+      );
+    }
+    let read = await readRunDeclaration({
+      dbAdapter,
+      definitionLookup,
+      virtualNetwork,
+      automationId,
+    });
+    let approvals = read.ok
+      ? await resolvedRealm.realm.checkAutomationKeyApprovals({
+          automationId,
+          declaration: read.declaration,
+          payer: row.payer,
+        })
+      : undefined;
+    let current = read.ok
+      ? await resolvedRealm.realm.automationVersionOf({
+          declaration: read.declaration,
+          payer: row.payer,
+        })
+      : undefined;
+    if (!approvals || !current) {
+      if (waiting) {
+        continue;
+      }
+      throw new UserKeyError(
+        409,
+        "the automation's card or script can't be read, so its key approvals can't be given now",
+      );
+    }
+    checked.push({ automationId, cardURL, approvals, current });
+  }
+  if (!resolvedRealm || checked.length === 0) {
+    throw notFound();
+  }
+  let { realm, realmName } = resolvedRealm;
+  let realmURL = new URL(realm.url);
   let ownShares = await sharesIn(dbAdapter, realmURL.href, user);
   let collected = collectedBatch();
   let rowsOf = new Map<string, Awaited<ReturnType<typeof bindingRows>>>();
@@ -465,23 +569,63 @@ async function automationApprovalBatch(
   // aren't signed in, as a card's batch reads them.
   let openOf = new Map<string, Set<string>>();
   let typeNumbers = new Map<string, number>();
-  for (let missing of approvals.operations) {
-    if (missing.state !== 'missing') {
-      continue;
+  // Each operation whose approval is missing for one of the automations,
+  // with the slots whose approval is the caller's to give, across every
+  // automation that declares it: two automations with different payers can
+  // need different slots of one operation. The automations with anything for
+  // the caller to give are the ones the confirmation approves.
+  let needed = new Map<
+    string,
+    {
+      missing: AutomationKeyApprovals['operations'][number];
+      tokens: Set<string>;
     }
-    // The slots whose approval is the caller's to give.
-    let tokens = new Set(
-      (missing.missing ?? [])
+  >();
+  let approving: (typeof checked)[number][] = [];
+  let givenBy = new Map<
+    (typeof checked)[number],
+    {
+      missing: AutomationKeyApprovals['operations'][number];
+      tokens: string[];
+    }[]
+  >();
+  for (let automation of checked) {
+    let gives: {
+      missing: AutomationKeyApprovals['operations'][number];
+      tokens: string[];
+    }[] = [];
+    for (let missing of automation.approvals.operations) {
+      if (missing.state !== 'missing') {
+        continue;
+      }
+      let tokens = (missing.missing ?? [])
         .filter(({ slot, shares }) =>
           slot === 'userKey'
-            ? user === row.payer
+            ? user === automation.current.payer
             : (shares ?? []).some((share) => share.owner === user),
         )
-        .map(({ slot }) => slot),
-    );
-    if (tokens.size === 0) {
-      continue;
+        .map(({ slot }) => slot);
+      if (tokens.length > 0) {
+        gives.push({ missing, tokens });
+      }
     }
+    if (gives.length > 0) {
+      approving.push(automation);
+      givenBy.set(automation, gives);
+    }
+  }
+  if (waiting) {
+    approving = approving.slice(0, MAX_BATCH_AUTOMATIONS);
+  }
+  for (let automation of approving) {
+    for (let { missing, tokens } of givenBy.get(automation)!) {
+      let key = operationKeyOf(missing);
+      let entry = needed.get(key) ?? { missing, tokens: new Set<string>() };
+      tokens.forEach((token) => entry.tokens.add(token));
+      needed.set(key, entry);
+    }
+  }
+  for (let { missing, tokens } of needed.values()) {
     // The card type is read as a card's batch reads one
     // (`resolveWindowRequest`): only from a module realm the caller may
     // read. A type the caller can't read is left out, and says nothing of
@@ -613,20 +757,213 @@ async function automationApprovalBatch(
       openToAnonymous: open.has(missing.operation),
     });
   }
+  // Each automation the confirmation approves, with what changed since the
+  // caller last approved it. With none for the caller to give, the batch
+  // still names the automations asked for, with nothing to approve.
+  let shown = approving.length ? approving : checked;
+  let readable = new Map<string, boolean>();
+  let automations: BatchAutomation[] = [];
+  for (let { automationId, approvals, current } of shown) {
+    let approved = await approvedVersionOf(dbAdapter, automationId, user);
+    let changes = versionChanges(approved, current);
+    await keepReadableOperations(deps, user, realm.url, changes, readable);
+    automations.push({
+      id: virtualNetwork.toURLHref(automationId),
+      title: await automationTitleOf(
+        dbAdapter,
+        virtualNetwork.toURLHref(automationId),
+      ),
+      version: confirmationOf(approvals.version),
+      changes,
+      limits: capLimitsOf(approved, current),
+    });
+  }
+  // The calls that wait for reasons the versions don't show. An automation
+  // whose version shows nothing that asks for approval (one approved before
+  // the approvals matched on scope, or with a call left unticked earlier)
+  // lists every call it waits on, or the summary would explain nothing.
+  let added = new Set(
+    automations.flatMap(({ changes }) => changes.operations.added),
+  );
+  let unexplained = new Set(
+    automations.flatMap(({ changes }, i) =>
+      changes.first ||
+      changes.payer ||
+      changes.operations.added.length > 0 ||
+      changes.operations.removed.length > 0 ||
+      changes.webhooks.added.length > 0 ||
+      changes.webhooks.removed.length > 0 ||
+      changes.raisedCaps.length > 0
+        ? []
+        : (givenBy.get(shown[i]) ?? []).map(({ missing }) =>
+            operationKeyOf(missing),
+          ),
+    ),
+  );
+  let requests: ChangesSummary['requests'] = { changed: [], waiting: [] };
+  for (let group of collected.groups.values()) {
+    for (let { key, status } of group.operations) {
+      if (!key) {
+        continue;
+      }
+      if (status === 'changed') {
+        requests.changed.push(key);
+      } else if (
+        unexplained.has(key) ||
+        (status === 'new' && !added.has(key))
+      ) {
+        requests.waiting.push(key);
+      }
+    }
+  }
+  requests.changed = [...new Set(requests.changed)].sort();
+  requests.waiting = [...new Set(requests.waiting)].sort();
+  let [first] = shown;
   return completeBatch(dbAdapter, user, collected, {
     realm: { url: realm.url, name: realmName },
     // An automation's batch names each operation's own card definition
-    // (`BatchOperation.card`); the batch's `card` names the automation.
-    card: { name: 'Automation', module: cardURL, exportName: 'Automation' },
+    // (`BatchOperation.card`); the batch's `card` names the automation, or
+    // the first of several.
+    card: {
+      name: 'Automation',
+      module: first.cardURL,
+      exportName: 'Automation',
+    },
     instance: null,
     review: false,
-    automation: {
-      id: virtualNetwork.toURLHref(automationId),
-      version: confirmationOf(approvals.version),
-    },
+    ...(shown.length === 1
+      ? {
+          automation: {
+            id: automations[0].id,
+            version: automations[0].version,
+          },
+        }
+      : {}),
+    automations,
+    changes: await batchChanges(automations, requests),
     operations,
     ownShares,
   });
+}
+
+// Leaves in `changes` only the operations on card types `user` can read, as a
+// batch's operations are (`resolveWindowRequest`): an operation on a type the
+// user can't read says nothing of itself. `readable` caches each type's
+// answer across calls.
+export async function keepReadableOperations(
+  deps: Parameters<typeof resolveWindowRequest>[0],
+  user: string,
+  realmURL: string,
+  changes: AutomationVersionChanges,
+  readable = new Map<string, boolean>(),
+): Promise<void> {
+  let canRead = async (key: string) => {
+    // An operation key is `<module>#<name>/<operation>` (`operationKeyOf`).
+    let hash = key.lastIndexOf('#');
+    let slash = key.indexOf('/', hash);
+    let module = key.slice(0, hash);
+    let name = key.slice(hash + 1, slash);
+    let typeKey = `${module}#${name}`;
+    let known = readable.get(typeKey);
+    if (known !== undefined) {
+      return known;
+    }
+    let ok = true;
+    try {
+      await resolveWindowRequest(deps, user, {
+        target: {
+          kind: 'type',
+          module: module as RealmResourceIdentifier,
+          name,
+          realm: realmURL as RealmResourceIdentifier,
+        },
+      });
+    } catch (e) {
+      if (!(e instanceof UserKeyError && e.status === 404)) {
+        throw e;
+      }
+      ok = false;
+    }
+    readable.set(typeKey, ok);
+    return ok;
+  };
+  let keep = async (keys: string[]) => {
+    let kept = [];
+    for (let key of keys) {
+      if (await canRead(key)) {
+        kept.push(key);
+      }
+    }
+    return kept;
+  };
+  changes.operations = {
+    added: await keep(changes.operations.added),
+    removed: await keep(changes.operations.removed),
+  };
+}
+
+// What changed across the automations of a batch, in one summary, and its
+// digest and code.
+export async function batchChanges(
+  automations: Pick<BatchAutomation, 'id' | 'version' | 'changes'>[],
+  requests: ChangesSummary['requests'] = { changed: [], waiting: [] },
+): Promise<BatchChanges> {
+  let union = (pick: (c: AutomationVersionChanges) => string[]) =>
+    [...new Set(automations.flatMap(({ changes }) => pick(changes)))].sort();
+  let count = (pick: (c: AutomationVersionChanges) => boolean) =>
+    automations.filter(({ changes }) => pick(changes)).length;
+  // The highest each raised cap goes, from the lowest ceiling it was
+  // approved at, so the summary never understates a rise.
+  let raised = new Map<
+    string,
+    AutomationVersionChanges['raisedCaps'][number]
+  >();
+  for (let { changes } of automations) {
+    for (let cap of changes.raisedCaps) {
+      let seen = raised.get(cap.cap);
+      raised.set(
+        cap.cap,
+        seen
+          ? {
+              cap: cap.cap,
+              from: Math.min(seen.from ?? Infinity, cap.from ?? Infinity),
+              to:
+                seen.to === null || cap.to === null
+                  ? null
+                  : Math.max(seen.to, cap.to),
+            }
+          : cap,
+      );
+    }
+  }
+  let digest = await changesDigest([
+    [...automations]
+      .sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
+      .map(({ id, version, changes }) => [id, version, changes]),
+    requests,
+  ]);
+  let summary = {
+    first: count((c) => c.first),
+    payer: count((c) => c.payer),
+    operations: {
+      added: union((c) => c.operations.added),
+      removed: union((c) => c.operations.removed),
+    },
+    webhooks: {
+      added: union((c) => c.webhooks.added),
+      removed: union((c) => c.webhooks.removed),
+    },
+    raisedCaps: [...raised.values()],
+    script: count((c) => c.script),
+    params: union((c) => c.params),
+    requests,
+  };
+  return {
+    ...summary,
+    lines: changeLines(summary, automations.length),
+    digest,
+    code: codeOf(digest),
+  };
 }
 
 // The operations a batch holds, grouped by where each sends, and how each of
@@ -689,10 +1026,14 @@ async function completeBatch(
     instance,
     review,
     automation,
+    automations,
+    changes,
     operations,
     ownShares,
   }: Pick<ApprovalBatch, 'realm' | 'card' | 'instance' | 'review'> & {
     automation?: ApprovalBatch['automation'];
+    automations?: ApprovalBatch['automations'];
+    changes?: ApprovalBatch['changes'];
     operations: string[] | undefined;
     ownShares: Awaited<ReturnType<typeof sharesIn>>;
   },
@@ -774,6 +1115,8 @@ async function completeBatch(
     instance,
     review,
     ...(automation ? { automation } : {}),
+    ...(automations ? { automations } : {}),
+    ...(changes ? { changes } : {}),
     groups: sorted,
     remaining,
     remainingAutomationsOnly,

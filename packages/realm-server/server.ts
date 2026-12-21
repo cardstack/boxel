@@ -728,7 +728,7 @@ export class RealmServer {
   private grafanaSecret: string;
   private grafanaIdentity: GrafanaIdentityVerifier | undefined;
   private aiBotDelegationSecret: string | undefined;
-  private matrixInviteCheckSecret: string | undefined;
+  private matrixModuleSecret: string | undefined;
 
   private realmsRootPath: string;
   private dbAdapter: DBAdapter;
@@ -769,9 +769,12 @@ export class RealmServer {
   private searchCache: JobScopedSearchCache;
   private liveSearchCache: LiveSearchCache | undefined;
   private linkShapePolicy: LinkShapePolicy | undefined;
+  private accountSetupCallerLimit: CallerLimit | undefined;
   private clientAddress: ReturnType<typeof clientAddressSettingsFromEnv>;
   private secureOrigin: SecureOrigin | undefined;
+  private accountSwitcherEnabled: boolean;
   private googleSignIn: GoogleSignInConfig | undefined;
+  private connectEnabled: boolean;
   private oauthProvider: OAuthProviderService | undefined;
   private cachedApp: ReturnType<RealmServer['buildApp']> | undefined;
   // Built with the app, by `buildApp`.
@@ -788,7 +791,7 @@ export class RealmServer {
     grafanaSecret,
     grafanaURL,
     aiBotDelegationSecret,
-    matrixInviteCheckSecret,
+    matrixModuleSecret,
     realmsRootPath,
     dbAdapter,
     queue,
@@ -810,9 +813,12 @@ export class RealmServer {
     liveSearchCache,
     linkShapePolicy,
     clientAddress: clientAddressSettings,
+    accountSetupCallerLimit,
     secureOriginURL,
     secureOriginAppOrigins = [],
+    accountSwitcherEnabled = false,
     googleSignIn,
+    connectEnabled = false,
     oauthProvider,
     oauthNewClientLimit,
     oauthUnconnectedClientCap,
@@ -835,7 +841,7 @@ export class RealmServer {
     // The Grafana whose ID tokens operator actions are checked against.
     grafanaURL?: string;
     aiBotDelegationSecret?: string;
-    matrixInviteCheckSecret?: string;
+    matrixModuleSecret?: string;
     realmsRootPath: string;
     dbAdapter: DBAdapter;
     queue: QueuePublisher;
@@ -887,6 +893,8 @@ export class RealmServer {
     // How the caller's address is worked out from each request. Unset, read
     // from the environment (see `clientAddressSettingsFromEnv`).
     clientAddress?: ReturnType<typeof clientAddressSettingsFromEnv>;
+    // The caller limit on first-time account setups. Unset, `ACCOUNT_SETUP_LIMIT`.
+    accountSetupCallerLimit?: CallerLimit;
     // Where the secure origin's page shell is served (see
     // `lib/secure-origin.ts`). Requests to its host are answered by the
     // secure origin alone. Unset, this server has no secure origin.
@@ -894,9 +902,15 @@ export class RealmServer {
     // Origins of app pages, besides `serverURL`'s, that may frame the secure
     // origin's credential fields (the host's own dev server, in development).
     secureOriginAppOrigins?: string[];
+    // Keeps other accounts on the secure origin and switches between them
+    // (`ACCOUNT_SWITCHER_ENABLED`). Off, hand-off tokens aren't minted and
+    // the secure origin keeps one account.
+    accountSwitcherEnabled?: boolean;
     // The Google client the secure window signs in with (see
     // `lib/google-sign-in.ts`). Unset, it offers only a password.
     googleSignIn?: GoogleSignInConfig;
+    // Turns Boxel Connect on (see `lib/boxel-connect.ts`). Off unless set.
+    connectEnabled?: boolean;
     // Turns on Boxel's OAuth provider (see `lib/oauth-provider/`), whose
     // pages are on the secure origin, so it needs `secureOriginURL` too.
     // Unset, the provider is off and none of its routes are served.
@@ -958,7 +972,7 @@ export class RealmServer {
 
     this.realmSecretSeed = realmSecretSeed;
     this.aiBotDelegationSecret = aiBotDelegationSecret;
-    this.matrixInviteCheckSecret = matrixInviteCheckSecret;
+    this.matrixModuleSecret = matrixModuleSecret;
     this.realmServerSecretSeed = realmServerSecretSeed;
     this.grafanaSecret = grafanaSecret;
     this.grafanaIdentity = grafanaURL
@@ -1006,9 +1020,12 @@ export class RealmServer {
     this.searchCache = searchCache ?? new JobScopedSearchCache(dbAdapter);
     this.liveSearchCache = liveSearchCache;
     this.linkShapePolicy = linkShapePolicy;
+    this.accountSetupCallerLimit = accountSetupCallerLimit;
     this.clientAddress =
       clientAddressSettings ?? clientAddressSettingsFromEnv(process.env);
     this.googleSignIn = googleSignIn;
+    this.accountSwitcherEnabled = accountSwitcherEnabled;
+    this.connectEnabled = connectEnabled;
     this.secureOrigin = secureOriginURL
       ? createSecureOrigin(
           secureOriginURL,
@@ -1022,7 +1039,11 @@ export class RealmServer {
               ]),
             ],
           },
-          { realmServerURL: serverURL, matrixURL: matrixClient.matrixURL },
+          {
+            realmServerURL: serverURL,
+            matrixURL: matrixClient.matrixURL,
+            accountSwitcher: accountSwitcherEnabled,
+          },
         )
       : undefined;
     if (oauthProvider) {
@@ -1081,6 +1102,7 @@ export class RealmServer {
       matrixClient: this.matrixClient,
       getIndexHTML: this.getIndexHTML,
       virtualNetwork: this.virtualNetwork,
+      hostURLDomains: this.hostURLDomains,
       cardSizeLimitBytes: this.cardSizeLimitBytes,
       fileSizeLimitBytes: this.fileSizeLimitBytes,
       audioSizeLimitBytes: this.audioSizeLimitBytes,
@@ -1222,7 +1244,8 @@ export class RealmServer {
           grafanaSecret: this.grafanaSecret,
           grafanaIdentity: this.grafanaIdentity,
           aiBotDelegationSecret: this.aiBotDelegationSecret,
-          matrixInviteCheckSecret: this.matrixInviteCheckSecret,
+          matrixModuleSecret: this.matrixModuleSecret,
+          accountSwitcherEnabled: this.accountSwitcherEnabled,
           virtualNetwork: this.virtualNetwork,
           serveHostApp,
           serveIndex,
@@ -1246,8 +1269,10 @@ export class RealmServer {
           searchCache: this.searchCache,
           liveSearchCache: this.liveSearchCache,
           linkShapePolicy: this.linkShapePolicy,
+          accountSetupCallerLimit: this.accountSetupCallerLimit,
           secureOriginURL: this.secureOrigin?.url,
           googleSignIn: this.googleSignIn,
+          connectEnabled: this.connectEnabled,
           oauthProvider: this.oauthProvider,
         })).routes(),
       )

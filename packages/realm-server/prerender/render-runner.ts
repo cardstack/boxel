@@ -362,7 +362,7 @@ export class RenderRunner {
       `post-render reset of tab ${pageId} for ${affinityKey} ` +
         (outcome.status === 'timed-out'
           ? `did not reach the standby route within ${this.#postRenderResetMs}ms`
-          : `failed: ${outcome.error ?? 'unknown error'}`) +
+          : `failed after ${outcome.elapsedMs}ms: ${outcome.error ?? 'unknown error'}`) +
         `; retiring the tab so its rendered card cannot keep running into the next render`,
     );
     await this.#retireUnresetTab(affinityKey, pageId, 'reset-failed');
@@ -2284,13 +2284,13 @@ export class RenderRunner {
           } else {
             isolatedHTML = isolatedResult as string;
           }
-          if (visitType === 'prerender-html' && !cardShortCircuit) {
-            // The card's runtime deps normally ride on render.meta, which a
-            // prerender-html visit never runs. The render route publishes the
-            // settle-time dependency snapshot (unresolved form) on a global;
-            // read it here so the HTML rendering still reports what it
-            // pulled in — the indexing job unions this with the index
-            // visit's meta deps.
+          if (!cardShortCircuit) {
+            // The render route publishes the settle-time dependency snapshot
+            // (unresolved form) on a global; read it here so the visit reports
+            // what the HTML rendering pulled in, scoped CSS included, which
+            // render.meta leaves out of its deps. A prerender-html visit runs
+            // no render.meta, and the indexing job unions these deps with the
+            // index visit's.
             capturedDeps = await abortable(signal, () =>
               this.#readCapturedDeps(page),
             );
@@ -2562,7 +2562,7 @@ export class RenderRunner {
           }
         }
 
-        if (visitType === 'prerender-html' && !cardShortCircuit) {
+        if (runHtmlSteps && !cardShortCircuit) {
           // The settle-time deps snapshot read after the isolated render
           // predates the renders above. What only another format reads (a
           // linked card that only the fitted template shows), and a
@@ -2601,7 +2601,13 @@ export class RenderRunner {
 
         let cardResponse: RenderResponse = {
           ...(meta as PrerenderMeta),
-          ...(capturedDeps ? { deps: capturedDeps } : {}),
+          // A fused visit reports both halves' deps: the meta step's and the
+          // HTML renders'.
+          ...(capturedDeps
+            ? {
+                deps: [...new Set([...(meta.deps ?? []), ...capturedDeps])],
+              }
+            : {}),
           ...(cardError ? { error: cardError } : {}),
           ...(cardCaptures ? { captures: cardCaptures } : {}),
           ...(unresolvedHostRouteLinks?.links.length

@@ -2002,6 +2002,36 @@ module(basename(import.meta.filename), function (hooks) {
         );
       }
     });
+
+    test('an ad-hoc search nested too deep to walk is refused', async function (assert) {
+      // Written as text: serializing a filter this deep overflows the stack.
+      let depth = 50000;
+      let deep = `${'{"not":'.repeat(depth)}{"item.on":${JSON.stringify(CLASSROOM)}}${'}'.repeat(depth)}`;
+      let body = envelope(
+        invoke('explain', {
+          href: POLICY_CARD,
+          data: {
+            actor: TEACHER,
+            target: EDUCATION,
+            operation: 'query',
+            search: { filter: 'DEEP_FILTER' },
+          },
+        }),
+      ).replace('"DEEP_FILTER"', deep);
+      let response = await request
+        .post(`${path(ORG)}_operations`)
+        .set('X-HTTP-Method-Override', 'QUERY')
+        .set('Accept', SupportedMimeType.BoxelOperations)
+        .set('Content-Type', SupportedMimeType.BoxelOperations)
+        .set('Authorization', ASKER.itAdmin())
+        .send(body);
+      assert.strictEqual(response.status, 400, response.text);
+      assert.strictEqual(errorOf(response)?.code, 'invalid-params');
+      assert.true(
+        response.text.includes('may nest at most 64 levels deep'),
+        response.text,
+      );
+    });
   });
 
   module('how fresh a search is', function () {

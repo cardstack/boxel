@@ -834,6 +834,7 @@ module(basename(import.meta.filename), function (hooks) {
         realmURL: testRealm,
         realmUsername: 'test_realm',
         changes: [{ url: url('x'), operation: 'update' }],
+        dependents: [],
         ignoreData: {},
         coalescedCallers,
         deferPrerenderHtml: false,

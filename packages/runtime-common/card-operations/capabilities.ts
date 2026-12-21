@@ -19,6 +19,7 @@ import {
   resolveOperation,
   resolvedTypeOf,
   resolvesToWrite,
+  storedFileUpdateOptions,
   type CoarseDeclined,
   type GatedOperation,
   type OperationCore,
@@ -300,13 +301,23 @@ async function decide(
     // search instead. That is the gate's own word for why it refused, read
     // off the resolution the pair makes anyway.
     let trace = bare ? new GateTrace() : undefined;
+    let gateScope = trace ? pairScope.derive({ trace }) : pairScope;
+    // An `update` of a file is judged as the file stored at its URL, as the
+    // verbatim write routes that carry it out judge it (see
+    // `storedFileUpdateOptions`).
+    let storedFile = await storedFileUpdateOptions(
+      core,
+      target,
+      check.operation,
+      gateScope,
+    );
     let gated: GatedOperation;
     try {
       gated = await resolveGatedOperation(
         core,
         target,
         check.operation,
-        trace ? pairScope.derive({ trace }) : pairScope,
+        gateScope,
         {
           // Where the create the pair asks about would land: where it is
           // aimed, judged as the create itself would be, with the realm
@@ -315,6 +326,7 @@ async function decide(
             ...aimOf(check),
             ...(bare ? { mintIds: true } : {}),
           }),
+          ...storedFile,
         },
       );
     } catch (e: unknown) {
@@ -553,13 +565,21 @@ function targetKey(target: string | ResolvedCodeRef): string {
 // truncated answer would read as "these are all denied" to the view driving
 // off it.
 //
-// A body that asks only `grantedPaths` may leave `checks` out.
+// A body that asks only `grantedPaths` may leave `checks` out, and one that
+// asks neither is asked about no pairs, so `{}` is answered with no answers.
+// A body that is not an object asks nothing anyone can read, and is refused.
 export function parseCapabilityChecks(body: unknown): CapabilityCheck[] {
-  let { checks, grantedPaths: asked } = (body ?? {}) as {
+  let isObject =
+    typeof body === 'object' && body !== null && !Array.isArray(body);
+  let { checks, grantedPaths: asked } = (isObject ? body : {}) as {
     checks?: unknown;
     grantedPaths?: unknown;
   };
-  if (checks === undefined && Array.isArray(asked)) {
+  if (
+    isObject &&
+    checks === undefined &&
+    (asked === undefined || Array.isArray(asked))
+  ) {
     return [];
   }
   if (!Array.isArray(checks)) {

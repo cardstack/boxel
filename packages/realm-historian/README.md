@@ -183,6 +183,44 @@ realm: a scan's sweep is moved past, an initial snapshot is skipped, and
 either one sets `sweep_requested_at` for the daily sweep's schedule to pick
 up.
 
+## Reconcile passes, gaps and journal retention
+
+A reconcile pass (`src/reconciler.ts`) catches a write whose journal row was
+lost: the realm server updates `realm_file_meta` and appends the event in one
+transaction, and only the event's insert can fail on its own. The pass runs
+when the task loads a realm with a HEAD and every 5 minutes after, in the
+realm's recorder queue. One statement compares the realm's file meta with its
+path state, leaving out every path with an event after the cursor. A path left
+over is recorded only when the disk agrees with its file meta and differs from
+the path state; anything else, such as file meta an out-of-band edit left
+stale, or a row with no hash, is the daily sweep's. What it records is one
+`Unattributed changes` revision by `boxel-system`, with a warning that starts
+`unattributed changes in <realm url>`. A mismatch it has checked and left is
+not read again until one of its hashes changes.
+
+Turning a realm's recording back on while it has a HEAD sets
+`realm_history_state.gap_pending`, by a trigger: its writes while recording
+was off have no events, and neither have the events retention deleted before
+they were recorded. The next reconcile pass records the difference as a
+revision with a `Boxel-Gap: true` trailer, which `readHistory` reports as
+`gap`, and clears the flag in the same transaction, or on its own when nothing
+differs. The recorder runs that pass before it commits the realm's next
+revision, so no revision is built on the HEAD from before recording was turned
+off, and the trigger notifies the task, so a realm with no writes since gets a
+pass at once. A sweep or scan revision recorded while the flag is set holds
+the gap's changes, so it carries `Boxel-Gap: true` too, and leaves the flag for
+the gap pass, since its walk may have begun before recording was turned off.
+
+The task that holds shard 0 deletes expired journal events and their path
+rows every hour, in batches of 1000 (`src/journal-retention.ts`).
+`--journalRetentionHours` sets the period, 168 (7 days) by default, which is
+provisional, pending production measurements of journal growth. An event is
+deleted once it is older than that and its realm's cursor has passed it, or
+its realm doesn't record: recording off, published, or gone from the
+registry. An enabled realm's unrecorded events are never deleted,
+a stalled realm's included, and neither is a `delete-realm` event while its
+realm still has history to remove.
+
 ## Deleting a realm
 
 Deleting a realm removes its history at once: its repo, its
@@ -316,7 +354,22 @@ A pass runs four steps:
 `git repack --geometric` isn't used: it packs loose objects whether or not
 anything reaches them, and prune never removes an object once it is packed.
 A pack left under a temporary name, as a killed repack leaves one, is
-replaced by the next pass once it is an hour old.
+replaced by the next pass once it is an hour old. So is a pack whose index
+alone is left under one: the pass removes the pack too, since git can't read
+it.
+
+A pass stops as soon as it is aborted, as when its realm's events fill the
+recorder queue or the task shuts down. Each git it runs has a process group
+of its own, and the abort sends the group SIGTERM, so `git repack` stops
+together with the `git pack-objects` it runs, and SIGKILL five seconds later
+if any of it still runs. A git stopped by SIGKILL while it writes the
+commit-graph leaves its lock, which the pass removes as it ends. A stopped `pack-objects` leaves its `tmp_pack_*`
+file behind. The next pass's prune removes it once it passes the prune
+expiry, and a pass that finds a younger one runs again once it has. A task killed outright, by SIGKILL, can't stop
+its git. In the container that can't happen: the task is the container's
+first process, and when it dies every process in the container dies with
+it. Run on a host, an orphaned git runs to its end, and leaves at most the
+temporary files above.
 
 On one host, a reader never misses an object during a pass: repack removes
 a loose copy only once its pack is in place, and prune removes only objects
@@ -329,13 +382,74 @@ Each pass logs one line of `key=value` fields: the realm, its HEAD, what made
 the pass due (`head-moved` or `prune-rerun`), how it ended (`done`, `failed`
 or `aborted`), each step's duration, the loose and packed object counts and
 sizes before and after, whether the packs were put into one, and the objects
-pruned.
+pruned. It also writes a `maintenance` record (see
+[Telemetry and liveness](#telemetry-and-liveness)).
 
 The commit-graph's Bloom filters serve `git log` with one path filter from
 git 2.27, and with several path filters only from git 2.51. `probeGit`
 (`src/git-capabilities.ts`) tries both on the git on PATH, and the service
 logs the answer at startup. Its `bloomWithSeveralPaths` is the value for the
 reader's option of that name.
+
+## Telemetry and liveness
+
+The service writes one JSON object per log line on the `boxel:realm-history`
+channel (`src/telemetry.ts`), which Loki ships and the Realm History dashboard
+reads with `| json`. There is no metrics endpoint: rates, counters and
+percentiles are taken over the lines. Each line has a `kind`:
+
+- `start`, once per task start, so restarts can be counted.
+- `revision`, per revision: realm, revision, `seq` range, operation IDs, what
+  it records (`subject`), events, paths, size-only entries, paths whose
+  writes were superseded, partial events, commit time, recording lag and capture latency.
+- `stalled`, when a realm's recorder stalls.
+- `background`, per background job that ran, failed or couldn't run (a
+  skipped one writes none): kind, why it was due, outcome, duration and how
+  long it had been due.
+- `maintenance`, per pass: trigger, outcome, each step's duration, objects
+  pruned, whether the packs were consolidated, loose and packed counts and
+  sizes after the pass, and the revisions the commit-graph lacked before it.
+- `reconcile`, `sweep` and `retention`, per pass, walk and run.
+- `sample`, once a minute per task: its realms, their journal backlog, the
+  oldest unrecorded event's age and the visibility horizon's age; with it a
+  `backlog` line per realm with unrecorded events, and a `due` line per
+  background kind due on a realm for 5 minutes or more.
+
+A kind due on a realm for 3 hours without running also logs a warning, every
+3 hours while it still is.
+
+Liveness doesn't depend on the process: these queries read it from Postgres
+(`src/liveness.ts`), for a person to run. No alert uses them yet. Every shard's lease, with `$1` the shard count; a row
+with a null `holder` is a shard no task records:
+
+```sql
+SELECT candidate.shard::text AS shard, lease.holder, lease.expires_at
+FROM generate_series(0, $1::int - 1) AS candidate(shard)
+LEFT JOIN realm_historian_leases lease
+  ON lease.shard = candidate.shard::text AND lease.expires_at > now()
+ORDER BY candidate.shard;
+```
+
+Each recorded realm with events its history doesn't hold yet, and how old the
+oldest is:
+
+```sql
+SELECT state.realm_id::text AS realm_id, registry.url,
+       count(*)::int AS events,
+       (extract(epoch FROM now() - min(events.occurred_at)) * 1000)::float8
+         AS oldest_unrecorded_ms
+FROM realm_history_state state
+JOIN realm_registry registry ON registry.id = state.realm_id
+JOIN realm_change_events events
+  ON events.realm_id = state.realm_id
+ AND (events.xid, events.seq) > (state.cursor_xid, state.cursor_seq)
+WHERE state.enabled AND registry.kind <> 'published'
+GROUP BY state.realm_id, registry.url
+ORDER BY oldest_unrecorded_ms DESC;
+```
+
+The realm server times each journal insert on its own channel,
+`boxel:change-journal`, with the outcome `failed` for an insert that failed.
 
 ## Reading
 

@@ -51,11 +51,13 @@ import {
   ri,
   rri,
   type RealmInfo,
+  type RealmHistory,
   type RealmPermissions,
   type RenderError,
   type RealmIdentifier,
   type RealmResourceIdentifier,
 } from '@cardstack/runtime-common';
+import { indexVisitProducerNamed } from '@cardstack/runtime-common/index-runner/index-visit-producer';
 import { awaitPublishedHtmlReady } from '@cardstack/runtime-common/jobs/prerender-html';
 
 import CardPrerender from '@cardstack/host/components/card-prerender';
@@ -1349,6 +1351,7 @@ export async function setupAcceptanceTestRealm({
   fileSizeLimitBytes,
   audioSizeLimitBytes,
   videoSizeLimitBytes,
+  history,
 }: {
   contents: RealmContents;
   realmURL?: string;
@@ -1358,6 +1361,9 @@ export async function setupAcceptanceTestRealm({
   fileSizeLimitBytes?: number;
   audioSizeLimitBytes?: number;
   videoSizeLimitBytes?: number;
+  // A canned history for the realm to answer its history operations from
+  // (see `history-fixture.ts`). The in-browser realm records none of its own.
+  history?: RealmHistory;
 }) {
   let resolvedRealmURL = ensureTrailingSlash(realmURL ?? testRealmURL);
   setupAuthEndpoints({
@@ -1373,6 +1379,7 @@ export async function setupAcceptanceTestRealm({
     fileSizeLimitBytes,
     audioSizeLimitBytes,
     videoSizeLimitBytes,
+    history,
   });
   return result;
 }
@@ -1406,11 +1413,15 @@ export async function setupIntegrationTestRealm({
   fileSizeLimitBytes,
   audioSizeLimitBytes,
   videoSizeLimitBytes,
+  history,
 }: {
   contents: RealmContents;
   realmURL?: string;
   permissions?: RealmPermissions;
   mockMatrixUtils: MockUtils;
+  // A canned history for the realm to answer its history operations from
+  // (see `history-fixture.ts`). The in-browser realm records none of its own.
+  history?: RealmHistory;
   // Mount and serve without a from-scratch boot index. A realm's boot index
   // costs ~676ms regardless of how little it has to index, so a test that
   // never reads the search index — one that renders a card it constructed, or
@@ -1484,6 +1495,7 @@ export async function setupIntegrationTestRealm({
     fileSizeLimitBytes,
     audioSizeLimitBytes,
     videoSizeLimitBytes,
+    history,
   });
   return result;
 }
@@ -1566,6 +1578,7 @@ async function setupTestRealm({
   fileSizeLimitBytes,
   audioSizeLimitBytes,
   videoSizeLimitBytes,
+  history,
 }: {
   contents: RealmContents;
   realmURL?: string;
@@ -1580,6 +1593,7 @@ async function setupTestRealm({
   fileSizeLimitBytes?: number;
   audioSizeLimitBytes?: number;
   videoSizeLimitBytes?: number;
+  history?: RealmHistory;
 }) {
   let owner = (getContext() as TestContext).owner;
   let { virtualNetwork } = getService('network');
@@ -1672,6 +1686,7 @@ async function setupTestRealm({
     secretSeed: testRealmSecretSeed,
     realmServerMatrixUsername: testRealmServerMatrixUsername,
     prerenderer: localIndexer.prerenderer,
+    createIndexVisitProducer: indexVisitProducerNamed(ENV.indexVisitProducer),
     createPrerenderAuth,
   });
 
@@ -1710,6 +1725,7 @@ async function setupTestRealm({
         Number(
           process.env.VIDEO_SIZE_LIMIT_BYTES ?? DEFAULT_VIDEO_SIZE_LIMIT_BYTES,
         ),
+      ...(history ? { history } : {}),
     },
     // Realm reads its behavioural options from this second argument. Spreading
     // one into the first argument type-checks — object spreads bypass

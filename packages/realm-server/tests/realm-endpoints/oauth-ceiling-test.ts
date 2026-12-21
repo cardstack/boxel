@@ -39,9 +39,9 @@ import { insertBoxelApiAccessToken } from '../server-endpoints/helpers.ts';
 // An OAuth token's scopes set a ceiling on what its user may do in any realm,
 // `read` or `write`. Clear decides it (ADR 056 §1.4): before the realm ACL,
 // before the policy and before any public-read shortcut, and its refusal is
-// final. A re-ask after Clear (`/_capabilities` asking whether a read-level
-// call's user may write) reads the ceiling Clear recorded rather than
-// deciding again (§1.3). These tests pin both on the three realms where
+// final. Clear's own re-ask (settling the write lane of `/_capabilities`, a
+// read-level call that asks whether its user may write) reads the ceiling
+// Clear recorded rather than deciding again (§1.3). These tests pin both on the three realms where
 // something other than the ceiling would admit the write: one the user owns,
 // one anyone may write, and one whose policy grants the user the write. The
 // policy gate's counters show it was never asked.
@@ -270,7 +270,10 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function (hooks) {
       },
       body: personCard('Van Gogh'),
     });
-    return await realm.clear(request, { isLocal: false, automation: false });
+    return await realm.clearRequest(request, {
+      isLocal: false,
+      automation: false,
+    });
   }
 
   function http() {

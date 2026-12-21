@@ -129,10 +129,15 @@ type PanelHeights = {
   recentPanel: number;
 };
 
-const defaultLeftPanelWidth =
-  ((14.0 * parseFloat(getComputedStyle(document.documentElement).fontSize)) /
-    (document.documentElement.clientWidth - 40 - 36)) *
-  100;
+// 14rem as a percentage of the layout width, at the current window size
+function leftPanelDefaultWidth() {
+  return (
+    ((14.0 * parseFloat(getComputedStyle(document.documentElement).fontSize)) /
+      (document.documentElement.clientWidth - 40 - 36)) *
+    100
+  );
+}
+const defaultLeftPanelWidth = leftPanelDefaultWidth();
 const defaultPanelWidths: PanelWidths = {
   // 14rem as a fraction of the layout width
   leftPanel: defaultLeftPanelWidth,
@@ -202,6 +207,10 @@ export default class CodeSubmode extends Component<Signature> {
   @tracked private cardResource: ReturnType<getCard> | undefined;
 
   private defaultPanelWidths: PanelWidths;
+  // A file tree saved as collapsed (0) loads with no size to reopen at, so a
+  // double-click on its handle would open it at half the window. Its minimum
+  // gives the group the 14rem default to reopen at.
+  private leftPanelMinSize: number | undefined;
   private defaultPanelHeights: PanelHeights;
   private updateCursorByName:
     | ((name: string, fieldName?: string) => void)
@@ -251,6 +260,11 @@ export default class CodeSubmode extends Component<Signature> {
           // would make one instance's final layout the next one's starting
           // point, with nothing but a page load to clear it.
           { ...defaultPanelWidths };
+    // Capped at half the group: reopening takes at most half from the others,
+    // so a larger minimum in a narrow window would leave the tree closed.
+    this.leftPanelMinSize = this.defaultPanelWidths.leftPanel
+      ? undefined
+      : Math.min(leftPanelDefaultWidth(), 50);
     this.defaultPanelHeights =
       persistedDefaultPanelHeights && sum(persistedDefaultPanelHeights) <= 100
         ? persistedDefaultPanelHeights
@@ -1066,7 +1080,10 @@ export default class CodeSubmode extends Component<Signature> {
             class='columns'
             as |ResizablePanel ResizeHandle|
           >
-            <ResizablePanel @defaultSize={{this.defaultPanelWidths.leftPanel}}>
+            <ResizablePanel
+              @defaultSize={{this.defaultPanelWidths.leftPanel}}
+              @minSize={{this.leftPanelMinSize}}
+            >
               <div class='column'>
                 <ResizablePanelGroup
                   @orientation='vertical'
@@ -1138,7 +1155,7 @@ export default class CodeSubmode extends Component<Signature> {
                 </ResizablePanelGroup>
               </div>
             </ResizablePanel>
-            <ResizeHandle class='handle' />
+            <ResizeHandle class='handle' data-test-file-tree-resize-handle />
             {{#if this.codePath}}
               <ResizablePanel
                 @defaultSize={{this.defaultPanelWidths.codeEditorPanel}}

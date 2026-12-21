@@ -1,3 +1,4 @@
+import { randomUUID } from 'crypto';
 import QUnit from 'qunit';
 const { module, test } = QUnit;
 import type { Test, SuperTest, Response } from 'supertest';
@@ -12,12 +13,22 @@ import {
   unarchiveRealm,
 } from '@cardstack/runtime-common';
 import { MatrixClient } from '@cardstack/runtime-common/matrix-client';
+import { routeFlagsOf } from '@cardstack/runtime-common/router';
+import { INDEXING_ERRORS } from '@cardstack/runtime-common/realm-procedures/procedures/indexing-errors';
+import { CHECK_CAPABILITIES } from '@cardstack/runtime-common/realm-procedures/procedures/check-capabilities';
+import { LINT } from '@cardstack/runtime-common/realm-procedures/procedures/lint';
 import {
   setupPermissionedRealmCached,
   createJWT,
   realmServerTestMatrix,
   realmSecretSeed,
 } from '../helpers/index.ts';
+import { ANONYMOUS_BYTES_READ } from '@cardstack/runtime-common/anonymous-admission';
+import {
+  headFile,
+  readFile,
+  readFileFor,
+} from '@cardstack/runtime-common/realm-procedures/procedures/read-file';
 
 // The realm ACL's decision is recorded on the request and answered after
 // routing, so every route — those that consume the recorded outcome and those
@@ -36,6 +47,9 @@ const AUTOMATION_ROUTES = [
   '/_automation-runs',
   '/_automation-webhooks',
 ];
+// The route that serves one of an automation's runs as a read-only card,
+// which tells a caller who isn't a direct writer that no such card exists.
+const AUTOMATION_RUN_CARD_ROUTE = '/_automation-runs/[^/]+';
 
 // Each route by the family and method that selects it, with a body that would
 // be answered as a 4xx of the route's own if the route were reached — so a
@@ -549,11 +563,13 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function () {
             coarseReadOnly,
             appliesArchivedSeal,
             admitsVerifiedNonReaders,
-            grantableBytes,
             operationalEndpoint,
             aclOnly,
             takesRunWrites,
+            stagesRunWrites,
             anonymous,
+            headAsksRead,
+            settlesWriteLane,
           }) => ({
             method,
             mimeType,
@@ -562,11 +578,13 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function () {
             coarseReadOnly,
             appliesArchivedSeal,
             admitsVerifiedNonReaders,
-            grantableBytes,
             operationalEndpoint,
             aclOnly,
             takesRunWrites,
+            ...(stagesRunWrites ? { stagesRunWrites } : {}),
             ...(anonymous ? { anonymous } : {}),
+            ...(headAsksRead ? { headAsksRead } : {}),
+            ...(settlesWriteLane ? { settlesWriteLane } : {}),
           }),
         )
         .sort((a, b) =>
@@ -622,6 +640,95 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function () {
           `${name}: one level and posture (${[...declared].join(' vs ')})`,
         );
       }
+    });
+
+    // A route served from a procedure registers under the procedure's own
+    // descriptor (ADR 055 §1.2), so the options the router generates are the
+    // procedure's posture, and the level the pipeline asks for a request is
+    // the procedure's level.
+    test("the indexing errors route takes its options and level from the procedure's descriptor", async function (assert) {
+      let [route, ...others] = testRealm
+        .routeDescriptions()
+        .filter(
+          (route) =>
+            route.method === 'GET' && route.path === '/_indexing-errors',
+        );
+      assert.strictEqual(others.length, 0, 'one route');
+      let { method: _m, mimeType, path: _p, name, level, ...options } = route;
+      assert.strictEqual(mimeType, SupportedMimeType.JSONAPI);
+      assert.strictEqual(name, INDEXING_ERRORS.name, 'name');
+      assert.strictEqual(level, INDEXING_ERRORS.level, 'level');
+      assert.deepEqual(
+        options,
+        routeFlagsOf(INDEXING_ERRORS.posture),
+        "the options are the procedure's posture",
+      );
+      let chosen = testRealm.descriptorFor(
+        new Request(`${testRealm.url}_indexing-errors`, {
+          headers: { Accept: SupportedMimeType.JSONAPI },
+        }),
+      );
+      assert.deepEqual(
+        { name: chosen.name, level: chosen.level },
+        { name: INDEXING_ERRORS.name, level: INDEXING_ERRORS.level },
+        "the pipeline asks for the procedure's level",
+      );
+    });
+
+    test("the capability check route takes its options and level from the procedure's descriptor", async function (assert) {
+      let [route, ...others] = testRealm
+        .routeDescriptions()
+        .filter(
+          (route) => route.method === 'POST' && route.path === '/_capabilities',
+        );
+      assert.strictEqual(others.length, 0, 'one route');
+      let { method: _m, mimeType, path: _p, name, level, ...options } = route;
+      assert.strictEqual(mimeType, SupportedMimeType.JSON);
+      assert.strictEqual(name, CHECK_CAPABILITIES.name, 'name');
+      assert.strictEqual(level, CHECK_CAPABILITIES.level, 'level');
+      assert.deepEqual(
+        options,
+        routeFlagsOf(CHECK_CAPABILITIES.posture),
+        "the options are the procedure's posture",
+      );
+      let chosen = testRealm.descriptorFor(
+        new Request(`${testRealm.url}_capabilities`, {
+          method: 'POST',
+          headers: { Accept: SupportedMimeType.JSON },
+        }),
+      );
+      assert.deepEqual(
+        { name: chosen.name, level: chosen.level },
+        { name: CHECK_CAPABILITIES.name, level: CHECK_CAPABILITIES.level },
+        "the pipeline asks for the procedure's level",
+      );
+    });
+
+    test("the lint route takes its options and level from the procedure's descriptor", async function (assert) {
+      let [route, ...others] = testRealm
+        .routeDescriptions()
+        .filter((route) => route.method === 'QUERY' && route.path === '/_lint');
+      assert.strictEqual(others.length, 0, 'one route');
+      let { method: _m, mimeType, path: _p, name, level, ...options } = route;
+      assert.strictEqual(mimeType, SupportedMimeType.JSON);
+      assert.strictEqual(name, LINT.name, 'name');
+      assert.strictEqual(level, LINT.level, 'level');
+      assert.deepEqual(
+        options,
+        routeFlagsOf(LINT.posture),
+        "the options are the procedure's posture",
+      );
+      let chosen = testRealm.descriptorFor(
+        new Request(`${testRealm.url}_lint`, {
+          method: 'QUERY',
+          headers: { Accept: SupportedMimeType.JSON },
+        }),
+      );
+      assert.deepEqual(
+        { name: chosen.name, level: chosen.level },
+        { name: LINT.name, level: LINT.level },
+        "the pipeline asks for the procedure's level",
+      );
     });
 
     // The dispatches made on a request's path alone declare descriptors of
@@ -747,7 +854,75 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function () {
         ],
       ];
       for (let [actual, name, level, label] of cases) {
-        assert.deepEqual(actual, { name, level }, label);
+        assert.deepEqual(
+          { name: actual.name, level: actual.level },
+          { name, level },
+          label,
+        );
+      }
+    });
+
+    // A source read's posture and level depend on the path it names, and
+    // each is a procedure value's own descriptor (ADR 055 §1.2). Route choice
+    // judges the HTTP read under the very descriptor `readFileFor` picks for
+    // `/mcp`, so the route's options are the procedure's exported posture and
+    // the level the pipeline derives is the procedure's level.
+    test('a source read is judged under the descriptor of the procedure that serves its path', async function (assert) {
+      let stylesheet =
+        '_scoped-css/person.gts.md5-0123456789abcdef0123456789abcdef.glimmer-scoped.css';
+      let paths: [string, string][] = [
+        ['person.gts', 'a module'],
+        ['person-1.json', "a card's document"],
+        ['person-1', 'a name with no extension'],
+        ['sample.md', 'a data file'],
+        ['images/logo.png', 'a binary file'],
+        ['', "the realm's root"],
+        ['_permissions', 'the permissions path'],
+        ['x.json.boxel-partial', 'a partial write'],
+        [stylesheet, 'a hashed stylesheet'],
+        ['_capture/x.png', 'a capture'],
+      ];
+      // A capture and a stylesheet are served for a `GET` only, so a `HEAD` of
+      // either is the source read's of the file the path names.
+      for (let method of ['GET', 'HEAD'] as const) {
+        for (let [path, label] of paths) {
+          let chosen = testRealm.descriptorFor(
+            new Request(`${testRealm.url}${path}`, {
+              method,
+              headers: { Accept: SupportedMimeType.CardSource },
+            }),
+          );
+          let procedure = readFileFor(path, method);
+          assert.strictEqual(
+            chosen,
+            procedure.descriptor,
+            `${method} ${label}: ${procedure.descriptor.name}`,
+          );
+        }
+      }
+      assert.deepEqual(
+        readFile.descriptor.posture,
+        { consumesCoarseOutcome: true, anonymous: ANONYMOUS_BYTES_READ },
+        "a file's bytes are what a readSource grant reaches",
+      );
+      assert.deepEqual(
+        headFile.descriptor.posture,
+        {
+          consumesCoarseOutcome: true,
+          anonymous: ANONYMOUS_BYTES_READ,
+          headAsksRead: {
+            anonymous: ANONYMOUS_BYTES_READ,
+            skipsRealmInternal: true,
+          },
+        },
+        "a file's HEAD asks the read question in Clear",
+      );
+      for (let method of ['GET', 'HEAD'] as const) {
+        assert.deepEqual(
+          readFileFor('', method).descriptor.posture,
+          { coarseReadOnly: true },
+          `${method} the realm's root names no file, so no grant reaches it`,
+        );
       }
     });
 
@@ -762,6 +937,10 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function () {
         [
           `GET ${SupportedMimeType.CardJson} /.*`,
           `HEAD ${SupportedMimeType.CardJson} /.*`,
+          `GET ${SupportedMimeType.CardSource} /.*`,
+          `HEAD ${SupportedMimeType.CardSource} /.*`,
+          'GET * *',
+          'HEAD * *',
           `POST ${SupportedMimeType.CardJson} (/|/.+/)`,
           `PATCH ${SupportedMimeType.CardJson} /.+(?<!.json)`,
           `DELETE ${SupportedMimeType.CardJson} /|/.+(?<!.json)`,
@@ -778,6 +957,7 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function () {
           `GET ${SupportedMimeType.JSON} /_automations`,
           `GET ${SupportedMimeType.JSON} /_automations-reading`,
           `GET ${SupportedMimeType.JSON} /_automation-runs`,
+          `GET ${SupportedMimeType.CardJson} /_automation-runs/[^/]+`,
           `GET ${SupportedMimeType.JSON} /_automation-webhooks`,
           `POST ${SupportedMimeType.CardSource} /.*`,
           `POST ${SupportedMimeType.OctetStream} /.*`,
@@ -785,7 +965,7 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function () {
           `POST ${SupportedMimeType.JSONAPI} /_atomic`,
           'GET * /_scoped-css/*',
         ].sort(),
-        'the consumer set is the card+json read and writes, the verbatim writes, the search, the operations envelope, the capability check, the realm info, the automation routes and the hashed stylesheet serve',
+        "the consumer set is the card+json read and writes, the card+source read and the fallback file serve of a file's bytes, the verbatim writes, the search, the operations envelope, the capability check, the realm info, the automation routes and the hashed stylesheet serve",
       );
       let nonConsumers = testRealm
         .routeDescriptions()
@@ -799,8 +979,8 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function () {
           .filter((route) => route.path === '*')
           .map((route) => route.method)
           .sort(),
-        ['DELETE', 'GET', 'HEAD', 'PATCH', 'POST', 'QUERY'],
-        'the fallback file and module serve does not consume it for any method',
+        ['DELETE', 'PATCH', 'POST', 'QUERY'],
+        'the fallback serve consumes it only for a read of a file’s bytes',
       );
     });
 
@@ -827,6 +1007,7 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function () {
           `GET ${SupportedMimeType.CardDependencies} /_card-dependencies`,
           `GET ${SupportedMimeType.JSONAPI} /_publishability`,
           `GET ${SupportedMimeType.JSONAPI} /_indexing-errors`,
+          `GET ${SupportedMimeType.JSONAPI} /_definition`,
           `GET ${SupportedMimeType.JSON} /_host-routes`,
           `QUERY ${SupportedMimeType.JSON} /_lint`,
           `QUERY ${SupportedMimeType.JSON} /_sign-capture-urls`,
@@ -902,6 +1083,7 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function () {
           `GET ${SupportedMimeType.JSON} /_automations`,
           `GET ${SupportedMimeType.JSON} /_automations-reading`,
           `GET ${SupportedMimeType.JSON} /_automation-runs`,
+          `GET ${SupportedMimeType.CardJson} /_automation-runs/[^/]+`,
           `GET ${SupportedMimeType.JSON} /_automation-webhooks`,
           `POST ${SupportedMimeType.CardSource} /.*`,
           `POST ${SupportedMimeType.OctetStream} /.*`,
@@ -955,24 +1137,40 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function () {
           .filter((route) => route.coarseReadOnly)
           .map((route) => `${route.method} ${route.mimeType} ${route.path}`)
           .sort(),
-        [
-          `GET ${SupportedMimeType.CardSource} /.*`,
-          `HEAD ${SupportedMimeType.CardSource} /.*`,
-          `GET ${SupportedMimeType.DirectoryListing} .*/`,
-          'GET * *',
-          'HEAD * *',
-        ].sort(),
-        'the card+source read, the directory listing and the fallback file and module serve',
+        [`GET ${SupportedMimeType.DirectoryListing} .*/`],
+        'the directory listing',
       );
+      // The card+source read and the fallback file and module serve are
+      // coarse-read-only where they read the realm's root, which names no
+      // file, under descriptors of their own.
+      for (let [method, accept] of [
+        ['GET', SupportedMimeType.CardSource],
+        ['HEAD', SupportedMimeType.CardSource],
+        ['GET', 'text/plain'],
+        ['HEAD', 'text/plain'],
+      ]) {
+        let { posture } = testRealm.descriptorFor(
+          new Request(testRealm.url, { method, headers: { Accept: accept } }),
+        );
+        assert.true(
+          posture.coarseReadOnly,
+          `${method} ${accept} of the realm's root is coarse-read-only`,
+        );
+      }
     });
 
     test('exactly the routes that serve stored bytes hand a data file’s read to the gate', async function (assert) {
+      let bytesReads = testRealm
+        .routeDescriptions()
+        .filter(
+          (route) =>
+            route.consumesCoarseOutcome &&
+            route.anonymous?.operations.includes('readSource'),
+        )
+        .map((route) => `${route.method} ${route.mimeType} ${route.path}`)
+        .sort();
       assert.deepEqual(
-        testRealm
-          .routeDescriptions()
-          .filter((route) => route.grantableBytes)
-          .map((route) => `${route.method} ${route.mimeType} ${route.path}`)
-          .sort(),
+        bytesReads,
         [
           `GET ${SupportedMimeType.CardSource} /.*`,
           `HEAD ${SupportedMimeType.CardSource} /.*`,
@@ -1085,9 +1283,14 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function () {
         [
           `POST ${SupportedMimeType.Session} /_session`,
           `GET ${SupportedMimeType.RealmInfo} /_readiness-check`,
+          // Boxel Connect's code exchange, disconnect and renewal, which
+          // check their own credential (ADR 052).
+          `POST ${SupportedMimeType.JSON} /_connect-session`,
+          `DELETE ${SupportedMimeType.JSON} /_connect-session`,
+          `POST ${SupportedMimeType.JSON} /_connect-session/renew`,
           ...probeHeads,
         ].sort(),
-        'the session sign-in and the health probe, and none of the routes that read or write what the realm stores',
+        'the session sign-in, the connect session exchange and the health probe, and none of the routes that read or write what the realm stores',
       );
     });
 
@@ -1435,7 +1638,15 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function () {
       // the info (below). The automation routes resolve none either, and tell
       // them they aren't a direct writer (below). The hashed stylesheet serve
       // hands them nothing to judge and serves the stylesheet (the
-      // capture-authority module).
+      // capture-authority module). The byte reads, the card+source read and
+      // the fallback file serve, hand them to the gate for a file only, which
+      // is pinned on its own (below).
+      let byteReads = [
+        `GET ${SupportedMimeType.CardSource}`,
+        `HEAD ${SupportedMimeType.CardSource}`,
+        'GET *',
+        'HEAD *',
+      ];
       let consumers = testRealm
         .routeDescriptions()
         .filter((route) => route.consumesCoarseOutcome)
@@ -1445,10 +1656,12 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function () {
             route.path !== '/_capabilities' &&
             route.path !== '/_info' &&
             !AUTOMATION_ROUTES.includes(route.path) &&
+            route.path !== AUTOMATION_RUN_CARD_ROUTE &&
             route.path !== '/_scoped-css/*',
         )
         .map((route) => `${route.method} ${route.mimeType}`)
         .filter((route) => route !== `HEAD ${SupportedMimeType.CardJson}`)
+        .filter((route) => !byteReads.includes(route))
         .sort();
       assert.deepEqual(
         gatedProbes.map((probe) => probe.route).sort(),
@@ -1533,6 +1746,20 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function () {
             `${path}: and nothing asked the gate`,
           );
         }
+        let before = testRealm.__testOnlyPolicyGateStats().policyLoads;
+        let runCard = await request
+          .get(`/_automation-runs/${randomUUID()}`)
+          .set('Accept', SupportedMimeType.CardJson);
+        assert.strictEqual(
+          runCard.status,
+          404,
+          "a run's card: no such card, as for a caller who isn't a direct writer",
+        );
+        assert.strictEqual(
+          testRealm.__testOnlyPolicyGateStats().policyLoads,
+          before,
+          "a run's card: and nothing asked the gate",
+        );
       } finally {
         testRealm.__testOnlySetCoarseAdmission(undefined);
       }

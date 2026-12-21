@@ -80,6 +80,7 @@ import {
   shareUsage,
   windowContext,
   type ApprovalBatch,
+  type AutomationLimit,
   type BatchFillers,
   type BatchOperation,
   type BatchSlot,
@@ -87,7 +88,9 @@ import {
 import BusyMessage from '../../components/busy-message.gts';
 import { Button } from '@cardstack/pretui/components/button';
 import { Checkbox } from '@cardstack/pretui/components/checkbox';
+import { Chip } from '@cardstack/pretui/components/chip';
 import { Disclosure } from '@cardstack/pretui/components/disclosure';
+import { Table } from '@cardstack/pretui/components/table';
 import { VisuallyHidden } from '@cardstack/pretui/components/visually-hidden';
 import { RadioCard } from '@cardstack/pretui/components/radio-card';
 import Warning from '../../components/icons/warning.gts';
@@ -168,6 +171,8 @@ type State =
       // Whether the approval was for an automation, and the card types its
       // approved calls are on, as one phrase ("a PR Inbox or Issues card").
       automation?: boolean;
+      // How many automations the approval covers.
+      automations?: number;
       cardTypes?: string;
     };
 type ChoosingState = Extract<State, { name: 'choosing' }>;
@@ -186,6 +191,18 @@ function slotLabel(choice: SlotChoice): string {
   let [, name] = choice.slot.split(':');
   return name ? `Shared key: ${name}${forCard}` : `Shared key${forCard}`;
 }
+
+// Whether an automation's limits list the ceilings its last approval
+// recorded, which a first approval has none of.
+const replacesApproval = (limits: AutomationLimit[]) =>
+  limits.some((limit) => limit.approved);
+
+// The limits an automation raised above what was last approved, as the
+// disclosure's trigger counts them: "", or "· 2 raised".
+const raisedPhrase = (limits: AutomationLimit[]) => {
+  let raised = limits.filter((limit) => limit.raised).length;
+  return raised ? `· ${raised} raised` : '';
+};
 
 // "A", "A and B", "A, B and C".
 const listPhrase = (items: string[]) =>
@@ -220,11 +237,14 @@ class Approve extends Component<{ Args: ApproveArgs }> {
         {{#if this.done.automation}}
           <span data-test-approve-done-automation>
             {{#if (eq this.done.count 0)}}
-              The automation in
+              {{this.doneAutomations}}
+              in
               <strong>{{this.done.realm}}</strong>
-              needs no key approval from you.
+              {{if this.doneSeveral 'need' 'needs'}}
+              no key approval from you.
             {{else}}
-              The automation in
+              {{this.doneAutomations}}
+              in
               <strong>{{this.done.realm}}</strong>
               can make
               <strong data-test-approve-done-count>{{this.done.count}}</strong>
@@ -265,55 +285,39 @@ class Approve extends Component<{ Args: ApproveArgs }> {
                   {{/if}}
                 </span>
               {{/if}}
-              Boxel asks again if someone changes the automation’s script,
-              params, operations or webhooks, or raises one of the automation’s
-              limits.
-              {{#if this.done.ownKey}}
+              Boxel asks again when someone adds a call or a webhook, changes
+              who pays, or raises a limit.
+              {{#if this.doneOwnKeyOpenCards}}
                 <span
                   class='done-audience'
                   data-test-approve-done-audience='userKey'
                 >
-                  {{#if this.done.interactive}}
-                    Your own key is sent on the automation’s scheduled runs and
-                    whenever you open
-                    {{this.done.cardTypes}}. Everyone else who opens
-                    {{this.done.cardTypes}}
-                    chooses a key of their own.
-                  {{else}}
-                    Only the automation’s scheduled runs send your own key.
-                    Opening
-                    {{this.done.cardTypes}}
-                    doesn’t use your own key.
-                  {{/if}}
+                  Your own key goes out on
+                  {{this.doneRuns}}
+                  scheduled runs and whenever you open
+                  {{this.done.cardTypes}}. Everyone else who opens
+                  {{this.done.cardTypes}}
+                  chooses a key of their own.
                 </span>
               {{/if}}
-              {{#if this.done.shares}}
+              {{#if this.doneSharesOpenCards}}
                 <span
                   class='done-audience'
                   data-test-approve-done-audience='apiKey'
                 >
-                  {{#if this.done.interactive}}
-                    Everyone who opens
-                    {{this.done.cardTypes}}
-                    in
-                    <strong>{{this.done.realm}}</strong>
-                    makes the calls that send
-                    {{if (gt this.done.shareCount 1) 'the keys' 'the key'}}
-                    you share, and the calls count against
-                    {{if
-                      (gt this.done.shareCount 1)
-                      'each share’s'
-                      'the share’s'
-                    }}
-                    limits.
-                  {{else}}
-                    Only the automation’s scheduled runs send
-                    {{if (gt this.done.shareCount 1) 'the keys' 'the key'}}
-                    you share. Opening
-                    {{this.done.cardTypes}}
-                    doesn’t use
-                    {{if (gt this.done.shareCount 1) 'the keys' 'the key'}}.
-                  {{/if}}
+                  Everyone who opens
+                  {{this.done.cardTypes}}
+                  in
+                  <strong>{{this.done.realm}}</strong>
+                  makes the calls that send
+                  {{if (gt this.done.shareCount 1) 'the keys' 'the key'}}
+                  you share, and the calls count against
+                  {{if
+                    (gt this.done.shareCount 1)
+                    'each share’s'
+                    'the share’s'
+                  }}
+                  limits.
                 </span>
               {{/if}}
             {{/if}}
@@ -400,13 +404,14 @@ class Approve extends Component<{ Args: ApproveArgs }> {
           <:intro>
             {{#if this.forAutomation}}
               <span data-test-approve-automation-intro>
-                The automation calls other services with keys you own. Approve
-                the calls below once, and Boxel makes the calls exactly as shown
-                on every scheduled run of the automation. If someone changes the
-                automation’s script, params, operations or webhooks, or raises
-                one of the automation’s limits, Boxel asks you to approve the
-                calls again before the next run. A change to the schedule
-                doesn’t ask again.
+                {{this.automationsPhrase}}
+                in
+                <strong><bdi>{{this.batch.realm.name}}</bdi></strong>
+                {{if
+                  this.severalAutomations
+                  'use your keys on every scheduled run.'
+                  'uses your keys on every scheduled run.'
+                }}
               </span>
             {{else if @review}}
               This card changed these calls since you approved them. Boxel won’t
@@ -439,251 +444,411 @@ class Approve extends Component<{ Args: ApproveArgs }> {
             {{/if}}
           </:intro>
           <:default>
-            {{#if this.summaryContext}}
-              <OpenedForSummary
-                @context={{this.summaryContext}}
-                @reason={{this.opened.reason}}
-              />
-            {{/if}}
-            <RadioChoices
-              @label='When calls run'
-              @icon={{Globe}}
-              @name='approve-use'
-              @choices={{this.useChoices}}
-              @selected={{this.form.use}}
-              @onSelect={{this.chooseUse}}
-            />
-            {{#each this.choices as |choice|}}
-              <KeyAudience
-                @kind={{choice.kind}}
-                @use={{this.form.use}}
-                @anonymous={{this.servesVisitors choice}}
-                @workspace={{this.batch.realm.name}}
-                @label={{slotLabel choice}}
-                @automationCard={{choice.card}}
-                @headingId='approve-slot-{{choice.slot}}'
-                data-test-approve-slot={{choice.slot}}
-                data-test-approve-slot-kind={{choice.kind}}
-              >
-                <div class='picker'>
-                  {{#if choice.options.length}}
-                    <RadioCard
-                      @name='slot-{{choice.slot}}'
-                      @options={{cardsOf choice.options}}
-                      @value={{this.chosenIn choice.slot}}
-                      @onValueChange={{fn this.choose choice.slot}}
-                      aria-labelledby='approve-slot-{{choice.slot}}-kind approve-slot-{{choice.slot}}'
-                    >
-                      <:media>
-                        <KeyMark @shared={{eq choice.kind 'apiKey'}} />
-                      </:media>
-                      <:default as |card|>
-                        {{#let
-                          (optionOf choice.options card.value)
-                          as |option|
-                        }}
-                          <span
-                            class='option'
-                            data-test-approve-key={{option.name}}
-                          >
-                            <span class='option-name'>{{option.name}}</span>
-                            {{#if option.rejected}}
-                              <span
-                                class='option-detail'
-                                data-test-approve-key-rejected
-                              >The service rejected this key. Replace it on your
-                                key page first.</span>
-                            {{/if}}
-                            {{#if option.detail}}
-                              <span
-                                class='option-detail'
-                                data-test-approve-share-key
-                              >Shares your key
-                                <strong>{{option.detail}}</strong></span>
-                            {{/if}}
-                            {{#if (gt option.covers.length 0)}}
-                              <span
-                                class='option-detail'
-                                data-test-approve-key-covers
-                              >Already allowed for
-                                {{this.hostsOf option.covers}}</span>
-                            {{/if}}
-                          </span>
-                        {{/let}}
-                      </:default>
-                    </RadioCard>
-                  {{else}}
-                    <p class='empty' data-test-approve-no-keys>
-                      {{#if (eq choice.kind 'userKey')}}
-                        You have no key to use here yet.
-                      {{else if this.hasShares}}
-                        None of your keys shared with this workspace can be used
-                        here.
-                      {{else}}
-                        You have no key shared with this workspace yet.
-                      {{/if}}
-                    </p>
-                  {{/if}}
-                  {{#if (eq choice.kind 'userKey')}}
-                    <Button
-                      class='add-key'
-                      type='button'
-                      @variant='secondary'
-                      @size='s'
-                      data-test-approve-add-key
-                      {{on 'click' this.addKey}}
-                    >Add a new key</Button>
-                  {{/if}}
-                </div>
-              </KeyAudience>
-            {{/each}}
-
-            {{#each this.batch.groups as |group|}}
+            {{#if this.changesShown}}
               <section
-                class='group'
-                aria-labelledby='group-{{group.destination.href}}'
-                data-test-approve-group={{group.destination.host}}
+                class='automation-changes'
+                aria-labelledby='approve-changes-heading'
+                data-test-approve-changes
               >
-                <h2
-                  id='group-{{group.destination.href}}'
-                  class='domain'
-                  data-test-approve-domain
-                >
-                  {{group.destination.registrableDomain}}
-                </h2>
-                <div class='where' data-test-approve-where>
-                  {{group.destination.host}}{{group.destination.path}}
-                </div>
-                {{#if (eq group.destination.path '/')}}
-                  <p class='note' data-test-approve-whole-host>Boxel can send
-                    the key with any call to this host.</p>
-                {{/if}}
-                {{#let (this.visitorsAt group) as |visitors|}}
-                  {{#if visitors.anyone.length}}
-                    <p class='note' data-test-approve-anonymous-note>
-                      Anyone can use it for requests to
-                      {{group.destination.registrableDomain}}
-                      ({{group.destination.host}}{{group.destination.path}}),
-                      <strong>including people who aren’t signed in</strong>.
-                    </p>
-                  {{/if}}
-                  {{#each visitors.signedInOnly as |share|}}
-                    <p class='note' data-test-approve-signed-in-only-note>
-                      This workspace lets people who aren’t signed in make these
-                      calls, but the key shared as
-                      <strong>{{share.label}}</strong>
-                      allows signed-in people only, so they’re asked to sign in.
-                    </p>
-                  {{/each}}
-                {{/let}}
-                {{#each (this.newGrantsAt group.destination.href) as |grant|}}
-                  <p
-                    class='new-grant'
-                    data-test-approve-new-grant={{grant.host}}
-                  >
-                    <Warning class='new-grant-icon' aria-hidden='true' />
-                    <span><strong>{{grant.keyName}}</strong>
-                      hasn’t been sent to
-                      <strong
-                        data-test-approve-new-grant-host
-                      >{{grant.host}}</strong>
-                      before. Approving lets Boxel send it there, and only
-                      there.</span>
-                  </p>
-                {{/each}}
-                <ul class='operations'>
-                  {{#each group.operations as |operation|}}
-                    <li
-                      class='operation'
-                      data-test-approve-operation={{operation.name}}
-                    >
-                      <Checkbox
-                        class='tick'
-                        @checked={{this.isTicked operation}}
-                        @onCheckedChange={{fn this.toggle operation}}
-                        data-test-approve-tick={{operation.name}}
-                      >
-                        <span class='label' data-test-approve-label>
-                          {{operation.label}}
-                        </span>
-                        {{#if operation.card}}
-                          <span class='card-type' data-test-approve-card-type>on
-                            {{operation.card.name}}</span>
-                        {{/if}}
-                        {{#if (eq operation.status 'changed')}}
-                          <span
-                            class='changed'
-                            data-test-approve-changed
-                          >Changed</span>
-                        {{else if (eq operation.status 'automations-only')}}
-                          <span
-                            class='automations-only'
-                            data-test-approve-automations-only
-                          >Approved for the schedule</span>
-                        {{else if (eq operation.status 'automation')}}
-                          <span
-                            class='automations-only'
-                            data-test-approve-for-automation
-                          >Needs approval for the automation</span>
-                        {{/if}}
-                        {{#if (approvedForOpenCards operation)}}
-                          <span
-                            class='automations-only'
-                            data-test-approve-open-cards
-                          >Approved for open cards</span>
-                        {{/if}}
-                      </Checkbox>
-                      <Disclosure
-                        class='request'
-                        data-test-approve-request-toggle
-                      >
-                        <:trigger><span
-                            class='summary'
-                            data-test-approve-summary
-                          ><span class='method'>{{operation.method}}</span>
-                            <span class='path'>{{operation.path}}</span>
-                            {{#each operation.slots as |slot|}}
-                              <span class='placement'>· key
-                                {{placementPhrase slot.snapshot}}</span>
-                            {{/each}}</span><VisuallyHidden>
-                            for
-                            {{operation.label}}</VisuallyHidden></:trigger>
-                        <:default>
-                          {{#each operation.slots as |slot|}}
-                            {{#if (this.showsDiff slot)}}
-                              <table class='diff' data-test-approve-diff>
-                                <thead>
-                                  <tr><th>Changed</th><th>Approved</th><th
-                                    >Now</th></tr>
-                                </thead>
-                                <tbody>
-                                  {{#each (requestChanges slot) as |change|}}
-                                    <tr
-                                      data-test-approve-diff-field={{change.field}}
-                                    >
-                                      <th scope='row'>{{change.field}}</th>
-                                      <td><pre>{{change.before}}</pre></td>
-                                      <td><pre>{{change.after}}</pre></td>
-                                    </tr>
-                                  {{/each}}
-                                </tbody>
-                              </table>
-                            {{else}}
-                              <dl class='full' data-test-approve-request>
-                                {{#each (requestFields slot.snapshot) as |row|}}
-                                  <dt>{{row.field}}</dt>
-                                  <dd><pre>{{row.value}}</pre></dd>
-                                {{/each}}
-                              </dl>
-                            {{/if}}
-                          {{/each}}
-                        </:default>
-                      </Disclosure>
-                    </li>
+                <h2 id='approve-changes-heading'>{{if
+                    this.automationChanges.first
+                    'What you approve'
+                    'Changed since your last approval'
+                  }}</h2>
+                <ul>
+                  {{#each this.automationChanges.lines as |line|}}
+                    <li data-test-approve-change>{{line}}</li>
                   {{/each}}
                 </ul>
               </section>
-            {{/each}}
+            {{/if}}
+            {{#if this.codeShown}}
+              <div class='code' data-test-approve-code>
+                <code>{{this.automationChanges.code}}</code>
+                <p>
+                  Approve only if these changes and this code match the ones you
+                  were originally presented with.
+                </p>
+              </div>
+            {{/if}}
+            {{#if this.compact}}
+              <Button
+                class='details-toggle'
+                type='button'
+                @tone='primary'
+                @appearance='link'
+                @size='s'
+                aria-expanded={{if this.showDetails 'true' 'false'}}
+                aria-controls='approve-details'
+                data-test-approve-details-toggle
+                {{on 'click' this.toggleDetails}}
+              >{{if this.showDetails 'Hide' 'Show'}}
+                {{this.detailsPhrase}}</Button>
+            {{/if}}
+            {{#if this.detailsShown}}
+              <div
+                id='approve-details'
+                class='details'
+                data-test-approve-details
+              >
+                {{#if this.compact}}
+                  <ul class='automation-names' aria-label='Automations'>
+                    {{#each this.batch.automations as |automation|}}
+                      <li data-test-approve-automation-item>
+                        <span data-test-approve-automation>{{if
+                            automation.title
+                            automation.title
+                            automation.id
+                          }}</span>
+                        {{#if automation.limits.length}}
+                          <Disclosure
+                            class='limits-toggle'
+                            @defaultOpen={{this.oneAutomation}}
+                            data-test-approve-limits-toggle
+                          >
+                            <:trigger><span class='summary'>Limits
+                                <span
+                                  class='raised-count'
+                                  data-test-approve-limits-raised
+                                >{{raisedPhrase
+                                    automation.limits
+                                  }}</span></span><VisuallyHidden>
+                                for
+                                {{if
+                                  automation.title
+                                  automation.title
+                                  automation.id
+                                }}</VisuallyHidden></:trigger>
+                            <:default>
+                              <Table
+                                class='limits'
+                                @framed={{false}}
+                                @striped={{false}}
+                                @label='Limits'
+                                data-test-approve-limits
+                              >
+                                <:head>
+                                  <tr>
+                                    <th scope='col'>Limit</th>
+                                    <th scope='col'>{{if
+                                        (replacesApproval automation.limits)
+                                        'Now'
+                                        'You approve'
+                                      }}</th>
+                                    {{#if (replacesApproval automation.limits)}}
+                                      <th scope='col'>Last approved</th>
+                                    {{/if}}
+                                  </tr>
+                                </:head>
+                                <:body>
+                                  {{#each automation.limits as |limit|}}
+                                    <tr data-test-approve-limit={{limit.cap}}>
+                                      <th scope='row'>{{limit.label}}</th>
+                                      <td>
+                                        {{limit.text}}
+                                        {{#if limit.raised}}
+                                          <Chip
+                                            @tone='warning'
+                                            @label='Raised'
+                                            data-test-approve-limit-raised
+                                          />
+                                        {{/if}}
+                                      </td>
+                                      {{#if
+                                        (replacesApproval automation.limits)
+                                      }}
+                                        <td>{{if
+                                            limit.approved
+                                            limit.approved.text
+                                            '—'
+                                          }}</td>
+                                      {{/if}}
+                                    </tr>
+                                  {{/each}}
+                                </:body>
+                              </Table>
+                            </:default>
+                          </Disclosure>
+                        {{/if}}
+                      </li>
+                    {{/each}}
+                  </ul>
+                {{/if}}
+                {{#if this.summaryContext}}
+                  <OpenedForSummary
+                    @context={{this.summaryContext}}
+                    @reason={{this.opened.reason}}
+                  />
+                {{/if}}
+                <RadioChoices
+                  @label='When calls run'
+                  @icon={{Globe}}
+                  @name='approve-use'
+                  @choices={{this.useChoices}}
+                  @selected={{this.form.use}}
+                  @onSelect={{this.chooseUse}}
+                />
+                {{#each this.choices as |choice|}}
+                  <KeyAudience
+                    @kind={{choice.kind}}
+                    @use={{this.form.use}}
+                    @anonymous={{this.servesVisitors choice}}
+                    @workspace={{this.batch.realm.name}}
+                    @label={{slotLabel choice}}
+                    @automationCard={{choice.card}}
+                    @headingId='approve-slot-{{choice.slot}}'
+                    data-test-approve-slot={{choice.slot}}
+                    data-test-approve-slot-kind={{choice.kind}}
+                  >
+                    <div class='picker'>
+                      {{#if choice.options.length}}
+                        <RadioCard
+                          @name='slot-{{choice.slot}}'
+                          @options={{cardsOf choice.options}}
+                          @value={{this.chosenIn choice.slot}}
+                          @onValueChange={{fn this.choose choice.slot}}
+                          aria-labelledby='approve-slot-{{choice.slot}}-kind approve-slot-{{choice.slot}}'
+                        >
+                          <:media>
+                            <KeyMark @shared={{eq choice.kind 'apiKey'}} />
+                          </:media>
+                          <:default as |card|>
+                            {{#let
+                              (optionOf choice.options card.value)
+                              as |option|
+                            }}
+                              <span
+                                class='option'
+                                data-test-approve-key={{option.name}}
+                              >
+                                <span class='option-name'>{{option.name}}</span>
+                                {{#if option.rejected}}
+                                  <span
+                                    class='option-detail'
+                                    data-test-approve-key-rejected
+                                  >The service rejected this key. Replace it on
+                                    your key page first.</span>
+                                {{/if}}
+                                {{#if option.detail}}
+                                  <span
+                                    class='option-detail'
+                                    data-test-approve-share-key
+                                  >Shares your key
+                                    <strong>{{option.detail}}</strong></span>
+                                {{/if}}
+                                {{#if (gt option.covers.length 0)}}
+                                  <span
+                                    class='option-detail'
+                                    data-test-approve-key-covers
+                                  >Already allowed for
+                                    {{this.hostsOf option.covers}}</span>
+                                {{/if}}
+                              </span>
+                            {{/let}}
+                          </:default>
+                        </RadioCard>
+                      {{else}}
+                        <p class='empty' data-test-approve-no-keys>
+                          {{#if (eq choice.kind 'userKey')}}
+                            You have no key to use here yet.
+                          {{else if this.hasShares}}
+                            None of your keys shared with this workspace can be
+                            used here.
+                          {{else}}
+                            You have no key shared with this workspace yet.
+                          {{/if}}
+                        </p>
+                      {{/if}}
+                      {{#if (eq choice.kind 'userKey')}}
+                        <Button
+                          class='add-key'
+                          type='button'
+                          @variant='secondary'
+                          @size='s'
+                          data-test-approve-add-key
+                          {{on 'click' this.addKey}}
+                        >Add a new key</Button>
+                      {{/if}}
+                    </div>
+                  </KeyAudience>
+                {{/each}}
+
+                {{#each this.batch.groups as |group|}}
+                  <section
+                    class='group'
+                    aria-labelledby='group-{{group.destination.href}}'
+                    data-test-approve-group={{group.destination.host}}
+                  >
+                    <h2
+                      id='group-{{group.destination.href}}'
+                      class='domain'
+                      data-test-approve-domain
+                    >
+                      {{group.destination.registrableDomain}}
+                    </h2>
+                    <div class='where' data-test-approve-where>
+                      {{group.destination.host}}{{group.destination.path}}
+                    </div>
+                    {{#if (eq group.destination.path '/')}}
+                      <p class='note' data-test-approve-whole-host>Boxel can
+                        send the key with any call to this host.</p>
+                    {{/if}}
+                    {{#let (this.visitorsAt group) as |visitors|}}
+                      {{#if visitors.anyone.length}}
+                        <p class='note' data-test-approve-anonymous-note>
+                          Anyone can use it for requests to
+                          {{group.destination.registrableDomain}}
+                          ({{group.destination.host}}{{group.destination.path}}),
+                          <strong>including people who aren’t signed in</strong>.
+                        </p>
+                      {{/if}}
+                      {{#each visitors.signedInOnly as |share|}}
+                        <p class='note' data-test-approve-signed-in-only-note>
+                          This workspace lets people who aren’t signed in make
+                          these calls, but the key shared as
+                          <strong>{{share.label}}</strong>
+                          allows signed-in people only, so they’re asked to sign
+                          in.
+                        </p>
+                      {{/each}}
+                    {{/let}}
+                    {{#each
+                      (this.newGrantsAt group.destination.href)
+                      as |grant|
+                    }}
+                      <p
+                        class='new-grant'
+                        data-test-approve-new-grant={{grant.host}}
+                      >
+                        <Warning class='new-grant-icon' aria-hidden='true' />
+                        <span><strong>{{grant.keyName}}</strong>
+                          hasn’t been sent to
+                          <strong
+                            data-test-approve-new-grant-host
+                          >{{grant.host}}</strong>
+                          before. Approving lets Boxel send it there, and only
+                          there.</span>
+                      </p>
+                    {{/each}}
+                    <ul class='operations'>
+                      {{#each group.operations as |operation|}}
+                        <li
+                          class='operation'
+                          data-test-approve-operation={{operation.name}}
+                        >
+                          <Checkbox
+                            class='tick'
+                            @checked={{this.isTicked operation}}
+                            @onCheckedChange={{fn this.toggle operation}}
+                            data-test-approve-tick={{operation.name}}
+                          >
+                            <span class='label' data-test-approve-label>
+                              {{operation.label}}
+                            </span>
+                            {{#if operation.card}}
+                              <span
+                                class='card-type'
+                                data-test-approve-card-type
+                              >on
+                                {{operation.card.name}}</span>
+                            {{/if}}
+                            {{#if (eq operation.status 'changed')}}
+                              <Chip
+                                class='badge'
+                                @tone='warning'
+                                @label='Changed'
+                                data-test-approve-changed
+                              />
+                            {{else if (eq operation.status 'automations-only')}}
+                              <Chip
+                                class='badge'
+                                @label='Approved for the schedule'
+                                data-test-approve-automations-only
+                              />
+                            {{else if (eq operation.status 'automation')}}
+                              <Chip
+                                class='badge'
+                                @label='Needs approval for the automation'
+                                data-test-approve-for-automation
+                              />
+                            {{/if}}
+                            {{#if (approvedForOpenCards operation)}}
+                              <Chip
+                                class='badge'
+                                @label='Approved for open cards'
+                                data-test-approve-open-cards
+                              />
+                            {{/if}}
+                          </Checkbox>
+                          <Disclosure
+                            class='request'
+                            data-test-approve-request-toggle
+                          >
+                            <:trigger><span
+                                class='summary'
+                                data-test-approve-summary
+                              ><span class='method'>{{operation.method}}</span>
+                                <span class='path'>{{operation.path}}</span>
+                                {{#each operation.slots as |slot|}}
+                                  <span class='placement'>· key
+                                    {{placementPhrase slot.snapshot}}</span>
+                                {{/each}}</span><VisuallyHidden>
+                                for
+                                {{operation.label}}</VisuallyHidden></:trigger>
+                            <:default>
+                              {{#each operation.slots as |slot|}}
+                                {{#if (this.showsDiff slot)}}
+                                  <Table
+                                    class='diff'
+                                    @framed={{false}}
+                                    @striped={{false}}
+                                    @label='What changed in the request'
+                                    data-test-approve-diff
+                                  >
+                                    <:head>
+                                      <tr><th scope='col'>Changed</th><th
+                                          scope='col'
+                                        >Approved</th><th
+                                          scope='col'
+                                        >Now</th></tr>
+                                    </:head>
+                                    <:body>
+                                      {{#each
+                                        (requestChanges slot)
+                                        as |change|
+                                      }}
+                                        <tr
+                                          data-test-approve-diff-field={{change.field}}
+                                        >
+                                          <th scope='row'>{{change.field}}</th>
+                                          <td><pre>{{change.before}}</pre></td>
+                                          <td><pre>{{change.after}}</pre></td>
+                                        </tr>
+                                      {{/each}}
+                                    </:body>
+                                  </Table>
+                                {{else}}
+                                  <dl class='full' data-test-approve-request>
+                                    {{#each
+                                      (requestFields slot.snapshot)
+                                      as |row|
+                                    }}
+                                      <dt>{{row.field}}</dt>
+                                      <dd><pre>{{row.value}}</pre></dd>
+                                    {{/each}}
+                                  </dl>
+                                {{/if}}
+                              {{/each}}
+                            </:default>
+                          </Disclosure>
+                        </li>
+                      {{/each}}
+                    </ul>
+                  </section>
+                {{/each}}
+
+              </div>
+            {{/if}}
 
             {{#if this.remaining}}
               <p class='more' data-test-approve-remaining>
@@ -800,6 +965,55 @@ class Approve extends Component<{ Args: ApproveArgs }> {
     {{/if}}
 
     <style scoped>
+      .details-toggle {
+        justify-self: start;
+      }
+      .details {
+        display: grid;
+        gap: inherit;
+      }
+      .automation-names {
+        display: grid;
+        gap: var(--boxel-sp-xs);
+        padding-inline-start: var(--boxel-sp);
+      }
+      .limits-toggle {
+        --pretui-collapsible-caret-align: baseline;
+      }
+      .raised-count {
+        color: var(--foreground);
+        font-weight: 600;
+      }
+      .automation-changes {
+        display: grid;
+        gap: var(--boxel-sp-xs);
+        padding: var(--boxel-sp-sm);
+        border-radius: var(--boxel-border-radius);
+        background-color: var(--muted);
+      }
+      .automation-changes h2 {
+        margin: 0;
+        font: 600 var(--boxel-font-sm);
+        color: var(--muted-foreground);
+      }
+      .automation-changes ul {
+        margin: 0;
+        padding-inline-start: var(--boxel-sp);
+      }
+      .code {
+        display: flex;
+        align-items: baseline;
+        gap: var(--boxel-sp-xs);
+        font: var(--boxel-font-sm);
+        color: var(--muted-foreground);
+      }
+      .code code {
+        flex-shrink: 0;
+        padding: 0 var(--boxel-sp-4xs);
+        border: 1px solid var(--border);
+        border-radius: var(--boxel-border-radius-xs);
+        color: var(--foreground);
+      }
       form {
         display: flex;
         flex-direction: column;
@@ -893,8 +1107,7 @@ class Approve extends Component<{ Args: ApproveArgs }> {
         font-weight: 600;
       }
       /* A badge keeps its words on one line; the label beside it wraps. */
-      .changed,
-      .automations-only {
+      .badge {
         flex-shrink: 0;
         white-space: nowrap;
       }
@@ -902,24 +1115,10 @@ class Approve extends Component<{ Args: ApproveArgs }> {
         color: var(--muted-foreground);
         font-size: var(--boxel-font-size-xs);
       }
-      .changed {
-        padding: 0 var(--boxel-sp-4xs);
-        border-radius: var(--boxel-border-radius-xs);
-        background-color: var(--warning);
-        color: var(--warning-foreground);
-        font-size: var(--boxel-font-size-xs);
-        font-weight: 600;
-      }
-      .automations-only {
-        padding: 0 var(--boxel-sp-4xs);
-        border-radius: var(--boxel-border-radius-xs);
-        background-color: var(--muted);
-        color: var(--muted-foreground);
-        font-size: var(--boxel-font-size-xs);
-        font-weight: 600;
-      }
+      /* The summary wraps, so the caret keeps to its first line. */
       .request {
         margin-inline-start: var(--boxel-sp-lg);
+        --pretui-collapsible-caret-align: baseline;
       }
       /* The line wraps rather than being cut short, in the page's own
          weight rather than the bolder one the disclosure sets for its
@@ -957,22 +1156,9 @@ class Approve extends Component<{ Args: ApproveArgs }> {
         margin: 0;
         min-width: 0;
       }
-      .diff {
-        width: 100%;
+      .diff,
+      .limits {
         margin-top: var(--boxel-sp-xs);
-        border-collapse: collapse;
-        table-layout: fixed;
-        font-size: var(--boxel-font-size-xs);
-      }
-      .diff th,
-      .diff td {
-        padding: var(--boxel-sp-4xs);
-        border: 1px solid var(--border);
-        text-align: start;
-        vertical-align: top;
-      }
-      .diff thead th:first-child {
-        width: 25%;
       }
       .new-grant {
         display: flex;
@@ -1097,7 +1283,126 @@ class Approve extends Component<{ Args: ApproveArgs }> {
   }
 
   private get heading() {
+    let count = this.choosing?.batch.automations?.length ?? 0;
+    if (!this.args.review && count > 1) {
+      return `Approve ${count} automations`;
+    }
     return pageTitle(this.args.review ? 'review-changes' : 'approve');
+  }
+
+  // The automations the page approves, as the intro names them.
+  private get automationsPhrase() {
+    let automations = this.choosing?.batch.automations ?? [];
+    if (this.severalAutomations) {
+      return `${automations.length} automations`;
+    }
+    let title = automations[0]?.title;
+    return title ? `The automation “${title}”` : 'The automation';
+  }
+
+  // An automation's approval shows the automations, the calls and the keys
+  // only on request, so the page leads with what changed and the code
+  // (ADR 039). A key choice the person has to make opens them from the start.
+  private get compact() {
+    return this.forAutomation && !this.args.review;
+  }
+
+  private details = trackedObject({
+    toggled: undefined as boolean | undefined,
+  });
+
+  // The details open by themselves when a choice is left to make, when a
+  // call's request changed since it was approved, or when approving sends a
+  // key somewhere it hasn't gone before or lets people who aren't signed in
+  // use it, so none of those is folded away.
+  private get showDetails() {
+    return (
+      this.details.toggled ??
+      (this.choices.some((choice) => choice.options.length !== 1) ||
+        this.tickedOperations.some((o) => o.status === 'changed') ||
+        this.newGrants.length > 0 ||
+        this.visitors.anyone.length > 0)
+    );
+  }
+
+  private get detailsShown() {
+    return !this.compact || this.showDetails;
+  }
+
+  private toggleDetails = () => {
+    this.details.toggled = !this.showDetails;
+  };
+
+  private get detailsPhrase() {
+    let automations = this.batch?.automations?.length ?? 1;
+    let calls = this.tickedOperations.length;
+    let callsPhrase = `${calls} ${calls === 1 ? 'call' : 'calls'}`;
+    // One automation's limits sit beside its calls behind the toggle; with
+    // several, each automation lists its own.
+    return automations > 1
+      ? `the ${automations} automations and ${callsPhrase}`
+      : `the limits and ${callsPhrase}`;
+  }
+
+  // Opened from the AI assistant, the CLI or the workspace's settings, the
+  // page that opened this one showed the same changes and code, so the code
+  // follows the changes here for the user to compare. The code proves only
+  // that the opener read this summary, not that it described it honestly, so
+  // the changes always show on this page. Opened from the key page, nothing
+  // else showed them, so there is no code to compare.
+  private get codeShown() {
+    return Boolean(this.automationChanges) && !this.fromKeyPage;
+  }
+
+  private get changesShown() {
+    return Boolean(this.automationChanges?.lines.length);
+  }
+
+  // Approved for opened cards too, the done page says who sends each key
+  // when a card is opened; approved for the scheduled runs alone, the first
+  // sentence already says so.
+  private get doneOwnKeyOpenCards() {
+    return Boolean(this.done?.interactive && this.done.ownKey);
+  }
+
+  private get doneSharesOpenCards() {
+    return Boolean(this.done?.interactive && this.done.shares);
+  }
+
+  private get doneSeveral() {
+    return (this.done?.automations ?? 1) > 1;
+  }
+
+  private get doneAutomations() {
+    return this.doneSeveral
+      ? `The ${this.done!.automations} automations`
+      : 'The automation';
+  }
+
+  // Whose scheduled runs the done page names: "the automation’s" or "the 5
+  // automations’".
+  private get doneRuns() {
+    return this.doneSeveral
+      ? `the ${this.done!.automations} automations’`
+      : 'the automation’s';
+  }
+
+  // With one automation, its limits open with the details, which the toggle
+  // names; with several, each stays closed so the list stays short.
+  private get oneAutomation() {
+    return this.choosing?.batch.automations?.length === 1;
+  }
+
+  private get severalAutomations() {
+    return (this.choosing?.batch.automations?.length ?? 0) > 1;
+  }
+
+  // What changed in the automations since the user last approved them, as
+  // the realm server words it, and the code the assistant or the CLI
+  // quoted. Shown only when there is something to say.
+  private get automationChanges() {
+    let changes = this.choosing?.batch.changes;
+    return changes ? { ...changes, first: changes.first > 0 } : undefined;
   }
   private get loading() {
     return this.page.state.name === 'loading';
@@ -1355,6 +1660,10 @@ class Approve extends Component<{ Args: ApproveArgs }> {
   }
 
   private get saveLabel() {
+    if (this.compact) {
+      let n = this.batch?.automations?.length ?? 1;
+      return n > 1 ? `Approve ${n} automations` : 'Approve';
+    }
     let count = this.tickedOperations.length;
     return `Approve ${count} ${count === 1 ? 'call' : 'calls'}`;
   }
@@ -1459,6 +1768,9 @@ class Approve extends Component<{ Args: ApproveArgs }> {
   // for an automation, or else the target's.
   private batchRequest(operations?: string[]) {
     let named = operations ? { operations } : {};
+    if (this.opened.automations) {
+      return { automations: this.opened.automations, ...named };
+    }
     if (this.opened.automation) {
       return { automation: this.opened.automation, ...named };
     }
@@ -1475,7 +1787,8 @@ class Approve extends Component<{ Args: ApproveArgs }> {
     return (
       !this.args.review &&
       (this.opened.automation !== undefined ||
-        this.choosing?.batch.automation !== undefined)
+        this.choosing?.batch.automation !== undefined ||
+        (this.choosing?.batch.automations?.length ?? 0) > 0)
     );
   }
 
@@ -1545,7 +1858,8 @@ class Approve extends Component<{ Args: ApproveArgs }> {
           ownKey: false,
           shareCount: 0,
           shares: '',
-          automation: Boolean(batch.automation),
+          automation: Boolean(batch.automation || batch.automations?.length),
+          automations: batch.automations?.length ?? 1,
         };
         this.args.api.visit.loaded();
         this.args.api.tellCliDone();
@@ -1681,9 +1995,17 @@ class Approve extends Component<{ Args: ApproveArgs }> {
         operations,
         interactive,
         dailyBudgets,
-        ...(state.batch.automation
-          ? { automation: state.batch.automation }
-          : {}),
+        ...(state.batch.automations && state.batch.automations.length > 1
+          ? {
+              automations: state.batch.automations.map(({ id, version }) => ({
+                id,
+                version,
+              })),
+            }
+          : state.batch.automation
+            ? { automation: state.batch.automation }
+            : {}),
+        ...(state.batch.changes ? { changes: state.batch.changes.digest } : {}),
       });
       this.page.state = {
         name: 'done',
@@ -1695,7 +2017,10 @@ class Approve extends Component<{ Args: ApproveArgs }> {
         ownKey,
         shareCount: shares.length,
         shares: listPhrase(shares),
-        automation: Boolean(state.batch.automation),
+        automation: Boolean(
+          state.batch.automation || state.batch.automations?.length,
+        ),
+        automations: state.batch.automations?.length ?? 1,
         cardTypes: cardTypesPhrase(this.automationCardTypes),
       };
       if (!this.args.api.tellCliDone() && !this.fromKeyPage) {
@@ -1712,7 +2037,11 @@ class Approve extends Component<{ Args: ApproveArgs }> {
           chosen: { ...this.form.chosen },
           ticked: new Set(this.form.ticked),
         });
-        this.form.error = `${failureMessage(e)} The calls below are as the card makes them now.`;
+        this.form.error = `${failureMessage(e)} ${
+          this.forAutomation
+            ? 'The page now shows the automations as they are.'
+            : 'The calls below are as the card makes them now.'
+        }`;
         return;
       }
       this.form.error = failureMessage(e);

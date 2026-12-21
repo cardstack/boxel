@@ -52,6 +52,11 @@ export type OAuthProviderEvent =
       client: string;
       network?: Pseudonym;
       flow?: 'device';
+      // A `confirmation-code` refusal says what was wrong with the code:
+      // `missing` from an app that must send one (a boxel-cli older than
+      // the code), `malformed`, or `unexpected` from an app that never sends
+      // one. Never the code itself.
+      confirmationCode?: ConfirmationCodeProblem;
     }
   // A decision on the authorize page (`consent.ts`) or the device page
   // (`device.ts`, `flow` `device`).
@@ -77,28 +82,39 @@ export type OAuthProviderEvent =
   // with the one whose browser finished the flow (`network-binding.ts`):
   // `other` is the exchange coming from another network than the one that
   // consented.
+  // A code exchange names the grant's user, so an alert can count how many
+  // users' exchanges came from another network.
   | {
       event: 'token-issued' | 'token-refreshed';
       client: string;
       grant?: Pseudonym;
+      user?: Pseudonym;
       networkMatch?: NetworkMatch;
     }
   // The token endpoint refused an exchange or refresh. A code exchange
   // refused for coming from another network than the browser that allowed
-  // the flow adds `networkMatch` (`other`), as `token-issued` would have.
+  // the flow adds `networkMatch` (`other`), as `token-issued` would have,
+  // with the grant it ended and its user.
   | {
       event: 'token-refused';
       error: string;
       client: string;
       network?: Pseudonym;
       networkMatch?: NetworkMatch;
+      grant?: Pseudonym;
+      user?: Pseudonym;
     }
   // A spent authorization or device code, or a used refresh token outside
-  // its grace, came back: its grant is ended (`reuse`).
+  // its grace, came back: its grant is ended (`reuse`). It names the grant's
+  // client and user, so an alert can tell one user's copied token from an
+  // app's bug across many users; both are missing when the grant's row
+  // can't be read.
   | {
       event: 'reuse';
       what: 'authorization code' | 'device code' | 'refresh token';
       grant: Pseudonym;
+      client?: string;
+      user?: Pseudonym;
       network?: Pseudonym;
     }
   | {
@@ -119,7 +135,9 @@ export type OAuthProviderEvent =
   // `revoked`, `wrong-resource`), or a token it accepted on a route no scope
   // maps (`route-not-mapped`) or without the scope the route needs
   // (`insufficient-scope`). `resource` is a resource ID, or `Boxel API` for
-  // the realm server's own routes.
+  // the realm server's own routes. A verified caller's refusal names the
+  // route it was refused at (`refusedRoute`); the lookup's come before any
+  // route is judged, and name none.
   | {
       event: 'resource-refused';
       reason: string;
@@ -127,9 +145,43 @@ export type OAuthProviderEvent =
       client?: string;
       grant?: Pseudonym;
       user?: Pseudonym;
+      route?: string;
     }
-  // Traffic past a limit's `alert` mark (`caller-limit.ts`).
-  | { event: 'rate-limit-alert' };
+  // Traffic past a limit's alert mark (`OperatorAlert`), naming the limit
+  // and its numbers, so an alert can say which of them it was.
+  | ({ event: 'rate-limit-alert' } & RateLimitAlertFacts);
+
+export type ConfirmationCodeProblem = 'missing' | 'malformed' | 'unexpected';
+
+// The limits that warn operators before they refuse everyone:
+// - `flows-started`: OAuth flows started, in the browser or on a device
+//   (`authorization.ts`, `device.ts`);
+// - `device-codes-entered`: user codes typed into the device page;
+// - `failed-token-requests`: failed requests to the token and revocation
+//   endpoints (`token-limit.ts`);
+// - `new-clients`: clients registered or first fetched by their metadata
+//   document (`new-client-limit.ts`);
+// - `unconnected-clients`: registered clients that never connected
+//   (`unconnected-client-cap.ts`);
+// - `account-setups`: Boxel accounts set up for the first time
+//   (`session-room.ts`).
+export type RateLimitAlertName =
+  | 'flows-started'
+  | 'device-codes-entered'
+  | 'failed-token-requests'
+  | 'new-clients'
+  | 'unconnected-clients'
+  | 'account-setups';
+
+// A limit's warning in numbers: past `alertMark` it warns, at `refusedAt` it
+// refuses everyone, both within `windowSeconds` for a limit that refills (a
+// cap on clients doesn't).
+export interface RateLimitAlertFacts {
+  limit: RateLimitAlertName;
+  alertMark: number;
+  refusedAt: number;
+  windowSeconds?: number;
+}
 
 // The first 16 hex characters of a random row ID's SHA-256.
 export function pseudonym(value: string): Pseudonym {
@@ -186,14 +238,44 @@ export async function userPseudonym(
   }
 }
 
+// How a refusal names the route it was refused at, so the alerts can tell
+// many routes refused from one route refused many times: the method and the
+// path pattern its router registered, never the URL, whose path carries
+// realm names and card IDs. A realm route is named without its MIME type, so
+// the realm routes that share a pattern are one route here. Its pattern is
+// the realm's own, written as registered after `<realm>` (some are regular
+// expressions, and the fallback serve's is `*`); a realm-server route's is
+// the server's; an `/mcp` tool is named `MCP <tool>`. A call that reached no
+// router route is named by its method, and in a realm by `<realm>` too.
+export type RefusedRoute =
+  | { on: 'server'; method: string; path: string | undefined }
+  | { on: 'realm'; method: string; path: string | undefined }
+  | { on: 'mcp'; tool: string };
+
+export function refusedRoute(route: RefusedRoute): string {
+  if (route.on === 'mcp') {
+    return `MCP ${route.tool}`;
+  }
+  if (!route.path) {
+    return route.on === 'realm'
+      ? `${route.method} <realm> (no route)`
+      : `${route.method} (no route)`;
+  }
+  if (route.on === 'realm') {
+    return `${route.method} <realm>${route.path}`;
+  }
+  return `${route.method} ${route.path}`;
+}
+
 // A verified caller refused at a route: the event names its client (as
-// `clientIdForLogs` names it), grant and user, and `message` is the line's
-// own sentence.
+// `clientIdForLogs` names it), grant, user and the route (`refusedRoute`),
+// and `message` is the line's own sentence.
 export function logCallerRefused(
   caller: OAuthCaller,
   client: string,
   reason: OAuthCallerRefusal,
   resource: string,
+  route: string,
   message: string,
 ): void {
   logOAuthEvent(
@@ -205,6 +287,7 @@ export function logCallerRefused(
       client,
       grant: pseudonym(caller.grantId),
       user: pseudonym(caller.userId),
+      route,
     },
     message,
   );

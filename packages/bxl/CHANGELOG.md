@@ -12,6 +12,43 @@ versions may change syntax behavior until `1.0.0`.
 
 ### Added
 
+- **`bxl` as a tag.** `` bxl`Subtotal * 2` `` builds the same
+  `computeVia` function as ``bxl(fx`Subtotal * 2`)``. Its
+  interpolations are typed `never[]`, so a JavaScript `${…}` fails type
+  checking and throws if it reaches the tag; BXL's own `\(…)`
+  interpolation is kept. The call form, its `{ as }` option, and the
+  `expression` / `expr` aliases are unchanged; the aliases keep the
+  call form's type.
+
+- **Card-input builtins.** A computed field can now read what a JavaScript
+  `computeVia` reached for outside the card's fields: `cardDisplayName()`
+  (the type's display name), `cardMeta("lastModified")` / `cardMeta()` (when
+  the card last changed, the one metadata key whose indexed value matches a
+  live read), `resolveURL(ref)` /
+  `resolveURL(ref, base)` (a URL resolved against the card's id or a field
+  value's location, keeping a prefix-form id inside its realm),
+  `formatNumber(n)` / `formatNumber(n, decimals)`
+  (`toLocaleString('en-US')`, whatever the host's locale) and
+  `markdownText(s)` (the plain text of a Markdown body). They read the card
+  the formula runs on, or whatever card or field value a path reached, and
+  are allowed in `derive`. They live in a new eager `card-input` library
+  that `DEFAULT_BUILTIN_LIBRARIES` includes. `createLinkedEvaluationPass`
+  answers them too: a `LinkedCardType` and a compound `LinkedFieldDefinition`
+  take a `displayName`, and a `LinkedCard` and a found `LinkedCardRead` take
+  `meta`.
+
+- **Evaluating formulas that read through links, without card-api.**
+  `createLinkedEvaluationPass(reader, options)` evaluates a computed field
+  over cards held as stored data, reading each linked card through a
+  host-supplied async `LinkedCardReader`. It reads only the cards on the
+  paths the formula follows, evaluates a linked card's own computed fields
+  when the path reaches them, and keeps one memo for the whole pass. A
+  missing or broken target reads as `null`, an evaluation error makes the
+  field it happened in `null` with the reason `evaluation-error`, and a
+  computed field that reaches the same card and field again is `null` with
+  the reason `computed-cycle`. Each result lists every linked card it read.
+  Browser evaluation through `bxl()` is unchanged.
+
 - **Request-context builtins for card operations.** A new eager
   `request-context` library gives a program what one request carries:
   `params("key")` reads the payload the caller sent, `actor()` returns the
@@ -37,6 +74,20 @@ versions may change syntax behavior until `1.0.0`.
   and returns a `run(input, context)` to call many times; `runBxlTransform`
   is now a prepare followed by one run, so a one-shot call parses once
   instead of twice.
+
+- **JavaScript-semantics helpers for translated computed fields.** A new
+  eager `js-semantics` library, in the set cards resolve against, adds
+  `js_truthy(v)`, `js_string(v)`, `js_add(a, b)` and `js_round(v)`. They
+  reproduce JavaScript's `Boolean(v)`, `String(v)`, `a + b` and
+  `Math.round(v)`, coercions included, so a `computeVia` body translated
+  from JavaScript gives the value the JavaScript did where BXL's own rules
+  differ (jq truthiness, `tostring` on arrays, `+` on a number and a string,
+  Excel's half-away-from-zero `ROUND`). A `bigint` throws where JavaScript
+  throws, and a `Date` converts to its epoch milliseconds for `js_round`;
+  `js_string` and `js_add` refuse a `Date`, whose JavaScript string depends on
+  the host time zone. They are allowed in `derive`, run on the scalar fast
+  path, and take `,` or `;` between arguments. Hand-written formulas aren't
+  expected to use them.
 
 - **Read-only overlays for computed and linked-card values.** The mutation
   planner's plan options take `overlays: { computeds, linked, unavailable }`,
@@ -65,6 +116,25 @@ versions may change syntax behavior until `1.0.0`.
 
 ### Changed
 
+- **`derive` accepts non-recursive `def` helpers.** `bxl()` / `expression()`
+  and any `derive` profile check accept a helper whose body passes the
+  profile's checks, including one that calls another helper. A helper that
+  calls itself, directly or through other helpers, is refused with
+  `derive-def-recursive`, and `bxl()` now checks the profile before it
+  prepares the program, so a recursive helper is refused instead of
+  overflowing the stack. Volatile calls such as `NOW()` stay refused when they
+  sit inside a helper. `derive-def-banned` is no longer emitted.
+
+- **Profile checks see computed destructuring keys.** The `f` in
+  `. as {(f): $x}` is now checked like the rest of the program, so a banned
+  call written there is refused in every profile, and a helper reached only
+  through one counts towards recursion.
+
+- **Preparation is linear in helper fan-out.** Preparing a program walks each
+  helper's body once per calling scope instead of once per call, so a chain of
+  helpers that each call the previous one twice no longer takes exponential
+  time to prepare.
+
 - **jq 1.7.1 conformance.** Lookups, `has`, `getpath`, `setpath`, `del` and
   object construction use own-property semantics: `.["toString"]` is `null`,
   `has("toString")` is false, and `setpath(["__proto__", …])` no longer
@@ -73,6 +143,17 @@ versions may change syntax behavior until `1.0.0`.
   interpolation; `\uXXXX` (with surrogate pairs) and `\/` escapes are
   accepted; `strftime` supports the `-` no-padding flag for
   `%d %m %H %I %M %S %j` and reports a bad directive as a format error.
+
+- **jq 1.8.2 semantics.** `if` without `else` keeps the value (`else .`)
+  instead of dropping it. `|= empty` deletes the path instead of writing
+  `null`. `catch` receives an `error(value)`'s value itself. `E as $x | body`
+  binds all of `E` up to the nearest `,` or `|` (`1 + 2 as $x` binds 3), jq
+  1.8.0's rule; a program that relied on the old rule computes a different
+  value. An operator after a readable `LET` applies to the `LET`'s result:
+  `LET(x, 2, x + 1) * 3` is 9, where it was 5. `last(empty)` and `nth` past
+  the end yield nothing. `ltrimstr` and `rtrimstr` answer `null` for `null`
+  instead of `""`. A fractional index names its integer part's element,
+  programs may use CRLF line breaks, and `$__loc__` is defined.
 
 - **A `card(…)` reference is recognised by identity, not shape.** An object
   shaped like `{"kind": "card-reference", "id": …}` no longer writes a link;
@@ -89,6 +170,68 @@ versions may change syntax behavior until `1.0.0`.
 
 ### Fixed
 
+- `until`, `while`, `repeat`, `recurse/1`, `recurse/2` and everything built
+  on them (`range/3`, `paths`, `bsearch`), plus `splits` and `split/2`, run
+  any number of iterations up to the runtime limits. They used to recurse
+  once per iteration and overflow the JavaScript stack after a few hundred,
+  so `0 | until(. >= 200; . + 1)` failed with "Maximum call stack size
+  exceeded" and a loop that never ends did the same instead of stopping at
+  the step limit. Each now stops with the usual step-limit error, and keeps
+  jq's output order and laziness when its condition or update emits several
+  values.
+
+- A recursive `def` stops at a new `maxDepth` runtime limit, 50 nested calls
+  of the program's own `def`s by default (builtins such as `walk` don't
+  count), instead of overflowing the JavaScript stack at a depth that
+  depended on the engine and how warm it was. `IF` and `IFS` are native, so a
+  readable `DEF` that recurses through them uses about as much stack per
+  call as a plain jq `def`, and reaches the limit before the stack too. Recursion the limit
+  doesn't count, such as `..` over deeply nested data, still overflows the
+  stack, and now surfaces as a runtime-limit error too. `try` and `?` no
+  longer catch a runtime-limit error or a stack overflow, so a program can't
+  swallow the limit meant to stop it. A host that needs deeper recursion
+  raises `maxDepth` through `runtimeLimits`.
+
+- `if` is lazy, as in jq: each output of the condition picks its branch
+  before the condition produces the next, and a branch yields each value as
+  it comes. `if . > 2 then ., break $out else . end` used to drop the `.`
+  before the break, and a condition that errored on a later output failed
+  the whole `if` even when a consumer such as `limit` had already stopped.
+
+- Inside a `def`, a parameter takes precedence over a field label of the
+  same name. The readable compiler used to compile such a parameter as the
+  field's path, in the parameter list and in the body, so
+  `def netOf(subtotal; discount): …` failed to parse with "Expecting
+  argument name" on any card with a Subtotal field, and a PascalCase
+  parameter such as `Severity` did the same without a schema. A label that
+  isn't a parameter, including a multi-word label that starts with one
+  (`Discount Percent` beside `discount`), still reads the field. One program
+  that compiled before changes value: a parameter named like a field of a
+  nested item (`def f(price): [Items[] | price]` with an Items field that has
+  a Price) used to read that item field and now reads the argument. A
+  zero-arity helper's name takes precedence the same way, from its own body
+  to the end of the enclosing expression, so `def qty: 5; qty + 1` calls the
+  helper on a card with a Qty field instead of failing to compile. A helper
+  with several parameters named like a variadic builtin (`def sum(a; b)`) is
+  refused with an error naming the builtin, since its calls pack their
+  arguments into one array and would run the builtin.
+- A slice keeps the type of what it slices, as in jq. The readable compiler
+  used to iterate every slice as an array, so `.s[0:3]`, `.s | .[:3]` and
+  `Name[#1..#4]` failed on text with "string … is not iterable". A
+  positional selector or `[* …]` filter after a slice
+  (`"Line Item"[0:3][#first]`) works too. Two results change to match jq:
+  a slice of a missing collection is `null` rather than `[]`, and a slice
+  after `[]` slices each item on its own (`.items[].tags[0:1]` yields one
+  slice per item) rather than collecting every item's slice into one array.
+- `sub` and `gsub` follow jq 1.8.1 and build their result in one pass over
+  the matches. They no longer exhaust the stack after a few hundred
+  characters of prose; the runtime step limit now bounds them instead, at
+  roughly 2,000 to 4,000 matches under the default budget. A `^` anchor
+  matches only at the start (`"aaa" | gsub("^a"; "")` is `"aa"`), a
+  replacement that emits several values yields one result per value, and a
+  replacement that emits nothing leaves the input unchanged
+  (`"abab" | gsub("b"; empty)` is `"abab"`). `match` accepts a repeated
+  flag, as jq does.
 - An overlay marked unavailable under a path no longer refuses a read the
   stored document can answer itself, such as a link edge under a linked
   card's unavailable fields; an `assert` over one stays a hard check.

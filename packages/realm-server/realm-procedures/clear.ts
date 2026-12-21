@@ -3,8 +3,10 @@
 // descriptor of the operation the call asks for, and the target the call
 // names, and answers with the clearance the procedure runs under or a
 // refusal as a value. It sends no request and reads no response, so the
-// route's middleware (`middleware/cleared.ts`) and a caller in the process
-// (the connector's `RealmAccess`) get one decision from one piece of code.
+// route's adapter (`serve`, `http.ts`) and a caller in the process (the
+// connector's `RealmAccess`) get one decision from one piece of code, through
+// `execute` (`server.ts`). What it reads of the server (`ClearHost`) is a
+// slice of `RealmServerDeps`, which every caller hands it.
 //
 // It runs a realm's Clear's checks in a realm's order (ADR 056 §1.1), with
 // two differences: the realm it judges is the target's, not the URL's, and it
@@ -12,31 +14,50 @@
 // realm's policy. Where a realm's policy matters, the work reaches the realm
 // and the realm judges it. In order:
 //
-// 1. Who may call: a user, or on a route open to them, a caller who
-//    presented no credential.
-// 2. What the credential itself allows: a credential bound to one realm, a
-//    read-only session asked for more, and on a route for the user's own
-//    session, anything else.
+// 1. Who may call: a user, a caller who presented no credential, an
+//    automation run, as the route's posture admits them.
+// 2. What the credential itself allows. For a run, its admission: the
+//    person it acts as kept their sessions, its row says it is running,
+//    owned by the token's attempt, as the token's person, and that person
+//    is a direct writer of its realm (ADR 026 §1.5). For a user, a
+//    credential with a ceiling on a route that runs the caller's code in a
+//    render, a credential bound to one realm, a read-only session asked for
+//    more, and on a route for the user's own session, anything else.
 // 3. A secure session, where the route needs one.
-// 4. The OAuth ceiling against the level (ADR 021 §1.3). The route map is
-//    checked before Identify finishes, by the controller, and not here.
+// 4. The OAuth ceiling against the level (ADR 021 §1.3), unless the call
+//    reaches no realm. The route map is checked before Identify finishes,
+//    by the controller, and not here.
 // 5. The target: nothing to judge for the caller; for a realm, its ACL
 //    (the caller's own row, `*`, and `users` for a user with an account),
 //    the realm's administrators for `administer`, its direct writers for a
-//    call made in a person's name.
-// 6. The archived seal, where the route asks for it.
+//    call made in a person's name; for several realms, which the caller
+//    reads, which it reaches only through their policy, and which serve it
+//    nothing (`clearRealms`). For a caller who presented no credential on a
+//    route that carries the realms it can't read, those realms are left to
+//    be asked by the work, since asking a policy is not Clear's.
+// 6. The archived seal, where the route asks for it. Several realms are
+//    sealed by `clearRealms`: nothing is served from an archived one.
 //
-// It admits no run: no realm-server Identify builds a run requester, so a
-// run is refused at step 1. It clears neither several realms, which
-// `authorizeRealms` judges, nor the server as a target, and throws for
-// either.
+// A run is cleared only for a call about its caller, and goes from its
+// admission straight to its clearance: it has no secure session, no OAuth
+// ceiling and no realm to be judged in. A run refused because its person is
+// no longer a direct writer is stopped as well, as a realm's Clear stops it,
+// so every later call answers that the run is not running. Clear doesn't
+// clear the server as a target, and throws for one.
 
 import {
+  automationRunForCall,
   fetchRealmPermissions,
   isDirectWriter,
   isRealmAdministrator,
   isRealmArchived,
+  isSessionRevoked,
+  logger,
+  runActsAsDirectWriter,
+  stopAutomationRunNotADirectWriter,
   type DBAdapter,
+  type ReportRunChange,
+  type VirtualNetwork,
 } from '@cardstack/runtime-common';
 import {
   accountCheck,
@@ -50,24 +71,38 @@ import {
   type OAuthScope,
 } from '@cardstack/runtime-common/oauth-route-admission';
 import type { Level } from '@cardstack/runtime-common/realm-procedures/clearance';
-import type {
-  Refusal,
-  RefusalKind,
-  RefusalReason,
+import {
+  mint,
+  type Transport,
+} from '@cardstack/runtime-common/realm-procedures/contract';
+import {
+  isRefusal,
+  type Refusal,
+  type RefusalKind,
+  type RefusalReason,
 } from '@cardstack/runtime-common/realm-procedures/refusal';
 import type {
-  AnonymousRequester,
   Requester,
+  RunRequester,
   UserRequester,
 } from '@cardstack/runtime-common/realm-procedures/requester';
 import { liveSecureSessionClient } from '../lib/secure-session.ts';
 import type {
+  AdmittedRun,
   ServerClearance,
   ServerOutcome,
   Subject,
   Target,
 } from './clearance.ts';
-import type { ServerOperationDescriptor, ServerPosture } from './procedure.ts';
+import { clearRealms } from './authorize-realms.ts';
+import type {
+  AdmittedRequester,
+  ServerCallers,
+  ServerDescriptor,
+  ServerPosture,
+} from './procedure.ts';
+
+const log = logger('realm-server');
 
 // The facts Clear may ask for.
 export interface ClearHost {
@@ -82,43 +117,80 @@ export interface ClearHost {
   // is one, which a ceiling refusal names the step-up scopes from (ADR 021
   // §1.3). Absent without the provider, when no OAuth caller gets here.
   oauthResource?: { scopes: readonly OAuthScope[] };
+  // Resolves the realm a run's row names, to ask whether the person the run
+  // acts as is a direct writer of it.
+  virtualNetwork: VirtualNetwork;
+  // Told when Clear stops a run it refused because its person is no longer
+  // a direct writer.
+  reportRunChange?: ReportRunChange;
 }
 
-// `R` is the requester the descriptor's posture admits, which Clear
-// guarantees: a user (the default), or for a route open to callers with no
-// credential, a user or an anonymous caller.
-export async function clear<R extends Requester = UserRequester>(
+// `C` is who the descriptor's posture admits, so the clearance names the
+// requester Clear guarantees (`AdmittedRequester`).
+export async function clear<C extends ServerCallers>(
   requester: Requester,
-  descriptor: ServerOperationDescriptor,
+  descriptor: ServerDescriptor<C>,
   target: Target,
+  transport: Transport,
   host: ClearHost,
-): Promise<ServerOutcome<R>> {
+): Promise<ServerOutcome<AdmittedRequester<C>>> {
   let { level, posture } = descriptor;
+  // Who is calling, before step 1 says the route admits them.
+  let caller: Requester = requester;
   if (target.kind !== descriptor.target) {
     throw new Error(
       `${descriptor.name} names a ${descriptor.target} target, but was cleared for a ${target.kind}`,
     );
   }
-  if (target.kind === 'realms' || target.kind === 'server') {
+  if (target.kind === 'server') {
     throw new Error(
       `the realm server's Clear does not clear a ${target.kind} target (${descriptor.name})`,
     );
   }
 
+  if (admitsRuns(posture.callers)) {
+    if (target.kind !== 'caller') {
+      throw new Error(
+        `${descriptor.name} admits a run, which is cleared only for a call about its caller`,
+      );
+    }
+    // A run goes from its admission straight to its clearance, so a posture
+    // that admits one can't also ask for what only a user's session has.
+    if (posture.requiresSecureSession || posture.ownSessionOnly) {
+      throw new Error(
+        `${descriptor.name} admits a run, which has no secure session and no session of its own`,
+      );
+    }
+  }
+
   // 1. Who may call.
-  let caller = callerOf(requester, posture);
-  if (!caller) {
-    return refusal(
-      requester,
-      'unauthenticated',
-      { code: 'authentication-required' },
-      'a token is required',
-    );
+  if (!admits(requester, posture.callers)) {
+    return callerRefusal(caller, posture);
+  }
+
+  // 2, for a run: its admission, after which it is cleared.
+  if (caller.kind === 'run') {
+    let admittedRun = await admitRun(caller, posture, host);
+    if (isRefusal(admittedRun)) {
+      return admittedRun;
+    }
+    return mint<ServerClearance<AdmittedRequester<C>>>({
+      // The run's requester, naming its automation, which its row gave.
+      requester: withAutomation(requester, admittedRun.row.automationId),
+      effectiveUser: caller.bearer,
+      level,
+      transport,
+      subject: { kind: 'caller' },
+      admittedRun,
+    });
   }
   let user = caller.kind === 'user' ? caller.bearer : undefined;
 
-  if (caller.kind === 'user') {
-    // 2. What the credential itself allows.
+  // 2. What the credential itself allows. For several realms, what a
+  // credential bound to one realm or given to a command may read of them is
+  // part of reading them, which `clearRealms` judges at step 5, in the words
+  // the federated routes answer with.
+  if (caller.kind === 'user' && target.kind !== 'realms') {
     let refused = credentialRefusal(caller, level, target, posture);
     if (refused) {
       return refused;
@@ -132,7 +204,11 @@ export async function clear<R extends Requester = UserRequester>(
     let client = id
       ? await liveSecureSessionClient(host.dbAdapter, user, id)
       : undefined;
-    if (!id || !client) {
+    if (
+      !id ||
+      !client ||
+      (posture.secureSessionClient && client !== posture.secureSessionClient)
+    ) {
       return refusal(
         requester,
         'final',
@@ -145,7 +221,7 @@ export async function clear<R extends Requester = UserRequester>(
   }
 
   // 4. The OAuth ceiling against the level.
-  if (caller.kind === 'user' && caller.oauth) {
+  if (caller.kind === 'user' && caller.oauth && !posture.reachesNoRealm) {
     let { ceiling } = caller.limits;
     if (!ceilingReaches(ceiling, level)) {
       let resourceScopes = host.oauthResource?.scopes ?? [];
@@ -180,6 +256,18 @@ export async function clear<R extends Requester = UserRequester>(
   let subject: Subject;
   if (target.kind === 'caller') {
     subject = { kind: 'caller' };
+  } else if (target.kind === 'realms') {
+    let judged = await clearRealms(requester, target.realms, host, {
+      ...(posture.unreadableRealms
+        ? { unreadableRealms: posture.unreadableRealms }
+        : {}),
+      deferAnonymousAdmission: posture.unreadableRealms === 'carry',
+    });
+    if (isRefusal(judged)) {
+      return judged;
+    }
+    let { requester: _judged, ...decided } = judged;
+    subject = { kind: 'realms', ...decided };
   } else {
     let judged = await judgeRealm(
       requester,
@@ -195,32 +283,180 @@ export async function clear<R extends Requester = UserRequester>(
     subject = judged;
   }
 
-  return {
-    requester: requester as R,
+  return mint<ServerClearance<AdmittedRequester<C>>>({
+    requester,
     ...(user ? { effectiveUser: user } : {}),
     level,
+    transport,
     subject,
     ...(secureSession ? { secureSession } : {}),
-  };
+  });
 }
 
-// The caller a route admits: a user, or on a route open to them, a caller
-// who presented no credential. Anyone else (a run, a credential that failed
-// to verify, a realm's own dispatch) is undefined.
-function callerOf(
+// Whether a route that admits `callers` admits this requester. Nobody else
+// (a credential that failed to verify, a realm's own dispatch, a capture
+// token) is ever admitted.
+function admits<C extends ServerCallers>(
   requester: Requester,
-  posture: ServerPosture,
-): UserRequester | AnonymousRequester | undefined {
-  if (requester.kind === 'user') {
+  callers: C,
+): requester is AdmittedRequester<C> {
+  switch (requester.kind) {
+    case 'user':
+      return callers !== 'run';
+    case 'anonymous':
+      return callers === 'user-or-anonymous';
+    case 'run':
+      return admitsRuns(callers);
+    default:
+      return false;
+  }
+}
+
+function admitsRuns(callers: ServerCallers): boolean {
+  return callers === 'run' || callers === 'user-or-run';
+}
+
+// The refusal of a caller the route doesn't admit, in the route's words:
+// one who presented no credential is told a token is required (401), and
+// anyone else is told so too, unless the route says they may never call
+// (403).
+function callerRefusal(requester: Requester, posture: ServerPosture): Refusal {
+  let messages = posture.messages;
+  if (requester.kind !== 'anonymous' && messages?.notACaller) {
+    return refusal(
+      requester,
+      'final',
+      { code: 'forbidden' },
+      messages.notACaller,
+    );
+  }
+  return refusal(
+    requester,
+    'unauthenticated',
+    { code: 'authentication-required' },
+    (requester.kind === 'anonymous' ? messages?.anonymous : undefined) ??
+      'a token is required',
+  );
+}
+
+// A run's requester naming the automation its row gives; any other
+// requester as it is.
+function withAutomation<R extends Requester>(
+  requester: R,
+  automationId: string,
+): R {
+  if (requester.kind !== 'run') {
     return requester;
+  }
+  let run = (requester as RunRequester).run;
+  return { ...requester, run: { ...run, automationId } };
+}
+
+// A run's admission: what its token says, checked against what is true now.
+// The person the run acts as must have kept their sessions since the token
+// was minted; the run's row must say the run is running, owned by the
+// token's attempt, as the token's person; and that person must still be a
+// direct writer of the run's realm (ADR 026 §1.5). All of it is read on
+// every call, so a cancel, a finish, a newer attempt taking the run over or
+// the person losing direct write refuses the next call. A call refused for
+// direct write also stops the run, as a realm's Clear does, and tells
+// whoever reports the run's changes. Each refusal is worded as the route
+// asks (`RunRefusalWords`).
+async function admitRun(
+  requester: RunRequester,
+  posture: ServerPosture,
+  host: ClearHost,
+): Promise<AdmittedRun | Refusal> {
+  let words = posture.messages?.run;
+  let token = requester.token;
+  if (!token) {
+    // A run requester carries the claims of the token it was built from;
+    // one built without them names a run nobody vouched for.
+    return refusal(
+      requester,
+      'unauthenticated',
+      { code: 'authentication-required' },
+      AuthenticationErrorMessages.TokenInvalid,
+    );
+  }
+  let refused = (why: string) =>
+    log.warn(`run-token call refused: run ${token.runId}: ${why}`);
+  // Two indexed row reads, which go to the database together.
+  let [revoked, call] = await Promise.all([
+    isSessionRevoked(host.dbAdapter, token.actsAs, token.iat),
+    automationRunForCall(host.dbAdapter, token.runId, token.attempt),
+  ]);
+  if (revoked) {
+    refused(
+      `the sessions of ${token.actsAs}, whom it acts as, were revoked after the token was minted`,
+    );
+    return refusal(
+      requester,
+      'unauthenticated',
+      { code: 'authentication-required' },
+      words?.revoked ?? AuthenticationErrorMessages.SessionRevoked,
+    );
+  }
+  // Once the row is read, a refusal names the run's automation too.
+  let named = call.run
+    ? withAutomation(requester, call.run.automationId)
+    : requester;
+  if (!call.ok) {
+    refused(
+      `attempt ${token.attempt}: ${call.reason}${call.run ? ` (state ${call.run.state}, attempt ${call.run.attempt})` : ''}`,
+    );
+    let message =
+      words?.notRunning?.message(call.reason, call.run?.state) ??
+      'The automation run is not running';
+    return words?.notRunning?.forbidden
+      ? refusal(named, 'final', { code: 'forbidden' }, message)
+      : refusal(
+          named,
+          'unauthenticated',
+          { code: 'authentication-required' },
+          message,
+        );
+  }
+  let { run } = call;
+  if (run.actsAs !== token.actsAs) {
+    refused(`it acts as ${run.actsAs}, but the token names ${token.actsAs}`);
+    return refusal(
+      named,
+      'unauthenticated',
+      { code: 'authentication-required' },
+      words?.mismatch ?? AuthenticationErrorMessages.TokenInvalid,
+    );
   }
   if (
-    requester.kind === 'anonymous' &&
-    posture.callers === 'user-or-anonymous'
+    !(await runActsAsDirectWriter(
+      {
+        dbAdapter: host.dbAdapter,
+        virtualNetwork: host.virtualNetwork,
+        matrixServerName: host.matrixServerName,
+      },
+      run,
+    ))
   ) {
-    return requester;
+    refused(
+      `${run.actsAs}, whom it acts as, is not a direct writer of ${run.realm}; the run stops`,
+    );
+    if (
+      await stopAutomationRunNotADirectWriter(
+        host.dbAdapter,
+        token.runId,
+        token.attempt,
+      )
+    ) {
+      await host.reportRunChange?.(token.runId);
+    }
+    return refusal(
+      named,
+      'final',
+      { code: 'not-a-direct-writer' },
+      "The person this run acts as is not a direct writer of the automation's workspace, so the run has stopped",
+    );
   }
-  return undefined;
+  return { row: run, attempt: token.attempt };
 }
 
 // What the credential itself refuses, apart from the user's permissions.
@@ -232,6 +468,21 @@ function credentialRefusal(
   posture: ServerPosture,
 ): Refusal | undefined {
   let { via, limits } = requester;
+  // Code the caller chose may run in a render only under a tab token, which
+  // holds it to the grant (ADR 021 §1.5). A route with no tab-token path
+  // refuses every credential with a ceiling, before the ceiling is asked:
+  // more scope wouldn't admit it, so the caller is told what would.
+  if (
+    posture.rendersCallersCode &&
+    (requester.oauth !== undefined || limits.ceiling !== undefined)
+  ) {
+    return refusal(
+      requester,
+      'final',
+      { code: 'render-credential-unavailable' },
+      'this runs code you chose in a render, and no credential your connection can limit exists for it yet',
+    );
+  }
   // A delegated session is good for one realm, and a diagnostic session
   // scoped to its card's realm for that realm alone. Neither is the user's
   // own session with this server, so neither speaks for the user where the
@@ -393,7 +644,9 @@ function refusal(
     kind,
     reason,
     requester,
-    ...(requester.kind === 'user' ? { effectiveUser: requester.bearer } : {}),
+    ...(requester.kind === 'user' || requester.kind === 'run'
+      ? { effectiveUser: requester.bearer }
+      : {}),
     message,
   };
 }

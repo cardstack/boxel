@@ -8,7 +8,6 @@ import {
   getComponent,
   instanceRealmId,
   linksTo,
-  queryableValue,
   realmURL,
   serialize,
   type CardContext,
@@ -33,6 +32,7 @@ import {
   PermissionsContextName,
   cardDefComputedFields,
   chooseCard,
+  fieldSerializer,
   getField,
   getFieldIcon,
   isAbsoluteIdentifier,
@@ -144,9 +144,7 @@ class RoutingRuleAtom extends Component<typeof RoutingRuleField> {
 // and nowhere else. Extending `JsonField` gives it the same generated schema.
 export class RouteJsonField extends JsonField {
   static displayName = 'Route JSON';
-  static [queryableValue](value: any): any {
-    return value;
-  }
+  static [fieldSerializer] = 'route-json';
 }
 
 export class RoutingRuleField extends FieldDef {
@@ -1318,13 +1316,20 @@ class PolicyCard extends GlimmerComponent<PolicyCardSignature> {
 // which is how long it shows as being created.
 const NEW_POLICY_SAVE_WAIT_MS = 30_000;
 
-// The id a realm gives a card it is sent with a local id, when the caller may
-// write the realm: the realm's URL, a directory named after the card's type,
-// and the local id. A realm names a card this way whether or not it has saved
-// it yet, so the pointer can name the card before it is there.
-function newCardIdOf(localId: string, ref: CodeRef, realm: URL): string {
+// The id a realm gives a card it is sent with a local id: the realm's URL, the
+// directory the create was aimed at (where a grant names one), a directory
+// named after the card's type, and the local id. A realm names a card this
+// way whether or not it has saved it yet, so the pointer can name the card
+// before it is there.
+function newCardIdOf(
+  localId: string,
+  ref: CodeRef,
+  realm: URL,
+  localDir: string | undefined,
+): string {
   let paths = new RealmPaths(realm);
-  return `${paths.url}${getCardDirectoryName(ref)}/${localId}`;
+  let dir = localDir ? `${localDir.replace(/^\/+|\/+$/g, '')}/` : '';
+  return `${paths.url}${dir}${getCardDirectoryName(ref)}/${localId}`;
 }
 
 interface PolicyPointerEditorSignature {
@@ -1377,10 +1382,12 @@ class PolicyPointerEditor extends GlimmerComponent<PolicyPointerEditorSignature>
     let createCard = this.cardCrudFunctions?.createCard;
     // Where the chooser creates a card, which it says only to the function
     // that creates it.
-    let created: { ref: CodeRef; realm: URL | undefined } | undefined;
+    let created:
+      | { ref: CodeRef; realm: URL | undefined; localDir: string | undefined }
+      | undefined;
     let createNewCard: CreateNewCard | undefined = createCard
       ? async (ref, relativeTo, opts) => {
-          created = { ref, realm: opts?.realmURL };
+          created = { ref, realm: opts?.realmURL, localDir: opts?.localDir };
           return await createCard(ref, relativeTo, opts);
         }
       : undefined;
@@ -1408,7 +1415,7 @@ class PolicyPointerEditor extends GlimmerComponent<PolicyPointerEditorSignature>
     // realm-prefixed id, so the pointer names the id the realm will give the
     // card, and the card shows as being created until it is saved.
     let expected = created?.realm
-      ? newCardIdOf(cardId, created.ref, created.realm)
+      ? newCardIdOf(cardId, created.ref, created.realm, created.localDir)
       : undefined;
     if (expected) {
       this.args.config.policy = expected;

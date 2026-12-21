@@ -30,6 +30,7 @@ import {
   revokeUserSessions,
   VirtualNetwork,
   type AutomationRun,
+  type DefinitionLookup,
 } from '@cardstack/runtime-common';
 import {
   recordAutomationRunAdmitted,
@@ -68,7 +69,13 @@ import { createJWT as createRealmServerJWT } from '../utils/jwt.ts';
 import { AllowedProxyDestinations } from '../lib/allowed-proxy-destinations.ts';
 import { mintRunToken } from '../lib/run-token.ts';
 import { outboundSettings } from '../lib/outbound/client.ts';
-import { handleSubmitAIBatch } from '../handlers/handle-ai-batches.ts';
+import { submitAIBatchCodec } from '../handlers/handle-ai-batches.ts';
+import {
+  INVALID_BATCH_RUN_TOKEN,
+  submitAIBatch,
+} from '../realm-procedures/procedures/ai-batches.ts';
+import { serve } from '../realm-procedures/http.ts';
+import { notARun, runTokenMiddleware } from '../middleware/index.ts';
 import { setSecretOpenFailureSink } from '../lib/secrets-at-rest/index.ts';
 import { logLinesDuring } from './helpers/log-capture.ts';
 import { BATCHED_AI_RESERVE_FACTOR } from '../lib/automation-ai-spending.ts';
@@ -177,6 +184,8 @@ module(basename(import.meta.filename), function () {
     let sent: { url: string; method: string; body: string; auth: string }[];
     let fetchStub: sinon.SinonStub;
     let submitAnswer: { status: number; body: unknown } | 'network-error';
+    // Runs as each submit is sent, before OpenRouter's answer.
+    let onSubmitSent: (() => Promise<void>) | undefined;
     // How many submit records the realm server held as each submit was sent.
     let submitRecordsAtSend: number[];
     let statusAnswer: { status: number; body: unknown };
@@ -266,6 +275,7 @@ module(basename(import.meta.filename), function () {
         await insertAutomationModels(dbAdapter, [MODEL]);
 
         sent = [];
+        onSubmitSent = undefined;
         submitRecordsAtSend = [];
         statusQueue = [];
         submitAnswer = {
@@ -324,6 +334,7 @@ module(basename(import.meta.filename), function () {
               });
               if (method === 'POST') {
                 submitRecordsAtSend.push((await submitRecords()).length);
+                await onSubmitSent?.();
               }
               let answer =
                 method === 'POST'
@@ -1259,6 +1270,37 @@ module(basename(import.meta.filename), function () {
         sent.length,
         sentBefore,
         'nothing more went to OpenRouter',
+      );
+    });
+
+    test('a pause that lands during a first pass’s batch submit, which OpenRouter then refuses, cancels the pass, and it commits nothing', async function (assert) {
+      await switchOn();
+      let { run, token } = await runningRun();
+      onSubmitSent = async () => {
+        await pauseAutomation(
+          dbAdapter,
+          { automationId: AUTOMATION, user: PAYER },
+          {
+            matrixServerName: 'localhost',
+            virtualNetwork: new VirtualNetwork(),
+          },
+        );
+        assert.strictEqual(
+          (await getAutomationRun(dbAdapter, run.id))?.state,
+          'running',
+          'the pause leaves the pass running while its submit is in flight',
+        );
+      };
+      submitAnswer = { status: 400, body: { error: 'bad batch' } };
+
+      let response = await submit(token, twoRequests());
+
+      assert.strictEqual(response.status, 400, response.text);
+      let canceled = await getAutomationRun(dbAdapter, run.id);
+      assert.deepEqual(
+        [canceled?.state, canceled?.canceledBy, canceled?.committedAt ?? null],
+        ['canceled', PAYER, null],
+        'the pause cancels the pass once its submit leaves it nothing to wait on',
       );
     });
 
@@ -2347,10 +2389,11 @@ module(basename(import.meta.filename), function () {
         );
       });
 
-      // Submits two requests through the submit handler mounted with a
-      // deployed server's callback URL, since the test server's URL is local
-      // and its submits carry none. Answers the callback URL OpenRouter was
-      // sent.
+      // Submits two requests through the submit procedure served as a
+      // deployed server, since the test server's URL is local and its
+      // submits carry no callback URL. Answers the callback URL OpenRouter
+      // was sent.
+      const DEPLOYED_SERVER_URL = 'https://app.boxel.ai/';
       const DEPLOYED_CALLBACK_URL = 'https://app.boxel.ai/_ai-batch-callback';
       async function submitWithCallbackURL(
         assert: Assert,
@@ -2358,13 +2401,23 @@ module(basename(import.meta.filename), function () {
         let router = new Router();
         router.post(
           '/_ai-batches',
-          handleSubmitAIBatch({
-            dbAdapter,
-            realmSecretSeed,
-            virtualNetwork,
-            matrixServerName: 'localhost',
-            callbackURL: DEPLOYED_CALLBACK_URL,
+          runTokenMiddleware(realmSecretSeed, {
+            invalid: INVALID_BATCH_RUN_TOKEN,
+            otherwise: notARun,
           }),
+          serve(
+            submitAIBatch,
+            {
+              dbAdapter,
+              // The test realm indexes no automation card, so the caps
+              // snapshot answers for the opt-in.
+              definitionLookup: {} as DefinitionLookup,
+              virtualNetwork,
+              matrixServerName: 'localhost',
+              serverURL: DEPLOYED_SERVER_URL,
+            },
+            submitAIBatchCodec,
+          ),
         );
         let app = new Koa();
         app.use(router.routes());

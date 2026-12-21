@@ -32,6 +32,7 @@ import { renderActorFor } from '../prerender/render-runner.ts';
 import { installRealmServerAssertOwnRealmServerBypassPatch } from './helpers/prerender-page-patches.ts';
 import { FakeMediaCacheAdapter } from './helpers/fake-media-cache-adapter.ts';
 import { createJWT as createRealmServerJWT } from '../utils/jwt.ts';
+import { registerServedRealm } from './helpers/capture-route.ts';
 
 // ============================================================================
 // A render a user asks for resolves `actor()` to that user.
@@ -296,6 +297,7 @@ module(basename(import.meta.filename), function (hooks) {
     server = result.testRealmHttpServer;
     request = supertest(server);
     realm = result.realms[0];
+    await registerServedRealm(dbAdapter, REALM);
   }
 
   async function stop() {

@@ -5,6 +5,8 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
 import type { McpCallReport, McpCaller } from '../src/types.ts';
+import { DEFAULT_LIMITS } from '../src/limits.ts';
+import { NO_DOCS } from '../src/docs.ts';
 import {
   realmAccessWith,
   type RealmAccess,
@@ -72,14 +74,32 @@ test('answers the workspaces as structured content and as the same text', async 
   let report: McpCallReport = {};
   let result = await listWorkspacesTool.call({}, READER, report, {
     realmAccess: answering(LIST, seen),
+    limits: DEFAULT_LIMITS,
+    docs: NO_DOCS,
   });
   assert.strictEqual(seen.caller, READER, 'the caller is passed on as it is');
   assert.equal(result.isError, undefined);
-  assert.deepEqual(result.structuredContent, LIST);
+  let whole = { ...LIST, truncated: false };
+  assert.deepEqual(result.structuredContent, whole);
   assert.deepEqual(result.content, [
-    { type: 'text', text: JSON.stringify(LIST) },
+    { type: 'text', text: JSON.stringify(whole) },
   ]);
-  assert.deepEqual(report, {}, 'nothing to report of a plain read');
+  assert.deepEqual(report, { truncated: false }, 'the whole list was answered');
+});
+
+test('cuts a list over the size limit short, and marks it truncated', async () => {
+  let report: McpCallReport = {};
+  // Room for the first workspace and the list's own keys, not the second.
+  let first = { workspaces: [LIST.workspaces[0]], truncated: true };
+  let resultBytes = Buffer.byteLength(JSON.stringify(first), 'utf8');
+  let result = await listWorkspacesTool.call({}, READER, report, {
+    realmAccess: answering(LIST),
+    limits: { ...DEFAULT_LIMITS, resultBytes },
+    docs: NO_DOCS,
+  });
+  assert.equal(result.isError, undefined);
+  assert.deepEqual(result.structuredContent, first);
+  assert.deepEqual(report, { truncated: true });
 });
 
 test('passes a refusal on as an error result, and reports its code', async () => {
@@ -90,6 +110,8 @@ test('passes a refusal on as an error result, and reports its code', async () =>
   let report: McpCallReport = {};
   let result = await listWorkspacesTool.call({}, READER, report, {
     realmAccess: answering(refusal),
+    limits: DEFAULT_LIMITS,
+    docs: NO_DOCS,
   });
   assert.equal(result.isError, true);
   assert.deepEqual(result.structuredContent, refusal);

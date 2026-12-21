@@ -86,6 +86,7 @@ import {
   systemInitiatedIndexPriority,
 } from './jobs/indexing.ts';
 import { queueClaimOf, withoutQueueClaim } from './jobs/queue-claim.ts';
+import type { Lane } from './jobs/lane-family.ts';
 
 // One element of a Postgres array literal (`{"a","b"}`), quoted so a comma,
 // brace, space or quote in a URL stays inside its element.
@@ -308,6 +309,10 @@ export interface PrerenderedHtmlChange {
 // column keeps for operators and a reader of the card has no need for.
 function errorDocDiagnostics(diagnostics: Diagnostics): Diagnostics {
   return withoutQueueClaim(diagnostics);
+}
+
+function withoutScopedCSS(deps: string[]): string[] {
+  return deps.filter((dep) => !isScopedCSSRequest(dep));
 }
 
 // The HTML half of a fused-visit index entry, in the shape the
@@ -591,6 +596,25 @@ export interface BatchDoneResult extends PendingCleanupResult {
   // The `incremental-index` job the commit enqueued, in its own transaction,
   // when the rounds ran out with rows still stale.
   followUpJobId?: number;
+  // The `incremental-index` job the commit enqueued, in its own transaction,
+  // to re-index the dependents this pass left (see `LeavesDependents`), and
+  // how many it left.
+  dependentsJobId?: number;
+  leftDependents?: number;
+}
+
+// How a pass leaves its change's dependents to another pass when there are
+// more of them than it should index itself. `Batch.invalidate` then stages
+// only the URLs it was given (and the rows that share their files), and the
+// commit enqueues one `incremental-index` job in `lane` over the dependents,
+// in the commit's own transaction: the job exists exactly when the rows it
+// renders against do, and starts only after they are committed.
+export interface LeavesDependents {
+  // Leave the dependents only when there are more than this many.
+  over: number;
+  lane: Lane;
+  // The args of the job that re-indexes `urls`.
+  jobArgs(urls: string[]): Record<string, unknown>;
 }
 
 // What a commit does about peer passes of its realm that committed while it
@@ -695,6 +719,14 @@ export class Batch {
   // does visit. Always empty on the fused path, whose visits render HTML
   // inline and therefore must visit every renderer.
   #renderOnlyInvalidations = new Set<string>();
+  // The dependents of this pass's change that it left to another pass, and
+  // how it left them (see `LeavesDependents`). Outside `#invalidations`, so
+  // the pass neither visits nor tombstones them, and its commit enqueues the
+  // pass that re-indexes them.
+  #leftDependents = new Set<string>();
+  #leavesDependents: LeavesDependents | undefined;
+  // The job the commit enqueued over `#leftDependents`.
+  #dependentsJobId: number | undefined;
   // The URLs this pass's commit added to `#renderOnlyInvalidations` because
   // it changed the realm's host routes (see `#renderRouteReadersAgain`). The
   // pass had already announced its invalidation set when the commit found
@@ -704,6 +736,10 @@ export class Batch {
   // CSS content hashes this batch has already interned into the `scoped_css`
   // table, so a stylesheet shared by many rows in one pass is written once.
   #internedScopedCSSHashes = new Set<string>();
+  // Each inline scoped-CSS dep this batch has rewritten, keyed to its hashed
+  // form. Rows of one card type share most of their stylesheets, and decoding
+  // and hashing one is synchronous work, so each URL is hashed once a batch.
+  #hashedScopedCSSDeps = new Map<string, string>();
   // Pending-table column lists, read once per batch (see `#pendingColumns`).
   #pendingColumnNames = new Map<string, Promise<string[]>>();
   #nodeResolvedInvalidations: string[] | undefined;
@@ -883,6 +919,9 @@ export class Batch {
   // `#committedGeneration` is set only once one of them has committed.
   #commitGenerationInTransaction: number | undefined;
   #committedGeneration: number | undefined;
+  // Epoch milliseconds of the commit that published this batch's rows; see
+  // `committedAt`.
+  #committedAt: number | undefined;
   // Identifies this pass on its `realm_index_commits` ledger row, and on the
   // `diagnostics` of every row it writes.
   #passId = uuidv4();
@@ -966,6 +1005,15 @@ export class Batch {
       );
     }
     return this.#committedGeneration;
+  }
+
+  // When this batch's commit made its rows visible to readers: the moment its
+  // swap's transaction committed, in epoch milliseconds on this process's
+  // clock. An index batch's ledger `committed_at` is stamped earlier, inside
+  // the transaction, before the generation update that may wait on the
+  // realm's `realm_generations` row. Undefined until `done()` commits.
+  get committedAt(): number | undefined {
+    return this.#committedAt;
   }
 
   // The committed `current_generation` this batch was set up against.
@@ -2066,13 +2114,22 @@ export class Batch {
     // over from an earlier write may hold any spelling. Normalizing here keeps
     // one canonical form on disk; dependency invalidation already searches both
     // the real and prefix forms.
+    //
+    // `boxel_index` keeps no scoped-CSS deps. The meta route leaves them out
+    // of an index visit's deps, but they still arrive here: an unsplit pass
+    // unions the HTML visit's deps into the entry, a render error carries the
+    // render's own, and a row written before the rule carries them in its
+    // last known good deps. The row has no use for them: invalidation matches
+    // deps against the URL of a changed file, which is never a stylesheet's,
+    // and HTML serving reads stylesheets from `prerendered_html`. The HTML
+    // half below is built from `entry`, so `prerendered_html.deps` keeps them.
     if (preparedEntry.deps) {
-      preparedEntry.deps = await this.internScopedCSSDeps(
+      preparedEntry.deps = withoutScopedCSS(
         this.virtualNetwork.unresolveURLs(preparedEntry.deps),
       );
     }
     if (preparedEntry.last_known_good_deps) {
-      preparedEntry.last_known_good_deps = await this.internScopedCSSDeps(
+      preparedEntry.last_known_good_deps = withoutScopedCSS(
         this.virtualNetwork.unresolveURLs(preparedEntry.last_known_good_deps),
       );
     }
@@ -2082,9 +2139,10 @@ export class Batch {
       );
     }
     if (preparedEntry.error_doc?.deps) {
-      preparedEntry.error_doc.deps = await this.internScopedCSSDeps(
-        preparedEntry.error_doc.deps,
-      );
+      preparedEntry.error_doc = {
+        ...preparedEntry.error_doc,
+        deps: withoutScopedCSS(preparedEntry.error_doc.deps),
+      };
     }
 
     // Strip jsonb-illegal code points from the entire row before persisting.
@@ -2724,6 +2782,7 @@ export class Batch {
         });
       });
       this.#committedGeneration = this.#provisionalGeneration;
+      this.#committedAt = Date.now();
       return {
         totalIndexEntries: this.#invalidations.size,
         ...commit,
@@ -2784,6 +2843,7 @@ export class Batch {
       }
     }
     this.#committedGeneration = this.commitGeneration;
+    this.#committedAt = Date.now();
     let cleanup = await this.clearPendingRows();
 
     let totalIndexEntries = await this.numberOfIndexEntries();
@@ -2792,6 +2852,12 @@ export class Batch {
       totalIndexEntries,
       ...commit,
       commitLockWaitMs,
+      ...(this.#dependentsJobId !== undefined
+        ? {
+            dependentsJobId: this.#dependentsJobId,
+            leftDependents: this.#leftDependents.size,
+          }
+        : {}),
       ...(checked
         ? {
             ...validated,
@@ -2880,6 +2946,10 @@ export class Batch {
           leftStale,
         );
       }
+      // Set on every run of the transaction, as the follow-up's id is.
+      this.#dependentsJobId = this.#leavesDependents
+        ? await this.#enqueueLeftDependents(this.#leavesDependents)
+        : undefined;
       await this.recordCommit();
       await this.publishGeneration();
     });
@@ -2961,8 +3031,11 @@ export class Batch {
         this.#dependencyForms(ours),
         candidates,
       );
+      // A dependent this pass left to the job its commit enqueues is re-indexed
+      // by that job, which starts after this commit, so the pass doesn't
+      // extend to it.
       for (let url of dependents.index) {
-        if (!oursSet.has(url)) {
+        if (!oursSet.has(url) && !this.#leftDependents.has(url)) {
           extend.add(url);
         }
       }
@@ -2970,7 +3043,11 @@ export class Batch {
       // dependent: it is stamped and re-rendered, not re-visited, the same
       // as one the fan-out found through `relationship_deps`.
       for (let url of dependents.linkOnly) {
-        if (!oursSet.has(url) && !this.#renderOnlyInvalidations.has(url)) {
+        if (
+          !oursSet.has(url) &&
+          !this.#renderOnlyInvalidations.has(url) &&
+          !this.#leftDependents.has(url)
+        ) {
           renderOnly.add(url);
         }
       }
@@ -3313,6 +3390,148 @@ export class Batch {
       `${jobIdentity(this.jobInfo)} commit of ${this.realmURL.href} is going ahead after ${COMMIT_VALIDATION_MAX_ROUNDS} validation rounds with ${urls.length} URL(s) still stale; enqueued follow-up job ${followUpJobId} to re-index them`,
     );
     return followUpJobId;
+  }
+
+  // Enqueues, in the commit's transaction, the pass over the dependents this
+  // pass left (see `LeavesDependents`). It runs at this pass's priority, in
+  // the lane the pass named, and records the writers this pass's job names in
+  // `initiated_by`, so a wait on the job table scoped to one of them
+  // (`awaitRealmIndexSettled`'s `initiatedBy`) covers it. No request awaits
+  // it. Only a batch in a queue job leaves dependents, so the job row is there
+  // to read.
+  //
+  // A pass the lane has not claimed yet takes the dependents instead of a new
+  // job, so a writer saving the same card again and again while their fan-out
+  // runs queues one pass behind it rather than one per save.
+  async #enqueueLeftDependents(
+    leavesDependents: LeavesDependents,
+  ): Promise<number> {
+    let urls = [...this.#leftDependents].sort();
+    let joined = await this.#joinPendingDependentsPass(leavesDependents, urls);
+    if (joined !== undefined) {
+      this.#log.info(
+        `${jobIdentity(this.jobInfo)} commit of ${this.realmURL.href} left ${urls.length} dependent(s) to pending job ${joined} in ${leavesDependents.lane.concurrencyGroup}`,
+      );
+      return joined;
+    }
+    let rows = (await this.#query([
+      'INSERT INTO jobs (args, job_type, concurrency_group, lane_family, priority, timeout, initiated_by) VALUES',
+      ...addExplicitParens(
+        separatedByCommas([
+          [
+            'CAST(',
+            param(JSON.stringify(leavesDependents.jobArgs(urls))),
+            'AS jsonb)',
+          ],
+          [param('incremental-index')],
+          [param(leavesDependents.lane.concurrencyGroup)],
+          [param(leavesDependents.lane.laneFamily)],
+          [param(this.jobInfo!.priority)],
+          [param(INCREMENTAL_INDEX_JOB_TIMEOUT_SEC)],
+          [
+            '(SELECT initiated_by FROM jobs WHERE id =',
+            param(this.jobInfo!.jobId),
+            ')',
+          ],
+        ]),
+      ),
+      'RETURNING id',
+    ] as Expression)) as { id: number | string }[];
+    // Delivered when the transaction commits, so no worker looks for the job
+    // before it exists.
+    await this.#query(['NOTIFY jobs'] as Expression);
+    let jobId = Number(rows[0].id);
+    this.#log.info(
+      `${jobIdentity(this.jobInfo)} commit of ${this.realmURL.href} left ${urls.length} dependent(s) to job ${jobId} in ${leavesDependents.lane.concurrencyGroup}`,
+    );
+    return jobId;
+  }
+
+  // Merges `urls` into the dependents of the newest pass waiting unclaimed in
+  // `leavesDependents.lane`, and returns its id; undefined when the lane has
+  // none. Only a pass with no changes of its own is joined: one with changes
+  // has callers waiting on it (a module write's publish, for example), and
+  // merging dependents into it would make them wait longer, so the left
+  // dependents queue behind it in a pass of their own instead. A pass
+  // indexing an automation run's commit indexes nothing else (see
+  // `RunIndexing`), so it is never joined either. The row is locked before its
+  // reservation is read, in a statement of its own: a worker claiming it
+  // locks the row too, so either this sees the claim's reservation, or the
+  // claim waits for this commit and runs the merged args.
+  async #joinPendingDependentsPass(
+    leavesDependents: LeavesDependents,
+    urls: string[],
+  ): Promise<number | undefined> {
+    let [pending] = (await this.#query([
+      `SELECT id, args, initiated_by, priority FROM jobs WHERE`,
+      ...every([
+        [`status = 'unfulfilled'`],
+        [`job_type = 'incremental-index'`],
+        ['concurrency_group =', param(leavesDependents.lane.concurrencyGroup)],
+        [`(args->'runIndexing' IS NULL OR args->'runIndexing' = 'null')`],
+        [`jsonb_array_length(COALESCE(args->'changes', '[]'::jsonb)) = 0`],
+      ]),
+      'ORDER BY id DESC LIMIT 1 FOR UPDATE',
+    ] as Expression)) as {
+      id: number | string;
+      args: Record<string, unknown>;
+      initiated_by: string[] | null;
+      priority: number;
+    }[];
+    if (!pending) {
+      return undefined;
+    }
+    let [reserved] = (await this.#query([
+      `SELECT 1 FROM job_reservations WHERE`,
+      ...every([
+        ['job_id =', param(pending.id)],
+        ['locked_until > NOW()'],
+        ['completed_at IS NULL'],
+      ]),
+    ] as Expression)) as unknown[];
+    if (reserved) {
+      return undefined;
+    }
+    let ours = leavesDependents.jobArgs(urls);
+    let theirDependents = Array.isArray(pending.args.dependents)
+      ? pending.args.dependents.filter(
+          (url): url is string => typeof url === 'string',
+        )
+      : [];
+    let args = {
+      ...pending.args,
+      dependents: [...new Set([...theirDependents, ...urls])],
+      // One write that announces is enough for the pass to announce.
+      realmEvents:
+        pending.args.realmEvents !== false || ours.realmEvents !== false,
+    };
+    let [ourJob] = (await this.#query([
+      'SELECT initiated_by FROM jobs WHERE id =',
+      param(this.jobInfo!.jobId),
+    ])) as { initiated_by: string[] | null }[];
+    let initiatedBy = [
+      ...new Set([
+        ...(pending.initiated_by ?? []),
+        ...(ourJob?.initiated_by ?? []),
+      ]),
+    ];
+    await this.#query([
+      'UPDATE jobs SET',
+      ...separatedByCommas([
+        ['args = CAST(', param(JSON.stringify(args)), 'AS jsonb)'],
+        ['priority = GREATEST(priority,', param(this.jobInfo!.priority), ')'],
+        initiatedBy.length > 0
+          ? [
+              'initiated_by = CAST(',
+              param(JSON.stringify(initiatedBy)),
+              'AS jsonb)',
+            ]
+          : ['initiated_by = NULL'],
+      ]),
+      'WHERE id =',
+      param(pending.id),
+    ] as Expression);
+    return Number(pending.id);
   }
 
   // Deletes the rows this batch staged, now that its commit has promoted
@@ -5032,7 +5251,14 @@ export class Batch {
     ]);
   }
 
-  async invalidate(urls: URL[]): Promise<void> {
+  // With `leavesDependents`, a change whose dependents number more than its
+  // `over` leaves them to the job its commit enqueues (see
+  // `LeavesDependents`). A batch outside a queue job keeps them, since there
+  // is no lane to enqueue into.
+  async invalidate(
+    urls: URL[],
+    opts?: { leavesDependents?: LeavesDependents },
+  ): Promise<void> {
     if (this.#prerenderHtmlOnly) {
       // The dependency fan-out already ran once in the spawning index pass
       // and is threaded in as `changes` — seed it, don't recompute it.
@@ -5058,7 +5284,11 @@ export class Batch {
     this.#currentInvalidationId = uuidv4();
     this.#writeSeq = 0;
     this.#writePositions.clear();
-    await this.#fanOut(urls);
+    let leavesDependents =
+      this.#dbAdapter.kind === 'pg' && this.jobInfo && this.jobInfo.jobId > 0
+        ? opts?.leavesDependents
+        : undefined;
+    await this.#fanOut(urls, leavesDependents);
   }
 
   // The URLs a pass invalidating `urls` would visit, read from the index as
@@ -5115,8 +5345,12 @@ export class Batch {
   // any the pass already held. `invalidate()` runs it for the pass's
   // triggering change. A validation round runs it for the peer-committed URLs
   // the pass extends to, under the existing correlation id, because that
-  // round continues the same pass.
-  async #fanOut(urls: URL[]): Promise<Set<string>> {
+  // round continues the same pass. With `leavesDependents`, dependents past
+  // its `over` are left out of the pass (see `#leftDependents`).
+  async #fanOut(
+    urls: URL[],
+    leavesDependents?: LeavesDependents,
+  ): Promise<Set<string>> {
     let start = Date.now();
     this.#perfLog.debug(
       `${jobIdentity} starting invalidation of ${urls.map((u) => u.href).join()}`,
@@ -5159,14 +5393,28 @@ export class Batch {
       aliases,
       renderFanOut ? [fanOut, renderFanOut] : [fanOut],
     );
-    for (let dependent of indexDependents) {
-      invalidations.add(dependent);
+    let dependents = indexDependents.filter((url) => !invalidations.has(url));
+    if (leavesDependents && dependents.length > leavesDependents.over) {
+      this.#leavesDependents = leavesDependents;
+      this.#leftDependents = new Set(dependents);
+    } else {
+      for (let dependent of dependents) {
+        // A validation round's walk can reach dependents this pass already
+        // left; the pass its commit enqueues indexes those.
+        if (!this.#leftDependents.has(dependent)) {
+          invalidations.add(dependent);
+        }
+      }
     }
     for (let dependent of renderDependents) {
       renderInvalidations.add(dependent);
     }
     for (let url of renderInvalidations) {
-      if (!invalidations.has(url) && !this.#invalidations.has(url)) {
+      if (
+        !invalidations.has(url) &&
+        !this.#invalidations.has(url) &&
+        !this.#leftDependents.has(url)
+      ) {
         this.#renderOnlyInvalidations.add(url);
       }
     }
@@ -6081,6 +6329,10 @@ export class Batch {
       ) {
         return dep;
       }
+      let hashed = this.#hashedScopedCSSDeps.get(dep);
+      if (hashed !== undefined) {
+        return hashed;
+      }
       let parsed: ReturnType<typeof parseScopedCSSRequest>;
       try {
         parsed = parseScopedCSSRequest(dep);
@@ -6095,7 +6347,9 @@ export class Batch {
         this.#internedScopedCSSHashes.add(hash);
         toInsert.push({ hash, css: parsed.css });
       }
-      return encodeHashedScopedCSSRequest(parsed.fromFile, hash);
+      hashed = encodeHashedScopedCSSRequest(parsed.fromFile, hash);
+      this.#hashedScopedCSSDeps.set(dep, hashed);
+      return hashed;
     });
     // Modest chunks: each value carries a whole stylesheet, and a from-scratch
     // pass interns at most one row per distinct stylesheet in the realm.

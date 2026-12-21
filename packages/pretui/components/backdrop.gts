@@ -153,8 +153,8 @@ export class Backdrop extends Component<BackdropSignature> {
         }
         /* An explicit @blur opts a NON-frost tone into the filter (frost already
            reads the same custom property, and excluding it here is what keeps
-           `@tone='frost' @blur={{16}}` from quietly losing frost's saturation
-           lift — same specificity, and this rule comes later). */
+           `@tone='frost'` with an explicit `@blur` from quietly losing frost's
+           saturation lift — same specificity, and this rule comes later). */
         .pretui-backdrop[data-blur='true']:not([data-tone='frost']) {
           backdrop-filter: blur(var(--pretui-backdrop-blur, 0px))
             saturate(var(--pretui-backdrop-saturate, 1));

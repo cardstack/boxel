@@ -39,7 +39,6 @@ import {
   chooseCard,
   Deferred,
   ensureTrailingSlash,
-  getCardDirectoryName,
   GetCardContextName,
   isCardInstance,
   portableReference,
@@ -968,9 +967,6 @@ export default class CreateFileModal extends Component<Signature> {
 
   // The directories this session's grants let it create the card in, as
   // directories a create is aimed at, for a caller who may read the realm.
-  // A grant names where a card lands, which is beneath its type's directory
-  // in the directory the create is aimed at, so a grant on that type
-  // directory is offered as the directory above it.
   private grantedDirectoriesResource = trackedFunction(this, async () => {
     let ref = this.instanceTypeRef;
     let realmURL = this.selectedRealmURL;
@@ -990,17 +986,7 @@ export default class CreateFileModal extends Component<Signature> {
     if (!Array.isArray(paths)) {
       return undefined;
     }
-    let typeDirectory = `${getCardDirectoryName(ref)}/`;
-    let aimedAt = paths
-      .filter((path) => path.endsWith('/'))
-      .map((path) =>
-        path === typeDirectory
-          ? ''
-          : path.endsWith(`/${typeDirectory}`)
-            ? path.slice(0, -typeDirectory.length)
-            : path,
-      );
-    return [...new Set(aimedAt)];
+    return this.capabilities.grantedCreateDirectories(paths, ref);
   });
 
   private get grantedDirectories(): string[] | undefined {

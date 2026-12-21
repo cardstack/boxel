@@ -4,18 +4,54 @@
 // §1.2).
 //
 // The realm calls are `RealmAccess` (`realm-access.ts`), the whole contract a
-// tool may use, served call by call; the other collaborators are empty until
-// a tool needs one.
+// tool may use, served call by call; the documentation is `Docs`
+// (`docs.ts`); the other collaborators are empty until a tool needs one.
 
 import type { CallToolResult, Tool } from '@modelcontextprotocol/sdk/types.js';
-import type { RealmAccess } from './realm-access.ts';
+import type { RealmAccess, RealmRefusal } from './realm-access.ts';
+import type { Docs } from './docs.ts';
+
+export type { Docs } from './docs.ts';
 
 // The store of each keyed write's outcome, so that a retried write returns the
 // first attempt's result instead of writing again.
 export type RequestOutcomes = Record<string, never>;
 
-// The result-size, time and rate limits applied to each tool call.
-export type Limits = Record<string, never>;
+// The result-size, time and rate limits applied to each tool call: one
+// configuration, which whoever mounts the handler also reads for the rate
+// limits it applies (the handler applies the size and time limits itself).
+// `DEFAULT_LIMITS` (`limits.ts`) are the values a server starts with.
+export interface Limits {
+  // The largest result a tool may answer with, as the bytes of its JSON
+  // text in UTF-8. A tool keeps within it by paginating or by trimming its
+  // list (`boundedResult`); a result still over it is refused
+  // `result-too-large`.
+  resultBytes: number;
+  // The largest images a result may carry, as the characters of their
+  // base64 data, all its image items together. They aren't counted in
+  // `resultBytes`; a result over this is refused `result-too-large` too.
+  imageBytes: number;
+  // How long a tool call may run before the handler answers it: with what
+  // the tool knows (`McpTool.timedOut`), or as `timed-out`.
+  callTimeoutMs: number;
+  // Each rate bucket's size, per OAuth grant: every tool call takes one
+  // token from `call`, once, before the tool runs (`takeCall`); a procedure
+  // that reaches the prerender pool takes from its own bucket as well.
+  rate: Record<RateBucket, TokenBucket>;
+}
+
+// A rate bucket a call takes from (see `Limits.rate`).
+export type RateBucket =
+  | 'call'
+  | 'capture'
+  | 'prerender-module'
+  | 'definition-miss';
+
+// A burst of `burst` calls, then a steady `refillPerMinute`.
+export interface TokenBucket {
+  burst: number;
+  refillPerMinute: number;
+}
 
 // Where each tool call is recorded: `toolCall` is told of every `tools/call`
 // request once, as it is answered, with the caller the request was handled
@@ -28,9 +64,6 @@ export interface Telemetry<C extends McpCaller = McpCaller> {
   toolThrew(tool: string, error: unknown, caller: C): void;
 }
 
-// The documentation the server serves to the model.
-export type Docs = Record<string, never>;
-
 // What the server knows of a request's caller, from whoever mounted it and
 // verified the caller first. Never a credential.
 export interface McpCaller {
@@ -39,10 +72,16 @@ export interface McpCaller {
 }
 
 // What the handler hands each tool call besides its arguments: the
-// collaborators a tool reaches Boxel through: the realm calls, and another
-// collaborator once a tool needs it.
+// collaborators a tool reaches Boxel through: the realm calls, the
+// documentation, and another collaborator once a tool needs it.
 export interface ToolContext<C extends McpCaller = McpCaller> {
   realmAccess: RealmAccess<C>;
+  // The limits the handler holds the call to, so a tool sizes its result
+  // (`boundedResult`).
+  limits: Limits;
+  // The documentation `boxel_docs` serves (`docs.ts`), which no realm call
+  // reaches.
+  docs: Docs;
 }
 
 // One tool. It names the scope it needs where it is defined (ADR 021 §1.3):
@@ -63,6 +102,12 @@ export interface McpTool<C extends McpCaller = McpCaller> {
     report: McpCallReport,
     context: ToolContext<C>,
   ): Promise<CallToolResult>;
+  // The answer when the call runs past the time limit, from what the tool
+  // knows of it so far (`report`): a write whose outcome isn't known yet says
+  // so, rather than that it failed. The call is not stopped, since a write
+  // that is stopped may still be saved. A tool that names none is answered
+  // `timed-out`.
+  timedOut?(report: McpCallReport): CallToolResult;
 }
 
 // What a tool records about one call of it. Each value is an id or a flag,
@@ -74,7 +119,8 @@ export interface McpCallReport {
   // a writeId derived from a key is derived by hashing it. Recorded only if
   // it is up to 128 characters of letters, digits, `_`, `.`, `:` and `-`.
   writeId?: string;
-  // The result was cut down to the size limit.
+  // The result was cut down to the size limit, or, with the refusal
+  // `result-too-large`, refused for being over it.
   truncated?: boolean;
   replay?: McpReplay;
   // The refusal code of a result that refuses the call, recorded only if it
@@ -131,6 +177,8 @@ export interface McpHandlerOptions<C extends McpCaller = McpCaller> {
   outcomes: RequestOutcomes;
   limits: Limits;
   telemetry: Telemetry<C>;
+  // The documentation `boxel_docs` serves: the server's own skill and the
+  // Boxel skills, read once by whoever mounts the handler (`loadDocs`).
   docs: Docs;
   // The tools served: exactly these when given, else the server's own
   // (`MCP_TOOLS`). The realm server passes its own plus any a test adds.
@@ -141,6 +189,13 @@ export interface McpHandlerOptions<C extends McpCaller = McpCaller> {
   // includes the `read` one. None when not given. The caller's own scopes
   // are still what each record names.
   scopeIncludes?: Readonly<Record<string, readonly string[]>>;
+  // Takes the caller's connection's token for one tool call from its `call`
+  // bucket (`Limits.rate`), once per `tools/call` the caller's scopes allow,
+  // before the tool runs. Whoever mounts the handler counts the buckets, so
+  // it takes the token and words a refusal, which is then the call's answer
+  // and the tool never runs. No other request takes one. None when not
+  // given: no call is rate-limited.
+  takeCall?: (caller: C) => Promise<RealmRefusal | undefined>;
 }
 
 // A request that calls a tool whose scope the caller doesn't hold, refused

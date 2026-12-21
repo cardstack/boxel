@@ -199,13 +199,37 @@ export function automationTouchedBy({
 }
 
 // Answers whether a switched-on automation in the realm at `realmURL` names
-// the file at `fileURL` (a served URL) as its script. Every automation with a
-// row counts, whatever its state: a paused one runs the script again once a
-// direct writer resumes it.
+// the file at `fileURL` (a served URL) as its script
+// (`switchedOnAutomationScripts`).
+export async function switchedOnAutomationNamesScript({
+  fileURL,
+  ...realm
+}: SwitchedOnAutomationRealm & { fileURL: string }): Promise<boolean> {
+  let target = localPathIn(realm.realmURL, fileURL);
+  if (target === undefined) {
+    return false;
+  }
+  return (await switchedOnAutomationScripts(realm)).has(target);
+}
+
+// The realm a switched-on automation's script is looked up in.
+export interface SwitchedOnAutomationRealm {
+  dbAdapter: DBAdapter;
+  definitionLookup: DefinitionLookup;
+  virtualNetwork: VirtualNetwork;
+  realmURL: string;
+  // The stored document of the card at a served URL, as text, or undefined
+  // when nothing is stored there.
+  readCardDocument: (cardURL: string) => Promise<string | undefined>;
+}
+
+// The files that a switched-on automation in the realm at `realmURL` names
+// as its script, by their path in the realm (`RealmPaths.local`). Every
+// automation with a row counts, whatever its state: a paused one runs the
+// script again once a direct writer resumes it.
 //
 // The script is the one the card links, read on its own (see
-// `readAutomationScript`) from two places, and either one naming the file is
-// enough:
+// `readAutomationScript`) from two places, and both count:
 //
 // - the card's index row, including one whose latest visit was withheld,
 //   which still holds the document an earlier visit recorded;
@@ -217,85 +241,76 @@ export function automationTouchedBy({
 // So a card that doesn't read as a declaration, which keeps its automation
 // switched on, never leaves its script open to a grant.
 //
+// A script is compared by the stored file it reads, as the realm reads it,
+// so a link spelled with a query, a fragment or percent-encoding names the
+// same file as the path a write targets.
+//
 // The `automations` table is server-only, so a realm on another database has
 // no switched-on automations.
-export async function switchedOnAutomationNamesScript({
+export async function switchedOnAutomationScripts({
   dbAdapter,
   definitionLookup,
   virtualNetwork,
   realmURL,
-  fileURL,
   readCardDocument,
-}: {
-  dbAdapter: DBAdapter;
-  definitionLookup: DefinitionLookup;
-  virtualNetwork: VirtualNetwork;
-  realmURL: string;
-  fileURL: string;
-  // The stored document of the card at a served URL, as text, or undefined
-  // when nothing is stored there.
-  readCardDocument: (cardURL: string) => Promise<string | undefined>;
-}): Promise<boolean> {
+}: SwitchedOnAutomationRealm): Promise<Set<string>> {
+  let scripts = new Set<string>();
   if (dbAdapter.kind !== 'pg') {
-    return false;
+    return scripts;
   }
   let automations = await automationsInRealm(
     dbAdapter,
     ri(virtualNetwork.unresolveURL(realmURL)),
   );
   if (automations.length === 0) {
-    return false;
-  }
-  // A script is compared by the stored file it reads, as the realm reads it
-  // (`RealmPaths.local`), so a link spelled with a query, a fragment or
-  // percent-encoding names the same file as the path a write targets.
-  let paths = new RealmPaths(new URL(realmURL));
-  let localOf = (href: string): string | undefined => {
-    try {
-      return paths.local(new URL(href));
-    } catch {
-      return undefined;
-    }
-  };
-  let target = localOf(fileURL);
-  if (target === undefined) {
-    return false;
+    return scripts;
   }
   let engine = new IndexQueryEngine(
     dbAdapter,
     definitionLookup,
     virtualNetwork,
   );
-  let names = (
+  let add = (
     url: string,
     instance: Pick<CardResource, 'id' | 'relationships'> | null | undefined,
   ) => {
     if (!instance) {
-      return false;
+      return;
     }
     let script = readAutomationScript(
       { url, realmURL, instance },
       virtualNetwork,
     );
-    return (
-      script !== undefined &&
-      localOf(virtualNetwork.toURLHref(script)) === target
-    );
+    let path =
+      script === undefined
+        ? undefined
+        : localPathIn(realmURL, virtualNetwork.toURLHref(script));
+    if (path !== undefined) {
+      scripts.add(path);
+    }
   };
-  let answers = await Promise.all(
+  await Promise.all(
     automations.map(async ({ automationId }) => {
       let cardURL = virtualNetwork.toURLHref(automationId);
       let [indexed, stored] = await Promise.all([
         engine.getInstanceSource(new URL(cardURL)),
         readCardDocument(cardURL),
       ]);
-      return (
-        names(cardURL, indexed?.instance) ||
-        names(cardURL, storedCardResource(stored))
-      );
+      add(cardURL, indexed?.instance);
+      add(cardURL, storedCardResource(stored));
     }),
   );
-  return answers.some(Boolean);
+  return scripts;
+}
+
+// The path in the realm at `realmURL` of the file at `href`, or undefined
+// when it isn't in the realm.
+function localPathIn(realmURL: string, href: string): string | undefined {
+  try {
+    return new RealmPaths(new URL(realmURL)).local(new URL(href));
+  } catch {
+    return undefined;
+  }
 }
 
 // The `data` resource of a stored card document, or undefined for text that

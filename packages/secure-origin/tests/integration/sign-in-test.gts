@@ -7,6 +7,7 @@ import {
   settled,
   triggerEvent,
   waitFor,
+  waitUntil,
 } from '@ember/test-helpers';
 import { module, test } from 'qunit';
 import { setupRenderingTest } from 'ember-qunit';
@@ -1424,6 +1425,63 @@ module('Integration | sign-in', function (hooks) {
       assert.deepEqual(navigations, []);
     });
 
+    test('a Google sign-in mid-switch as another account is ended and sent back to the switch to say so', async function (assert) {
+      let switcher = document.createElement('meta');
+      switcher.name = 'boxel-account-switcher';
+      switcher.content = 'on';
+      document.head.append(switcher);
+      try {
+        sessionStorage.setItem('boxel-secure-return', RETURN);
+        sessionStorage.setItem('boxel-secure-return-user', WANTED);
+        sessionStorage.setItem('boxel-secure-switch', '1');
+        sessionStorage.setItem(
+          'boxel-secure-google-sign-in',
+          JSON.stringify({
+            state: 'google-state',
+            nonce: 'a-nonce',
+            codeVerifier: 'a-verifier',
+            resume: { client: 'window' },
+          }),
+        );
+        serve(MINTS, {
+          'POST _secure-session/google': () => SIGNED_IN,
+          'DELETE _secure-session': () => ({ status: 204 }),
+        });
+        visitShell(
+          '?state=google-state&code=a-code',
+          '/secure/google-callback',
+        );
+        await render(GoogleCallback);
+        await settled();
+
+        assert.strictEqual(navigations.length, 1);
+        assert.strictEqual(navigations[0]!.how, 'replace');
+        assert.true(
+          new URL(navigations[0]!.url, window.location.href).pathname.endsWith(
+            '/sign-in',
+          ),
+          'back to the sign-in page, which carries the switch on',
+        );
+        assert.true(
+          sent.some(
+            (r) => r.method === 'DELETE' && r.path === '_secure-session',
+          ),
+          'the other account’s session is ended',
+        );
+        assert.strictEqual(
+          localStorage.getItem('boxel-secure-session'),
+          null,
+          'and never kept',
+        );
+        assert.strictEqual(
+          sessionStorage.getItem('boxel-secure-switch-other-account'),
+          SESSION.user,
+        );
+      } finally {
+        switcher.remove();
+      }
+    });
+
     test('an account named in any other shape is ignored', async function (assert) {
       storeSession(SESSION);
       serve(NO_GOOGLE, MINTS, {
@@ -1575,6 +1633,315 @@ module('Integration | sign-in', function (hooks) {
         null,
         'the sign-in that follows hands over to nothing',
       );
+    });
+  });
+  module('connecting a site’s visitor', function () {
+    const SITE = 'https://site.example.test/check-in?day=1';
+    const NONCE_HASH = 'n4bQgYhMfWWaL-qgxVrQFaO_TxsrC4Is0V1sFbDwCgg';
+    const DEVICE = 'device-0123456789';
+    const RETURN_URL =
+      'https://site.example.test/_boxel-connect/return#code=single-use-code';
+    const PREVIEW = {
+      'POST _connect-preview': () =>
+        json(200, {
+          origin: 'https://site.example.test',
+          workspaces: [
+            {
+              url: 'https://realms.example.test/someone/attendance/',
+              name: 'Attendance',
+              iconURL: null,
+              permission: 'write',
+            },
+          ],
+        }),
+    };
+    const CODE = {
+      'POST _connect-code': () =>
+        json(201, { code: 'single-use-code', returnURL: RETURN_URL }),
+    };
+
+    function connectFragment(site = SITE) {
+      return `#${new URLSearchParams({
+        site,
+        nonceHash: NONCE_HASH,
+        device: DEVICE,
+      })}`;
+    }
+
+    test('a signed-in window asks for consent, then goes back to the site with a code', async function (assert) {
+      storeSession(SESSION);
+      let server = serve(NO_GOOGLE, PREVIEW, CODE, {
+        'GET _secure-session': () => json(200, { data: {} }),
+      });
+      visitShell(`sign-in${connectFragment()}`);
+      await render(SignInPage);
+      assert.strictEqual(
+        window.location.hash,
+        '',
+        'the connect is taken out of the address',
+      );
+      await waitFor('[data-test-secure-connect-allow]');
+      assert
+        .dom('[data-test-secure-title]')
+        .hasText('Connect https://site.example.test?');
+      assert
+        .dom('[data-test-secure-connect-workspace]')
+        .includesText('Attendance')
+        .includesText('https://realms.example.test/someone/attendance/');
+      assert
+        .dom('[data-test-secure-connect-permission]')
+        .hasText('Can see and change what you can here');
+      assert.deepEqual(
+        server.requests.find((r) => r.path === '_connect-preview')?.body,
+        { site: SITE },
+      );
+      assert.deepEqual(navigations, [], 'nothing happens before Allow');
+
+      await click('[data-test-secure-connect-allow]');
+      let code = server.requests.find((r) => r.path === '_connect-code');
+      assert.strictEqual(code?.body.site, SITE);
+      assert.strictEqual(code?.body.deviceId, DEVICE);
+      assert.strictEqual(code?.body.nonceHash, NONCE_HASH);
+      assert.true(code?.body.allowed, 'the visitor allowed it');
+      assert.strictEqual(typeof code?.body.deviceLabel, 'string');
+      assert.deepEqual(navigations, [{ how: 'replace', url: RETURN_URL }]);
+      assert.strictEqual(
+        sessionStorage.getItem('boxel-secure-connect'),
+        null,
+        'the connect is forgotten once handed back',
+      );
+    });
+
+    test('a visitor whose consent stands goes back to the site with no consent screen', async function (assert) {
+      storeSession(SESSION);
+      let server = serve(
+        NO_GOOGLE,
+        {
+          'POST _connect-preview': () =>
+            json(200, {
+              origin: 'https://site.example.test',
+              remembered: true,
+              workspaces: [],
+            }),
+        },
+        CODE,
+        { 'GET _secure-session': () => json(200, { data: {} }) },
+      );
+      visitShell(`sign-in${connectFragment()}`);
+      await render(SignInPage);
+      await waitUntil(() => navigations.length > 0);
+      assert.deepEqual(navigations, [{ how: 'replace', url: RETURN_URL }]);
+      assert.dom('[data-test-secure-connect-allow]').doesNotExist();
+      let code = server.requests.find((r) => r.path === '_connect-code');
+      assert.false(code?.body.allowed, 'it is not the visitor allowing it');
+      assert.strictEqual(code?.body.nonceHash, NONCE_HASH);
+      assert.strictEqual(sessionStorage.getItem('boxel-secure-connect'), null);
+    });
+
+    test('a consent cleared since the preview shows the consent screen', async function (assert) {
+      storeSession(SESSION);
+      serve(
+        NO_GOOGLE,
+        {
+          'POST _connect-preview': () =>
+            json(200, {
+              origin: 'https://site.example.test',
+              remembered: true,
+              workspaces: [
+                {
+                  url: 'https://realms.example.test/someone/attendance/',
+                  name: 'Attendance',
+                  iconURL: null,
+                  permission: 'write',
+                },
+              ],
+            }),
+        },
+        {
+          'POST _connect-code': () =>
+            refusal(403, 'consent-required', 'the visitor has not allowed it'),
+        },
+        { 'GET _secure-session': () => json(200, { data: {} }) },
+      );
+      visitShell(`sign-in${connectFragment()}`);
+      await render(SignInPage);
+      await waitFor('[data-test-secure-connect-allow]');
+      assert.deepEqual(navigations, [], 'nothing went back to the site');
+    });
+
+    test('a signed-out window signs in first, then asks for consent', async function (assert) {
+      serve(NO_GOOGLE, signsIn(SIGNED_IN), PREVIEW, CODE);
+      visitShell(`sign-in${connectFragment()}`);
+      await render(SignInPage);
+      await waitFor('[data-test-secure-sign-in-form]');
+      await fillIn('[data-test-secure-username]', 'someone');
+      await fillIn('[data-test-secure-password]', 'a-password');
+      await click('[data-test-secure-password-submit]');
+      await waitFor('[data-test-secure-connect-allow]');
+      assert.deepEqual(navigations, []);
+    });
+
+    test('a connect left unfinished is replaced by the sign-in the app starts next in the tab', async function (assert) {
+      let originsMeta = document.createElement('meta');
+      originsMeta.name = 'boxel-app-origins';
+      originsMeta.content = 'https://app.test';
+      document.head.append(originsMeta);
+      try {
+        storeSession(SESSION);
+        let server = serve(NO_GOOGLE, PREVIEW, CODE, {
+          'GET _secure-session': () => json(200, { data: {} }),
+          'POST _secure-session/login-token': () =>
+            json(201, {
+              data: {
+                type: 'login-token',
+                attributes: {
+                  loginToken: 'a-login-token',
+                  expiresInMs: 120000,
+                },
+              },
+            }),
+        });
+        visitShell(`sign-in${connectFragment()}`);
+        await render(SignInPage);
+        await waitFor('[data-test-secure-connect-allow]');
+        assert.ok(
+          sessionStorage.getItem('boxel-secure-connect'),
+          'the connect is kept while it waits for consent',
+        );
+        // The visitor leaves the consent unanswered and, in the same tab,
+        // starts a sign-in from the app.
+        let target = 'https://app.test/some/path';
+        visitShell(`sign-in#return=${encodeURIComponent(target)}`);
+        await render(SignInPage);
+        await settled();
+        assert.strictEqual(
+          sessionStorage.getItem('boxel-secure-connect'),
+          null,
+          'the abandoned connect is forgotten',
+        );
+        assert
+          .dom('[data-test-secure-connect-allow]')
+          .doesNotExist('no consent for the abandoned site');
+        assert.deepEqual(navigations, [
+          { how: 'replace', url: `${target}#loginToken=a-login-token` },
+        ]);
+        assert.false(
+          server.requests.some((r) => r.path === '_connect-code'),
+          'no code is minted',
+        );
+      } finally {
+        originsMeta.remove();
+      }
+    });
+
+    test('Cancel goes back to the page the visitor started on, with nothing', async function (assert) {
+      storeSession(SESSION);
+      let server = serve(NO_GOOGLE, PREVIEW, CODE, {
+        'GET _secure-session': () => json(200, { data: {} }),
+      });
+      visitShell(`sign-in${connectFragment()}`);
+      await render(SignInPage);
+      await waitFor('[data-test-secure-connect-cancel]');
+      await click('[data-test-secure-connect-cancel]');
+      assert.deepEqual(navigations, [{ how: 'replace', url: SITE }]);
+      assert.false(
+        server.requests.some((r) => r.path === '_connect-code'),
+        'no code is minted',
+      );
+      assert.strictEqual(sessionStorage.getItem('boxel-secure-connect'), null);
+    });
+
+    test('a site the realm server won’t connect ends here', async function (assert) {
+      storeSession(SESSION);
+      serve(NO_GOOGLE, {
+        'GET _secure-session': () => json(200, { data: {} }),
+        'POST _connect-preview': () =>
+          refusal(422, 'connect-off', 'Connect is off for this site'),
+      });
+      visitShell(`sign-in${connectFragment()}`);
+      await render(SignInPage);
+      await waitFor('[data-test-secure-connect-refused]');
+      assert.deepEqual(navigations, [], 'nothing goes back to the site');
+      assert.dom('[data-test-secure-connect-allow]').doesNotExist();
+    });
+
+    test('a server with Connect off ends here, offering no way to the address it was sent', async function (assert) {
+      storeSession(SESSION);
+      serve(NO_GOOGLE, {
+        'GET _secure-session': () => json(200, { data: {} }),
+        'POST _connect-preview': () => json(404, { errors: ['Not Found'] }),
+      });
+      visitShell(
+        `sign-in${connectFragment('https://anything.example.test/page')}`,
+      );
+      await render(SignInPage);
+      await waitFor('[data-test-secure-connect-refused]');
+      assert.dom('[data-test-secure-connect-cancel]').doesNotExist();
+      assert.dom('[data-test-secure-connect-retry]').doesNotExist();
+      assert.deepEqual(navigations, []);
+    });
+
+    for (let [what, answer] of [
+      [
+        'the preview fails',
+        () => refusal(400, 'bad-request', 'site is required text'),
+      ],
+      [
+        'the preview names another origin',
+        () =>
+          json(200, {
+            origin: 'https://elsewhere.example.test',
+            workspaces: [],
+          }),
+      ],
+    ] as const) {
+      test(`when ${what}, the visitor can try again but not go to the unchecked address`, async function (assert) {
+        storeSession(SESSION);
+        serve(NO_GOOGLE, {
+          'GET _secure-session': () => json(200, { data: {} }),
+          'POST _connect-preview': answer,
+        });
+        visitShell(`sign-in${connectFragment()}`);
+        await render(SignInPage);
+        await waitFor('[data-test-secure-connect-retry]');
+        assert.dom('[data-test-secure-connect-cancel]').doesNotExist();
+        assert.deepEqual(navigations, []);
+      });
+    }
+
+    test('when the code can’t be had after the site was confirmed, Cancel still goes back to it', async function (assert) {
+      storeSession(SESSION);
+      serve(NO_GOOGLE, PREVIEW, {
+        'GET _secure-session': () => json(200, { data: {} }),
+        'POST _connect-code': () =>
+          refusal(503, 'unavailable', 'try again shortly'),
+      });
+      visitShell(`sign-in${connectFragment()}`);
+      await render(SignInPage);
+      await waitFor('[data-test-secure-connect-allow]');
+      await click('[data-test-secure-connect-allow]');
+      await waitFor('[data-test-secure-connect-retry]');
+      await click('[data-test-secure-connect-cancel]');
+      assert.deepEqual(navigations, [{ how: 'replace', url: SITE }]);
+    });
+
+    test('a code for any address but the site’s return path goes nowhere', async function (assert) {
+      storeSession(SESSION);
+      serve(NO_GOOGLE, PREVIEW, {
+        'GET _secure-session': () => json(200, { data: {} }),
+        'POST _connect-code': () =>
+          json(201, {
+            code: 'single-use-code',
+            returnURL:
+              'https://elsewhere.example.test/_boxel-connect/return#code=single-use-code',
+          }),
+      });
+      visitShell(`sign-in${connectFragment()}`);
+      await render(SignInPage);
+      await waitFor('[data-test-secure-connect-allow]');
+      await click('[data-test-secure-connect-allow]');
+      await waitFor('[data-test-secure-error]');
+      assert.deepEqual(navigations, []);
     });
   });
 });

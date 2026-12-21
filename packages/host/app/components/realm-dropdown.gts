@@ -100,41 +100,51 @@ export default class RealmDropdown extends Component<Signature> {
         </Button>
       </:trigger>
       <:content as |dd|>
-        {{#if @searchable}}
-          <div class='realm-dropdown-search'>
-            <BoxelInput
-              class='realm-dropdown-search-input'
-              @type='search'
-              @value={{this.searchTerm}}
-              @onInput={{this.updateSearchTerm}}
-              @placeholder='Search workspaces'
-              @autocomplete='off'
-              aria-label='Search workspaces'
-              data-test-realm-dropdown-search
-              {{focusAfterDropdownOpens}}
-              {{on 'keydown' (fn this.selectFirstMatchOnEnter dd.close)}}
-              {{ignoredByPasswordManagers}}
+        {{! Keys pressed anywhere in the open dropdown (search or menu) belong to it, not to a host dialog's global shortcuts. }}
+        {{! template-lint-disable no-invalid-interactive }}
+        <div
+          class='realm-dropdown-keys'
+          {{on 'keydown' (fn this.handleDropdownKeydown dd.close)}}
+        >
+          {{#if @searchable}}
+            <div class='realm-dropdown-search'>
+              <BoxelInput
+                class='realm-dropdown-search-input'
+                @type='search'
+                @value={{this.searchTerm}}
+                @onInput={{this.updateSearchTerm}}
+                @placeholder='Search workspaces'
+                @autocomplete='off'
+                aria-label='Search workspaces'
+                data-test-realm-dropdown-search
+                {{focusAfterDropdownOpens}}
+                {{on 'keydown' (fn this.handleSearchKeydown dd.close)}}
+                {{ignoredByPasswordManagers}}
+              />
+            </div>
+          {{/if}}
+          {{#if this.hasNoSearchMatches}}
+            <p
+              class='realm-dropdown-no-results'
+              data-test-realm-dropdown-no-results
+            >
+              No workspaces match “{{this.searchTerm}}”
+            </p>
+          {{else}}
+            <Menu
+              class='realm-dropdown-menu'
+              @items={{this.menuItems}}
+              @closeMenu={{dd.close}}
+              data-test-realm-dropdown-menu
             />
-          </div>
-        {{/if}}
-        {{#if this.hasNoSearchMatches}}
-          <p
-            class='realm-dropdown-no-results'
-            data-test-realm-dropdown-no-results
-          >
-            No workspaces match “{{this.searchTerm}}”
-          </p>
-        {{else}}
-          <Menu
-            class='realm-dropdown-menu'
-            @items={{this.menuItems}}
-            @closeMenu={{dd.close}}
-            data-test-realm-dropdown-menu
-          />
-        {{/if}}
+          {{/if}}
+        </div>
       </:content>
     </BoxelDropdown>
     <style scoped>
+      .realm-dropdown-keys {
+        display: contents;
+      }
       .realm-dropdown-trigger {
         height: 37px;
         width: 100%;
@@ -229,13 +239,26 @@ export default class RealmDropdown extends Component<Signature> {
     this.searchTerm = '';
   }
 
-  @action selectFirstMatchOnEnter(close: () => void, event: KeyboardEvent) {
+  @action handleDropdownKeydown(close: () => void, event: KeyboardEvent) {
+    // Escape closes just the dropdown, and Enter stays with the focused item;
+    // neither reaches a host dialog's global shortcuts (e.g. the file chooser's
+    // Cancel and Add buttons).
+    if (event.key === 'Escape') {
+      event.stopPropagation();
+      close();
+    } else if (event.key === 'Enter') {
+      event.stopPropagation();
+    }
+  }
+
+  @action handleSearchKeydown(close: () => void, event: KeyboardEvent) {
     if (event.key !== 'Enter') {
       return;
     }
+    // Enter in the search picks the first match, whether or not there is one.
+    event.preventDefault();
     let [firstMatch] = this.filteredRealms;
     if (firstMatch) {
-      event.preventDefault();
       this.args.onSelect(firstMatch);
       close();
     }

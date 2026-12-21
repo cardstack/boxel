@@ -298,7 +298,7 @@ function startWithTraefik({ subcommand, defaultPort, label, nodeMemory }) {
   // direct callers of startWithTraefik.
   refuseIfAnotherSlugLocked();
 
-  ensureTraefik();
+  ensureTraefik(slug);
 
   const hostname = `host.${slug}.localhost`;
 

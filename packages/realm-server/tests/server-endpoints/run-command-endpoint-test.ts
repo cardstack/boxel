@@ -613,6 +613,17 @@ module(`server-endpoints/${basename(import.meta.filename)}`, function () {
       assert.strictEqual(response.status, 400, response.text);
     });
 
+    test('rejects a named realm that is not an http(s) URL', async function (assert) {
+      let response = await runCommandAs(commandWriterUserId, {
+        realms: ['file:///etc/'],
+      });
+      assert.strictEqual(response.status, 400, response.text);
+      assert.true(
+        response.text.includes('invalid realm URL: file:///etc/'),
+        response.text,
+      );
+    });
+
     test('rejects a request that names more realms than a command may hold', async function (assert) {
       let response = await runCommandAs(commandWriterUserId, {
         realms: Array.from(

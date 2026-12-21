@@ -55,6 +55,8 @@ export interface FormatToken {
 export interface VarToken {
   type: 'var';
   value: string;
+  // The line `$__loc__` is on, which is its value.
+  line?: number;
 }
 
 export interface StrToken {
@@ -269,6 +271,9 @@ export class Tokenizer {
     }
     if (ident === 'true') return { type: 'bool', value: true };
     if (ident === 'false') return { type: 'bool', value: false };
+    if (ident === '$__loc__') {
+      return { type: 'var', value: ident, line: this.input.line() };
+    }
 
     const fieldAfterDot =
       !this.whitespaceBefore &&
@@ -396,7 +401,8 @@ export class Tokenizer {
   }
 
   private static isWhitespace(c: string) {
-    return ' \t\n'.indexOf(c) >= 0;
+    // `\r` too, so a program with Windows (CRLF) line breaks parses.
+    return ' \t\n\r'.indexOf(c) >= 0;
   }
 
   private static isOpChar(c: string) {

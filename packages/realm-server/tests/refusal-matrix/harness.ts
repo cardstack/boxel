@@ -1,8 +1,10 @@
 import { createHash, createHmac } from 'node:crypto';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import type { Server as HttpServer } from 'node:http';
 import { join } from 'path';
 import { dirSync } from 'tmp';
 import jwt from 'jsonwebtoken';
+import QUnit from 'qunit';
 import supertest from 'supertest';
 import type { Test } from 'supertest';
 import {
@@ -60,6 +62,10 @@ import {
   testRealmServerMatrixUserId,
 } from '../helpers/index.ts';
 import { logLinesDuring, withLogDefinition } from '../helpers/log-capture.ts';
+import {
+  CLOSING_LINE_WORST_CASE_MS,
+  watchClosingLine,
+} from './closing-line.ts';
 import { insertBoxelApiAccessToken } from '../server-endpoints/helpers.ts';
 import {
   testOAuthProviderConfig,
@@ -252,7 +258,7 @@ export function setupMatrixServer(
       secureOriginURL: testOAuthSecureOriginURL,
       clientAddress: { trustedProxyHops: 0, infraAddresses: [] },
       oauthProvider: testOAuthProviderConfig(),
-      matrixInviteCheckSecret: INVITE_CHECK_SECRET,
+      matrixModuleSecret: INVITE_CHECK_SECRET,
     });
     let realms = Object.fromEntries(
       REALM_KINDS.map((kind) => [
@@ -382,14 +388,14 @@ export interface Credential {
   present?: (
     target: Realm,
     request: { url: URL; body: string | undefined },
-  ) => Presented;
+  ) => Presented | Promise<Presented>;
 }
 
 function bearer(token: string): Presented {
   return { headers: { Authorization: `Bearer ${token}` }, query: {} };
 }
 
-function realmSession(
+export function realmSession(
   target: Realm,
   user: string,
   permissions: readonly string[],
@@ -454,10 +460,10 @@ function realmServerSession(
 
 // The run tokens an automation's run carries, one set for each realm.
 //
-// One state is left out: a run that acts as someone who may no longer write
-// the realm directly. The first request it sends ends the run and reports
-// that in the background, so the next cell that sent it would get another
-// refusal, and the report could log while a later cell is being recorded.
+// A run that acts as someone who may no longer write the realm directly is
+// not among them: the first request it sends ends the run, so a token for it
+// is minted for each cell that sends one (`MintedTokens.runActingAsRealmUser`),
+// and no cell's answer depends on another cell having stopped its run.
 interface RunTokens {
   // A run in this realm.
   own: string;
@@ -465,8 +471,6 @@ interface RunTokens {
   readsThisRealm: string;
   // A run in another realm that names no access to this one.
   otherRealm: string;
-  // A run that acts as the realm's own user.
-  actsAsRealmUser: string;
   // A run that acts as someone whose sessions were revoked after it started.
   actsAsRevoked: string;
   // A run that has finished.
@@ -482,6 +486,9 @@ export interface MintedTokens {
     { grantId: string }
   >;
   runTokens: Record<RealmKind, RunTokens>;
+  // A fresh run in the realm of `kind`, acting as the realm's own user, who
+  // is not a direct writer of it; its token is added to `secrets`.
+  runActingAsRealmUser(kind: RealmKind): Promise<string>;
   revokedRealmSessions: Record<RealmKind, string>;
   revokedServerSession: string;
   // Every token and grant id above, which the answers name only by
@@ -550,7 +557,6 @@ export async function mintTokens(started: MatrixServer): Promise<MintedTokens> {
         await run(siblingOf(kind), WRITER, { readRealms: [realms[kind].url] })
       ).token,
       otherRealm: (await run(siblingOf(kind), WRITER)).token,
-      actsAsRealmUser: (await run(kind, testRealmServerMatrixUserId)).token,
       actsAsRevoked: (await run(kind, REVOKED)).token,
       finished: finished.token,
     };
@@ -581,6 +587,8 @@ export async function mintTokens(started: MatrixServer): Promise<MintedTokens> {
     oauth,
     tabGrant,
     runTokens,
+    runActingAsRealmUser: async (kind) =>
+      (await run(kind, testRealmServerMatrixUserId)).token,
     revokedRealmSessions,
     revokedServerSession,
   };
@@ -857,7 +865,8 @@ export function credentials(tokens: MintedTokens): Credential[] {
     },
     {
       label: "automation run token: acts as the realm's own user",
-      present: runToken('actsAsRealmUser'),
+      present: async (target) =>
+        bearer(await tokens.runActingAsRealmUser(kindOf(target))),
     },
     {
       label: 'automation run token: acts as a revoked user',
@@ -1113,7 +1122,7 @@ export async function sendCell(
   let { credential, probe, target } = sent;
   let url = urlFor(sent);
   let body = bodyFor(sent);
-  let presented = credential.present?.(target, { url, body }) ?? {
+  let presented = (await credential.present?.(target, { url, body })) ?? {
     headers: {},
     query: {},
   };
@@ -1158,6 +1167,7 @@ export async function sendCell(
   let responseHeaders: Record<string, string> = {};
   let text = '';
   let lines: { channel: string; level: string; message: string }[] = [];
+  let closingLine = watchClosingLine(started.server as HttpServer);
   try {
     lines = await withLogDefinition('realm:requests', 'info', () =>
       logLinesDuring(LOG_CHANNELS, async (captured) => {
@@ -1188,28 +1198,15 @@ export async function sendCell(
           status = response.status;
           responseHeaders = { ...(response.headers as Record<string, string>) };
           text = response.text ?? '';
-          // The request log's last line is written as the response ends,
-          // which can be just after the client has it. On a busy machine a
-          // write can take several seconds to end, so the wait is generous.
-          let ended = () =>
-            captured.some(
-              (line) =>
-                line.channel === 'realm:requests' &&
-                line.message.startsWith('-->'),
-            );
-          let deadline = Date.now() + 30_000;
-          while (!ended()) {
-            if (Date.now() > deadline) {
-              throw new Error(
-                `${probe.method} ${fullPath} with ${credential.label}: the request log's closing line didn't come within 30 seconds of the response`,
-              );
-            }
-            await new Promise((resolve) => setTimeout(resolve, 5));
-          }
+          await closingLine.wait(
+            captured,
+            `${probe.method} ${fullPath} with ${credential.label}`,
+          );
         }
       }),
     );
   } finally {
+    closingLine.stop();
     setPolicyDecisionSink(undefined);
     setCapabilityCheckSink(undefined);
     setPolicySearchScopeSink(undefined);
@@ -1250,7 +1247,11 @@ export async function sendCell(
       )
       .map((line) =>
         normalize(`${line.level} ${line.channel}: ${line.message}`).replace(
-          /dur=\S+/,
+          // The client can have every declared byte of a file before the
+          // server ends the response, and hang up first. Which side gets there
+          // first is timing, not the request's outcome, so the closing line's
+          // `aborted` mark isn't recorded.
+          /dur=\S+( aborted)?/,
           'dur=<n>',
         ),
       ),
@@ -1463,6 +1464,13 @@ export async function runMatrix(
     realmRoute: boolean;
   },
 ): Promise<void> {
+  // A cell whose closing line doesn't come spends up to
+  // `CLOSING_LINE_WORST_CASE_MS` before it fails with its report. The test
+  // gets that on top of the suite's usual budget, so the report fails this
+  // test rather than landing after QUnit has timed it out and moved on.
+  assert.timeout(
+    (QUnit.config.testTimeout ?? 60_000) + CLOSING_LINE_WORST_CASE_MS,
+  );
   let tokens = await mintTokens(started);
   let all = credentials(tokens).filter(
     (credential) => realmRoute || !credential.realmInternal,

@@ -6,10 +6,16 @@ import {
   approvalMatches,
   capabilityKeyOf,
   capsWithin,
+  scopeKeyOf,
   versionKeyOf,
   type AutomationVersion,
   type AutomationVersionKey,
 } from '@cardstack/runtime-common/automation-key-approval';
+import {
+  capLimitsOf,
+  capText,
+  versionChanges,
+} from '@cardstack/runtime-common/automation-key-approval-changes';
 
 const require = createRequire(import.meta.url);
 // The migration that backfills `capability_key` keeps its own copy of the
@@ -17,6 +23,11 @@ const require = createRequire(import.meta.url);
 const backfill =
   require('../../postgres/migrations/1796652020017_add-automation-key-approval-capability.js') as {
     capabilityKeyOf: (version: unknown) => string;
+  };
+// The migration that adds `scope_key` keeps its own copy of the scope key.
+const scopeBackfill =
+  require('../../postgres/migrations/1797444365435_add-automation-key-approval-scope.js') as {
+    scopeKeyOf: (version: unknown) => string;
   };
 // The migration that gives every approval with no capability key one.
 const capabilityBackfill =
@@ -119,7 +130,67 @@ const VERSION: AutomationVersion = {
 const CAPABILITY_KEY =
   'c47bb292cd1ea1489c28a5f97b4fdf1f261181ac1e5eeb91a495076841a4332d';
 
+// Every stored approval is matched on this key: the SHA-256 of the payer,
+// the operations and the sorted webhook paths. It changes only with a
+// migration that recomputes `scope_key`.
+const SCOPE_KEY =
+  'b68622981a800b30b5485caed15ec3387b6164ed29a269881e37ce8514c3e2ae';
+
 module(basename(import.meta.filename), function () {
+  test('the scope key is pinned, and the migration computes the same key', async function (assert) {
+    assert.strictEqual(await scopeKeyOf(VERSION), SCOPE_KEY);
+    assert.strictEqual(
+      (await versionKeyOf(VERSION)).capability.key,
+      SCOPE_KEY,
+      'approvals match on the scope key',
+    );
+    let stored = JSON.parse(JSON.stringify(VERSION));
+    stored.params = { alpha: '1', city: 'Zürich' };
+    assert.strictEqual(scopeBackfill.scopeKeyOf(stored), SCOPE_KEY);
+  });
+
+  test('a script or params edit keeps the scope, and a payer, operation or webhook change does not', async function (assert) {
+    let edited = await versionKeyOf({
+      ...VERSION,
+      scriptHash: 'f'.repeat(64),
+      params: { city: 'Basel' },
+    });
+    assert.strictEqual(edited.capability.key, SCOPE_KEY);
+    assert.true(
+      approvalMatches(await versionKeyOf(VERSION), edited),
+      'an approval of the earlier version still matches',
+    );
+    assert.notStrictEqual(
+      edited.legacyCapabilityKey,
+      CAPABILITY_KEY,
+      'the previous release still sees the edit as a change',
+    );
+    for (let [what, changed] of [
+      ['payer', { ...VERSION, payer: '@other:example.test' }],
+      [
+        'operations',
+        {
+          ...VERSION,
+          operations: [
+            ...VERSION.operations,
+            'https://realm.example.test/inbox#Inbox/create',
+          ],
+        },
+      ],
+      [
+        'webhooks',
+        {
+          ...VERSION,
+          triggers: VERSION.triggers.map((t) =>
+            t.webhookPath === 'hook-1' ? { ...t, webhookPath: 'hook-3' } : t,
+          ),
+        },
+      ],
+    ] as [string, AutomationVersion][]) {
+      assert.notStrictEqual(await scopeKeyOf(changed), SCOPE_KEY, what);
+    }
+  });
+
   test('the capability key is pinned, and the backfill computes the same key', async function (assert) {
     assert.strictEqual(await capabilityKeyOf(VERSION), CAPABILITY_KEY);
     // Postgres returns a jsonb object's keys shortest first.
@@ -169,6 +240,63 @@ module(basename(import.meta.filename), function () {
     assert.true(
       capsWithin(CAPS, { callApiCalls: 10 }),
       'a cap the approval doesn’t name',
+    );
+  });
+
+  test('a cap reads in the units the automation card edits it in, and two different caps never read the same', function (assert) {
+    assert.deepEqual(
+      [
+        capText('responseBytes', 5_000_000),
+        capText('responseBytes', 1_048_576),
+        capText('responseBytes', 1_048_577),
+        capText('responseBytes', 1_500),
+        capText('responseBytes', 999),
+        capText('seconds', 600),
+        capText('seconds', 90),
+        capText('aiCredits', 2_500),
+        capText('callApiCalls', 12_000),
+        capText('monthlyCredits', null),
+      ],
+      [
+        '5 MB',
+        '1.048576 MB',
+        '1.048577 MB',
+        '1.5 KB',
+        '999 bytes',
+        '10 minutes',
+        '90 seconds',
+        '2,500 credits',
+        '12,000',
+        'no limit',
+      ],
+    );
+  });
+
+  test('an automation’s limits mark exactly the caps the change summary names as raised', function (assert) {
+    let approved = VERSION;
+    let current: AutomationVersion = {
+      ...VERSION,
+      caps: {
+        ...CAPS,
+        responseBytes: CAPS.responseBytes + 1,
+        writes: CAPS.writes - 1,
+        monthlyCredits: null,
+      },
+    };
+    let limits = capLimitsOf(approved, current);
+    assert.deepEqual(
+      limits.filter((l) => l.raised).map((l) => l.cap),
+      versionChanges(approved, current).raisedCaps.map((c) => c.cap),
+    );
+    assert.deepEqual(
+      limits.filter((l) => l.raised).map((l) => l.cap),
+      ['responseBytes', 'monthlyCredits'],
+      'a byte more is raised, a lower cap is not, and no limit is above any ceiling',
+    );
+    let first = capLimitsOf(undefined, current);
+    assert.true(
+      first.every((l) => !l.raised && l.approved === undefined),
+      'a first approval has no ceiling to compare with',
     );
   });
 

@@ -468,7 +468,13 @@ function registerInfoRoutes() {
         if (info.visibility === 'public') {
           publicReadableRealms.push(ensureTrailingSlash(realmURL));
         }
-        data.push({ id: realmURL, type: 'realm-info', attributes: info });
+        // The batch always lists a realm's host URLs, as the realm server's
+        // does; the test realms have none.
+        data.push({
+          id: realmURL,
+          type: 'realm-info',
+          attributes: { ...info, hostURLs: info.hostURLs ?? [] },
+        });
       }
 
       let headers: Record<string, string> = {

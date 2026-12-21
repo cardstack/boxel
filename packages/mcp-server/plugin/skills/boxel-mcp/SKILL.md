@@ -1,0 +1,29 @@
+---
+name: boxel-mcp
+description: Use when working in Boxel through its MCP connector (the `boxel_*` tools), from claude.ai, ChatGPT, Claude Desktop, Claude Code or Codex. Says which connector tool does what and how the tools differ from the `realm.*` script calls the other Boxel skills show. Read it before the first write.
+---
+
+# Boxel through the MCP connector
+
+This copy can lag the server. When it differs from the connector's own tool list, or from `boxel_docs` topic `boxel-mcp`, the server wins.
+
+The other Boxel skills teach card JSON, card queries, `.gts` definitions and themes. They show work as `realm.*` calls in a `run-realm-code` script, which only the Boxel app runs. Here, each of those jobs is a tool call.
+
+With a local checkout of the workspace, use the `boxel` CLI; without one, use the connector.
+
+## Tools
+
+| Tool                    | What it does                                                                                                                                                                                                                 |
+| ----------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `boxel_list_workspaces` | Lists the workspaces you can open through this connection, each with its URL and your permission there (`read` or `write`). Start here.                                                                                      |
+| `boxel_search_cards`    | Finds cards with a card query (`filter`, `sort`, `page`) when you know the card type or fields, in your workspaces or in realms you name, such as the catalog. Where a script calls `realm.cards.search`, call this.         |
+| `search`                | Finds cards, specs and files that match some text across your workspaces, best match first. Use it to find a file.                                                                                                           |
+| `boxel_view`            | Draws one card or file as the app shows it (`isolated`, `embedded` or `fitted`) and answers with the picture, to check that a template renders and looks right.                                                              |
+| `boxel_docs`            | Reads the Boxel skills: with no arguments, the topics; with `topic`, one skill or a file it links to, a page at a time; with `query`, the passages that match.                                                               |
+| `boxel_check`           | Says whether writes to one workspace indexed cleanly, by the workspace and the writeIds the writes answered with: `ok`, `errors` (listed), `pending`, `index-failed`, `unavailable` or `incomplete`, with what to do `next`. |
+
+## Reading the skills here
+
+- A skill's links are relative to its own folder: for a link to `references/design-playbook.md` in skill `boxel`, pass topic `boxel/references/design-playbook.md`.
+- A long topic comes in pages: the result says `page` and `pages`, and `next` says how to read the rest.
+- Search with `query` when you don't know which skill covers something, then read the topic a passage names.

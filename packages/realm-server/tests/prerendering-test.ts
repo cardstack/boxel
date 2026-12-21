@@ -12,6 +12,7 @@ import type {
   CapturePrerenderResponse,
 } from '@cardstack/runtime-common';
 import type { Realm as RuntimeRealm } from '@cardstack/runtime-common';
+import { param, query, VirtualNetwork } from '@cardstack/runtime-common';
 import type { Prerenderer } from '../prerender/index.ts';
 import { toAffinityKey } from '../prerender/affinity.ts';
 import { PagePool } from '../prerender/page-pool.ts';
@@ -23,7 +24,11 @@ import Router from '@koa/router';
 import supertest from 'supertest';
 import type { Prerenderer as RuntimePrerenderer } from '@cardstack/runtime-common';
 import type { PgAdapter } from '@cardstack/postgres/pg-adapter';
-import handlePrerenderProxy from '../handlers/handle-prerender-proxy.ts';
+import handlePrerenderProxy, {
+  prerenderModuleCodec,
+} from '../handlers/handle-prerender-proxy.ts';
+import { serve } from '../realm-procedures/http.ts';
+import { prerenderModule } from '../realm-procedures/procedures/prerender-module.ts';
 import { jwtMiddleware } from '../middleware/index.ts';
 import { createJWT } from '../utils/jwt.ts';
 
@@ -921,28 +926,40 @@ module(basename(import.meta.filename), function () {
           throw new Error('not used by the module proxy');
         },
       };
+      // The test server mounts the realm without the `realm_registry` row a
+      // deployment gives it, which the route finds its target realm by.
+      await query(dbAdapter, [
+        `INSERT INTO realm_registry (url, kind, disk_id, owner_username) VALUES (`,
+        param(realmURL),
+        `, 'source', 'test/prerender', 'test-owner') ON CONFLICT (url) DO NOTHING`,
+      ]);
       let app = new Koa();
       let router = new Router();
       router.post(
         '/_prerender-module',
         jwtMiddleware(realmSecretSeed, dbAdapter),
-        handlePrerenderProxy({
-          kind: 'module',
-          prerenderer: proxiedPrerenderer,
-          dbAdapter,
-          matrixServerName: 'localhost',
-          // The same origin-level session `auth()` adds for this realm.
-          createPrerenderAuth: (userId, realmPermissions) => {
-            let sessions = JSON.parse(
-              testCreatePrerenderAuth(userId, realmPermissions),
-            ) as Record<string, string>;
-            let token = sessions[realmURL];
-            if (token) {
-              sessions[new URL(realmURL).origin + '/'] = token;
-            }
-            return JSON.stringify(sessions);
+        serve(
+          prerenderModule,
+          {
+            dbAdapter,
+            matrixServerName: 'localhost',
+            serverURL: new URL(realmURL).origin + '/',
+            virtualNetwork: new VirtualNetwork(),
+            prerenderer: proxiedPrerenderer,
+            // The same origin-level session `auth()` adds for this realm.
+            createPrerenderAuth: (userId, realmPermissions) => {
+              let sessions = JSON.parse(
+                testCreatePrerenderAuth(userId, realmPermissions),
+              ) as Record<string, string>;
+              let token = sessions[realmURL];
+              if (token) {
+                sessions[new URL(realmURL).origin + '/'] = token;
+              }
+              return JSON.stringify(sessions);
+            },
           },
-        }),
+          prerenderModuleCodec,
+        ),
       );
       app.use(router.routes());
       let token = createJWT(
@@ -10690,6 +10707,19 @@ module(basename(import.meta.filename), function () {
       assert.ok(index.card?.searchDoc, 'index visit builds the search doc');
       assert.ok(index.card?.types?.length, 'index visit reports types');
       assert.ok(index.card?.deps?.length, 'index visit reports deps');
+      // The index visit's deps go to the index row, which keeps no scoped CSS;
+      // the prerender-html visit reports the stylesheets its renders loaded.
+      assert.deepEqual(
+        index.card?.deps?.filter((dep) => dep.endsWith('.glimmer-scoped.css')),
+        [],
+        'index visit reports no scoped CSS deps',
+      );
+      assert.true(
+        (html.card?.deps ?? []).some((dep) =>
+          dep.endsWith('.glimmer-scoped.css'),
+        ),
+        'prerender-html visit reports scoped CSS deps',
+      );
       assert.ok(index.card?.iconHTML, 'index visit renders the card icon');
       assert.ok(
         index.fileRender?.iconHTML,

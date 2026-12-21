@@ -12,7 +12,6 @@ import {
   systemKeyName,
 } from '../lib/allowed-proxy-destinations.ts';
 import {
-  clientDisconnectSignal,
   forwardJsonResponse,
   handleStreamingRequest,
   isClientDisconnectError,
@@ -29,6 +28,7 @@ import {
 import { scrubError } from '../lib/outbound/scrub-error.ts';
 import { CredentialScrubber } from '../lib/outbound/scrubber.ts';
 import { withBillableCall } from '../lib/billable-call.ts';
+import { koaAnswerSink } from '../lib/answer-sink.ts';
 import {
   fetchRequestFromContext,
   sendResponseForBadRequest,
@@ -76,7 +76,8 @@ export default function handleOpenRouterPassthrough({
     // abandoned call here keeps one of them from that user's calls on either
     // endpoint until the upstream one finishes. Cancelling it is what gives
     // the slot back.
-    let clientGone = clientDisconnectSignal(ctxt);
+    let sink = koaAnswerSink(ctxt);
+    let clientGone = sink.gone;
     // Holds every form of the credential the outbound client attaches. No
     // error from this call is logged, reported or answered with until it has
     // been scrubbed with it.
@@ -178,7 +179,7 @@ export default function handleOpenRouterPassthrough({
 
           if (isStreaming) {
             return await handleStreamingRequest(
-              ctxt,
+              sink,
               OPENROUTER_CHAT_URL,
               'POST',
               headers,
@@ -210,9 +211,8 @@ export default function handleOpenRouterPassthrough({
             scrubber,
           });
           upstreamCall.release();
-          return await forwardJsonResponse(ctxt, externalResponse, {
+          return await forwardJsonResponse(sink, externalResponse, {
             chargesForUsage: destinationConfig.creditStrategy.chargesForUsage,
-            signal: clientGone,
           });
         },
       );

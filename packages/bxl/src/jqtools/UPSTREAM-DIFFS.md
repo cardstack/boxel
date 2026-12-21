@@ -11,9 +11,9 @@ Maps every file in `src/jqtools/` to its upstream source at
 | File                                            | Upstream path                                   | Status                            |
 | ----------------------------------------------- | ----------------------------------------------- | --------------------------------- |
 | `parser/AST.ts`                                 | `parser/AST.ts`                                 | ✓ verbatim                        |
-| `parser/InputStream.ts`                         | `parser/InputStream.ts`                         | ✓ verbatim                        |
-| `parser/Parser.ts`                              | `parser/Parser.ts`                              | ✓ verbatim                        |
-| `parser/Tokenizer.ts`                           | `parser/Tokenizer.ts`                           | ✓ verbatim (+2 LOC extension fix) |
+| `parser/InputStream.ts`                         | `parser/InputStream.ts`                         | verbatim + `line()`               |
+| `parser/Parser.ts`                              | `parser/Parser.ts`                              | jq 1.8 `as`, `$__loc__`           |
+| `parser/Tokenizer.ts`                           | `parser/Tokenizer.ts`                           | extension fix, `\r`, `$__loc__`   |
 | `evaluate/applyBinary.ts`                       | `evaluate/applyBinary.ts`                       | ✓ near-verbatim                   |
 | `evaluate/applyFormat.ts`                       | `evaluate/applyFormat.ts`                       | ✓ near-verbatim                   |
 | `evaluate/compare.ts`                           | `evaluate/compare.ts`                           | ✓ near-verbatim                   |
@@ -23,13 +23,13 @@ Maps every file in `src/jqtools/` to its upstream source at
 | `evaluate/utils/binaryOperator.ts`              | `evaluate/utils/binaryOperator.ts`              | ✓ near-verbatim                   |
 | `evaluate/utils/getPath.ts`                     | `evaluate/utils/getPath.ts`                     | ✓ near-verbatim                   |
 | `evaluate/utils/nestedIterators.ts`             | `evaluate/utils/nestedIterators.ts`             | ✓ near-verbatim                   |
-| `evaluate/utils/setPath.ts`                     | `evaluate/utils/setPath.ts`                     | ✓ near-verbatim                   |
-| `evaluate/utils/utils.ts`                       | `evaluate/utils/utils.ts`                       | ✓ near-verbatim                   |
+| `evaluate/utils/setPath.ts`                     | `evaluate/utils/setPath.ts`                     | near-verbatim + jq 1.8 indexes    |
+| `evaluate/utils/utils.ts`                       | `evaluate/utils/utils.ts`                       | near-verbatim + jq 1.8 paths      |
 | `evaluate/filters/builtinJqFilters.ts`          | `evaluate/filters/builtinJqFilters.ts`          | ✓ near-verbatim                   |
 | `evaluate/filters/builtinNativeFilters.ts`      | `evaluate/filters/builtinNativeFilters.ts`      | ✓ near-verbatim                   |
 | `evaluate/filters/lib/nativeFilter.ts`          | `evaluate/filters/lib/nativeFilter.ts`          | ✓ verbatim                        |
 | `evaluate/filters/lib/parseBuiltinJqFilters.ts` | `evaluate/filters/lib/parseBuiltinJqFilters.ts` | ✓ verbatim                        |
-| `errors.ts`                                     | `errors.ts`                                     | ✓ verbatim                        |
+| `errors.ts`                                     | `errors.ts`                                     | verbatim + `JqValueError`         |
 
 ## Materially modified
 
@@ -50,7 +50,15 @@ Changes:
    boundary inside `evaluateForeach`, around expensive builtin calls, and at
    `generateValues` entry. Allows BXL's sandbox layer to enforce step /
    output / byte / wall-clock limits without re-architecting the evaluator.
-4. **Default registry** switched to core-only (`resolveCoreRegistry()`). BXL's
+4. **Call depth.** Each call of the program's own `def`s runs its body inside
+   `enterCall`/`exitCall`, which enforce the `maxDepth` runtime limit while
+   the body is on the JavaScript stack. Builtin definitions and
+   filter-parameter closures carry `UNCOUNTED_DEF` and aren't counted. A stack overflow the limit doesn't
+   prevent is turned into a `RuntimeLimitError`, and `try` rethrows every
+   runtime-limit error instead of catching it.
+5. **Lazy `if`.** Upstream collects every output of the condition and of the
+   chosen branch before yielding; this follows jq and yields as it goes.
+6. **Default registry** switched to core-only (`resolveCoreRegistry()`). BXL's
    entry points explicitly pass the formula-enabled registry.
 
 ### `evaluate/filters/builtinJqFilters.ts` and `builtinNativeFilters.ts`
@@ -68,6 +76,64 @@ contributed upstream:
   libm `cbrt` is not: `27|cbrt` is 3 here and 3.0000000000000004 in
   jq 1.7. The exact answer is the one a card author expects, so this is
   the rare place the fork prefers its own result to jq's.
+- `sub/3` is jq 1.8.1's definition, which `sub/2`, `gsub/2` and `gsub/3`
+  delegate to. Upstream carries jq 1.6's, which recurses once per match and
+  so exhausts the stack on a few hundred characters of prose. It also
+  re-matches the rest of the input after each match, so `^` matches again
+  (`"aaa" | gsub("^a"; "")` gave `""`), and with a replacement that emits
+  several values it yields every combination across matches, where jq
+  1.7+ yields one result per value. jq 1.8.1's builds the result in one
+  `reduce` over `match`.
+- `_match_impl/3` drops repeated flags before building its `RegExp`, which
+  refuses them. jq accepts them, and jq 1.8.1's `gsub/3` passes `g` twice.
+- `until/2`, `while/2`, `repeat/1`, `recurse/1` and `recurse/2` are native
+  filters in `builtinNativeFilters.ts` instead of jq definitions. jq defines
+  each as one recursive call per iteration, and this evaluator runs jq
+  recursion on the JavaScript stack, so they overflowed it after a few
+  hundred iterations, before the step limit could stop them. The natives
+  take their arguments unevaluated (`closureNativeFilters`, which the
+  evaluator calls with one closure per argument), walk the recursion on an
+  explicit stack, and keep each jq definition's output order and laziness.
+  `_nwise/1` visits upstream's chunk offsets from `range/2` instead of
+  recursing once per chunk, for the same reason.
+
+## jq 1.7 and 1.8 semantics
+
+Upstream follows jq 1.6. These follow jq 1.8.2 instead, across the files
+named, and `tests/unit/jq-1-8-compat.ts` checks each against jq's answer.
+
+- **`if` without `else`** means `else .` (`evaluate.ts`). Upstream accepted the
+  syntax but answered `empty`, dropping the value.
+- **`|=` deletes a path whose update yields nothing** (`evaluate.ts`), as jq
+  1.7.1's `_modify` does: deletions wait until every path has been updated, so
+  removing one array element doesn't shift the paths still to come. Each
+  update reads the value as the earlier paths left it. `delpaths` deletes
+  deeper paths before shallower ones, deletes everything for the empty path,
+  and counts a negative index from the end (`utils.ts`). `..` carries each
+  value's path, so `path(..)` and `.. |= f` see where it sits.
+- **`error(value)` keeps its value** (`errors.ts`'s `JqValueError`): `catch`
+  receives the value itself, and only an uncaught error reports it as a string.
+- **`E as $x | body` binds all of E up to the nearest `,` or `|`**
+  (`Parser.ts`), jq 1.8.0's rule: `1 + 2 as $x` binds 3 and `-1 as $x` binds
+  -1, where jq 1.6 bound only the last term. The readable compiler
+  parenthesizes a `LET` so it stays one operand under either rule.
+- **`last(empty)` and `nth` past the end yield nothing** (jq 1.8's
+  definitions), and `walk` is jq 1.8's, so `walk(f)` deletes an object entry
+  whose `f` is `empty`.
+- **A program may use Windows (CRLF) line breaks** (`Tokenizer.ts`).
+- **A fractional index names the element its integer part does**, in reads,
+  writes, `has`, `getpath` and `del`; a fractional slice widens to whole
+  elements (`utils.ts`, `setPath.ts`, `evaluate.ts`).
+- **`$__loc__`** is `{"file": "<top-level>", "line": N}` for the line it is
+  written on (`Parser.ts`, `Tokenizer.ts`).
+
+Two deliberate differences from jq 1.8 remain:
+
+- `ltrimstr`/`rtrimstr` answer `null` for `null`, as jq 1.6 and 1.7 do, so a
+  following `// "default"` still applies. jq 1.8 raises an error. Other
+  non-strings raise an error, as in jq 1.8.
+- `tonumber` accepts surrounding spaces (`" 1 " | tonumber` is `1`), which
+  suits spreadsheet-style data people type. jq 1.8 rejects them.
 
 ## Additions (new files, no upstream equivalent)
 

@@ -1,5 +1,6 @@
 // Pretui — PageScaffold: named application regions as real landmarks, over the surfaces layout engine.
 import Component from '@glimmer/component';
+import { guidFor } from '@ember/object/internals';
 import { cssDeclaration, cssStyleFrom } from '../pretui-css';
 import { Layout } from '../surfaces/layout/index.js';
 
@@ -32,8 +33,6 @@ import { Layout } from '../surfaces/layout/index.js';
 // <footer>. Only <main> is mandatory (it is the default block).
 
 export type PageScaffoldPreset = 'bare' | 'page' | 'notebook' | 'tools';
-
-let scaffoldSeq = 0;
 
 export interface PageScaffoldSignature {
   Args: {
@@ -76,7 +75,7 @@ export interface PageScaffoldSignature {
 }
 
 export class PageScaffold extends Component<PageScaffoldSignature> {
-  private mainId = `pretui-page-main-${(scaffoldSeq += 1)}`;
+  private mainId = `pretui-page-main-${guidFor(this)}`;
 
   get preset(): PageScaffoldPreset {
     return this.args.preset ?? 'page';

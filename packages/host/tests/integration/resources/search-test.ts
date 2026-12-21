@@ -617,7 +617,7 @@ module(`Integration | search resource`, function (hooks) {
       }
       attempts.push(request.headers.get('Authorization'));
       if (attempts.length === 1) {
-        // What `multiRealmAuthorization` answers for a session token it
+        // What `identifyFederatedCaller` answers for a session token it
         // rejects. It names no realm, which is why the per-realm authorization
         // middleware cannot recover from it: there is nothing for that
         // middleware to reauthenticate against.

@@ -1,6 +1,7 @@
 import QUnit from 'qunit';
 const { module, test } = QUnit;
 import { execFileSync, spawn } from 'node:child_process';
+import { randomBytes } from 'node:crypto';
 import { createReadStream } from 'node:fs';
 import {
   mkdir,
@@ -45,9 +46,15 @@ import {
   maintainRepo,
   passLogLine,
   pruneRerunAt,
+  revisionsPastCommitGraph,
   writeCommitGraph,
 } from '../src/maintenance.ts';
 import { BackgroundScheduler } from '../src/background.ts';
+import {
+  setRealmHistorySink,
+  type MaintenanceRecord,
+  type RealmHistoryRecord,
+} from '../src/telemetry.ts';
 import { JOURNAL_START } from '../src/consumer.ts';
 import type { RecordedRealm } from '../src/realms.ts';
 import { probeGit } from '../src/git-capabilities.ts';
@@ -108,6 +115,22 @@ function gitWritesVersion2Filters(): boolean {
     execFileSync('git', ['--version'], { encoding: 'utf8' }),
   )!;
   return Number(major) > 2 || (Number(major) === 2 && Number(minor) >= 46);
+}
+
+// Every running process naming the repo in its command line.
+function runningGits(gitDir: string): string[] {
+  try {
+    return execFileSync('pgrep', ['-f', gitDir], { encoding: 'utf8' })
+      .trim()
+      .split('\n');
+  } catch (error: any) {
+    // pgrep exits 1 when nothing matches; anything else, such as pgrep
+    // missing, would pass the check without checking.
+    if (error?.status === 1) {
+      return [];
+    }
+    throw error;
+  }
 }
 
 function pathOf(i: number): string {
@@ -510,6 +533,69 @@ module('maintenance', (hooks) => {
     );
   });
 
+  test('the revisions past the commit-graph count a readable single graph file over the chain, and the chain only up to its first missing layer', async (assert) => {
+    let info = join(gitDir, 'objects', 'info');
+    let single = join(info, 'commit-graph');
+    // A single graph file of 2 revisions, set aside while the chain is
+    // written.
+    let ids = await writeLooseHistory(gitDir, 2);
+    await git(gitDir, 'commit-graph', 'write', '--reachable');
+    let singleBytes = await readFile(single);
+    await rm(single);
+    // A chain of three layers of 3, 2 and 1 revisions, and one revision
+    // past it.
+    let parent = ids[1];
+    let from = 2;
+    for (let count of [1, 2, 1, 1]) {
+      parent = (await writeLooseHistory(gitDir, count, { from, parent })).at(
+        -1,
+      )!;
+      from += count;
+      if (from < 7) {
+        await git(
+          gitDir,
+          'commit-graph',
+          'write',
+          '--reachable',
+          '--split=no-merge',
+        );
+      }
+    }
+    let directory = join(info, 'commit-graphs');
+    let layers = (await readFile(join(directory, 'commit-graph-chain'), 'utf8'))
+      .trim()
+      .split('\n');
+    assert.strictEqual(layers.length, 3, 'the chain has three layers');
+    assert.strictEqual(await revisionsPastCommitGraph(gitDir), 1);
+
+    await writeFile(single, singleBytes);
+    assert.strictEqual(
+      await revisionsPastCommitGraph(gitDir),
+      5,
+      'a readable single file is the graph git reads, though the chain holds more',
+    );
+    await writeFile(single, 'not a commit-graph');
+    assert.strictEqual(
+      await revisionsPastCommitGraph(gitDir),
+      1,
+      'an unreadable single file leaves the chain',
+    );
+    await rm(single);
+
+    await rm(join(directory, `graph-${layers[1]}.graph`));
+    assert.strictEqual(
+      await revisionsPastCommitGraph(gitDir),
+      4,
+      'only the layer before the missing one counts',
+    );
+    await rm(join(directory, `graph-${layers[0]}.graph`));
+    assert.strictEqual(
+      await revisionsPastCommitGraph(gitDir),
+      7,
+      'a chain whose first layer is missing holds nothing',
+    );
+  });
+
   test('the commit-graph gains the revisions since its last write as a new layer', async (assert) => {
     let first = await writeLooseHistory(gitDir, 10);
     await writeCommitGraph(gitDir);
@@ -687,46 +773,245 @@ module('maintenance', (hooks) => {
     await assert.rejects(stat(lock), 'the stale lock is gone');
   });
 
-  test('a pass aborted while git pack-objects writes ends after the repack, and leaves no pack a dumb HTTP clone misses', async (assert) => {
-    await writeLooseHistory(gitDir, 300);
-    let packDir = join(gitDir, 'objects', 'pack');
+  test('an aborted commit-graph write whose git ignores SIGTERM is killed five seconds later, and the lock it took is removed', async (assert) => {
+    await writeLooseHistory(gitDir, 3);
+    let lock = join(
+      gitDir,
+      'objects',
+      'info',
+      'commit-graphs',
+      'commit-graph-chain.lock',
+    );
+    // A git that takes the lock and then never ends on SIGTERM, as git
+    // blocked on a stalled file system doesn't.
+    let bin = join(root, 'bin');
+    await mkdir(bin);
+    let realGit = execFileSync('sh', ['-c', 'command -v git'], {
+      encoding: 'utf8',
+    }).trim();
+    await writeFile(
+      join(bin, 'git'),
+      [
+        '#!/bin/sh',
+        'case "$*" in',
+        '  *"commit-graph write"*)',
+        '    lock="${1#--git-dir=}/objects/info/commit-graphs/commit-graph-chain.lock"',
+        '    mkdir -p "$(dirname "$lock")"',
+        '    : > "$lock"',
+        "    trap '' TERM",
+        '    while :; do sleep 0.1; done ;;',
+        'esac',
+        `exec '${realGit}' "$@"`,
+        '',
+      ].join('\n'),
+      { mode: 0o755 },
+    );
+    let path = process.env.PATH;
     let controller = new AbortController();
-    let pass = maintainRepo(gitDir, { signal: controller.signal });
-    // Abort once pack-objects has started writing the pack.
-    let writing = false;
-    while (!writing) {
-      writing = (await readdir(packDir)).length > 0;
-      if (!writing) {
-        await sleep(1);
-      }
+    let write: Promise<void>;
+    process.env.PATH = `${bin}:${path}`;
+    try {
+      write = writeCommitGraph(gitDir, { signal: controller.signal });
+      write.catch(() => undefined);
+      await waitUntil(
+        () =>
+          stat(lock).then(
+            () => true,
+            () => false,
+          ),
+        { timeoutMs: 5000, intervalMs: 5, what: 'git to take the lock' },
+      );
+    } finally {
+      process.env.PATH = path;
     }
+
+    let aborted = performance.now();
+    controller.abort();
+    await assert.rejects(write, (error: any) => error?.name === 'AbortError');
+    let endedMs = performance.now() - aborted;
+    assert.true(
+      endedMs >= 4500,
+      `the write ended ${Math.round(endedMs)} ms after the abort`,
+    );
+    assert.true(
+      endedMs < 7000,
+      `the write ended ${Math.round(endedMs)} ms after the abort`,
+    );
+    await waitUntil(() => runningGits(gitDir).length === 0, {
+      timeoutMs: 1000,
+      intervalMs: 10,
+      what: 'the git to exit',
+    });
+    await assert.rejects(stat(lock), 'the lock is gone');
+    await writeCommitGraph(gitDir);
+    assert.strictEqual((await graphCommits(gitDir)).size, 3);
+  });
+
+  test('a pass aborted while git pack-objects writes ends within a second, stops every git it ran, and leaves a repo the next pass cleans up', async (assert) => {
+    // Incompressible blobs and no delta search, so pack-objects spends
+    // seconds writing the pack.
+    let store = new ObjectStore(gitDir);
+    let tree = new TreeBuilder();
+    for (let i = 0; i < 192; i++) {
+      tree.set(pathOf(i), {
+        mode: BLOB_MODE,
+        id: (await store.writeBlob(randomBytes(512 * 1024))).id,
+      });
+    }
+    let { id: head } = await store.writeCommit({
+      tree: await tree.write(store),
+      parents: [],
+      author: IDENTITY,
+      committer: IDENTITY,
+      message: 'large files',
+    });
+    await updateMain(gitDir, head, undefined);
+    await git(gitDir, 'config', 'pack.window', '0');
+    await git(gitDir, 'config', 'pack.compression', '9');
+    let packDir = join(gitDir, 'objects', 'pack');
+    let gits = () => runningGits(gitDir);
+
+    let controller = new AbortController();
+    let pass = maintainRepo(gitDir, {
+      signal: controller.signal,
+      pruneExpiryMs: 0,
+    });
+    let rejected = false;
+    pass.catch(() => (rejected = true));
+    await waitUntil(
+      async () =>
+        (await readdir(packDir)).some((name) => name.startsWith('tmp_pack_')),
+      { timeoutMs: 15_000, intervalMs: 5, what: 'pack-objects to write' },
+    );
+    assert.false(rejected, 'the pass is still running');
+    let aborted = performance.now();
     controller.abort();
     await assert.rejects(pass, (error: any) => error?.name === 'AbortError');
-    // Any git the abort left running has time to finish.
-    await sleep(500);
-    assert.deepEqual(
-      (await readdir(packDir)).filter((name) => !name.startsWith('pack-')),
-      [],
-      'every pack has a regular name',
+    let endedMs = performance.now() - aborted;
+    assert.true(
+      endedMs < 1000,
+      `the pass ended ${Math.round(endedMs)} ms after the abort`,
     );
-    assert.deepEqual(
-      await missingObjects(gitDir, await reachableObjects(gitDir)),
-      [],
+    await waitUntil(() => gits().length === 0, {
+      timeoutMs: 2000,
+      intervalMs: 10,
+      what: 'every git the pass ran to exit',
+    });
+    assert.true(
+      (await readdir(packDir)).every((name) => !name.startsWith('pack-')),
+      'no pack was completed',
+    );
+    assert.true(
+      (await readdir(packDir)).some((name) => name.startsWith('tmp_pack_')),
+      'the stopped pack-objects left its temporary pack',
     );
     assert.false(await isMaintained(gitDir));
 
-    let result = await maintainRepo(gitDir);
+    await git(gitDir, 'config', '--unset', 'pack.compression');
+    let result = await maintainRepo(gitDir, { pruneExpiryMs: 0 });
     assert.strictEqual(result.after.looseObjects, 0);
+    assert.deepEqual(
+      (await readdir(packDir)).filter((name) => !name.startsWith('pack-')),
+      [],
+      'the stopped pack-objects left nothing once it passed the expiry',
+    );
     assert.true(await isMaintained(gitDir));
     let server = await serveFiles(root);
     try {
       assert.strictEqual(
         await cloneBare(`${server.url}/realm.git`, join(root, 'clone.git')),
-        await readMain(gitDir),
+        head,
       );
     } finally {
       await server.close();
     }
+    assert.strictEqual(await fsck(gitDir), '');
+  });
+
+  test('a pass that leaves the temporary files of a stopped pack-objects runs again once they pass the expiry', async (assert) => {
+    await writeLooseHistory(gitDir, 2);
+    let packDir = join(gitDir, 'objects', 'pack');
+    await mkdir(packDir, { recursive: true });
+    let leftover = join(packDir, 'tmp_pack_AbCdEf');
+    await writeFile(leftover, 'part of a pack');
+
+    await maintainRepo(gitDir, { pruneExpiryMs: 60_000 });
+    assert.true(await isMaintained(gitDir));
+    await stat(leftover);
+    assert.notStrictEqual(
+      await pruneRerunAt(gitDir),
+      undefined,
+      'a rerun is due for the file the expiry kept',
+    );
+    let [maintain] = maintenanceKinds({
+      historyRoot: root,
+      pruneExpiryMs: 60_000,
+    });
+    assert.deepEqual(
+      await maintain.run(
+        { id: 'realm', url: 'http://localhost:4201/test-user/realm/' } as any,
+        {
+          gitDir,
+          head: undefined,
+          signal: new AbortController().signal,
+        } as any,
+      ),
+      { againAfterMs: 60_000 },
+      'the pass asks the scheduler to run again at the expiry',
+    );
+
+    let twoMinutesAgo = new Date(Date.now() - 2 * 60_000);
+    await utimes(leftover, twoMinutesAgo, twoMinutesAgo);
+    await maintainRepo(gitDir, { pruneExpiryMs: 60_000 });
+    await assert.rejects(stat(leftover), 'the rerun pruned it');
+    assert.strictEqual(await pruneRerunAt(gitDir), undefined);
+  });
+
+  test('a pass removes a pack whose index a stopped repack left under a temporary name, once it is an hour old', async (assert) => {
+    let ids = await writeLooseHistory(gitDir, 5);
+    await maintainRepo(gitDir);
+    let more = await writeLooseHistory(gitDir, 2, { from: 5, parent: ids[4] });
+    // A repack stopped between its renames: the pack under its final name,
+    // its index under the temporary one, and the loose copies still there.
+    let packDir = join(gitDir, 'objects', 'pack');
+    let hash = (
+      await gitWithInput(
+        gitDir,
+        ['pack-objects', '--all', '--revs', '-q', join(packDir, 'pack')],
+        '',
+      )
+    ).trim();
+    let temporaryIndex = join(packDir, `.tmp-99999-pack-${hash}.idx`);
+    await rename(join(packDir, `pack-${hash}.idx`), temporaryIndex);
+    // A commit after it, so the next pass writes a different pack.
+    await writeLooseHistory(gitDir, 1, { from: 7, parent: more[1] });
+
+    let recent = await maintainRepo(gitDir);
+    assert.false(recent.consolidated);
+    assert.true(
+      (await readdir(packDir)).includes(`pack-${hash}.pack`),
+      'a recent temporary index may be a running git, so its pack is left alone',
+    );
+
+    let twoHoursAgo = new Date(Date.now() - 2 * 60 * 60_000);
+    await utimes(temporaryIndex, twoHoursAgo, twoHoursAgo);
+    let stale = await maintainRepo(gitDir);
+    assert.true(stale.consolidated);
+    assert.deepEqual(
+      (await readdir(packDir)).filter(
+        (name) => name.includes(hash) || !name.startsWith('pack-'),
+      ),
+      [],
+      'the pack and its temporary index are gone',
+    );
+    assert.true(
+      (await git(gitDir, 'count-objects', '-v')).includes('\ngarbage: 0\n'),
+      'nothing in the repo is garbage',
+    );
+    assert.deepEqual(
+      await missingObjects(gitDir, await reachableObjects(gitDir)),
+      [],
+    );
     assert.strictEqual(await fsck(gitDir), '');
   });
 
@@ -1318,6 +1603,116 @@ module('maintenance as background work', (hooks) => {
       intermediates,
       'the captures are pruned',
     );
+  });
+
+  test('a pass writes a maintenance record of its steps, what it pruned and the repo after it, and a failed pass one with its error', async (assert) => {
+    let records: RealmHistoryRecord[] = [];
+    setRealmHistorySink((record) => records.push(record));
+    let lock = join(
+      gitDir,
+      'objects',
+      'info',
+      'commit-graphs',
+      'commit-graph-chain.lock',
+    );
+    try {
+      let { scheduler, recorder } = schedule({ quietMs: 0, pruneExpiryMs: 0 });
+      let saves = ['{"v":0}', '{"v":1}', '{"v":2}'];
+      for (let [i, content] of saves.entries()) {
+        await recorder.record(await save(content, i * 1000));
+        await recorder.settled();
+      }
+      recorder.tick(T0 + 2000 + quietPeriodMs);
+      await recorder.settled();
+      let intermediates = saves
+        .slice(0, -1)
+        .map((content) => hashObject('blob', blobBody(content)));
+      let maintenance = () =>
+        records.filter(
+          (record): record is MaintenanceRecord =>
+            record.kind === 'maintenance',
+        );
+      await dispatchUntil(
+        scheduler,
+        async () => maintenance().length === 1,
+        'the first pass',
+      );
+      assert.deepEqual(
+        await missingObjects(gitDir, intermediates),
+        intermediates,
+        'the pass pruned the intermediate captures',
+      );
+      let after = await countObjects(gitDir);
+      let [done] = maintenance();
+      let {
+        totalMs,
+        repackMs,
+        commitGraphMs,
+        pruneMs,
+        updateServerInfoMs,
+        ...fields
+      } = done;
+      assert.deepEqual(
+        fields,
+        {
+          kind: 'maintenance',
+          realm: realm.url,
+          trigger: 'head-moved',
+          outcome: 'done',
+          pruned: intermediates.length,
+          consolidated: false,
+          looseObjects: after.looseObjects,
+          looseBytes: after.looseBytes,
+          packs: after.packs,
+          packBytes: after.packBytes,
+          revisionsPastCommitGraph: 1,
+        },
+        'the pass is recorded with the repo as it left it',
+      );
+      assert.deepEqual(
+        { looseObjects: after.looseObjects, packs: after.packs },
+        { looseObjects: 0, packs: 1 },
+      );
+      assert.true(
+        [totalMs, repackMs, commitGraphMs, pruneMs, updateServerInfoMs].every(
+          (ms) => typeof ms === 'number' && ms >= 0,
+        ),
+        'each step is timed',
+      );
+
+      // A lock another git holds fails the next pass's commit-graph step.
+      await writeFile(lock, '');
+      await revision(recorder, '{"v":3}', 60_000);
+      await dispatchUntil(
+        scheduler,
+        async () => maintenance().length === 2,
+        'the failing pass',
+      );
+      let failed = maintenance()[1];
+      assert.deepEqual(
+        {
+          outcome: failed.outcome,
+          trigger: failed.trigger,
+          revisionsPastCommitGraph: failed.revisionsPastCommitGraph,
+          timed: failed.totalMs !== undefined,
+        },
+        {
+          outcome: 'failed',
+          trigger: 'head-moved',
+          revisionsPastCommitGraph: 1,
+          timed: false,
+        },
+        'the failed pass is recorded, with the revision the graph lacks',
+      );
+      assert.true(
+        /File exists/.test(failed.error ?? ''),
+        `with its error: ${failed.error}`,
+      );
+      await scheduler.stop();
+    } finally {
+      await rm(lock, { force: true });
+      setRealmHistorySink(undefined);
+    }
   });
 
   test('a pending prune rerun survives a restart', async (assert) => {

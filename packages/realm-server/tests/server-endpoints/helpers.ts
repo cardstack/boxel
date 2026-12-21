@@ -96,7 +96,7 @@ type ServerEndpointsTestOptions = {
   // The default makes the realm world-writable, which is what keeps most
   // endpoint tests from needing to mint anything. It also means a write
   // short-circuits before the Authorization header is read (see
-  // `Realm#checkPermission`), so a test whose subject is an authenticated
+  // `Realm#decide`), so a test whose subject is an authenticated
   // write has to narrow `'*'` to `['read']` and grant the writing user
   // explicitly, or it proves nothing about auth.
   permissions?: RealmPermissions;

@@ -15,6 +15,7 @@ import {
   rri,
   CardContextName,
   trimJsonExtension,
+  waitForPromise,
 } from '@cardstack/runtime-common';
 import type {
   BfmRefFormat,
@@ -244,7 +245,10 @@ export default class CodeMirrorEditor extends GlimmerComponent<CodeMirrorEditorS
 
   get cm(): CodeMirrorContext | null {
     if (!this._cm && !this._isLoaded) {
-      this._loadCodeMirror();
+      // A test waiter (a no-op outside tests) holds `settled()` until
+      // CodeMirror has loaded, so a test that renders the editor finds it
+      // mounted rather than racing the load.
+      waitForPromise(this._loadCodeMirror(), 'codemirror-editor:load');
     }
     return this._cm;
   }

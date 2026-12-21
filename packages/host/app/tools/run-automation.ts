@@ -34,6 +34,7 @@ import { claimsFromRawToken } from '../services/realm';
 import RunRealmCodeTool, {
   BatchNotDueYet,
   BatchNotReadableYet,
+  JournalNotReachable,
   runAutomationScript,
   type AutomationRealmIO,
 } from './run-realm-code';
@@ -134,13 +135,13 @@ export default class RunAutomationTool extends HostBaseTool<
     let runner = new RunRealmCodeTool(this.toolContext);
     let send = this.runTokenSend(runToken);
     let readRunJournal = this.runTokenJournalRead(runToken);
-    // Whether the pass's last read of its journal found the run's batch
-    // completed but unreadable, so the worker puts the run back to waiting
-    // rather than ending it.
-    let batchUnreadable = false;
-    // Whether the read found the run's batch still being answered, so the
-    // run waits on it again.
-    let batchNotDue = false;
+    // How the pass's last read of its journal failed, or undefined once a
+    // read succeeds. A read that found the run's batch completed but
+    // unreadable (`BatchNotReadableYet`) or still being answered
+    // (`BatchNotDueYet`), or that never got the realm server's answer
+    // (`JournalNotReachable`), puts the run back to waiting rather than
+    // ending it.
+    let journalReadError: unknown;
     let io: AutomationRealmIO = {
       ...runner.automationRealmIO(realmURL, {
         runToken,
@@ -153,11 +154,10 @@ export default class RunAutomationTool extends HostBaseTool<
       readRunJournal: async (signal) => {
         try {
           let read = await readRunJournal(signal);
-          batchUnreadable = false;
+          journalReadError = undefined;
           return read;
         } catch (error) {
-          batchUnreadable = error instanceof BatchNotReadableYet;
-          batchNotDue = error instanceof BatchNotDueYet;
+          journalReadError = error;
           throw error;
         }
       },
@@ -224,9 +224,9 @@ export default class RunAutomationTool extends HostBaseTool<
     await flushBefore(progress, endsAt - FINAL_FLUSH_MARGIN_MS);
 
     // A pass that ended on a batch, or that couldn't read the batch its run
-    // waited on, leaves the run waiting (ADR 030 §1.2). A tab that answers
-    // neither for a pass the worker sent `replayFrom` never read the run's
-    // journal, so the worker never commits what it did
+    // waited on or the run's journal, leaves the run waiting (ADR 030 §1.2).
+    // A tab that answers neither for a pass the worker sent `replayFrom` never
+    // read the run's journal, so the worker never commits what it did
     // (`replayedFrom`).
     if (waitingOn !== undefined && outcome.state === 'complete') {
       outcome = {
@@ -234,12 +234,27 @@ export default class RunAutomationTool extends HostBaseTool<
         batchId: waitingOn,
         timing: outcome.timing,
       };
-    } else if (batchNotDue && outcome.state === 'error') {
+    } else if (
+      journalReadError instanceof BatchNotDueYet &&
+      outcome.state === 'error'
+    ) {
       outcome = { state: 'waiting', batchNotDue: true, timing: outcome.timing };
-    } else if (batchUnreadable && outcome.state === 'error') {
+    } else if (
+      journalReadError instanceof BatchNotReadableYet &&
+      outcome.state === 'error'
+    ) {
       outcome = {
         state: 'waiting',
         batchUnreadable: true,
+        timing: outcome.timing,
+      };
+    } else if (
+      journalReadError instanceof JournalNotReachable &&
+      outcome.state === 'error'
+    ) {
+      outcome = {
+        state: 'waiting',
+        journalUnreachable: true,
         timing: outcome.timing,
       };
     }
@@ -341,14 +356,26 @@ export default class RunAutomationTool extends HostBaseTool<
   ): NonNullable<AutomationRealmIO['readRunJournal']> {
     let journalURL = `${realmServerOf(runToken)}${RUN_JOURNAL_PATH.slice(1)}`;
     return async (signal) => {
-      let response = await this.network.fetch(journalURL, {
-        headers: {
-          Accept: 'application/json',
-          Authorization: `Bearer ${runToken}`,
-        },
-        signal,
-      });
-      let text = await response.text();
+      let response: Response;
+      let text: string;
+      try {
+        response = await this.network.fetch(journalURL, {
+          headers: {
+            Accept: 'application/json',
+            Authorization: `Bearer ${runToken}`,
+          },
+          signal,
+        });
+        text = await response.text();
+      } catch (error: any) {
+        // A read the run stopped is no failure to try again.
+        if (signal.aborted) {
+          throw error;
+        }
+        throw new JournalNotReachable(
+          `The run couldn't reach the realm server to read its journal: ${error?.message ?? error}`,
+        );
+      }
       if (response.status === 425) {
         throw new BatchNotDueYet(
           `The run's batch isn't due yet: ${batchRefusal(text)}`,
@@ -438,12 +465,14 @@ async function flushBefore(
 // next pass. A pass whose script threw reports nothing, since the worker
 // keeps nothing of it, and that includes the `waiting` outcomes a throw
 // becomes when the run's batch wasn't due (`batchNotDue`) or couldn't be
-// read (`batchUnreadable`): the worker tells those from a pass that sent a
+// read (`batchUnreadable`), or the run's journal read got no answer
+// (`journalUnreachable`): the worker tells those from a pass that sent a
 // batch only by flags the page's answer carries, which page code can write.
 export function runScriptEndOf(outcome: {
   state: AutomationScriptOutcome['state'];
   batchNotDue?: boolean;
   batchUnreadable?: boolean;
+  journalUnreachable?: boolean;
 }): 'complete' | 'waiting' | undefined {
   if (outcome.state === 'complete') {
     return 'complete';
@@ -451,7 +480,8 @@ export function runScriptEndOf(outcome: {
   if (
     outcome.state === 'waiting' &&
     !outcome.batchNotDue &&
-    !outcome.batchUnreadable
+    !outcome.batchUnreadable &&
+    !outcome.journalUnreachable
   ) {
     return 'waiting';
   }

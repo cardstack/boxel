@@ -27,6 +27,8 @@ import { isCodeRef } from '../card-document-shape.ts';
 import { isRelativePath, moduleFrom } from '../code-ref.ts';
 import type { CardResource } from '../resource-types.ts';
 import type { SearchEntryWireFilter } from '../search-entry.ts';
+import { jsonNestsDeeperThan } from '../json-validation.ts';
+import { MAX_SEARCH_PAYLOAD_DEPTH } from '../search-utils.ts';
 
 // ============================================================================
 // The operations envelope: reading a batch off the wire, and writing its
@@ -516,6 +518,15 @@ function queryTargetIn(target: unknown, position: EntryPosition): QueryTarget {
     throw refuse(
       `entry ${position} carries a "boxel:target" with no "query" filter ` +
         `saying which card it runs against`,
+      position,
+    );
+  }
+  // Finding the target walks the filter by recursion before the realm
+  // validates it, so its depth is bounded here, as a search body's is.
+  if (jsonNestsDeeperThan(target.query, MAX_SEARCH_PAYLOAD_DEPTH)) {
+    throw refuse(
+      `entry ${position} carries a "boxel:target" whose "query" filter nests ` +
+        `more than ${MAX_SEARCH_PAYLOAD_DEPTH} levels deep`,
       position,
     );
   }

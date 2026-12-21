@@ -24,6 +24,9 @@ docker exec boxel-pg pg_dump \
   --exclude-table-and-children=realm_history_path_state \
   --exclude-table-and-children=realm_historian_leases \
   --exclude-table-and-children=realm_host_urls \
+  --exclude-table-and-children=realm_connections \
+  --exclude-table-and-children=realm_connect_codes \
+  --exclude-table-and-children=realm_connect_consents \
   --exclude-table-and-children=queues \
   --exclude-table-and-children=job_reservations \
   --exclude-table-and-children=job_progress \
@@ -82,6 +85,7 @@ docker exec boxel-pg pg_dump \
   --exclude-table-and-children=oauth_provider_grants \
   --exclude-table-and-children=oauth_provider_tokens \
   --exclude-table-and-children=secure_sessions \
+  --exclude-table-and-children=handoff_tokens \
   --exclude-table-and-children=password_change_device_sweeps \
   --exclude-table-and-children=proxy_endpoint_history \
   --exclude-table-and-children=platform_oauth_client_history \
@@ -95,6 +99,7 @@ docker exec boxel-pg pg_dump \
   --exclude-table-and-children=realm_event_watchers \
   --exclude-table-and-children=host_shell_generation \
   --exclude-table-and-children=crash_recovery_sentinels \
+  --exclude-table-and-children=shadow_index \
   --no-tablespaces \
   --no-table-access-method \
   --no-owner \

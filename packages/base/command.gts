@@ -282,6 +282,11 @@ export class OpenSecureWindowInput extends CardDef {
   // The `approve` mode's automation card: the window approves every key
   // approval the switched-on automation is missing that the user can give.
   @field automation = contains(StringField);
+  // The `approve` mode's automation cards, all in one workspace: the window
+  // approves them in one confirmation, showing what changed since the user
+  // last approved them and the code `list-waiting-automation-approvals`
+  // answered.
+  @field automations = containsMany(StringField);
   // The `connect` mode's connection to sign in again: the key id of one of
   // the user's connections that its service no longer accepts.
   @field reconnect = contains(StringField);
@@ -343,6 +348,26 @@ export class RealmKeyShareField extends FieldDef {
 export class RealmKeySharesResult extends CardDef {
   @field visible = contains(BooleanField);
   @field shares = containsMany(RealmKeyShareField);
+}
+
+// The automations of a workspace that wait for key approvals the user can
+// give, each by its card and title.
+export class WaitingAutomationField extends FieldDef {
+  @field id = contains(StringField);
+  @field title = contains(StringField);
+}
+
+// A workspace's automations waiting for the user's key approval, what changed
+// in them since the user last approved them, as short lines, and the code the
+// approve page shows beside its Approve button. `visible` is false when the
+// user isn't one of the workspace's direct writers.
+export class WaitingAutomationApprovalsResult extends CardDef {
+  @field visible = contains(BooleanField);
+  @field automations = containsMany(WaitingAutomationField);
+  @field changes = containsMany(StringField);
+  @field code = contains(StringField);
+  @field calls = contains(NumberField);
+  @field remaining = contains(NumberField);
 }
 
 export class KeyShareInput extends CardDef {
@@ -1279,6 +1304,11 @@ export class ListingCreateInput extends CardDef {
   @field supportingCardIds = containsMany(StringField);
   @field codeRef = contains(CodeRefField);
   @field targetRealm = contains(RealmField);
+}
+
+// The card whose version history to open, by its URL.
+export class OpenCardHistoryInput extends CardDef {
+  @field cardId = contains(StringField);
 }
 
 export class ListingCreateResult extends CardDef {

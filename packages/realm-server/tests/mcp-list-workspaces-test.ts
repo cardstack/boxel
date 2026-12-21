@@ -145,6 +145,7 @@ module(basename(import.meta.filename), function (hooks) {
         { url: realm('own'), archived: false, permission: 'read' },
         { url: realm('shared'), archived: false, permission: 'read' },
       ],
+      truncated: false,
     };
     assert.deepEqual(
       asReader.structuredContent,
@@ -165,6 +166,7 @@ module(basename(import.meta.filename), function (hooks) {
           { url: realm('own'), archived: false, permission: 'write' },
           { url: realm('shared'), archived: false, permission: 'read' },
         ],
+        truncated: false,
       },
       'a write token writes where the user may',
     );
@@ -176,6 +178,7 @@ module(basename(import.meta.filename), function (hooks) {
           { url: realm('own'), archived: false, permission: 'write' },
           { url: realm('shared'), archived: false, permission: 'read' },
         ],
+        truncated: false,
       },
       'a write-only token lists them too, since writing includes reading',
     );
@@ -192,6 +195,7 @@ module(basename(import.meta.filename), function (hooks) {
         workspaces: [
           { url: realm('own'), archived: false, permission: 'read' },
         ],
+        truncated: false,
       },
       'gone on the next call',
     );
@@ -203,6 +207,9 @@ module(basename(import.meta.filename), function (hooks) {
     let client = await mcpClient(await tokenFor(user, 'boxel:read'));
     let result = await listWorkspaces(client);
     assert.notOk(result.isError);
-    assert.deepEqual(result.structuredContent, { workspaces: [] });
+    assert.deepEqual(result.structuredContent, {
+      workspaces: [],
+      truncated: false,
+    });
   });
 });

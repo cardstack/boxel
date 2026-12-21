@@ -20,6 +20,15 @@ const MODULE = `${REALM}types`;
 
 type Fields = HostRouteTypeInfo['fields'];
 
+// An `eq` wrapped in `count` levels of `not`: a filter `count + 1` levels deep.
+function nestNot(count: number): Record<string, unknown> {
+  let filter: Record<string, unknown> = { eq: { tag: 'a' } };
+  for (let i = 0; i < count; i++) {
+    filter = { not: filter };
+  }
+  return filter;
+}
+
 function cardType(name: string, fields: Fields): HostRouteTypeInfo {
   return {
     key: `${MODULE}/${name}`,
@@ -537,11 +546,16 @@ const tests: SharedTests<unknown> = Object.freeze({
           where: { bogus: true },
         },
       ),
+      // A lookup nests `where` one level deeper, so nine levels is the most
+      // it may hold.
+      fieldMatch('/d/:slug', 'Post', { slug: ':slug' }, { where: nestNot(8) }),
+      fieldMatch('/e/:slug', 'Post', { slug: ':slug' }, { where: nestNot(9) }),
     ]);
-    assert.deepEqual(paths(routes), ['/a/:slug']);
+    assert.deepEqual(paths(routes), ['/a/:slug', '/d/:slug']);
     assert.deepEqual(codes(warnings), [
       { code: 'invalid-where', path: '/b/:slug', dropped: true },
       { code: 'invalid-where', path: '/c/:slug', dropped: true },
+      { code: 'invalid-where', path: '/e/:slug', dropped: true },
     ]);
   },
 

@@ -21,13 +21,16 @@ import { mayBeLiveRender } from '@cardstack/runtime-common/render-context';
 import config from '@cardstack/host/config/environment';
 
 import { shimBundledBase } from '../lib/bundled-base';
+import { shimBundledPretui } from '../lib/bundled-pretui';
 import { shimExternals } from '../lib/externals';
 import { RequestLimiter } from '../lib/request-limiter';
 import { authErrorEventMiddleware } from '../utils/auth-error-guard';
+import { areSharedSessionsHeld } from '../utils/realm-sessions';
 import { scheduleNativeTimeout } from '../utils/render-timer-stub';
 
 import { createServerRequestTimingMiddleware } from './client-telemetry';
 
+import type BoxelConnectService from './boxel-connect';
 import type LoaderService from './loader-service';
 import type RealmService from './realm';
 import type SessionService from './session';
@@ -54,6 +57,7 @@ export default class NetworkService extends Service {
   @service declare loaderService: LoaderService;
   @service declare realm: RealmService;
   @service declare session: SessionService;
+  @service('boxel-connect') declare private boxelConnect: BoxelConnectService;
 
   virtualNetwork = this.makeVirtualNetwork();
 
@@ -72,6 +76,14 @@ export default class NetworkService extends Service {
   }
 
   private watchedFetch: typeof globalThis.fetch = async (input, init) => {
+    // Once another tab switched this browser to another account, a request
+    // that carries a session carries the old account's, which this tab must
+    // no longer act as (ADR 060 §1.3).
+    if (areSharedSessionsHeld() && carriesAuthorization(input, init)) {
+      throw new Error(
+        'This tab was signed out when another tab switched accounts',
+      );
+    }
     if (this.watchers.size === 0) {
       return await this.virtualNetwork.fetch(input, init);
     }
@@ -144,6 +156,22 @@ export default class NetworkService extends Service {
     }
   }
 
+  // A realm's 401 to a request that carried a site's connect session ends
+  // that session, or renews it when it merely expired
+  // (`services/boxel-connect.ts`). Inside the authorization middleware, so it
+  // sees the session the request carried; that middleware sends the request
+  // again only with the session a renewal replaced it with.
+  private connectSessionMiddleware(): FetcherMiddlewareHandler {
+    return async (req, next) => {
+      let response = await next(req);
+      let sent = req.headers.get('Authorization') ?? undefined;
+      if (response.status === 401 && this.boxelConnect.isConnectToken(sent)) {
+        await this.boxelConnect.refused(sent!, response);
+      }
+      return response;
+    };
+  }
+
   // Tells the realm how each write was made, for its history: by the AI
   // assistant when the write's client request id was marked as one, and in
   // the app otherwise. Only requests to a realm carry it, so neither Matrix
@@ -204,6 +232,7 @@ export default class NetworkService extends Service {
       [
         this.writeContextMiddleware(),
         authorizationMiddleware(this.realm),
+        this.connectSessionMiddleware(),
         authErrorEventMiddleware(),
         createServerRequestTimingMiddleware(getOwner(this)!),
       ],
@@ -271,6 +300,7 @@ export default class NetworkService extends Service {
     }
     shimExternals(virtualNetwork);
     shimBundledBase(virtualNetwork);
+    shimBundledPretui(virtualNetwork);
     virtualNetwork.addImportMap('@cardstack/boxel-icons/', (rest) => {
       return `${config.iconsURL}/@cardstack/boxel-icons/v1/icons/${rest}.js`;
     });
@@ -376,4 +406,17 @@ function isWriteRequest(input: RequestInfo | URL, init?: RequestInit): boolean {
     init?.headers ?? (input instanceof Request ? input.headers : undefined),
   );
   return headers.get('X-HTTP-Method-Override')?.toUpperCase() !== 'QUERY';
+}
+
+function carriesAuthorization(
+  input: RequestInfo | URL,
+  init: RequestInit | undefined,
+): boolean {
+  let headers =
+    init?.headers !== undefined
+      ? new Headers(init.headers)
+      : input instanceof Request
+        ? input.headers
+        : undefined;
+  return headers?.has('Authorization') ?? false;
 }

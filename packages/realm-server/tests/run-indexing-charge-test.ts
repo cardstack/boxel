@@ -295,9 +295,7 @@ module(basename(import.meta.filename), function (hooks) {
     );
   });
 
-  test('a commit that indexes in two passes is still one charge, covering both', async function (assert) {
-    // A module and an instance in one batch: the module is indexed first, in
-    // a pass of its own, so the instance can be serialized against it.
+  test('a commit that writes a module and a card of it indexes them in one pass, charged once', async function (assert) {
     await realm.writeMany(
       new Map([
         ['person.gts', personModule(1)],
@@ -311,15 +309,10 @@ module(basename(import.meta.filename), function (hooks) {
     let passes = jobs.filter(
       ({ job_type }) => job_type === 'incremental-index',
     );
-    assert.strictEqual(passes.length, 2, 'the commit ran two index passes');
     assert.strictEqual(
-      passes[0].run_indexing!.workerProcessSeconds,
-      0,
-      'the first pass starts the run’s indexing',
-    );
-    assert.true(
-      passes[1].run_indexing!.workerProcessSeconds > 0,
-      'the second pass carries what the first measured',
+      passes.length,
+      1,
+      'the module and the card are indexed in one pass',
     );
 
     let charges = await runIndexingCharges(run.id);
@@ -333,11 +326,7 @@ module(basename(import.meta.filename), function (hooks) {
         ({ unit, quantity }) => [unit, quantity],
       ),
     );
-    assert.true(
-      usage.worker_process_seconds >
-        passes[1].run_indexing!.workerProcessSeconds,
-      'the charge covers every job the commit caused',
-    );
+    assert.true(usage.worker_process_seconds > 0, 'the charge covers the pass');
   });
 
   // What a run's indexing was charged, by unit.
@@ -356,10 +345,10 @@ module(basename(import.meta.filename), function (hooks) {
     return { runId, workerProcessSeconds: 1000, prerenderTabSeconds: 500 };
   }
 
-  test('a module flush whose instances were all already stored hands its measurement to the job that charges it', async function (assert) {
+  test('a module pass whose instances were all already stored hands its measurement to the job that charges it', async function (assert) {
     // The module is written, then the instance, which is what was stored: the
-    // flush that indexes the module is the commit's only pass, and the realm
-    // enqueues the render job it deferred.
+    // pass that indexes the module is the commit's only pass, and it spawns
+    // the render job.
     await realm.writeMany(
       new Map([
         ['other.gts', personModule(7).replace('Person', 'Other')],
@@ -376,11 +365,11 @@ module(basename(import.meta.filename), function (hooks) {
         ['incremental-index', 'resolved'],
         ['prerender_html', 'resolved'],
       ],
-      'the flush and the render job the realm enqueued for it carry the run',
+      'the pass and the render job it spawned carry the run',
     );
     assert.true(
       jobs[1].run_indexing!.workerProcessSeconds > 0,
-      'the render job carries what the flush measured',
+      'the render job carries what the pass measured',
     );
     let charges = await runIndexingCharges(run.id);
     assert.strictEqual(
@@ -391,7 +380,7 @@ module(basename(import.meta.filename), function (hooks) {
     assert.true(
       (await chargedUsage(run.id)).worker_process_seconds >
         jobs[1].run_indexing!.workerProcessSeconds,
-      'the charge covers the flush and the render job',
+      'the charge covers the pass and the render job',
     );
   });
 

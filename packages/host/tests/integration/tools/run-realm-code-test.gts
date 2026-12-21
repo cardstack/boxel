@@ -7,6 +7,7 @@ import { module, test } from 'qunit';
 import {
   CATALOG_REALM_PREFIX,
   SupportedMimeType,
+  type LintArgs,
   type Realm,
 } from '@cardstack/runtime-common';
 import {
@@ -682,8 +683,8 @@ return await realm.capture('seen.json');`,
     // the realm's lint deletes unused base imports; the test realm's lint
     // passes text through, so this one does just that
     let passThrough = adapter.lintStub;
-    adapter.lintStub = async (request: Request) => ({
-      output: (await request.text()).replace(unusedImport, ''),
+    adapter.lintStub = async ({ source }: LintArgs) => ({
+      output: source.replace(unusedImport, ''),
       fixed: true,
       messages: [],
     });
@@ -4085,6 +4086,11 @@ const PATIENT_MODULE = `
 
     @operation static chart = { base: 'read' };
 
+    @operation static consult = {
+      base: 'callApi',
+      url: 'https://api.example.com/consults',
+    };
+
     @operation static northWard = {
       base: 'query',
       query: { filter: { on: () => Patient, eq: { ward: 'north' } } },
@@ -6226,7 +6232,7 @@ try {
 
       assert.strictEqual(
         JSON.parse(result.scriptResult!),
-        '"transferTo" is not an operation Patient carries on the type itself: it acts on one of its cards, so it is invoked on that card. On the type it carries: create',
+        '"transferTo" is not an operation Patient carries on the type itself: it acts on one of its cards, so it is invoked on that card. On the type it carries: consult, create',
       );
     });
 
@@ -6397,6 +6403,173 @@ await realm.operations.invokeBatchOperation([
       );
     });
 
+    // How many `_operations` requests for `operation` the realm has at once
+    // while the script runs. Each is held until `openAt` are out at once, or
+    // for a second when that many never are.
+    async function mostAtOnce(operation: string, code: string, openAt = 2) {
+      let url = `${testRealmURL}_operations`;
+      let inFlight = 0;
+      let most = 0;
+      let open!: () => void;
+      let opened = new Promise<void>((resolve) => (open = resolve));
+      let handler = async (request: Request) => {
+        if (request.url !== url) {
+          return null;
+        }
+        let body = await request.clone().text();
+        if (!body.includes(`"${operation}"`)) {
+          return null;
+        }
+        inFlight += 1;
+        most = Math.max(most, inFlight);
+        if (inFlight === openAt) {
+          open();
+        }
+        await Promise.race([
+          opened,
+          new Promise((resolve) => setTimeout(resolve, 1000)),
+        ]);
+        inFlight -= 1;
+        return null;
+      };
+      let network = getService('network');
+      network.virtualNetwork.mount(handler, { prepend: true });
+      try {
+        await run(code);
+      } finally {
+        network.virtualNetwork.unmount(handler);
+      }
+      return most;
+    }
+
+    test('callApi operations a script sends together are out at the same time, and writes still go one at a time', async function (assert) {
+      assert.strictEqual(
+        await mostAtOnce(
+          'consult',
+          `
+await Promise.allSettled([
+  realm.operations.invoke('Patient/ana', 'consult'),
+  realm.operations.invoke('Patient/ben', 'consult'),
+]);`,
+        ),
+        2,
+        'the second callApi is sent while the first waits for its answer',
+      );
+      assert.strictEqual(
+        await mostAtOnce(
+          'transferTo',
+          `
+await Promise.all([
+  realm.operations.invoke('Patient/ana', 'transferTo', { ward: 'ICU' }),
+  realm.operations.invoke('Patient/ben', 'transferTo', { ward: 'ICU' }),
+]);`,
+        ),
+        1,
+        'the second write is sent only once the first is answered',
+      );
+      assert.strictEqual(
+        await mostAtOnce(
+          'consult',
+          `
+await Promise.allSettled([
+  realm.operations.invokeBatchOperation([
+    { path: 'Patient/ana', operation: 'consult' },
+    { path: 'Patient/ben', operation: 'transferTo', payload: { ward: 'ICU' } },
+  ]),
+  realm.operations.invoke('Patient/cleo', 'consult'),
+]);`,
+        ),
+        1,
+        'a batch that writes holds the queue, though it also asks a callApi',
+      );
+      assert.strictEqual(
+        await mostAtOnce(
+          'consult',
+          `
+const type = { module: './patient', name: 'Patient' };
+await Promise.allSettled([
+  realm.operations.invoke(type, 'consult'),
+  realm.operations.invoke(type, 'consult'),
+]);`,
+        ),
+        2,
+        'a callApi on a type is sent while another waits for its answer',
+      );
+    });
+
+    test('a run has at most 8 callApi operations out at once', async function (assert) {
+      assert.strictEqual(
+        await mostAtOnce(
+          'consult',
+          `
+await Promise.allSettled(
+  ['ana', 'ben', 'cleo', 'dev', 'ana', 'ben', 'cleo', 'dev', 'ana'].map(
+    (name) => realm.operations.invoke('Patient/' + name, 'consult'),
+  ),
+);`,
+          Infinity,
+        ),
+        8,
+      );
+    });
+
+    test('Stop waits for the callApi operations a run has out', async function (assert) {
+      let url = `${testRealmURL}_operations`;
+      let out = 0;
+      let answered = false;
+      let release!: () => void;
+      let released = new Promise<void>((resolve) => (release = resolve));
+      let handler = async (request: Request) => {
+        if (request.url !== url) {
+          return null;
+        }
+        if (!(await request.clone().text()).includes('"consult"')) {
+          return null;
+        }
+        out += 1;
+        await released;
+        answered = true;
+        return null;
+      };
+      let network = getService('network');
+      network.virtualNetwork.mount(handler, { prepend: true });
+      try {
+        let command = new RunRealmCodeTool(
+          getService('tool-service').toolContext,
+        );
+        let endedBeforeAnswers: boolean | undefined;
+        let ended = command
+          .execute({
+            realm: testRealmURL,
+            roomId: '!room:example.com',
+            code: `
+await Promise.allSettled([
+  realm.operations.invoke('Patient/ana', 'consult'),
+  realm.operations.invoke('Patient/ben', 'consult'),
+]);`,
+          })
+          .then(
+            () => 'returned',
+            (error: Error) => error.message,
+          )
+          .finally(() => (endedBeforeAnswers = !answered));
+        await waitUntil(() => out === 2, { timeout: 10000 });
+        command.stop();
+        // Past Stop's grace, after which only the run's own calls hold it.
+        await new Promise((resolve) => setTimeout(resolve, 4000));
+        release();
+        let outcome = await ended;
+        assert.true(/stopped/i.test(outcome), outcome);
+        assert.false(
+          endedBeforeAnswers,
+          'the run ends only once the realm has answered its callApi operations',
+        );
+      } finally {
+        release();
+        network.virtualNetwork.unmount(handler);
+      }
+    });
+
     test('a read-based operation answers the document', async function (assert) {
       let result = await run(`
 let answer = await realm.operations.invoke('Patient/ana', 'chart');
@@ -6419,7 +6592,7 @@ try {
 
       assert.strictEqual(
         JSON.parse(result.scriptResult!),
-        '"discharge" is not an operation Patient declares. It declares: amend, chart, recordVitals, transferTo',
+        '"discharge" is not an operation Patient declares. It declares: amend, chart, consult, recordVitals, transferTo',
       );
     });
 

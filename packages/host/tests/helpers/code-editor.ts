@@ -2,6 +2,8 @@ import { settled, waitFor } from '@ember/test-helpers';
 
 import { EditorView } from '@codemirror/view';
 
+import { scopedRenderContext } from '@cardstack/runtime-common/render-context';
+
 // Drives Pret UI's CodeEditor in host tests. `selector` names the editor's
 // root (`[data-test-pretui-code-editor]`, or a caller's own data-test
 // attribute on the component). Each helper finds the live CodeMirror view, so
@@ -42,6 +44,17 @@ function describeCodeEditor(selector: string, waitedMs: number): string {
     : root?.querySelector(CODE_EDITOR_SELECTOR);
   let loader = typeof (globalThis as { __loadCodeMirror?: unknown })
     .__loadCodeMirror;
+  // An editor the tab's own index render holds is never loaded. The context
+  // is set only while that render runs, so this reads it at the timeout.
+  let scope = scopedRenderContext();
+  let context = (globalThis as { __boxelRenderContext?: unknown })
+    .__boxelRenderContext
+    ? `render context set, scope ${scope ?? 'none'}${
+        scope && editor
+          ? `, editor ${editor.closest(`#${scope}`) ? 'inside' : 'outside'} it`
+          : ''
+      }`
+    : 'no render context';
   return [
     `waited ${Math.round(waitedMs)}ms`,
     `root ${root ? 'present' : 'absent'}`,
@@ -53,6 +66,7 @@ function describeCodeEditor(selector: string, waitedMs: number): string {
         : 'absent'
     }`,
     `__loadCodeMirror is ${loader}`,
+    context,
   ].join(', ');
 }
 

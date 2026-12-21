@@ -46,6 +46,7 @@ import { resolvedRealmURLHref } from '@cardstack/host/lib/realm-utils';
 import { TokenRefreshSchedule } from '@cardstack/host/lib/token-refresh-schedule';
 import { RealmServerSessionLocalStorageKey } from '@cardstack/host/utils/local-storage-keys';
 import {
+  areSharedSessionsHeld,
   heldOAuthTabTokens,
   readRealmSessions,
 } from '@cardstack/host/utils/realm-sessions';
@@ -115,6 +116,51 @@ export interface HomePageCheck {
   homeCardStatus?: number;
   unloadableModules: { url: string; status: number }[];
   anonymousCanView: boolean;
+}
+
+// What the Host URLs dialog can open to visitors who aren't signed in, as
+// `/_host-urls/visitor-access` reports it. See `lib/visitor-access.ts` in the
+// realm server.
+export type VisitorAccessOption = 'linked';
+
+export interface VisitorAccessRule {
+  targetType: { module: string; name: string };
+  paths: string[];
+  grants: { operation: 'read' | 'query' | 'readSource'; where?: string }[];
+  // Marks the rule as one the Host URLs dialog wrote.
+  source: 'host-urls-dialog';
+}
+
+export interface VisitorAccessCard {
+  id: string;
+  title?: string;
+}
+
+export interface VisitorAccessPreview {
+  opened: VisitorAccessCard[];
+  openedCount: number;
+  private: VisitorAccessCard[];
+  privateCount: number;
+  refusedLinks: { from: string; to: string }[];
+  // The files, such as images, the rules open, by their path in the realm.
+  files: string[];
+  fileCount: number;
+  truncated: boolean;
+  unjudgedGrants: number;
+}
+
+export interface VisitorAccessReport {
+  homeCardId?: string;
+  redirectTo?: string;
+  everyoneCanRead: boolean;
+  policyCard?: string;
+  policyCardInRealm: boolean;
+  options: Partial<
+    Record<
+      VisitorAccessOption,
+      { rules: VisitorAccessRule[]; preview: VisitorAccessPreview }
+    >
+  >;
 }
 
 // A request to `/_host-urls` or `/_boxel-claimed-domains` that the server
@@ -1411,7 +1457,10 @@ export default class RealmServerService
     if (hostsOwnAssets) {
       url = new URL(resolvedBaseRealmURL).origin;
     } else {
-      url = globalThis.location.origin;
+      // The realm server that serves this page writes its own URL here. The
+      // page's origin is not always it: on a site-name host URL the realm is
+      // mounted at `/`, so `/_catalog-realms` there names a file in the realm.
+      url = new URL(ENV.realmServerURL).origin;
     }
 
     return new URL(url);
@@ -1453,7 +1502,9 @@ export default class RealmServerService
     } else {
       this.auth = { type: 'anonymous' };
     }
-    window.localStorage.setItem(sessionLocalStorageKey, value ?? '');
+    if (!areSharedSessionsHeld()) {
+      window.localStorage.setItem(sessionLocalStorageKey, value ?? '');
+    }
     this.tokenRefresher.perform();
   }
 
@@ -2054,6 +2105,13 @@ export default class RealmServerService
     url.searchParams.set('realm', realmURL);
     let json = await this.hostURLRequest(url.href, { method: 'GET' });
     return (json.data as { attributes: HomePageCheck }).attributes;
+  }
+
+  async visitorAccess(realmURL: string): Promise<VisitorAccessReport> {
+    let url = new URL(`${this.url.href}_host-urls/visitor-access`);
+    url.searchParams.set('realm', realmURL);
+    let json = await this.hostURLRequest(url.href, { method: 'GET' });
+    return (json.data as { attributes: VisitorAccessReport }).attributes;
   }
 
   // Sends a request to `/_host-urls`. A refusal throws a

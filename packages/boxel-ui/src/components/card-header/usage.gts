@@ -7,8 +7,8 @@ import { tracked } from '@glimmer/tracking';
 import type { ComponentLike } from '@glint/template';
 import FreestyleUsage from 'ember-freestyle/components/freestyle/usage';
 import {
-  type CSSVariableInfo,
   cssVariable,
+  type CSSVariableInfo,
 } from 'ember-freestyle/decorators/css-variable';
 
 import cssVar from '../../helpers/css-var.ts';

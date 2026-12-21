@@ -1,4 +1,5 @@
 import type { AnonymousCaller } from '../anonymous-admission.ts';
+import type { CapabilityCaller } from '../card-operations/capabilities.ts';
 import {
   scopeCallerFor,
   type CoarseDeclined,
@@ -6,31 +7,38 @@ import {
 } from '../card-operations/dispatch.ts';
 import type { RealmPermissions } from '../index.ts';
 import { ensureTrailingSlash } from '../paths.ts';
-import type {
-  AutomationRunCall,
-  RequestContext,
-  RequiredPermission,
-} from '../realm.ts';
+import type { AutomationRunCall, RequestContext } from '../realm.ts';
 import type { RealmResourceIdentifier } from '../realm-identifiers.ts';
+import type { ArchivedRealmError } from '../router.ts';
+import { disclosureOf } from './disclose.ts';
 import {
-  AuthenticationError,
-  AuthorizationError,
-  CoarseAuthenticationRequired,
-  isCoarseRefusal,
-  type ArchivedRealmError,
-  type CoarseRefusal,
-} from '../router.ts';
+  mint,
+  type BaseClearance,
+  type ClearOutcome,
+  type Level,
+  type Transport,
+} from './contract.ts';
 import {
-  coarseRefusalKindOf,
-  reasonOfThrown,
-  refusalKindOf,
+  declinedOfThrown,
+  isAclDeclined,
+  kindOfDeclined,
+  reasonOfDeclined,
+  type AclDeclined,
+  type Declined,
   type Refusal,
   type RefusalKind,
+  type RefusalReason,
 } from './refusal.ts';
-import type { Requester, RunRequester, UserRequester } from './requester.ts';
+import {
+  withoutCredential,
+  type Requester,
+  type RunRequester,
+  type UserRequester,
+} from './requester.ts';
 
 // What a call asks for: the permission the realm's permission check tests.
-export type Level = RequiredPermission;
+// Declared with the contract both servers share.
+export type { Level };
 
 // The realm ACL's answer for a call. `unjudged` is a call the ACL does not
 // judge: a realm-internal dispatch, or a context the check has not run on.
@@ -43,7 +51,7 @@ export type CoarseVerdict =
   | {
       declined: 'all' | 'writes';
       kind: RefusalKind;
-      refusal: CoarseRefusal;
+      refusal: AclDeclined;
     };
 
 // The part of a policy gate's invocation that clearance decides. A procedure
@@ -56,8 +64,9 @@ export type GateInputs = Pick<
   'caller' | 'coarseDeclined' | 'anonymousRequest'
 >;
 
-// The answer to asking a cleared call's permission again at another level
-// (`Clearance.ask`): allowed, or refused with the refusal's kind (the same
+// The answer to asking a call's permission again at another level, as a step
+// of Clear does once an earlier step admitted the call (a `HEAD`'s read
+// question, a capability check's write lane): allowed, or refused with the refusal's kind (the same
 // as the refusal's own, kept beside it so a caller branches on the answer
 // without opening the value) and the refusal as a value. `coarse` is the
 // ACL's own refusal where the ACL is what said no and a grant could still
@@ -66,23 +75,20 @@ export type GateInputs = Pick<
 // accept, administration) has none.
 export type Answer =
   | 'allowed'
-  | { refused: RefusalKind; refusal: Refusal; coarse?: CoarseRefusal };
+  | { refused: RefusalKind; refusal: Refusal; coarse?: AclDeclined };
 
 // What clearance grants a call: who is calling, at what level, what the ACL
 // decided, the realm's permission rows, and what the procedure needs to run
 // under it: the deferred archived seal, the admitted run, the admitted
 // anonymous caller, and the inputs the policy gate takes.
-export interface Clearance {
-  requester: Requester;
-  // The user the call acts as. The requester's bearer, except under
-  // assume-user, where it is the assumed user. Unset when the call
-  // authenticated nobody.
-  effectiveUser?: string;
+// The requester, the user the call acts as and the level are the base's
+// (`BaseClearance`). On a realm the user the call acts as is the requester's
+// bearer, except under assume-user, where it is the assumed user.
+export interface Clearance extends BaseClearance {
   // The user the call's credential vouches for as themselves: verified end
   // to end, not revoked, not delegated, not assumed. Authority only where a
   // realm has to know the caller as someone another realm would accept.
   principal?: string;
-  level: Level;
   coarse: CoarseVerdict;
   // The realm's permission rows the call was judged against.
   rows: RealmPermissions;
@@ -95,56 +101,128 @@ export interface Clearance {
   // The caller the realm's policy admitted though the call authenticated
   // nobody.
   anonymousCaller?: AnonymousCaller;
+  // The call presented no credential at all (`RequestContext.anonymous`), so
+  // it has no write of its own in flight for a read to wait on.
+  anonymous?: true;
   gateInputs: GateInputs;
-  // Asks whether the caller may act at `level`, after Clear admitted the call
-  // at its own: a `HEAD` asking whether it may read, `_capabilities` asking
-  // whether it may write. It asks, never enforces: a refusal is an answer
-  // the route has a use for, not the call's outcome, so it is never logged
-  // as a failed request, and the realm-wide `HEAD` exemption, which says
-  // nothing about the caller, is not taken. An OAuth caller is refused
-  // anything past its ceiling before the ACL is asked (ADR 056 §1.4).
-  ask(level: Level): Promise<Answer>;
+  // The call acts under a realm's own authority
+  // (`RequesterLimits.realmAuthority`), as Clear recorded it.
+  realmAuthority?: true;
+  // The call's write lane, which Clear settles for a route that asks about
+  // writes under a call judged as a read (`RouteOptions.settlesWriteLane`).
+  writeLane?: WriteLane;
 }
 
-// A clearance's facts without the realm that can be asked again: what a
-// request context records, read by `clearanceOf`.
-export type ClearanceView = Omit<Clearance, 'ask'>;
+// What the realm ACL declines a call's caller, lane by lane, and how the
+// realm's policy gate is to judge the writes it declines: by the policy, by
+// grants a caller who isn't signed in was admitted to, or not at all
+// (`writesDeclinedOutright`, `writesRefused`). See `CapabilityCaller`.
+export type WriteLane = Pick<
+  CapabilityCaller,
+  | 'coarseDeclined'
+  | 'writesRefused'
+  | 'writesDeclinedOutright'
+  | 'anonymousRequest'
+  | 'callApiAnonymous'
+>;
+
+// What Clear learns about a call's caller as its steps run, as a value: who
+// the caller is to this realm, the ACL's verdict, and what the procedure
+// runs under. Each step records what it decides here, and Clear mints the
+// call's clearance from it (`clearanceFrom`), never from the request context.
+// `contextOf` writes the same facts onto the call's request context, which
+// the realm's routes that take no clearance read.
+export type ClearanceDraft = Partial<
+  Pick<
+    RequestContext,
+    | 'authenticatedUser'
+    | 'anonymous'
+    | 'anonymousCaller'
+    | 'principal'
+    | 'diagnosticSession'
+    | 'connectSession'
+    | 'automationRun'
+    | 'realmAuthority'
+    | 'unvouchedSession'
+    | 'delegatedSession'
+    | 'oauthCaller'
+    | 'coarseAllowed'
+    | 'coarseRefusal'
+    | 'coarseReadAllowed'
+    | 'archivedSeal'
+  >
+>;
+
+// Writes what Clear learned about a call's caller onto its request context,
+// for the routes that read the context rather than a clearance, and decides
+// the context's disclosure again from what it now records. The context is
+// filled from the draft, never the reverse.
+export function contextOf(facts: ClearanceDraft, context: RequestContext) {
+  Object.assign(context, facts);
+  context.disclosure = disclosureOf(context);
+}
 
 // What Clear produces for a call: the clearance it grants, or its refusal.
 // Tell them apart with `isRefusal`.
-export type Outcome = Clearance | Refusal;
+export type Outcome = ClearOutcome<Clearance>;
 
-// The refusal a request context describes, for a refusal the realm's
-// pipeline threw as a class while judging a call at `level`: the thrown
-// class's kind and reason, with the requester and effective user the context
-// recorded, so the value names the caller the decision was about (rule E).
-// Undefined for an error that is no refusal, which the caller rethrows.
+// The refusal a check's decline is, for a call judged at `level`: the
+// decline's kind and reason, with the requester and effective user the
+// context records, so the value names the caller the decision was about
+// (rule E). A decline made before the context learned whom it was refusing
+// names them itself (`RefusedIdentity`).
 export function refusalOf(
   context: RequestContext,
   level: Level,
-  error: unknown,
-): Refusal | undefined {
-  let kind = refusalKindOf(error, level);
-  let reason = reasonOfThrown(error);
-  if (kind === undefined || reason === undefined) {
-    return undefined;
-  }
-  // A refusal thrown before the context learned whom it was refusing says so
-  // itself (`RefusedIdentity`); otherwise the context does.
-  let refused =
-    error instanceof AuthenticationError || error instanceof AuthorizationError
-      ? error.refused
-      : undefined;
+  decline: Declined,
+): Refusal {
+  let { refused } = decline;
   let effectiveUser = refused
     ? refused.effectiveUser
     : context.authenticatedUser;
   return {
     refusal: true,
-    kind,
-    reason,
+    kind: kindOfDeclined(decline, level),
+    reason: reasonOfDeclined(decline),
     requester: refused ? refused.requester : requesterOf(context),
     ...(effectiveUser ? { effectiveUser } : {}),
-    message: (error as Error).message,
+    message: decline.message,
+  };
+}
+
+// The refusal a refusal class thrown while judging a call at `level` is
+// (`declinedOfThrown`). Undefined for an error that is no refusal, which the
+// caller rethrows.
+export function refusalOfThrown(
+  context: RequestContext,
+  level: Level,
+  error: unknown,
+): Refusal | undefined {
+  let decline = declinedOfThrown(error);
+  return decline ? refusalOf(context, level, decline) : undefined;
+}
+
+// The refusal a procedure returns for one the policy gate threw while it
+// worked (ADR 055 §1.3), named for the caller the clearance names: the thrown
+// class's kind and reason at the clearance's level. Undefined for an error
+// that is no refusal, which the procedure rethrows.
+export function refusalOfWork(
+  clearance: Clearance,
+  error: unknown,
+): Refusal | undefined {
+  let decline = declinedOfThrown(error);
+  if (!decline) {
+    return undefined;
+  }
+  return {
+    refusal: true,
+    kind: kindOfDeclined(decline, clearance.level),
+    reason: reasonOfDeclined(decline),
+    requester: clearance.requester,
+    ...(clearance.effectiveUser
+      ? { effectiveUser: clearance.effectiveUser }
+      : {}),
+    message: decline.message,
   };
 }
 
@@ -193,6 +271,19 @@ export function requesterOf(context: RequestContext): Requester {
   let realmAuthority = context.realmAuthority
     ? { realmAuthority: true as const }
     : {};
+  let connect = context.connectSession;
+  if (connect && context.authenticatedUser) {
+    return {
+      kind: 'user',
+      bearer: context.authenticatedUser,
+      via: 'connect',
+      issuedAt: connect.iat,
+      limits: {
+        boundRealm: ensureTrailingSlash(connect.realm),
+        ceiling: 'write',
+      },
+    };
+  }
   let diagnostic = context.diagnosticSession;
   if (diagnostic && context.authenticatedUser) {
     return {
@@ -237,7 +328,7 @@ export function requesterOf(context: RequestContext): Requester {
   if (
     context.anonymous ||
     context.anonymousCaller ||
-    context.coarseRefusal instanceof CoarseAuthenticationRequired
+    context.coarseRefusal?.declined === 'acl-unauthenticated'
   ) {
     let address = context.anonymousCaller?.clientIP;
     return { kind: 'anonymous', ...(address ? { address } : {}) };
@@ -245,29 +336,36 @@ export function requesterOf(context: RequestContext): Requester {
   return { kind: 'unidentified' };
 }
 
-// A refusal the realm words as a finished response rather than as a reason
-// of its own (the policy-worded not-found and sign-in answers, a
-// non-reader's `HEAD`, the anonymous budget, the index being unavailable),
-// carried through the `http` escape hatch (ADR 055 §1.3, ADR 056 §1.2)
-// with the kind the decision had and the caller it was about, so an
-// in-process reader learns as much of it as the realm knows, and the mapper
-// answers the response unchanged.
-export function wordedRefusal(
+// A refusal a check decides about the caller the request context records,
+// with the kind the decision had: the requester and the user the context
+// says the call acted as, so an in-process reader learns as much of it as the
+// realm knows (ADR 056 §1.2).
+export function contextRefusal(
   context: RequestContext,
   kind: RefusalKind,
-  response: Response,
+  reason: RefusalReason,
   message: string,
 ): Refusal {
   return {
     refusal: true,
     kind,
-    reason: { code: 'http', response },
+    reason,
     requester: requesterOf(context),
     ...(context.authenticatedUser
       ? { effectiveUser: context.authenticatedUser }
       : {}),
     message,
   };
+}
+
+// The archived seal as the refusal it is: final, whoever the caller is, at
+// any level. A route returns it where the realm would otherwise run what a
+// caller its policy admitted asked for.
+export function sealRefusal(
+  context: RequestContext,
+  seal: ArchivedRealmError,
+): Refusal {
+  return contextRefusal(context, 'final', { code: 'archived' }, seal.message);
 }
 
 // The requester an OAuth caller is, whether the realm admitted the caller
@@ -281,7 +379,11 @@ export function oauthRequester(
     kind: 'user',
     bearer: caller.user,
     via: caller.tabPurpose ? 'tab' : 'oauth',
-    oauth: { clientId: caller.clientId, scopes: caller.scopes },
+    oauth: {
+      clientId: caller.clientId,
+      scopes: caller.scopes,
+      resourceScopes: caller.resourceScopes,
+    },
     limits: {
       ...(caller.permissionCeiling
         ? { ceiling: caller.permissionCeiling }
@@ -291,45 +393,88 @@ export function oauthRequester(
   };
 }
 
-// The clearance a request context describes, for a call at `level`: a typed
-// view over what the realm's request pipeline recorded. It reads the
-// context and changes nothing. The context does not record the level the
-// pipeline judged the call at, so `level` must be that level: the one the
-// route's registration derived (`_capabilities`, for one, is judged at
-// `read` though it answers both lanes). A view asked at another level
-// reports the ACL's verdict against the wrong question.
-export function clearanceOf(
-  context: RequestContext,
-  level: Level,
-): ClearanceView {
-  let coarse = coarseVerdictOf(context, level);
+// The clearance Clear grants a call, minted from what its steps recorded
+// (`ClearanceDraft`). The requester is the one Clear was given, with what
+// Clear resolved about it: an automation run's card once its row is read, an
+// OAuth caller's ceiling, a capture-URL token's user, the address of a caller
+// the policy admitted without a session. `level` is the level Clear judged
+// the call at: the one the route's descriptor declares (`_capabilities`, for
+// one, is judged at `read` though it answers both lanes).
+export function clearanceFrom(
+  draft: ClearanceDraft,
+  call: {
+    requester: Requester;
+    level: Level;
+    transport: Transport;
+    rows: RealmPermissions;
+    // The user a capture-URL token Clear verified names.
+    capturedAs?: string;
+    writeLane?: WriteLane;
+  },
+): Clearance {
+  let { level, transport, rows } = call;
+  let coarse = coarseVerdictOf(draft, level);
   let coarseDeclined: CoarseDeclined =
     typeof coarse === 'string' ? 'none' : coarse.declined;
-  return {
-    requester: requesterOf(context),
-    ...(context.authenticatedUser
-      ? { effectiveUser: context.authenticatedUser }
+  return mint<Clearance>({
+    requester: clearedRequester(call.requester, draft, call.capturedAs),
+    ...(draft.authenticatedUser
+      ? { effectiveUser: draft.authenticatedUser }
       : {}),
-    ...(context.principal ? { principal: context.principal } : {}),
+    ...(draft.principal ? { principal: draft.principal } : {}),
     level,
+    transport,
     coarse,
-    rows: context.permissions,
-    ...(context.archivedSeal ? { seal: context.archivedSeal } : {}),
-    ...(context.automationRun ? { run: context.automationRun } : {}),
-    ...(context.anonymousCaller
-      ? { anonymousCaller: context.anonymousCaller }
+    rows,
+    ...(draft.archivedSeal ? { seal: draft.archivedSeal } : {}),
+    ...(draft.automationRun ? { run: draft.automationRun } : {}),
+    ...(draft.anonymousCaller
+      ? { anonymousCaller: draft.anonymousCaller }
       : {}),
+    ...(draft.anonymous ? { anonymous: true as const } : {}),
+    ...(draft.realmAuthority ? { realmAuthority: true as const } : {}),
+    ...(call.writeLane ? { writeLane: call.writeLane } : {}),
     gateInputs: {
-      caller: scopeCallerFor(context.authenticatedUser ?? ''),
+      caller: scopeCallerFor(draft.authenticatedUser ?? ''),
       coarseDeclined,
-      ...(context.anonymousCaller
-        ? { anonymousRequest: context.anonymousCaller.request }
+      ...(draft.anonymousCaller
+        ? { anonymousRequest: draft.anonymousCaller.request }
         : {}),
     },
-  };
+  });
 }
 
-function coarseVerdictOf(context: RequestContext, level: Level): CoarseVerdict {
+// The requester a clearance names: the one Clear was given, holding what
+// Clear resolved about it and none of what Identify read from its credential
+// for Clear to judge (`withoutCredential`).
+function clearedRequester(
+  given: Requester,
+  draft: ClearanceDraft,
+  capturedAs: string | undefined,
+): Requester {
+  // A capture-URL token is a credential Clear verifies itself, and the call
+  // reads as the token's user whatever else it carried.
+  if (capturedAs !== undefined) {
+    return { kind: 'user', bearer: capturedAs, via: 'session', limits: {} };
+  }
+  if (draft.automationRun) {
+    return runRequester(draft.automationRun);
+  }
+  let requester = withoutCredential(given);
+  if (requester.kind === 'user') {
+    let ceiling = draft.oauthCaller?.permissionCeiling;
+    return ceiling && !requester.limits.ceiling
+      ? { ...requester, limits: { ...requester.limits, ceiling } }
+      : requester;
+  }
+  let address = draft.anonymousCaller?.clientIP;
+  if (address && (requester.kind === 'anonymous' || !draft.authenticatedUser)) {
+    return { kind: 'anonymous', address };
+  }
+  return requester;
+}
+
+function coarseVerdictOf(context: ClearanceDraft, level: Level): CoarseVerdict {
   if (context.coarseAllowed === undefined) {
     return 'unjudged';
   }
@@ -342,14 +487,14 @@ function coarseVerdictOf(context: RequestContext, level: Level): CoarseVerdict {
       'a request context the ACL declined carries no coarse refusal',
     );
   }
-  if (!isCoarseRefusal(refusal)) {
+  if (!isAclDeclined(refusal)) {
     throw new Error(
-      `a coarse refusal is one of the ACL's own decisions, not ${(refusal as object).constructor?.name ?? typeof refusal}`,
+      `a coarse refusal is one of the ACL's own decisions, not ${(refusal as Declined).declined}`,
     );
   }
   return {
     declined: context.coarseReadAllowed ? 'writes' : 'all',
-    kind: coarseRefusalKindOf(refusal, level),
+    kind: kindOfDeclined(refusal, level),
     refusal,
   };
 }

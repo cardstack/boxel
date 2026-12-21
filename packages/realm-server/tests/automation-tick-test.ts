@@ -9,6 +9,8 @@ import {
   param,
   startAutomationRunAttempt,
   recordAIBatch,
+  recordAIBatchSubmit,
+  keepRunJournalAndBase,
   getAutomationRun,
   insertPermissions,
   query,
@@ -1010,7 +1012,10 @@ module(basename(import.meta.filename), function (hooks) {
     assert.strictEqual((await row()).state, 'active');
   });
 
-  test('a card that raises a cap above the snapshot enqueues nothing', async function (assert) {
+  // The index hook pauses an automation for an edit that asks for more than
+  // its snapshot, and the tick pauses it too, so the pause holds where the
+  // hook's sync of the edit failed (ADR 028 §1.3).
+  test('a card that raises a cap above the snapshot enqueues nothing, and pauses the automation', async function (assert) {
     await switchOn();
     card = {
       ok: true,
@@ -1018,10 +1023,74 @@ module(basename(import.meta.filename), function (hooks) {
     };
     let outcomes = await tick(NOON + 30);
     assert.deepEqual(outcomes, [
-      { kind: 'caps-raised', automationId: AUTOMATION, reason: 'caps-raised' },
+      {
+        kind: 'agreement-exceeded',
+        automationId: AUTOMATION,
+        reason: 'caps-raised',
+        paused: true,
+      },
     ]);
     assert.deepEqual(await runs(), []);
     assert.deepEqual(await queuedRuns(), []);
+    let paused = await row();
+    assert.deepEqual(
+      [paused.state, paused.pauseReason],
+      ['paused', 'caps-raised'],
+    );
+  });
+
+  test('a card that names a realm the snapshot does not pauses the automation', async function (assert) {
+    await switchOn();
+    card = {
+      ok: true,
+      declaration: declaration({
+        realms: [
+          { realm: ri('http://127.0.0.1:4444/other/'), access: 'write' },
+        ],
+      }),
+    };
+    let [outcome] = await tick(NOON + 30);
+    assert.deepEqual(
+      [
+        outcome.kind,
+        outcome.kind === 'agreement-exceeded' && outcome.reason,
+        outcome.kind === 'agreement-exceeded' && outcome.paused,
+      ],
+      ['agreement-exceeded', 'realms-changed', true],
+    );
+    assert.deepEqual(await runs(), []);
+    let paused = await row();
+    assert.deepEqual(
+      [paused.state, paused.pauseReason],
+      ['paused', 'realms-changed'],
+    );
+  });
+
+  test('a card edited back within the snapshot before the pause is no reason to pause', async function (assert) {
+    await switchOn();
+    let reads = 0;
+    let outcomes = await tickAutomations(dbAdapter, {
+      queue: publisher,
+      virtualNetwork,
+      // The claim reads the raised cap; the pause reads the card as edited
+      // back.
+      readDeclaration: async () => ({
+        ok: true,
+        declaration:
+          reads++ === 0
+            ? declaration({ caps: { ...CAPS, writes: 500 } })
+            : declaration(),
+      }),
+      now: NOON + 30,
+    });
+    assert.deepEqual(
+      outcomes.map((o) => [
+        o.kind,
+        o.kind === 'agreement-exceeded' && o.paused,
+      ]),
+      [['agreement-exceeded', false]],
+    );
+    assert.strictEqual((await row()).state, 'active');
   });
 
   test('a paused automation is not due', async function (assert) {
@@ -1580,6 +1649,100 @@ module(basename(import.meta.filename), function (hooks) {
           (await getAutomationRun(dbAdapter, run.id))?.actsAs,
           ADMIN,
           'the run acts as whoever resumed',
+        );
+      });
+
+      test('a pause while a first pass submits its batch leaves the pass to wait on it, and holds the run once it waits', async function (assert) {
+        await switchOn();
+        let submitting = await createAutomationRun(dbAdapter, {
+          automationId: AUTOMATION,
+          realm: REALM,
+          trigger: 'hourly',
+          slot: slotOf('batch_submitting'),
+          actsAs: OWNER,
+        });
+        assert.strictEqual(
+          (await startAutomationRunAttempt(dbAdapter, submitting.id, 1)).kind,
+          'run',
+        );
+        await recordAIBatchSubmit(dbAdapter, {
+          runId: submitting.id,
+          actsAs: OWNER,
+          realm: REALM,
+          automationId: AUTOMATION,
+          model: 'openai/gpt-4.1-mini',
+          requestCount: 1,
+          estimatedUsd: 0.01,
+          runAIReservation: 'reservation-submitting',
+          answerBy: new Date(Date.now() + 60_000),
+        });
+        let plain = await createAutomationRun(dbAdapter, {
+          automationId: AUTOMATION,
+          realm: REALM,
+          trigger: 'hourly',
+          slot: slotOf('batch_none'),
+          actsAs: OWNER,
+        });
+        assert.strictEqual(
+          (await startAutomationRunAttempt(dbAdapter, plain.id, 1)).kind,
+          'run',
+        );
+
+        await pauseAutomation(
+          dbAdapter,
+          { automationId: AUTOMATION, user: OWNER },
+          options(),
+        );
+
+        assert.strictEqual(
+          await stateOf(submitting),
+          'running',
+          'the pass whose submit is in flight goes on',
+        );
+        assert.strictEqual(
+          await stateOf(plain),
+          'canceled',
+          'a first pass that has submitted nothing is canceled',
+        );
+
+        // The submit's batch is recorded and its journal kept, and the pass
+        // ends on it: the run waits, and the pause holds it.
+        await recordAIBatch(dbAdapter, {
+          batchId: 'batch_submitting',
+          runId: submitting.id,
+          actsAs: OWNER,
+          realm: REALM,
+          automationId: AUTOMATION,
+          model: 'openai/gpt-4.1-mini',
+          requestCount: 1,
+          estimatedUsd: 0.01,
+          runAIReservation: 'reservation-submitting',
+          reservedCredits: 2,
+          deadline: new Date(DEADLINE),
+          expiresAt: null,
+          state: 'in_progress',
+        });
+        assert.true(
+          await keepRunJournalAndBase(dbAdapter, submitting.id, 1, [
+            {
+              method: 'resolve',
+              args: '[{"prompt":"summarize"}]',
+              customId: 'r1',
+            },
+          ]),
+          'the run is still there to keep the journal',
+        );
+        let waited = await waitAutomationRun(
+          dbAdapter,
+          submitting.id,
+          1,
+          jobInputOf(submitting),
+        );
+        assert.strictEqual(waited?.state, 'waiting');
+        assert.deepEqual(
+          await startDue(ONE + 7200),
+          [],
+          'the tick leaves the run waiting while the automation is paused',
         );
       });
 

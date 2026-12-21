@@ -154,9 +154,20 @@ export type RealmRunnerResponse =
       id: number;
       method: RealmRunnerCallMethod;
       args: unknown[];
+      // How many `callResult` messages the worker had handed the script when
+      // it made this call: a later pass replaying its journal tells from it
+      // whether the script made the call before it had every journaled
+      // answer (ADR 030 §1.6).
+      settled: number;
     }
-  // A one-way call (progress, console) that waits for no answer.
-  | { type: 'notify'; method: RealmRunnerCallMethod; args: unknown[] }
+  // A one-way call (progress, console) that waits for no answer, with the
+  // worker's `settled` count as a `call` carries it.
+  | {
+      type: 'notify';
+      method: RealmRunnerCallMethod;
+      args: unknown[];
+      settled: number;
+    }
   // How many one-way calls the run has dropped past its limit so far.
   | { type: 'dropped'; count: number }
   // The script ran until it could go no further without an answer: the ids

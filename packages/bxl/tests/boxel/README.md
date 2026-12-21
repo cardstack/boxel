@@ -20,7 +20,7 @@ rules, so a failing case name points straight at the one that broke.
 | File                        | Rules                                                                                                                    |
 | --------------------------- | ------------------------------------------------------------------------------------------------------------------------ |
 | `runtime-null-tolerance.ts` | §6 null iteration · §7 null arithmetic · §8 assertString/Number coercion · §9 startswith/endswith                        |
-| `expression-factory.ts`     | §10 jq backslash preservation · §11 mode dispatch · §11a `as` materialization and Excel-error catch                      |
+| `expression-factory.ts`     | §10 jq backslash preservation · §11 mode dispatch · §11a `as` materialization and Excel-error catch · §11b the `bxl` tag |
 | `compiler-readable.ts`      | §12 PascalCase fallback · §13 JQ_KEYWORDS guard · §16 mixed syntax                                                       |
 | `excel-error-tolerance.ts`  | Excel error sentinels surface as `null` at the `bxl()` boundary                                                          |
 | `materialize.ts`            | The `as: Cls` fallback path — `new Cls()` plus `Object.assign`, with no card runtime present                             |
@@ -28,6 +28,7 @@ rules, so a failing case name points straight at the one that broke.
 | `fielddef-threading.ts`     | Multi-stage `{ as: Cls }` threading — the insurance pipeline pattern                                                     |
 | `card-source-mutation.ts`   | The card-source mutation adapter: schema derivation, computed-field skips, relationship serialization, stale-plan safety |
 | `update-via-bxl.ts`         | The `updateViaBxl` adapter                                                                                               |
+| `linked-cards.ts`           | `createLinkedEvaluationPass` with an in-memory reader: link reads, null rules, the shared memo, computed cycles          |
 | `authoring-skill-claims.ts` | Drift guard for the `bxl-authoring` agent skill: every behavior it teaches, plus the repo paths it cites                 |
 
 ## Running

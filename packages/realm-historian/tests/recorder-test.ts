@@ -26,6 +26,7 @@ import {
 import { Semaphore } from '../src/semaphore.ts';
 import { needsBackfill } from '../src/backfill.ts';
 import { LeaseLostError } from '../src/lease.ts';
+import { expireJournal } from '../src/journal-retention.ts';
 import { DEFAULT_GROUPING_LIMITS } from '../src/grouper.ts';
 import { Historian } from '../src/historian.ts';
 import { Heartbeat } from '../src/health.ts';
@@ -53,6 +54,11 @@ import {
   type TestRealm,
 } from './helpers.ts';
 import { fsck, git } from './git-objects-test.ts';
+import {
+  setRealmHistorySink,
+  type RealmHistoryRecord,
+  type RevisionRecord as RevisionTelemetry,
+} from '../src/telemetry.ts';
 
 const HOLDER = 'recorder-test-task';
 const ALICE = '@alice:localhost';
@@ -76,6 +82,23 @@ module('recorder', (hooks) => {
   let gitDir: string;
   let fatals: Error[];
   let recorders: Recorder[];
+  let records: RealmHistoryRecord[];
+
+  // The `revision` records written, oldest first, without their timings.
+  function revisionRecords() {
+    return records
+      .filter(
+        (record): record is RevisionTelemetry => record.kind === 'revision',
+      )
+      .map((record) => {
+        let fields: Partial<RevisionTelemetry> = { ...record };
+        delete fields.commitMs;
+        delete fields.lagMs;
+        delete fields.captureMsMax;
+        delete fields.closedBy;
+        return fields;
+      });
+  }
 
   hooks.beforeEach(async () => {
     root = await mkdtemp(join(tmpdir(), 'realm-recorder-'));
@@ -89,12 +112,15 @@ module('recorder', (hooks) => {
     await holdLease(HOLDER);
     fatals = [];
     recorders = [];
+    records = [];
+    setRealmHistorySink((record) => records.push(record));
   });
 
   hooks.afterEach(async (assert) => {
     for (let recorder of recorders.splice(0)) {
       await recorder.stop();
     }
+    setRealmHistorySink(undefined);
     for (let repo of await readdir(historyRoot).catch(() => [] as string[])) {
       assert.strictEqual(
         await fsck(join(historyRoot, repo)),
@@ -530,6 +556,25 @@ module('recorder', (hooks) => {
         fingerprint: expected.changes[0].contentHash,
       });
     }
+    assert.deepEqual(
+      revisionRecords(),
+      [first, second].map((expected, index) => ({
+        kind: 'revision',
+        realm: realm.url,
+        revision: revisions[index].id,
+        subject: 'changes',
+        seqFirst: expected.seq,
+        seqLast: expected.seq,
+        operationIds: [],
+        events: 1,
+        paths: 1,
+        sizeOnly: 1,
+        superseded: 0,
+        includesSuperseded: 0,
+        partial: false,
+      })),
+      'each revision is recorded with its size-only entry',
+    );
     let paths = await pathState();
     assert.strictEqual(paths['logs/events.jsonl'].size, 1600);
     assert.strictEqual(
@@ -575,6 +620,7 @@ module('recorder', (hooks) => {
       agent: AGENT,
       room: ROOM,
       correlationId: 'tool-call-7',
+      operationId: 'op-7',
       partial: true,
       changes: [
         await put('Author/a.json', '{"a":1}', 'A'),
@@ -588,6 +634,23 @@ module('recorder', (hooks) => {
     assert.strictEqual(subjectOf(revision), 'Add 2 files in Author/');
     assert.deepEqual(revision.trailers.partial, ['true']);
     assert.deepEqual(revision.trailers.agent, [AGENT]);
+    assert.deepEqual(revisionRecords(), [
+      {
+        kind: 'revision',
+        realm: realm.url,
+        revision: revision.id,
+        subject: 'changes',
+        seqFirst: batch.seq,
+        seqLast: batch.seq,
+        operationIds: ['op-7'],
+        events: 1,
+        paths: 2,
+        sizeOnly: 0,
+        superseded: 0,
+        includesSuperseded: 0,
+        partial: true,
+      },
+    ]);
     assert.deepEqual(
       (await git(gitDir, 'ls-tree', '-r', '--name-only', revision.id))
         .trim()
@@ -800,6 +863,31 @@ module('recorder', (hooks) => {
     assert.deepEqual(revisions[2].trailers.includesSuperseded, [
       `${revisions[1].id} ${PATH}`,
     ]);
+    assert.deepEqual(
+      revisionRecords()
+        .slice(1)
+        .map(({ revision, superseded, includesSuperseded, events }) => ({
+          revision,
+          superseded,
+          includesSuperseded,
+          events,
+        })),
+      [
+        {
+          revision: revisions[1].id,
+          superseded: 1,
+          includesSuperseded: 0,
+          events: 1,
+        },
+        {
+          revision: revisions[2].id,
+          superseded: 0,
+          includesSuperseded: 1,
+          events: 1,
+        },
+      ],
+      'the superseded write and the revision that names it are counted',
+    );
   });
 
   test('a group whose content equals HEAD records no revision but moves the cursor', async (assert) => {
@@ -1039,6 +1127,45 @@ module('recorder', (hooks) => {
       secondRevision.trailers.includesSuperseded,
       [`${firstRevision.id} ${PATH}`],
       "the user's edit was settled by Bob's write, so only the AI's first patch is named",
+    );
+  });
+
+  test("a superseded path stays settled across a restart after the journal's retention deleted the events that settled it", async (assert) => {
+    let first = recorder();
+    await recordInitial(first);
+    let edit = await event({
+      author: ALICE,
+      changes: [await put(PATH, '{"v":"alice"}')],
+      occurredAt: at(0),
+    });
+    // Bob puts the first content back before the edit is captured, which
+    // settles it with no revision.
+    let restore = await event({
+      author: BOB,
+      changes: [await put(PATH, '{"v":"initial"}')],
+      occurredAt: at(300),
+    });
+    await feed(first, [edit, restore], T0 + 300 + quietPeriodMs);
+    await first.stop();
+    // T0 is older than the retention period, and the cursor has passed
+    // every event.
+    await holdLease(HOLDER);
+    assert.strictEqual(
+      await expireJournal({ db: database.db, holder: HOLDER }),
+      3,
+      'every event so far is deleted',
+    );
+
+    let restarted = recorder();
+    let patch = await aiPatch('tool-call-1', '{"v":"ai-1"}', 600);
+    await feed(restarted, [patch], T0 + 600 + quietPeriodMs);
+
+    let [, userRevision, patchRevision] = await history();
+    assert.deepEqual(userRevision.trailers.superseded, [PATH]);
+    assert.strictEqual(
+      patchRevision.trailers.includesSuperseded,
+      undefined,
+      "the user's edit was settled before its events expired, so it isn't named",
     );
   });
 

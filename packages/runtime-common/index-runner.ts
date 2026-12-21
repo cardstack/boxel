@@ -19,6 +19,7 @@ import {
   type BatchDoneResult,
   type CommitValidation,
   type CommitValidationRound,
+  type LeavesDependents,
   type IncrementalArgs,
   type IncrementalChange,
   type LooseCardResource,
@@ -66,6 +67,7 @@ import {
 } from './error.ts';
 import type { IndexingProgressEvent } from './worker.ts';
 import { progressLaneOf } from './jobs/queue-claim.ts';
+import type { Lane } from './jobs/lane-family.ts';
 import { throwIfJobReleased } from './queue.ts';
 import {
   PassHandedOff,
@@ -78,13 +80,18 @@ import {
   type DiscoverInvalidationsResult,
 } from './index-runner/discover-invalidations.ts';
 import {
+  produceIndexVisit,
   readFileForIndexing,
-  renderFileForIndexing,
   routeIndexVisitResult,
   type IndexVisitDeferredRereads,
   type IndexVisitFileRead,
   type IndexVisitRenderResult,
 } from './index-runner/visit-file.ts';
+import {
+  createBrowserIndexVisitProducer,
+  type CreateIndexVisitProducer,
+  type IndexVisitProducer,
+} from './index-runner/index-visit-producer.ts';
 import { performCardIndexing } from './index-runner/card-indexer.ts';
 import { performFileIndexing } from './index-runner/file-indexer.ts';
 import {
@@ -176,6 +183,17 @@ function nonNegativeIntFromEnv(name: string, fallback: number): number {
   return Number.isInteger(value) && value >= 0 ? value : fallback;
 }
 
+// How many dependents a pass in a writer's own lane re-indexes itself. A pass
+// whose change reaches more leaves them to a pass in the writer's fan-out
+// lane (see the constructor's `dependentsLane`), so the writer's next save
+// runs beside that fan-out instead of queueing behind it. At the few hundred
+// milliseconds a visit takes, this many fit in one read-your-writes wait
+// (`READ_INDEX_DRAIN_BUDGET_MS`), so a writer reading a card that depends on
+// what they saved usually sees it current when the pass keeps its
+// dependents. A pass queued behind slow earlier ones of the writer's can
+// outlast that wait, and the read then answers from the old rows.
+export const WRITER_PASS_DEPENDENTS_LIMIT = 25;
+
 export const VISIT_READ_AHEAD = nonNegativeIntFromEnv(
   'INDEX_VISIT_READ_AHEAD',
   DEFAULT_VISIT_READ_AHEAD,
@@ -251,6 +269,9 @@ export class IndexRunner {
   #ignoreData: Record<string, string>;
   #ignoreMap: Map<string, Ignore> | undefined;
   #prerenderer: Prerenderer;
+  // What visits each file: renders it, reads its card, and returns what its
+  // rows hold (see `IndexVisitProducer`).
+  #producer: IndexVisitProducer;
   #auth: string;
   #realmURL: URL;
   #virtualNetwork: VirtualNetwork;
@@ -299,6 +320,8 @@ export class IndexRunner {
   #aroundPeerRevisit?: <T>(revisit: () => Promise<T>) => Promise<T>;
   // See the constructor's `handoff`.
   #handoff?: PassHandoff;
+  // See the constructor's `dependentsLane`.
+  #dependentsLane?: Lane;
   // URLs this pass's commit validation added to its invalidation set, in the
   // order the rounds added them. Reported with the pass's invalidations, so
   // the event announcing the pass names them too.
@@ -367,7 +390,9 @@ export class IndexRunner {
     followUpJobArgs,
     aroundPeerRevisit,
     handoff,
+    dependentsLane,
     prerenderer,
+    createIndexVisitProducer = createBrowserIndexVisitProducer,
     auth,
     fetch,
     realmOwnerUserId,
@@ -383,6 +408,9 @@ export class IndexRunner {
     virtualNetwork: VirtualNetwork;
     ignoreData?: Record<string, string>;
     prerenderer: Prerenderer;
+    // Makes the producer that visits each file. Defaults to the browser
+    // visit; tests choose another with `indexVisitProducerNamed`.
+    createIndexVisitProducer?: CreateIndexVisitProducer;
     auth: string;
     fetch: typeof globalThis.fetch;
     realmOwnerUserId: string;
@@ -426,6 +454,15 @@ export class IndexRunner {
     // stops at the first visit boundary after the handoff, throwing
     // `PassHandedOff`.
     handoff?: PassHandoff;
+    // Where an incremental pass leaves its change's dependents when they
+    // number more than `WRITER_PASS_DEPENDENTS_LIMIT`: the pass indexes only
+    // the files it was given, and its commit enqueues a pass over the
+    // dependents in this lane (see `Batch.invalidate`'s
+    // `leavesDependentsOver`). That pass starts once this one has committed,
+    // so the dependents render against the rows it published. Without it the
+    // pass indexes every dependent itself, as it does whenever its lane isn't
+    // a writer's own.
+    dependentsLane?: Lane;
   }) {
     this.#indexWriter = indexWriter;
     this.#realmPaths = new RealmPaths(realmURL, virtualNetwork);
@@ -449,8 +486,21 @@ export class IndexRunner {
     this.#followUpJobArgs = followUpJobArgs;
     this.#aroundPeerRevisit = aroundPeerRevisit;
     this.#handoff = handoff;
+    this.#dependentsLane = dependentsLane;
     this.#prerenderer = prerenderer;
     this.#auth = auth;
+    this.#producer = createIndexVisitProducer({
+      realmURL: this.#realmURL,
+      batch: () => this.batch,
+      prerenderer: this.#prerenderer,
+      auth: this.#auth,
+      batchId: this.#batchId,
+      renderScopeRound: () => this.#renderScopeRound,
+      consumeClearCacheForRender: () => this.#consumeClearCacheForRender(),
+      consumeResetStoreForRender: () => this.#consumeResetStoreForRender(),
+      logDebug: (message) => this.#log.debug(message),
+      logWarn: (message) => this.#log.warn(message),
+    });
     this.#fetch = fetch;
     this.#realmOwnerUserId = realmOwnerUserId;
     this.#idleRenderTimeoutAbortAfter = idleRenderTimeoutAbortAfter;
@@ -713,8 +763,15 @@ export class IndexRunner {
     current: IndexRunner,
     {
       changes,
+      dependents = [],
     }: {
       changes: { url: URL; operation: 'update' | 'delete' }[];
+      // Cards to re-index because something they depend on changed (see
+      // `IncrementalArgs.dependents`). The pass visits them, but they are not
+      // its changes: a setup-phase failure records errors only for the
+      // changes, since a dependent's own file is unchanged and its row still
+      // describes it.
+      dependents?: URL[];
     },
   ): Promise<IncrementalResult> {
     current.#dependencyResolver.reset();
@@ -807,7 +864,9 @@ export class IndexRunner {
     // prerender-server affinity rather than leaking them.
     try {
       try {
-        await current.batch.invalidate(urls);
+        await current.batch.invalidate([...urls, ...dependents], {
+          leavesDependents: current.#leavesDependents(),
+        });
         discoverMs = Date.now() - discoverStart;
         current.#notifyInvalidationsReady(
           current.batch.invalidations,
@@ -993,6 +1052,25 @@ export class IndexRunner {
         ...(swapMs !== undefined ? { swapMs } : {}),
         ...(swapCommit ?? {}),
       },
+    };
+  }
+
+  // How this pass leaves a wide fan-out to the pass its commit enqueues (see
+  // the constructor's `dependentsLane`): one with no callers, which
+  // announces itself when it lands, as a commit's follow-up does.
+  #leavesDependents(): LeavesDependents | undefined {
+    let lane = this.#dependentsLane;
+    let followUpJobArgs = this.#followUpJobArgs;
+    if (!lane || !followUpJobArgs) {
+      return undefined;
+    }
+    return {
+      over: WRITER_PASS_DEPENDENTS_LIMIT,
+      lane,
+      jobArgs: (urls) => ({
+        ...followUpJobArgs([], this.#ignoreData),
+        dependents: urls,
+      }),
     };
   }
 
@@ -1258,21 +1336,15 @@ export class IndexRunner {
       if (read.status === 'skipped') {
         return { status: 'skipped' };
       }
-      let result = await renderFileForIndexing({
+      let result = await produceIndexVisit({
+        producer: this.#producer,
         url,
         realmURL: this.#realmURL,
         fileRead: read.read,
         claimedAt,
-        batch: this.batch,
+        definitions: this.#definitionLookup,
         jobInfo: this.#jobInfo,
-        jobPriority: this.#jobPriority,
-        auth: this.#auth,
-        batchId: this.#batchId,
-        renderScopeRound: this.#renderScopeRound,
-        prerenderer: this.#prerenderer,
-        consumeClearCacheForRender: () => this.#consumeClearCacheForRender(),
-        consumeResetStoreForRender: () => this.#consumeResetStoreForRender(),
-        logDebug: (message) => this.#log.debug(message),
+        priority: this.#jobPriority,
         logWarn: (message) => this.#log.warn(message),
       });
       return { status: 'rendered', result };
@@ -1502,7 +1574,7 @@ export class IndexRunner {
     // A transport-level failure of the visit — its prerender-server request
     // timing out/aborting, or a reader/network error — never reaches
     // performCardIndexing/performFileIndexing's own error-entry construction:
-    // renderFileForIndexing rejects before `#finishVisit` routes it. (HTML
+    // the visit's producer rejects before `#finishVisit` routes it. (HTML
     // prerendering is a separate job; the request here is the index pass's own
     // visit.) Left uncaught, one file's failure propagates out of the
     // fromScratch/incremental visit loop, skips batch.done(), and discards
@@ -1686,6 +1758,18 @@ export class IndexRunner {
 
   get realmURL() {
     return this.#realmURL;
+  }
+
+  // When the pass's commit published its rows (see `Batch.committedAt`), or
+  // undefined before it commits.
+  get committedAt(): number | undefined {
+    return this.#batch?.committedAt;
+  }
+
+  // The id of the pass's batch, which its `realm_index_commits` row carries,
+  // or undefined before the pass has a batch.
+  get passId(): string | undefined {
+    return this.#batch?.passId;
   }
 
   private async getModuleCacheContext() {

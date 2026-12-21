@@ -2,6 +2,7 @@ import QUnit from 'qunit';
 const { module, test } = QUnit;
 import { basename } from 'path';
 import { SupportedMimeType } from '@cardstack/runtime-common';
+import { RUN_JOURNAL_PATH } from '@cardstack/runtime-common/automation-run-journal';
 import {
   AI_BATCH_CALLBACK_PATH,
   AI_BATCHES_PATH,
@@ -70,6 +71,31 @@ const SERVER_PROBES: ServerProbe[] = [
     method: 'GET',
     path: '/_user-realms',
     accept: SupportedMimeType.JSONAPI,
+  },
+  {
+    label: 'GET /_connect-status (anyone)',
+    lands: 'GET /_connect-status',
+    method: 'GET',
+    path: '/_connect-status?site=http://nowhere.example/',
+    accept: SupportedMimeType.JSON,
+  },
+  {
+    label: 'POST /_connect-preview (read, the secure window)',
+    lands: 'POST /_connect-preview',
+    method: 'POST',
+    path: '/_connect-preview',
+    accept: SupportedMimeType.JSON,
+    contentType: SupportedMimeType.JSON,
+    body: 'not json',
+  },
+  {
+    label: 'POST /_connect-code (write, the secure window)',
+    lands: 'POST /_connect-code',
+    method: 'POST',
+    path: '/_connect-code',
+    accept: SupportedMimeType.JSON,
+    contentType: SupportedMimeType.JSON,
+    body: 'not json',
   },
   {
     label: 'GET /_archived-realms (read)',
@@ -179,6 +205,13 @@ const SERVER_PROBES: ServerProbe[] = [
     body: '{}',
   },
   {
+    // A run's reads of its batch path, which Clear admits at read.
+    label: `GET ${RUN_JOURNAL_PATH}`,
+    lands: `GET ${RUN_JOURNAL_PATH}`,
+    method: 'GET',
+    path: RUN_JOURNAL_PATH,
+  },
+  {
     label: `POST ${OAUTH_SIGN_IN_TOKEN_PATH} (sign in as you)`,
     lands: `POST ${OAUTH_SIGN_IN_TOKEN_PATH}`,
     method: 'POST',
@@ -244,8 +277,8 @@ const SERVER_PROBES: ServerProbe[] = [
     origin: SECURE_ORIGIN,
   },
   {
-    // A delivery without a `stripe-signature` header is answered 500 for
-    // every credential: the handler throws on the missing header.
+    // A delivery without a `stripe-signature` header is refused 400 for
+    // every credential: the handler checks the signature itself.
     label: 'POST /_stripe-webhook',
     lands: 'POST /_stripe-webhook',
     method: 'POST',
@@ -374,6 +407,15 @@ const REALM_SCOPED_SERVER_PROBES: ServerProbe[] = [
     accept: SupportedMimeType.JSONAPI,
   },
   {
+    // A declared procedure: the server clears the caller to administer the
+    // realm before the procedure runs.
+    label: 'GET /_host-urls/visitor-access (realm-owner)',
+    lands: 'GET /_host-urls/visitor-access',
+    method: 'GET',
+    path: '/_host-urls/visitor-access?realm=<realm-encoded>',
+    accept: SupportedMimeType.JSONAPI,
+  },
+  {
     // Names the realm's published copy; the realm's administrators read it.
     lands: 'GET /_publish-progress',
     label: 'GET /_publish-progress (realm-owner of the source realm)',
@@ -398,6 +440,30 @@ const REALM_SCOPED_SERVER_PROBES: ServerProbe[] = [
     accept: SupportedMimeType.CardJson,
     contentType: SupportedMimeType.JSON,
     body: (realmURL) => JSON.stringify({ realms: [realmURL] }),
+  },
+  {
+    // The automations of the realm waiting on the caller's key approvals,
+    // which only the realm's direct writers read.
+    label: 'GET /_key-bindings/waiting (direct writer)',
+    lands: 'GET /_key-bindings/waiting',
+    method: 'GET',
+    path: '/_key-bindings/waiting?realm=<realm-encoded>',
+    accept: SupportedMimeType.JSONAPI,
+  },
+  {
+    // The realm is read from the body, then Clear admits the caller at read
+    // on it; the rest of the body is read only after, so a caller it admits
+    // is answered 400 for naming no card.
+    label: 'POST /_capture (read)',
+    lands: 'POST /_capture',
+    method: 'POST',
+    path: '/_capture',
+    accept: SupportedMimeType.JSONAPI,
+    contentType: SupportedMimeType.JSONAPI,
+    body: (realmURL) =>
+      JSON.stringify({
+        data: { type: 'capture', attributes: { realmURL, format: 'isolated' } },
+      }),
   },
   {
     label: 'GET /_download-realm',

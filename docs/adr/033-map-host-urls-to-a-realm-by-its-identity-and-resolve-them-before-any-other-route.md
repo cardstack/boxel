@@ -14,6 +14,7 @@ scope:
   - packages/postgres/migrations/*_add-realm-host-urls.js
   - packages/realm-server/routes.ts
   - packages/realm-server/handlers/handle-search.ts
+  - packages/realm-server/realm-procedures/procedures/search-entries.ts
   - packages/realm-server/lib/index-html-injection.ts
   - packages/runtime-common/index-runner/prerender-html-visit.ts
   - packages/runtime-common/index-writer.ts
@@ -67,6 +68,9 @@ process. A process that caches host URLs MUST drop a host's entries when a
 change to that host is announced. It MUST NOT keep an entry for longer than a
 fixed time without reading the table again, so a lost announcement cannot keep
 a stale entry. A removed host URL MUST answer 404, and MUST NOT redirect.
+A page on a host that a host URL can be on (§1.6), which names no host URL
+and no realm, MUST answer 404, and MUST NOT be stored by a cache, so that a
+host URL added there later is served when its request returns.
 When a removed host URL's address is also a published realm's URL, removing
 the host URL MUST also remove that published realm, so that the lookup by URL
 cannot serve it. Deleting a realm MUST delete its host URLs.
@@ -92,6 +96,9 @@ documents and files (ADR 002). Prerendered HTML is the one exception, as
 where a request enters the realm server, where a response leaves it, or where
 §1.8 renders HTML. A response on a host URL MUST name that host URL wherever
 it would name the realm's URL or its canonical host URL, except as §1.4 says.
+A `/_federated-search` that names a realm by one of its host URLs MUST be
+answered for that realm as the realm's own search on that host URL is: its
+request translated to the realm's URL, and its response to the host URL.
 A response that serves a file's stored bytes, as a card-source read does,
 MUST NOT be translated, so that a client that writes the file back writes
 what the realm holds. A validator on a host URL MUST change when the

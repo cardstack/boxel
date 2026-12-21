@@ -120,9 +120,10 @@ Playwright bundles a frozen Chrome-for-Testing build. It changes only when
 Playwright releases, and it never receives the incremental security releases
 Chrome ships between those releases. The catalog resolves `@playwright/test` to
 1.61.0, which bundles Chrome 149.0.7827.55, and Puppeteer 25.2.1 bundles Chrome
-150.0.7871.24. The prerender image refuses to build below 156.0.8078.79. The
-repository already has a floor for a browser that renders realm content; the
-bundled browsers run six and seven majors below it. Almost every Chrome stable
+150.0.7871.24. The prerender image refuses to build below its
+`CHROME_MIN_VERSION`. The repository already has a floor for a browser that
+renders realm content; the bundled browsers run several majors below it, and
+fall further behind with every raise. Almost every Chrome stable
 release fixes a security bug, so §1.4 ties the floor to the High and Critical
 ones, which keeps raising it a bounded duty.
 

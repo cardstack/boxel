@@ -9,6 +9,10 @@ import {
 
 import { createTokenRequestHandler } from '@cardstack/host/utils/auth-service-worker-registration';
 import { SessionLocalStorageKey } from '@cardstack/host/utils/local-storage-keys';
+import {
+  holdSharedSessions,
+  releaseSharedSessions,
+} from '@cardstack/host/utils/realm-sessions';
 
 // Test the auth service worker's fetch interception logic by simulating
 // the SW environment. The actual SW is at public/auth-service-worker.js.
@@ -245,6 +249,11 @@ function createServiceWorkerEnv(
     }
   }
 
+  // The on-miss branch mirrors the page's answer to the worker's ask for a
+  // request whose tokenless answer isn't a success. The worker's race of that
+  // ask against the tokenless request is exercised against the shipped worker
+  // in the module at the bottom.
+  //
   // Returns:
   //   - Request: the SW would respondWith fetch of this authed Request
   //   - Response: the `_capture/` absorption loop ran the network via
@@ -1147,6 +1156,29 @@ module(
       assert.deepEqual(reauthCalls, [], 'reauthenticate not invoked');
     });
 
+    test('a tab another tab switched away from answers for no account', async function (assert) {
+      window.localStorage.setItem(
+        SessionLocalStorageKey,
+        JSON.stringify({ 'http://realm/': 'new-account-session' }),
+      );
+      let posted: PostedMessage[] = [];
+      let { deps, reauthCalls } = makeDeps({
+        realmOf: () => 'http://realm/',
+        reauthenticate: async () => 'new-account-refresh',
+      });
+      holdSharedSessions();
+      try {
+        await createTokenRequestHandler(deps)(
+          makeEvent('http://realm/img.png', posted),
+        );
+      } finally {
+        releaseSharedSessions();
+      }
+
+      assert.deepEqual(posted, [{}]);
+      assert.deepEqual(reauthCalls, [], 'reauthenticate not invoked');
+    });
+
     // A JWT-shaped token with the given payload; only its payload is read.
     function tokenWithClaims(claims: Record<string, unknown>) {
       return `header.${btoa(JSON.stringify(claims))}.signature`;
@@ -1359,12 +1391,18 @@ module('Unit | auth-service-worker | shipped worker', function () {
       buildRequest: () => Request,
     ) => Promise<Response>;
     CAPTURE_RETRY_BUDGET_MS: number;
-    dispatchMessage: (data: unknown) => void;
+    // `source` stands for the client that posted the message.
+    dispatchMessage: (data: unknown, source?: { id: string }) => void;
     // Drives the shipped fetch listener; resolves with the Response the SW
     // would respondWith, or 'pass-through' when the listener declined to
-    // intercept.
-    dispatchFetch: (request: Request) => Promise<Response | 'pass-through'>;
+    // intercept. `clientId` is the requesting tab's.
+    dispatchFetch: (
+      request: Request,
+      clientId?: string,
+    ) => Promise<Response | 'pass-through'>;
     fetched: Request[];
+    // The page's asks for a token, by request URL.
+    asked: string[];
     // Virtual-clock sleep log: the worker's `setTimeout`/`Date` are bound to
     // a clock that sleeps advance instantly, so budget arithmetic runs
     // against shipped bytes without holding real time.
@@ -1372,26 +1410,39 @@ module('Unit | auth-service-worker | shipped worker', function () {
   }
 
   async function loadShippedWorker(
-    networkResponses: Response[],
+    // A pending promise stands for a request the network hasn't answered.
+    networkResponses: (Response | Promise<Response>)[],
     opts: {
       // The controlling page's reply when the worker asks it for a token.
       // With it, the worker runs on real timers, since its ask waits on a
       // timer it races the page's reply against.
       answerTokenRequest?: (requestURL: string) => unknown;
+      // A controlling page that never answers the worker's ask, as a
+      // published site's page doesn't before the app boots. The worker's
+      // timers never fire, so only an answer that doesn't wait on the ask
+      // settles.
+      silentPage?: boolean;
     } = {},
   ): Promise<ShippedWorker> {
     let source = await (await fetch('/auth-service-worker.js')).text();
     let listeners = new Map<string, ((event: unknown) => void)[]>();
-    let { answerTokenRequest } = opts;
-    let page = answerTokenRequest
-      ? {
-          type: 'window',
-          postMessage: (
-            message: { requestURL: string },
-            [port]: MessagePort[],
-          ) => port.postMessage(answerTokenRequest(message.requestURL)),
-        }
-      : undefined;
+    let { answerTokenRequest, silentPage } = opts;
+    let asked: string[] = [];
+    let page =
+      answerTokenRequest || silentPage
+        ? {
+            type: 'window',
+            postMessage: (
+              message: { requestURL: string },
+              [port]: MessagePort[],
+            ) => {
+              asked.push(message.requestURL);
+              if (answerTokenRequest) {
+                port.postMessage(answerTokenRequest(message.requestURL));
+              }
+            },
+          }
+        : undefined;
     let selfStub = {
       addEventListener: (type: string, fn: (event: unknown) => void) => {
         let list = listeners.get(type) ?? [];
@@ -1408,7 +1459,12 @@ module('Unit | auth-service-worker | shipped worker', function () {
     let fetched: Request[] = [];
     // Bound over the worker source's free `fetch` identifier, so the shipped
     // absorption loop fetches from this queue.
-    let fetchStub = async (request: Request) => {
+    // A fetch whose signal is already aborted rejects without taking a
+    // response, as the browser's does.
+    let fetchStub = async (request: Request, init?: RequestInit) => {
+      if (init?.signal?.aborted) {
+        throw new DOMException('The operation was aborted.', 'AbortError');
+      }
       fetched.push(request);
       let next = networkResponses.shift();
       if (!next) {
@@ -1428,6 +1484,7 @@ module('Unit | auth-service-worker | shipped worker', function () {
       return 0;
     }) as unknown as typeof setTimeout;
     let dateStub = { now: () => clock };
+    let neverFiringSetTimeout = (() => 0) as unknown as typeof setTimeout;
     // The worker source declares its helpers at (function-body) top level, so
     // appending a return statement exposes them without any module plumbing —
     // a classic `public/` SW cannot be imported as ESM.
@@ -1443,8 +1500,12 @@ module('Unit | auth-service-worker | shipped worker', function () {
     let exported = factory(
       selfStub,
       fetchStub,
-      answerTokenRequest ? setTimeout : setTimeoutStub,
-      answerTokenRequest ? Date : dateStub,
+      answerTokenRequest
+        ? setTimeout
+        : silentPage
+          ? neverFiringSetTimeout
+          : setTimeoutStub,
+      answerTokenRequest || silentPage ? Date : dateStub,
     ) as Pick<
       ShippedWorker,
       | 'isCaptureRoute'
@@ -1455,17 +1516,18 @@ module('Unit | auth-service-worker | shipped worker', function () {
     return {
       ...exported,
       fetched,
+      asked,
       sleeps,
-      dispatchMessage: (data: unknown) => {
+      dispatchMessage: (data: unknown, source?: { id: string }) => {
         for (let fn of listeners.get('message') ?? []) {
-          fn({ data });
+          fn({ data, source });
         }
       },
-      dispatchFetch: async (request: Request) => {
+      dispatchFetch: async (request: Request, clientId = '') => {
         let responded: Promise<Response> | undefined;
         let event = {
           request,
-          clientId: '',
+          clientId,
           respondWith: (promise: Promise<Response>) => {
             responded = promise;
           },
@@ -1634,16 +1696,43 @@ module('Unit | auth-service-worker | shipped worker', function () {
     );
     assert.strictEqual(sw.fetched.length, 1, 'no retry outside _capture/');
   });
+  test('shipped worker attaches no session to a tab another tab switched away from', async function (assert) {
+    let sw = await loadShippedWorker([new Response(null, { status: 200 })]);
+    sw.dispatchMessage({
+      type: 'set-realm-token',
+      realmURL: 'http://localhost:4201/user/realm/',
+      token: 'new-account-session',
+    });
+    sw.dispatchMessage({ type: 'hold-client' }, { id: 'held-tab' });
+
+    assert.strictEqual(
+      await sw.dispatchFetch(
+        new Request('http://localhost:4201/user/realm/images/a.png'),
+        'held-tab',
+      ),
+      'pass-through',
+      'the held tab’s request goes out untouched',
+    );
+    await sw.dispatchFetch(
+      new Request('http://localhost:4201/user/realm/images/a.png'),
+      'other-tab',
+    );
+    assert.deepEqual(
+      sw.fetched.map((request) => request.headers.get('Authorization')),
+      ['Bearer new-account-session'],
+      'another tab’s request still gets the session',
+    );
+  });
+
   test('shipped worker uses a token the page gives for one request only, and keeps none', async function (assert) {
-    let asked: string[] = [];
     let sw = await loadShippedWorker(
       [
+        new Response(null, { status: 401 }),
         new Response(null, { status: 200 }),
         new Response(null, { status: 200 }),
       ],
       {
-        answerTokenRequest: (requestURL) => {
-          asked.push(requestURL);
+        answerTokenRequest: () => {
           return {
             realmURL: 'http://localhost:4201/user/realm/',
             token: 'tab-token',
@@ -1661,7 +1750,7 @@ module('Unit | auth-service-worker | shipped worker', function () {
     );
 
     assert.deepEqual(
-      asked,
+      sw.asked,
       [
         'http://localhost:4201/user/realm/images/a.png',
         'http://localhost:4201/user/realm/images/b.png',
@@ -1670,21 +1759,20 @@ module('Unit | auth-service-worker | shipped worker', function () {
     );
     assert.deepEqual(
       sw.fetched.map((request) => request.headers.get('Authorization')),
-      ['Bearer tab-token', 'Bearer tab-token'],
-      'each request carries the token the page gave for it',
+      [null, 'Bearer tab-token', 'Bearer tab-token'],
+      'once the page has given a token for one request, the next asks first and goes out once with its token',
     );
   });
 
   test('shipped worker keeps a token the page gives without limiting it', async function (assert) {
-    let asked: string[] = [];
     let sw = await loadShippedWorker(
       [
+        new Response(null, { status: 401 }),
         new Response(null, { status: 200 }),
         new Response(null, { status: 200 }),
       ],
       {
-        answerTokenRequest: (requestURL) => {
-          asked.push(requestURL);
+        answerTokenRequest: () => {
           return {
             realmURL: 'http://localhost:4201/user/realm/',
             token: 'session-token',
@@ -1701,13 +1789,206 @@ module('Unit | auth-service-worker | shipped worker', function () {
     );
 
     assert.deepEqual(
-      asked,
+      sw.asked,
       ['http://localhost:4201/user/realm/images/a.png'],
       'the second request uses the kept token',
     );
     assert.deepEqual(
       sw.fetched.map((request) => request.headers.get('Authorization')),
-      ['Bearer session-token', 'Bearer session-token'],
+      [null, 'Bearer session-token', 'Bearer session-token'],
     );
+  });
+
+  // Resolves with what the worker answers, or with 'still waiting' once a
+  // second has passed with no answer.
+  async function answerWithin(
+    answer: Promise<Response | 'pass-through'>,
+  ): Promise<Response | 'pass-through' | 'still waiting'> {
+    return Promise.race([
+      answer,
+      new Promise<'still waiting'>((resolve) =>
+        setTimeout(() => resolve('still waiting'), 1000),
+      ),
+    ]);
+  }
+
+  test('shipped worker answers a tokenless success without waiting on a page that never answers', async function (assert) {
+    let sw = await loadShippedWorker([new Response('photo', { status: 200 })], {
+      silentPage: true,
+    });
+
+    let result = await answerWithin(
+      sw.dispatchFetch(new Request('https://site.example/images/hero.jpg')),
+    );
+
+    assert.ok(result instanceof Response, 'the worker answered');
+    assert.strictEqual((result as Response).status, 200);
+    assert.strictEqual(await (result as Response).text(), 'photo');
+    assert.deepEqual(
+      sw.asked,
+      ['https://site.example/images/hero.jpg'],
+      'the page was asked for a token',
+    );
+    assert.strictEqual(
+      sw.fetched[0].headers.get('Authorization'),
+      null,
+      'the request went out without one',
+    );
+  });
+
+  test('shipped worker waits on the page for a tokenless 401', async function (assert) {
+    let sw = await loadShippedWorker([new Response(null, { status: 401 })], {
+      silentPage: true,
+    });
+
+    let result = await answerWithin(
+      sw.dispatchFetch(new Request('https://site.example/images/hero.jpg')),
+    );
+
+    assert.strictEqual(
+      result,
+      'still waiting',
+      'a refusal waits for the page, which may have a token',
+    );
+  });
+
+  test('shipped worker answers with the tokenless 401 when the page has no token', async function (assert) {
+    let sw = await loadShippedWorker([new Response(null, { status: 401 })], {
+      answerTokenRequest: () => ({}),
+    });
+
+    let result = await answerWithin(
+      sw.dispatchFetch(
+        new Request('http://localhost:4201/user/realm/images/a.png'),
+      ),
+    );
+
+    assert.strictEqual((result as Response).status, 401);
+    assert.strictEqual(sw.fetched.length, 1, 'the request went out once');
+  });
+
+  test('shipped worker waits on the page for an opaque answer, whose status it cannot read', async function (assert) {
+    // A Response built in a page can't be opaque, so the network answers
+    // with the fields an opaque response has.
+    let opaque = { ok: false, status: 0, type: 'opaque' } as Response;
+    let sw = await loadShippedWorker([opaque], { silentPage: true });
+
+    let result = await answerWithin(
+      sw.dispatchFetch(new Request('https://cdn.example/photo.jpg')),
+    );
+
+    assert.strictEqual(result, 'still waiting');
+  });
+
+  test('shipped worker stops a tokenless capture loop once the page gives a token', async function (assert) {
+    let sw = await loadShippedWorker(
+      [
+        new Response(null, { status: 503, headers: { 'Retry-After': '0' } }),
+        new Response('authorized capture', { status: 200 }),
+        new Response('tokenless capture', { status: 200 }),
+      ],
+      {
+        answerTokenRequest: () => ({
+          realmURL: 'http://localhost:4201/other/realm/',
+          token: 'session-token',
+        }),
+      },
+    );
+    // A token for another realm on the same origin makes it a known realm
+    // origin, so a tokenless capture request there absorbs 503s.
+    sw.dispatchMessage({
+      type: 'set-realm-token',
+      realmURL: 'http://localhost:4201/user/realm/',
+      token: 'seed',
+    });
+
+    let result = await answerWithin(
+      sw.dispatchFetch(
+        new Request('http://localhost:4201/other/realm/_capture/Card/1.png'),
+      ),
+    );
+    assert.strictEqual(await (result as Response).text(), 'authorized capture');
+
+    // The tokenless loop's next attempt is due a second after its 503.
+    await new Promise((resolve) => setTimeout(resolve, 1200));
+    assert.deepEqual(
+      sw.fetched.map((request) => request.headers.get('Authorization')),
+      [null, 'Bearer session-token'],
+      'the tokenless loop made no attempt after the token arrived',
+    );
+  });
+
+  test('shipped worker sends a request again with a token the page gives before the network answers', async function (assert) {
+    let sw = await loadShippedWorker(
+      [new Promise<Response>(() => {}), new Response(null, { status: 200 })],
+      {
+        answerTokenRequest: () => ({
+          realmURL: 'http://localhost:4201/user/realm/',
+          token: 'session-token',
+        }),
+      },
+    );
+
+    let result = await answerWithin(
+      sw.dispatchFetch(
+        new Request('http://localhost:4201/user/realm/images/a.png'),
+      ),
+    );
+
+    assert.strictEqual((result as Response).status, 200);
+    assert.deepEqual(
+      sw.fetched.map((request) => request.headers.get('Authorization')),
+      [null, 'Bearer session-token'],
+    );
+  });
+
+  test('shipped worker leaves pages, scripts and stylesheets it holds no token for to the browser', async function (assert) {
+    let sw = await loadShippedWorker([], { silentPage: true });
+
+    for (let { mode, destination } of [
+      { mode: 'navigate', destination: 'document' },
+      { mode: 'no-cors', destination: 'script' },
+      { mode: 'no-cors', destination: 'style' },
+    ]) {
+      // A Request built in a page can't carry a navigation mode or a
+      // destination, so the worker gets the fields it reads.
+      let request = {
+        method: 'GET',
+        url: `https://site.example/${destination}`,
+        headers: new Headers(),
+        mode,
+        destination,
+      } as unknown as Request;
+      assert.strictEqual(
+        await sw.dispatchFetch(request),
+        'pass-through',
+        `a ${destination} request is not intercepted`,
+      );
+    }
+    assert.deepEqual(sw.asked, [], 'the page was never asked');
+    assert.strictEqual(sw.fetched.length, 0);
+  });
+
+  test('shipped worker still asks the page for a stylesheet from a realm origin', async function (assert) {
+    let sw = await loadShippedWorker([new Response(null, { status: 401 })], {
+      silentPage: true,
+    });
+    sw.dispatchMessage({
+      type: 'set-realm-token',
+      realmURL: 'http://localhost:4201/user/realm/',
+      token: 'seed',
+    });
+
+    let request = {
+      method: 'GET',
+      url: 'http://localhost:4201/other/realm/theme.css',
+      headers: new Headers(),
+      mode: 'no-cors',
+      destination: 'style',
+    } as unknown as Request;
+    let result = await answerWithin(sw.dispatchFetch(request));
+
+    assert.strictEqual(result, 'still waiting', 'the request is intercepted');
+    assert.deepEqual(sw.asked, ['http://localhost:4201/other/realm/theme.css']);
   });
 });

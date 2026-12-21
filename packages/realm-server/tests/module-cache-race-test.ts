@@ -2344,7 +2344,7 @@ module(basename(import.meta.filename), function () {
 
   // Regression coverage for the persist-after-invalidate race in
   // Realm.#sourceCache — the source-read analogue of the
-  // #transpiledModuleCache race above. getSourceOrRedirect reads bytes from
+  // #transpiledModuleCache race above. The source read reads bytes from
   // disk under an await, then writes #sourceCache. If invalidateCache fires
   // inside that window — e.g. a DELETE removing the file while a worker's
   // indexing fetch of the same source is still in flight — the in-flight

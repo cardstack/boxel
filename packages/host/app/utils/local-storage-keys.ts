@@ -11,6 +11,10 @@ export const CodeModePanelHeights = 'code-mode-panel-heights';
 export const ModuleInspectorSelections = 'code-mode-panel-selections';
 export const SessionLocalStorageKey = 'boxel-session';
 export const RealmServerSessionLocalStorageKey = 'boxel-realm-server-session';
+export const ConnectSessionLocalStorageKey = 'boxel-connect-session';
+export const ConnectDeviceLocalStorageKey = 'boxel-connect-device';
+export const ConnectNonceSessionStorageKey = 'boxel-connect-nonce';
+export const ConnectFailedSessionStorageKey = 'boxel-connect-failed';
 export const AiAssistantMessageDrafts = 'ai-assistant-message-drafts';
 export const AiAssistantPendingSends = 'ai-assistant-pending-sends';
 export const PlaygroundSelections = 'playground-selections';
@@ -18,6 +22,8 @@ export const SpecSelection = 'spec-selection';
 export const RecentCards = 'recent-cards';
 export const RecentFiles = 'recent-files';
 export const ScrollPositions = 'scroll-positions';
+// The workspace last picked in the file chooser dialog.
+export const FileChooserLastRealm = 'file-chooser-realm';
 
 export function clearLocalStorage(storage: Storage | undefined) {
   storage?.removeItem(CurrentRoomIdPersistenceKey);
@@ -34,4 +40,5 @@ export function clearLocalStorage(storage: Storage | undefined) {
   storage?.removeItem(AiAssistantMessageDrafts);
   storage?.removeItem(AiAssistantPendingSends);
   storage?.removeItem(AiAssistantOpen);
+  storage?.removeItem(FileChooserLastRealm);
 }

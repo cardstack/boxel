@@ -5,6 +5,8 @@ import { Agent } from 'undici';
 // (packages/runtime-common/realm-history.ts), which pulls in more of
 // runtime-common than the CLI type-checks, so the names are repeated here.
 export const WRITE_CHANNEL_HEADER = 'X-Boxel-Write-Channel';
+export const PUSH_ID_HEADER = 'X-Boxel-Push-Id';
+export const PUSH_FINAL_HEADER = 'X-Boxel-Push-Final';
 
 // fetch gives up on a response whose headers haven't arrived within five
 // minutes. A realm answers a write only once it has written every file in it,

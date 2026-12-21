@@ -9,6 +9,7 @@ import {
   IndexWriter,
   Worker,
   rri,
+  SupportedMimeType,
   type LooseSingleCardDocument,
   type QueuePublisher,
   type Realm,
@@ -49,12 +50,26 @@ const OTHER_WRITER = '@other-writer:localhost';
 // held pass.
 const SAVE_BUDGET_MS = 60_000;
 
+// The realm's read-your-writes budget, shortened so a module pass outlives it
+// within a test.
+const READ_DRAIN_BUDGET_MS = 3_000;
+
+// A request that does not wait on the held pass answers well inside this; one
+// that waits out the read budget does not.
+const NO_WAIT_CEILING_MS = 2_000;
+
 const studentGts = `
   import { contains, field, CardDef } from "@cardstack/base/card-api";
   import StringField from "@cardstack/base/string";
+  import { operation } from "@cardstack/base/operations";
 
   export class Student extends CardDef {
     @field name = contains(StringField);
+
+    @operation static rename = {
+      base: 'transform',
+      set: { name: 'Renamed' },
+    };
   }
 `;
 
@@ -62,10 +77,16 @@ const studentGts = `
 const studentWithGradeGts = `
   import { contains, field, CardDef } from "@cardstack/base/card-api";
   import StringField from "@cardstack/base/string";
+  import { operation } from "@cardstack/base/operations";
 
   export class Student extends CardDef {
     @field name = contains(StringField);
     @field grade = contains(StringField);
+
+    @operation static rename = {
+      base: 'transform',
+      set: { name: 'Renamed' },
+    };
   }
 `;
 
@@ -75,6 +96,22 @@ const honorsGts = `
   import { Student } from "./student";
 
   export class Honors extends Student {}
+`;
+
+// A card type with nothing to do with Student, carrying a transform.
+const noteGts = `
+  import { contains, field, CardDef } from "@cardstack/base/card-api";
+  import StringField from "@cardstack/base/string";
+  import { operation } from "@cardstack/base/operations";
+
+  export class Note extends CardDef {
+    @field status = contains(StringField);
+
+    @operation static archive = {
+      base: 'transform',
+      set: { status: 'archived' },
+    };
+  }
 `;
 
 function honorsDoc(
@@ -183,7 +220,16 @@ module(basename(import.meta.filename), function () {
         'student-3.json': studentDoc({ name: 'Ringo' }),
         'honors.gts': honorsGts,
         'honors-1.json': honorsDoc({ name: 'Hassan' }),
+        'note.gts': noteGts,
+        'note-1.json': {
+          data: {
+            type: 'card',
+            attributes: { status: 'open' },
+            meta: { adoptsFrom: { module: rri('./note'), name: 'Note' } },
+          },
+        },
       },
+      readIndexDrainBudgetMs: READ_DRAIN_BUDGET_MS,
       onRealmSetup(args: {
         testRealm: Realm;
         request: SuperTest<Test>;
@@ -554,6 +600,496 @@ module(basename(import.meta.filename), function () {
         (await changed).status,
         204,
         'the module removal succeeded',
+      );
+    });
+
+    // One `/_atomic` that changes the module and adds a card built on the
+    // module's new field, as a deploy pushes them.
+    function mixedAtomic(): Promise<{
+      status: number;
+      text: string;
+      body: { errors?: { status: number }[] };
+    }> {
+      return request
+        .post('/_atomic')
+        .set('Accept', SupportedMimeType.JSONAPI)
+        .set('Authorization', auth(AUTHOR))
+        .send(
+          JSON.stringify({
+            'atomic:operations': [
+              {
+                op: 'update',
+                href: './student.gts',
+                data: {
+                  type: 'source',
+                  attributes: { content: studentWithGradeGts },
+                  meta: {},
+                },
+              },
+              {
+                op: 'add',
+                href: './student-4.json',
+                data: studentDoc({ name: 'Paloma', grade: 'B' }, realmURL.href)
+                  .data,
+              },
+            ],
+          }),
+        )
+        .then((response) => response);
+    }
+
+    test("a batch writing a module and a card of its new definition lands whole and answers before the module's fan-out", async function (assert) {
+      assert.timeout(240_000);
+      let { lane, changed } = await startHeldModuleChange(mixedAtomic);
+
+      let answered = await withinBudget(changed);
+      assert.ok(
+        answered,
+        `the batch answered while its module's pass was held (budget ${SAVE_BUDGET_MS} ms)`,
+      );
+      assert.strictEqual(
+        answered?.status,
+        201,
+        `the batch succeeded: ${answered?.text}`,
+      );
+      assert.deepEqual(
+        await storedFields('/student-4.json'),
+        { name: 'Paloma', grade: 'B' },
+        "the batch's card was written with the module, serialized against its new definition",
+      );
+      assert.deepEqual(
+        (await fanOutJobsIn(dbAdapter, lane)).map(({ status }) => status),
+        ['unfulfilled'],
+        "the batch's one index pass was still held",
+      );
+
+      let retried = await withinBudget(mixedAtomic());
+      assert.strictEqual(
+        retried?.status,
+        201,
+        `a retry of the same batch succeeds rather than refusing its add of a card that now exists: ${retried?.text}`,
+      );
+
+      let conflicting = await request
+        .post('/_atomic')
+        .set('Accept', SupportedMimeType.JSONAPI)
+        .set('Authorization', auth(OTHER_WRITER))
+        .send(
+          JSON.stringify({
+            'atomic:operations': [
+              {
+                op: 'add',
+                href: './student-4.json',
+                data: studentDoc(
+                  { name: 'Somebody else', grade: 'C' },
+                  realmURL.href,
+                ).data,
+              },
+            ],
+          }),
+        );
+      assert.strictEqual(
+        conflicting.status,
+        409,
+        'an add of different content to a card that exists is still refused',
+      );
+      assert.deepEqual(
+        await storedFields('/student-4.json'),
+        { name: 'Paloma', grade: 'B' },
+        'and leaves the card as it was',
+      );
+    });
+
+    test('an add of a stored card is refused when the batch changes the module the card would serialize against', async function (assert) {
+      assert.timeout(240_000);
+      let response = await request
+        .post('/_atomic')
+        .set('Accept', SupportedMimeType.JSONAPI)
+        .set('Authorization', auth(AUTHOR))
+        .send(
+          JSON.stringify({
+            'atomic:operations': [
+              {
+                op: 'update',
+                href: './student.gts',
+                data: {
+                  type: 'source',
+                  attributes: { content: studentWithGradeGts },
+                  meta: {},
+                },
+              },
+              {
+                op: 'add',
+                href: './student-1.json',
+                data: studentDoc({ name: 'Mango', grade: 'A' }, realmURL.href)
+                  .data,
+              },
+            ],
+          }),
+        );
+      assert.strictEqual(
+        response.status,
+        409,
+        `the add of a card whose new definition keeps a field the stored card lacks is refused: ${response.text}`,
+      );
+      assert.deepEqual(
+        await storedFields('/student-1.json'),
+        { name: 'Mango', grade: undefined },
+        'the stored card is untouched',
+      );
+    });
+
+    test('a batch refused for a card it cannot serialize still indexes the module it wrote', async function (assert) {
+      assert.timeout(240_000);
+      let [{ max: baseline }] = (await dbAdapter.execute(
+        `SELECT COALESCE(MAX(id), 0) AS max FROM jobs`,
+      )) as { max: number }[];
+      let response = await request
+        .post('/_atomic')
+        .set('Accept', SupportedMimeType.JSONAPI)
+        .set('Authorization', auth(AUTHOR))
+        .send(
+          JSON.stringify({
+            'atomic:operations': [
+              {
+                op: 'update',
+                href: './student.gts',
+                data: {
+                  type: 'source',
+                  attributes: { content: studentWithGradeGts },
+                  meta: {},
+                },
+              },
+              {
+                op: 'add',
+                href: './nobody.json',
+                data: {
+                  type: 'card',
+                  attributes: {},
+                  meta: {
+                    adoptsFrom: {
+                      module: `${realmURL.href}missing`,
+                      name: 'Missing',
+                    },
+                  },
+                },
+              },
+            ],
+          }),
+        );
+      assert.strictEqual(
+        Math.floor(response.status / 100),
+        4,
+        `the batch is refused for the card whose type can't load: ${response.status} ${response.text}`,
+      );
+      await realm.incrementalIndexing();
+      let passes = (await dbAdapter.execute(
+        `SELECT status FROM jobs
+          WHERE job_type = 'incremental-index' AND id > $1
+            AND args::text LIKE '%student.gts%'`,
+        { bind: [baseline] },
+      )) as { status: string }[];
+      assert.deepEqual(
+        passes.map(({ status }) => status),
+        ['resolved'],
+        'the module the batch wrote before the refusal was indexed',
+      );
+    });
+
+    test("a batch whose write path failed to drop its module's definitions still stores the card's new field", async function (assert) {
+      assert.timeout(240_000);
+      let moduleHref = new URL('student.gts', realmURL).href;
+      let originalInvalidate = CachingDefinitionLookup.prototype.invalidate;
+      let failedOnce = false;
+      CachingDefinitionLookup.prototype.invalidate = async function (
+        this: CachingDefinitionLookup,
+        moduleURL: string,
+      ) {
+        if (!failedOnce && moduleURL === moduleHref) {
+          failedOnce = true;
+          throw new Error('the definition cache could not be reached');
+        }
+        return await originalInvalidate.call(this, moduleURL);
+      };
+      try {
+        // Caches Student's definition, so a batch that serialized against
+        // the cached one would store the card without the new field.
+        let warmed = await saveAs(
+          AUTHOR,
+          'patch',
+          '/student-2',
+          studentDoc({ name: 'Van Gogh' }, realmURL.href),
+        );
+        assert.strictEqual(warmed.status, 200, `warmed: ${warmed.text}`);
+
+        let response = await mixedAtomic();
+        assert.true(
+          failedOnce,
+          "the write path's drop of the module's definitions failed",
+        );
+        assert.strictEqual(
+          response.status,
+          201,
+          `the batch succeeded: ${response.text}`,
+        );
+        assert.deepEqual(
+          await storedFields('/student-4.json'),
+          { name: 'Paloma', grade: 'B' },
+          'the card was serialized against the new definition',
+        );
+      } finally {
+        CachingDefinitionLookup.prototype.invalidate = originalInvalidate;
+      }
+    });
+
+    async function timed<T>(
+      work: Promise<T>,
+    ): Promise<{ result: T; elapsedMs: number }> {
+      let startedAt = Date.now();
+      let result = await work;
+      return { result, elapsedMs: Date.now() - startedAt };
+    }
+
+    test("the author's card reads stop waiting for the fan-out once it has outlived the read budget", async function (assert) {
+      assert.timeout(240_000);
+      let { changed } = await startHeldModuleChange(
+        writeModule(studentWithGradeGts),
+      );
+      // Past the budget from when the pass started.
+      await new Promise((resolve) =>
+        setTimeout(resolve, READ_DRAIN_BUDGET_MS + 500),
+      );
+
+      for (let attempt of [1, 2]) {
+        let { result, elapsedMs } = await timed(
+          request
+            .get('/student-1')
+            .set('Accept', 'application/vnd.card+json')
+            .set('Authorization', auth(AUTHOR))
+            .then((response) => response),
+        );
+        assert.strictEqual(result.status, 200, `read ${attempt} succeeded`);
+        assert.ok(
+          elapsedMs < NO_WAIT_CEILING_MS,
+          `read ${attempt} answered without waiting on the held pass (${elapsedMs} ms)`,
+        );
+      }
+
+      hold!.release();
+      assert.strictEqual(
+        (await changed).status,
+        204,
+        'the module write succeeded',
+      );
+    });
+
+    test('a conditional write of a card the fan-out re-renders is not refused while the fan-out runs', async function (assert) {
+      assert.timeout(240_000);
+      let read = await request
+        .get('/student-2')
+        .set('Accept', 'application/vnd.card+json')
+        .set('Authorization', auth(OTHER_WRITER));
+      let etag = read.get('etag') ?? '';
+      assert.ok(etag, 'the read hands out a validator');
+
+      let { lane, changed } = await startHeldModuleChange(
+        writeModule(studentWithGradeGts),
+      );
+
+      let saved = await withinBudget(
+        request
+          .patch('/student-2')
+          .send(studentDoc({ name: 'Van Gogh the third' }, realmURL.href))
+          .set('Accept', 'application/vnd.card+json')
+          .set('Authorization', auth(OTHER_WRITER))
+          .set('If-Match', etag)
+          .then((response) => response),
+      );
+      assert.strictEqual(
+        saved?.status,
+        200,
+        `the conditional write succeeded: ${saved?.text}`,
+      );
+      assert.deepEqual(
+        (await fanOutJobsIn(dbAdapter, lane)).map(({ status }) => status),
+        ['unfulfilled'],
+        "the module's dependents were still waiting to be re-indexed",
+      );
+
+      hold!.release();
+      assert.strictEqual(
+        (await changed).status,
+        204,
+        'the module write succeeded',
+      );
+    });
+
+    test('a transform of a card built on another module does not wait for the fan-out', async function (assert) {
+      assert.timeout(240_000);
+      let { lane, changed } = await startHeldModuleChange(
+        writeModule(studentWithGradeGts),
+      );
+
+      let transformed = await withinBudget(
+        request
+          .post('/_operations')
+          .set('Accept', SupportedMimeType.BoxelOperations)
+          .set('Content-Type', SupportedMimeType.BoxelOperations)
+          .set('Authorization', auth(OTHER_WRITER))
+          .send(
+            JSON.stringify({
+              'boxel:operations': [
+                { op: 'invoke', 'boxel:name': 'archive', href: '/note-1' },
+              ],
+            }),
+          )
+          .then((response) => response),
+      );
+      assert.ok(
+        transformed,
+        `the transform answered while the module's pass was held (budget ${SAVE_BUDGET_MS} ms)`,
+      );
+      assert.strictEqual(
+        transformed?.status,
+        200,
+        `the transform succeeded: ${transformed?.text}`,
+      );
+      let stored = JSON.parse(
+        (
+          await request
+            .get('/note-1.json')
+            .set('Accept', 'application/vnd.card+source')
+        ).text,
+      );
+      assert.strictEqual(
+        stored.data.attributes.status,
+        'archived',
+        'the transform landed',
+      );
+      assert.deepEqual(
+        (await fanOutJobsIn(dbAdapter, lane)).map(({ status }) => status),
+        ['unfulfilled'],
+        "the module's dependents were still waiting to be re-indexed",
+      );
+
+      hold!.release();
+      assert.strictEqual(
+        (await changed).status,
+        204,
+        'the module write succeeded',
+      );
+    });
+
+    test("a transform of a card built on the module being re-indexed waits for the module's pass", async function (assert) {
+      assert.timeout(240_000);
+      let { changed } = await startHeldModuleChange(
+        writeModule(studentWithGradeGts),
+      );
+
+      let transformed = request
+        .post('/_operations')
+        .set('Accept', SupportedMimeType.BoxelOperations)
+        .set('Content-Type', SupportedMimeType.BoxelOperations)
+        .set('Authorization', auth(OTHER_WRITER))
+        .send(
+          JSON.stringify({
+            'boxel:operations': [
+              { op: 'invoke', 'boxel:name': 'rename', href: '/student-1' },
+            ],
+          }),
+        )
+        .then((response) => response);
+      // Longer than the read budget, so a transform that waited only as long
+      // as a read does would have answered by now.
+      let waitedMs = READ_DRAIN_BUDGET_MS + NO_WAIT_CEILING_MS;
+      let early = await Promise.race([
+        transformed,
+        new Promise<undefined>((resolve) =>
+          setTimeout(() => resolve(undefined), waitedMs),
+        ),
+      ]);
+      assert.strictEqual(
+        early,
+        undefined,
+        `the transform had not answered after ${waitedMs} ms with the pass over its card's module held`,
+      );
+
+      hold!.release();
+      let response = await transformed;
+      assert.strictEqual(
+        response.status,
+        200,
+        `the transform succeeded once the pass landed: ${response.text}`,
+      );
+      assert.strictEqual(
+        (await storedFields('/student-1.json')).name,
+        'Renamed',
+        'the transform landed',
+      );
+      assert.strictEqual(
+        (await changed).status,
+        204,
+        'the module write succeeded',
+      );
+    });
+
+    test("the index reports answer within the read budget during the author's fan-out and say indexing is pending", async function (assert) {
+      assert.timeout(240_000);
+      let { changed } = await startHeldModuleChange(
+        writeModule(studentWithGradeGts),
+      );
+
+      for (let path of [
+        '/_indexing-errors',
+        '/_publishability',
+        `/_dependencies?url=${encodeURIComponent(`${realmURL.href}student-1`)}`,
+      ]) {
+        let { result, elapsedMs } = await timed(
+          request
+            .get(path)
+            .set('Accept', SupportedMimeType.JSONAPI)
+            .set('Authorization', auth(AUTHOR))
+            .then((response) => response),
+        );
+        assert.strictEqual(
+          result.status,
+          200,
+          `${path} answered: ${result.text}`,
+        );
+        assert.ok(
+          elapsedMs < READ_DRAIN_BUDGET_MS + NO_WAIT_CEILING_MS,
+          `${path} answered within the read budget (${elapsedMs} ms)`,
+        );
+        assert.true(
+          JSON.parse(result.text).meta?.indexPending,
+          `${path} says indexing is still pending`,
+        );
+        if (path === '/_publishability') {
+          let { publishable, warningTypes } = JSON.parse(result.text).data
+            .attributes;
+          assert.false(
+            publishable,
+            'a publishability report answered mid-pass is not publishable',
+          );
+          assert.deepEqual(warningTypes, ['index-pending'], 'and says why');
+        }
+      }
+
+      hold!.release();
+      assert.strictEqual(
+        (await changed).status,
+        204,
+        'the module write succeeded',
+      );
+      await realm.incrementalIndexing();
+      let settled = await request
+        .get('/_indexing-errors')
+        .set('Accept', SupportedMimeType.JSONAPI)
+        .set('Authorization', auth(AUTHOR));
+      assert.strictEqual(
+        JSON.parse(settled.text).meta?.indexPending,
+        undefined,
+        'once the pass lands, the report no longer says indexing is pending',
       );
     });
   });

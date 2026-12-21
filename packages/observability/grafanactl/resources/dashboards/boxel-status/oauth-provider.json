@@ -429,12 +429,294 @@
         "type": "stat"
       },
       {
+        "datasource": {
+          "type": "loki",
+          "uid": "loki"
+        },
+        "description": "Each reuse in the selected range, by app, what was reused, user and grant. One user's grant is most likely a copied token; the same app on several users' grants is a bug in that app. Alert: OAuth code or refresh token reused, which links here. Users, grants and networks appear only as pseudonyms: the first 16 hex characters of the SHA-256 of users.id or the grant ID, or a keyed hash of the network. The oauth-provider skill's Alerts section has the SQL that finds a user or grant.",
+        "fieldConfig": {
+          "defaults": {},
+          "overrides": []
+        },
+        "gridPos": {
+          "h": 8,
+          "w": 12,
+          "x": 0,
+          "y": 5
+        },
+        "id": 24,
+        "options": {
+          "cellHeight": "sm",
+          "showHeader": true,
+          "footer": {
+            "show": false
+          }
+        },
+        "pluginVersion": "12.4.3",
+        "targets": [
+          {
+            "datasource": {
+              "type": "loki",
+              "uid": "loki"
+            },
+            "editorMode": "code",
+            "expr": "topk(20, sum by (client, what, user, grant) (count_over_time({service=\"realm-server\", env=\"$env\"} |= \"boxel:oauth-provider\" | json | drop __error__, __error_details__ | line_format `{{ if .log }}{{ regexReplaceAll \"^\\\\[worker [^\\\\]]+\\\\]: \" .log \"\" }}{{ else }}{{ regexReplaceAll \"^\\\\[worker [^\\\\]]+\\\\]: \" __line__ \"\" }}{{ end }}` | json | channel=\"boxel:oauth-provider\" | event=\"reuse\" [$__range])))",
+            "legendFormat": "",
+            "refId": "A",
+            "queryType": "instant"
+          }
+        ],
+        "title": "Codes and refresh tokens reused, by app and user",
+        "type": "table",
+        "transformations": [
+          {
+            "id": "labelsToFields",
+            "options": {
+              "mode": "columns"
+            }
+          },
+          {
+            "id": "merge",
+            "options": {}
+          },
+          {
+            "id": "organize",
+            "options": {
+              "excludeByName": {
+                "Time": true
+              },
+              "renameByName": {
+                "Value": "reuses"
+              },
+              "indexByName": {
+                "client": 0,
+                "what": 1,
+                "user": 2,
+                "grant": 3,
+                "Value": 4
+              }
+            }
+          }
+        ]
+      },
+      {
+        "datasource": {
+          "type": "loki",
+          "uid": "loki"
+        },
+        "description": "Flows the authorize endpoint refused for their confirmation code in the selected range, by network, app and what was wrong with the code: missing (a boxel-cli older than the code), malformed (a script imitating boxel-cli), or unexpected (an app other than boxel-cli sending one). Alert: OAuth flows refused for their confirmation code, which links here. Users, grants and networks appear only as pseudonyms: the first 16 hex characters of the SHA-256 of users.id or the grant ID, or a keyed hash of the network. The oauth-provider skill's Alerts section has the SQL that finds a user or grant.",
+        "fieldConfig": {
+          "defaults": {},
+          "overrides": []
+        },
+        "gridPos": {
+          "h": 8,
+          "w": 12,
+          "x": 12,
+          "y": 5
+        },
+        "id": 27,
+        "options": {
+          "cellHeight": "sm",
+          "showHeader": true,
+          "footer": {
+            "show": false
+          }
+        },
+        "pluginVersion": "12.4.3",
+        "targets": [
+          {
+            "datasource": {
+              "type": "loki",
+              "uid": "loki"
+            },
+            "editorMode": "code",
+            "expr": "topk(20, sum by (network, client, confirmationCode) (count_over_time({service=\"realm-server\", env=\"$env\"} |= \"boxel:oauth-provider\" | json | drop __error__, __error_details__ | line_format `{{ if .log }}{{ regexReplaceAll \"^\\\\[worker [^\\\\]]+\\\\]: \" .log \"\" }}{{ else }}{{ regexReplaceAll \"^\\\\[worker [^\\\\]]+\\\\]: \" __line__ \"\" }}{{ end }}` | json | channel=\"boxel:oauth-provider\" | event=\"authorization-refused\" | reason=\"confirmation-code\" [$__range])))",
+            "legendFormat": "",
+            "refId": "A",
+            "queryType": "instant"
+          }
+        ],
+        "title": "Flows refused for their confirmation code, by network and app",
+        "type": "table",
+        "transformations": [
+          {
+            "id": "labelsToFields",
+            "options": {
+              "mode": "columns"
+            }
+          },
+          {
+            "id": "merge",
+            "options": {}
+          },
+          {
+            "id": "organize",
+            "options": {
+              "excludeByName": {
+                "Time": true
+              },
+              "renameByName": {
+                "Value": "refusals"
+              },
+              "indexByName": {
+                "network": 0,
+                "client": 1,
+                "confirmationCode": 2,
+                "Value": 3
+              }
+            }
+          }
+        ]
+      },
+      {
+        "datasource": {
+          "type": "loki",
+          "uid": "loki"
+        },
+        "description": "Denied consents in the selected range, by user, network and the app the sign-in was for. Alerts: OAuth consents denied in a burst by one user, and from one network, which link here. Users, grants and networks appear only as pseudonyms: the first 16 hex characters of the SHA-256 of users.id or the grant ID, or a keyed hash of the network. The oauth-provider skill's Alerts section has the SQL that finds a user or grant.",
+        "fieldConfig": {
+          "defaults": {},
+          "overrides": []
+        },
+        "gridPos": {
+          "h": 8,
+          "w": 12,
+          "x": 0,
+          "y": 13
+        },
+        "id": 26,
+        "options": {
+          "cellHeight": "sm",
+          "showHeader": true,
+          "footer": {
+            "show": false
+          }
+        },
+        "pluginVersion": "12.4.3",
+        "targets": [
+          {
+            "datasource": {
+              "type": "loki",
+              "uid": "loki"
+            },
+            "editorMode": "code",
+            "expr": "topk(20, sum by (user, network, client) (count_over_time({service=\"realm-server\", env=\"$env\"} |= \"boxel:oauth-provider\" | json | drop __error__, __error_details__ | line_format `{{ if .log }}{{ regexReplaceAll \"^\\\\[worker [^\\\\]]+\\\\]: \" .log \"\" }}{{ else }}{{ regexReplaceAll \"^\\\\[worker [^\\\\]]+\\\\]: \" __line__ \"\" }}{{ end }}` | json | channel=\"boxel:oauth-provider\" | event=\"consent\" | outcome=\"denied\" [$__range])))",
+            "legendFormat": "",
+            "refId": "A",
+            "queryType": "instant"
+          }
+        ],
+        "title": "Consents denied, by user, network and app",
+        "type": "table",
+        "transformations": [
+          {
+            "id": "labelsToFields",
+            "options": {
+              "mode": "columns"
+            }
+          },
+          {
+            "id": "merge",
+            "options": {}
+          },
+          {
+            "id": "organize",
+            "options": {
+              "excludeByName": {
+                "Time": true
+              },
+              "renameByName": {
+                "Value": "denials"
+              },
+              "indexByName": {
+                "user": 0,
+                "network": 1,
+                "client": 2,
+                "Value": 3
+              }
+            }
+          }
+        ]
+      },
+      {
+        "datasource": {
+          "type": "loki",
+          "uid": "loki"
+        },
+        "description": "boxel-cli code exchanges in the selected range that came from another network than the browser that allowed the sign-in, by user and grant: token-issued where they were let through, token-refused where BOXEL_OAUTH_LOOPBACK_NETWORK_CHECK is enforce (that grant is already ended). Several different users, each once, is the paste attack; one user again and again is their own setup. Alert: boxel-cli codes exchanged from another network, which links here. Users, grants and networks appear only as pseudonyms: the first 16 hex characters of the SHA-256 of users.id or the grant ID, or a keyed hash of the network. The oauth-provider skill's Alerts section has the SQL that finds a user or grant.",
+        "fieldConfig": {
+          "defaults": {},
+          "overrides": []
+        },
+        "gridPos": {
+          "h": 8,
+          "w": 12,
+          "x": 12,
+          "y": 13
+        },
+        "id": 25,
+        "options": {
+          "cellHeight": "sm",
+          "showHeader": true,
+          "footer": {
+            "show": false
+          }
+        },
+        "pluginVersion": "12.4.3",
+        "targets": [
+          {
+            "datasource": {
+              "type": "loki",
+              "uid": "loki"
+            },
+            "editorMode": "code",
+            "expr": "topk(20, sum by (client, user, grant, event) (count_over_time({service=\"realm-server\", env=\"$env\"} |= \"boxel:oauth-provider\" | json | drop __error__, __error_details__ | line_format `{{ if .log }}{{ regexReplaceAll \"^\\\\[worker [^\\\\]]+\\\\]: \" .log \"\" }}{{ else }}{{ regexReplaceAll \"^\\\\[worker [^\\\\]]+\\\\]: \" __line__ \"\" }}{{ end }}` | json | channel=\"boxel:oauth-provider\" | event=~\"token-issued|token-refused\" | networkMatch=\"other\" [$__range])))",
+            "legendFormat": "",
+            "refId": "A",
+            "queryType": "instant"
+          }
+        ],
+        "title": "boxel-cli sign-ins finished from another network",
+        "type": "table",
+        "transformations": [
+          {
+            "id": "labelsToFields",
+            "options": {
+              "mode": "columns"
+            }
+          },
+          {
+            "id": "merge",
+            "options": {}
+          },
+          {
+            "id": "organize",
+            "options": {
+              "excludeByName": {
+                "Time": true
+              },
+              "renameByName": {
+                "Value": "exchanges"
+              },
+              "indexByName": {
+                "client": 0,
+                "user": 1,
+                "grant": 2,
+                "event": 3,
+                "Value": 4
+              }
+            }
+          }
+        ]
+      },
+      {
         "collapsed": false,
         "gridPos": {
           "h": 1,
           "w": 24,
           "x": 0,
-          "y": 5
+          "y": 21
         },
         "id": 8,
         "panels": [],
@@ -470,7 +752,7 @@
           "h": 8,
           "w": 12,
           "x": 0,
-          "y": 6
+          "y": 22
         },
         "id": 9,
         "options": {
@@ -555,7 +837,7 @@
           "h": 8,
           "w": 12,
           "x": 12,
-          "y": 6
+          "y": 22
         },
         "id": 10,
         "options": {
@@ -618,7 +900,7 @@
           "h": 8,
           "w": 12,
           "x": 0,
-          "y": 14
+          "y": 30
         },
         "id": 11,
         "options": {
@@ -681,7 +963,7 @@
           "h": 8,
           "w": 12,
           "x": 12,
-          "y": 14
+          "y": 30
         },
         "id": 12,
         "options": {
@@ -734,7 +1016,7 @@
           "h": 8,
           "w": 12,
           "x": 0,
-          "y": 22
+          "y": 38
         },
         "id": 22,
         "options": {
@@ -787,7 +1069,7 @@
           "h": 1,
           "w": 24,
           "x": 0,
-          "y": 30
+          "y": 46
         },
         "id": 13,
         "panels": [],
@@ -823,7 +1105,7 @@
           "h": 8,
           "w": 8,
           "x": 0,
-          "y": 31
+          "y": 47
         },
         "id": 14,
         "options": {
@@ -897,7 +1179,7 @@
           "h": 8,
           "w": 8,
           "x": 8,
-          "y": 31
+          "y": 47
         },
         "id": 15,
         "options": {
@@ -936,7 +1218,7 @@
           "type": "loki",
           "uid": "loki"
         },
-        "description": "Calls a resource refused (resource-refused): the lookup's unknown, expired, revoked and wrong-resource, and a verified caller's route-not-mapped, insufficient-scope and assume-user.",
+        "description": "Calls a resource refused (resource-refused): the lookup's unknown, expired, revoked and wrong-resource, and a verified caller's route-not-mapped, insufficient-scope and assume-user. Which routes: \"Connections refused most, by route\" and \"Routes refused most\" below.",
         "fieldConfig": {
           "defaults": {
             "color": {
@@ -960,7 +1242,7 @@
           "h": 8,
           "w": 8,
           "x": 16,
-          "y": 31
+          "y": 47
         },
         "id": 16,
         "options": {
@@ -999,16 +1281,16 @@
           "type": "loki",
           "uid": "loki"
         },
-        "description": "The 10 grants with the most route-not-mapped, insufficient-scope and assume-user refusals in the selected range. Alert: 20 for one grant in 15 minutes. Users, grants and networks appear only as pseudonyms: the first 16 hex characters of the SHA-256 of users.id, the grant ID, or the network. The oauth-provider skill's Alerts section has the SQL that finds the row.",
+        "description": "The 10 connections (grant and route) with the most route-not-mapped, insufficient-scope and assume-user refusals in the selected range, one row per route. Put a grant's pseudonym, from an alert's email, in the Grant box at the top to see only that connection. Alerts: one grant refused on 5 different routes, or 20 times across 2 or more, in 15 minutes (probing); one grant refused 20 times all on the same route in 15 minutes (repeated route, one email per reason). A route is its method and pattern as the router registered it: GET /_user on the realm server, GET <realm>/_automation-runs in a realm, MCP <tool> for an /mcp tool. Users, grants and networks appear only as pseudonyms: the first 16 hex characters of the SHA-256 of users.id or the grant ID, or a keyed hash of the network. The oauth-provider skill's Alerts section has the SQL that finds a user or grant.",
         "fieldConfig": {
           "defaults": {},
           "overrides": []
         },
         "gridPos": {
           "h": 8,
-          "w": 12,
+          "w": 24,
           "x": 0,
-          "y": 39
+          "y": 55
         },
         "id": 17,
         "options": {
@@ -1026,13 +1308,13 @@
               "uid": "loki"
             },
             "editorMode": "code",
-            "expr": "topk(10, sum by (client, grant) (count_over_time({service=\"realm-server\", env=\"$env\"} |= \"boxel:oauth-provider\" | json | drop __error__, __error_details__ | line_format `{{ if .log }}{{ regexReplaceAll \"^\\\\[worker [^\\\\]]+\\\\]: \" .log \"\" }}{{ else }}{{ regexReplaceAll \"^\\\\[worker [^\\\\]]+\\\\]: \" __line__ \"\" }}{{ end }}` | json | channel=\"boxel:oauth-provider\" | event=\"resource-refused\" | reason=~\"route-not-mapped|insufficient-scope|assume-user\" [$__range])))",
+            "expr": "topk(10, sum by (client, grant, route) (count_over_time({service=\"realm-server\", env=\"$env\"} |= \"boxel:oauth-provider\" | json | drop __error__, __error_details__ | line_format `{{ if .log }}{{ regexReplaceAll \"^\\\\[worker [^\\\\]]+\\\\]: \" .log \"\" }}{{ else }}{{ regexReplaceAll \"^\\\\[worker [^\\\\]]+\\\\]: \" __line__ \"\" }}{{ end }}` | json | channel=\"boxel:oauth-provider\" | event=\"resource-refused\" | grant=~\"$grant.*\" | reason=~\"route-not-mapped|insufficient-scope|assume-user\" [$__range])))",
             "legendFormat": "",
             "refId": "A",
             "queryType": "instant"
           }
         ],
-        "title": "Connections refused most at routes",
+        "title": "Connections refused most, by route",
         "type": "table",
         "transformations": [
           {
@@ -1052,7 +1334,13 @@
                 "Time": true
               },
               "renameByName": {
-                "Value": "refusals or consents"
+                "Value": "refusals"
+              },
+              "indexByName": {
+                "client": 0,
+                "grant": 1,
+                "route": 2,
+                "Value": 3
               }
             }
           }
@@ -1063,7 +1351,76 @@
           "type": "loki",
           "uid": "loki"
         },
-        "description": "The 10 users who allowed the most consents in the selected range. Alert: 10 for one user in 30 minutes. Users, grants and networks appear only as pseudonyms: the first 16 hex characters of the SHA-256 of users.id, the grant ID, or the network. The oauth-provider skill's Alerts section has the SQL that finds the row.",
+        "description": "The 10 routes with the most route-not-mapped, insufficient-scope and assume-user refusals in the selected range, by reason, whatever the connection, or only the connection in the Grant box when it is filled in. A route refused often by many connections is most likely missing from the route map, or mapped to a scope apps don't ask for.",
+        "fieldConfig": {
+          "defaults": {},
+          "overrides": []
+        },
+        "gridPos": {
+          "h": 8,
+          "w": 12,
+          "x": 0,
+          "y": 63
+        },
+        "id": 23,
+        "options": {
+          "cellHeight": "sm",
+          "showHeader": true,
+          "footer": {
+            "show": false
+          }
+        },
+        "pluginVersion": "12.4.3",
+        "targets": [
+          {
+            "datasource": {
+              "type": "loki",
+              "uid": "loki"
+            },
+            "editorMode": "code",
+            "expr": "topk(10, sum by (route, reason) (count_over_time({service=\"realm-server\", env=\"$env\"} |= \"boxel:oauth-provider\" | json | drop __error__, __error_details__ | line_format `{{ if .log }}{{ regexReplaceAll \"^\\\\[worker [^\\\\]]+\\\\]: \" .log \"\" }}{{ else }}{{ regexReplaceAll \"^\\\\[worker [^\\\\]]+\\\\]: \" __line__ \"\" }}{{ end }}` | json | channel=\"boxel:oauth-provider\" | event=\"resource-refused\" | grant=~\"$grant.*\" | reason=~\"route-not-mapped|insufficient-scope|assume-user\" [$__range])))",
+            "legendFormat": "",
+            "refId": "A",
+            "queryType": "instant"
+          }
+        ],
+        "title": "Routes refused most",
+        "type": "table",
+        "transformations": [
+          {
+            "id": "labelsToFields",
+            "options": {
+              "mode": "columns"
+            }
+          },
+          {
+            "id": "merge",
+            "options": {}
+          },
+          {
+            "id": "organize",
+            "options": {
+              "excludeByName": {
+                "Time": true
+              },
+              "renameByName": {
+                "Value": "refusals"
+              },
+              "indexByName": {
+                "route": 0,
+                "reason": 1,
+                "Value": 2
+              }
+            }
+          }
+        ]
+      },
+      {
+        "datasource": {
+          "type": "loki",
+          "uid": "loki"
+        },
+        "description": "The 10 users and apps with the most allowed consents in the selected range. Alert: 10 for one user in 30 minutes, one email per app, which links here. Users, grants and networks appear only as pseudonyms: the first 16 hex characters of the SHA-256 of users.id or the grant ID, or a keyed hash of the network. The oauth-provider skill's Alerts section has the SQL that finds a user or grant.",
         "fieldConfig": {
           "defaults": {},
           "overrides": []
@@ -1072,7 +1429,7 @@
           "h": 8,
           "w": 12,
           "x": 12,
-          "y": 39
+          "y": 63
         },
         "id": 18,
         "options": {
@@ -1090,13 +1447,13 @@
               "uid": "loki"
             },
             "editorMode": "code",
-            "expr": "topk(10, sum by (user) (count_over_time({service=\"realm-server\", env=\"$env\"} |= \"boxel:oauth-provider\" | json | drop __error__, __error_details__ | line_format `{{ if .log }}{{ regexReplaceAll \"^\\\\[worker [^\\\\]]+\\\\]: \" .log \"\" }}{{ else }}{{ regexReplaceAll \"^\\\\[worker [^\\\\]]+\\\\]: \" __line__ \"\" }}{{ end }}` | json | channel=\"boxel:oauth-provider\" | event=\"consent\" | outcome=\"allowed\" | user!=\"\" [$__range])))",
+            "expr": "topk(10, sum by (user, client) (count_over_time({service=\"realm-server\", env=\"$env\"} |= \"boxel:oauth-provider\" | json | drop __error__, __error_details__ | line_format `{{ if .log }}{{ regexReplaceAll \"^\\\\[worker [^\\\\]]+\\\\]: \" .log \"\" }}{{ else }}{{ regexReplaceAll \"^\\\\[worker [^\\\\]]+\\\\]: \" __line__ \"\" }}{{ end }}` | json | channel=\"boxel:oauth-provider\" | event=\"consent\" | outcome=\"allowed\" | user!=\"\" [$__range])))",
             "legendFormat": "",
             "refId": "A",
             "queryType": "instant"
           }
         ],
-        "title": "Users allowing the most connections",
+        "title": "Users allowing the most connections, by app",
         "type": "table",
         "transformations": [
           {
@@ -1116,7 +1473,12 @@
                 "Time": true
               },
               "renameByName": {
-                "Value": "refusals or consents"
+                "Value": "consents allowed"
+              },
+              "indexByName": {
+                "user": 0,
+                "client": 1,
+                "Value": 2
               }
             }
           }
@@ -1128,7 +1490,7 @@
           "h": 1,
           "w": 24,
           "x": 0,
-          "y": 47
+          "y": 71
         },
         "id": 19,
         "panels": [],
@@ -1149,7 +1511,7 @@
           "h": 8,
           "w": 12,
           "x": 0,
-          "y": 48
+          "y": 72
         },
         "id": 20,
         "options": {
@@ -1204,7 +1566,7 @@
           "h": 8,
           "w": 12,
           "x": 12,
-          "y": 48
+          "y": 72
         },
         "id": 21,
         "options": {
@@ -1250,6 +1612,18 @@
           "query": "__ENV__",
           "skipUrlSync": true,
           "type": "constant"
+        },
+        {
+          "name": "grant",
+          "label": "Grant",
+          "type": "textbox",
+          "query": "",
+          "current": {
+            "text": "",
+            "value": ""
+          },
+          "hide": 0,
+          "description": "A grant's pseudonym, from an OAuth alert's email. \"Connections refused most, by route\" and \"Routes refused most\" then show only that connection. Empty shows every connection."
         }
       ]
     },

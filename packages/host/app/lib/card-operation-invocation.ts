@@ -257,6 +257,9 @@ export async function invokeOnType(
     relationships?: Record<string, unknown>;
     skipIndexWait?: boolean;
     clientRequestId?: string;
+    // Called with the operation's base once it has passed these checks, and
+    // awaited before its request is sent.
+    beforeSend?: (base: BaseOperation) => Promise<void>;
   },
 ): Promise<{ base: BaseOperation; answer: unknown }> {
   let declarations = operationsModule.getDeclaredOperations(type);
@@ -304,6 +307,7 @@ export async function invokeOnType(
     payload?: unknown,
     opts?: unknown,
   ) => Promise<unknown>;
+  await opts.beforeSend?.(base);
   let answer = await member(payload, {
     realm: opts.realm,
     ...(opts.relationships ? { relationships: opts.relationships } : {}),

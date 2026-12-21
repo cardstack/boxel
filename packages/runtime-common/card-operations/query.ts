@@ -10,7 +10,12 @@ import {
   searchEntryWireQueryFromQuery,
   type SearchEntryWireQuery,
 } from '../search-entry.ts';
-import { assertQuery, InvalidQueryError } from '../query.ts';
+import {
+  assertQuery,
+  filterNestsDeeperThan,
+  InvalidQueryError,
+  MAX_FILTER_DEPTH,
+} from '../query.ts';
 import type { Query, Filter, Sort } from '../query.ts';
 import type { CodeRef } from '../code-ref.ts';
 
@@ -350,6 +355,17 @@ export function lowerQueryTemplate(
     wire.filter = wire.filter
       ? { every: [wire.filter, { matches }] }
       : { matches };
+    // The conjunct nests the declared filter one level deeper than the
+    // grammar check above saw it, and the search refuses a filter past
+    // `MAX_FILTER_DEPTH`.
+    if (filterNestsDeeperThan(wire.filter, MAX_FILTER_DEPTH)) {
+      sink.add(
+        'invalid-query',
+        'query',
+        `\`query\` is not a query the realm accepts — with \`queryString\` its filter may nest at most ${MAX_FILTER_DEPTH - 1} levels deep, since the full-text match is nested beside it`,
+      );
+      return undefined;
+    }
   }
   if (declaration.realms) {
     wire.realms = [...(declaration.realms as string[])];

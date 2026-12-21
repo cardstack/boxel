@@ -4,24 +4,65 @@ import { basename } from 'path';
 import supertest from 'supertest';
 import type { SuperTest, Test } from 'supertest';
 import type { Realm } from '@cardstack/runtime-common';
-import { rri } from '@cardstack/runtime-common';
+import { rri, userInitiatedPriority } from '@cardstack/runtime-common';
 import {
+  CachingDefinitionLookup,
   DEFAULT_PERMISSIONS,
+  SKIP_INDEX_WAIT_HEADER,
   SupportedMimeType,
   TRANSIENT_RENDER_FAILURE_RETRY_CAP,
 } from '@cardstack/runtime-common';
+import type { DBAdapter } from '@cardstack/runtime-common';
+import { indexingConcurrencyGroup } from '@cardstack/runtime-common/jobs/indexing';
 
 import {
   createJWT,
+  createRealm,
+  createVirtualNetwork,
+  getTestPrerenderer,
+  testCreatePrerenderAuth,
   setupPermissionedRealmCached,
   setupPermissionedRealmsCached,
   testRealmURLFor,
   type RealmRequest,
   withRealmPath,
 } from '../helpers/index.ts';
-import { settlePrerenderHtmlJobs } from '../helpers/indexing.ts';
+import {
+  holdIndexingLane,
+  settlePrerenderHtmlJobs,
+} from '../helpers/indexing.ts';
 
 const ownerUserId = '@mango:localhost';
+
+// A trigger that fails the index swap for one realm, so its index job is
+// rejected: a real database failure late in the commit.
+const FAIL_FUNCTION = 'indexing_errors_test_fail';
+const FAIL_TRIGGER = 'indexing_errors_test_fail_trigger';
+
+async function installSwapFailure(dbAdapter: DBAdapter, realmURL: string) {
+  // DDL takes no bound parameters, so the realm URL is inlined; it is a test
+  // constant with no quote characters.
+  await dbAdapter.execute(`
+    CREATE OR REPLACE FUNCTION ${FAIL_FUNCTION}() RETURNS trigger AS $$
+    BEGIN
+      RAISE EXCEPTION 'injected index swap failure';
+    END;
+    $$ LANGUAGE plpgsql;
+  `);
+  await dbAdapter.execute(`
+    CREATE TRIGGER ${FAIL_TRIGGER}
+    BEFORE INSERT OR UPDATE ON realm_type_generations
+    FOR EACH ROW WHEN (NEW.realm_url = '${realmURL}')
+    EXECUTE FUNCTION ${FAIL_FUNCTION}();
+  `);
+}
+
+async function removeSwapFailure(dbAdapter: DBAdapter) {
+  await dbAdapter.execute(
+    `DROP TRIGGER IF EXISTS ${FAIL_TRIGGER} ON realm_type_generations`,
+  );
+  await dbAdapter.execute(`DROP FUNCTION IF EXISTS ${FAIL_FUNCTION}()`);
+}
 
 module(`realm-endpoints/${basename(import.meta.filename)}`, function () {
   module('with a clean realm', function (hooks) {
@@ -799,6 +840,557 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function () {
         ['related'],
         'brokenLinks payload on the broken-link finding',
       );
+    });
+  });
+
+  // The report on one write (`?touchedBy=<client request id>`): the write's
+  // index jobs are found in the jobs table by the id the write sent, so the
+  // report answers for that write alone, its dependents included, on any
+  // replica.
+  module('a report on one write', function (hooks) {
+    let realmURL = testRealmURLFor('one-write/');
+    let request: RealmRequest;
+    let testRealm: Realm;
+    let testRealmPath: string;
+    let dbAdapter: import('@cardstack/postgres').PgAdapter;
+    let publisher: import('@cardstack/runtime-common').QueuePublisher;
+    let runner: import('@cardstack/runtime-common').QueueRunner;
+
+    setupPermissionedRealmCached(hooks, {
+      permissions: {
+        [ownerUserId]: ['read', 'write', 'realm-owner'],
+      },
+      realmURL,
+      fileSystem: {
+        'person.gts': `
+          import { contains, field, CardDef, Component } from "@cardstack/base/card-api";
+          import StringField from "@cardstack/base/string";
+          export class Person extends CardDef {
+            @field firstName = contains(StringField);
+            static isolated = class Isolated extends Component<typeof this> {
+              <template><h1><@fields.firstName /></h1></template>
+            }
+          }
+        `,
+        'pet.gts': `
+          import { contains, field, linksTo, CardDef, Component } from "@cardstack/base/card-api";
+          import StringField from "@cardstack/base/string";
+          import { Person } from "./person";
+          export class Pet extends CardDef {
+            @field petName = contains(StringField);
+            @field owner = linksTo(() => Person);
+            static isolated = class Isolated extends Component<typeof this> {
+              <template><h1><@fields.petName /></h1><@fields.owner /></template>
+            }
+          }
+        `,
+        'person-1.json': {
+          data: {
+            type: 'card',
+            attributes: { firstName: 'Mango' },
+            meta: { adoptsFrom: { module: rri('./person'), name: 'Person' } },
+          },
+        },
+        'pet-1.json': {
+          data: {
+            type: 'card',
+            attributes: { petName: 'Van Gogh' },
+            relationships: { owner: { links: { self: './person-1' } } },
+            meta: { adoptsFrom: { module: rri('./pet'), name: 'Pet' } },
+          },
+        },
+      },
+      onRealmSetup(args) {
+        testRealm = args.testRealm;
+        testRealmPath = args.testRealmPath;
+        dbAdapter = args.dbAdapter;
+        publisher = args.publisher;
+        runner = args.runner;
+        request = withRealmPath(args.request, realmURL);
+      },
+    });
+
+    function auth() {
+      return `Bearer ${createJWT(testRealm, ownerUserId, DEFAULT_PERMISSIONS)}`;
+    }
+
+    function report(touchedBy: string, waitMs?: number) {
+      return request
+        .get(
+          `/_indexing-errors?touchedBy=${encodeURIComponent(touchedBy)}${
+            waitMs !== undefined ? `&waitMs=${waitMs}` : ''
+          }`,
+        )
+        .set('Accept', SupportedMimeType.JSONAPI)
+        .set('Authorization', auth());
+    }
+
+    function patchPerson(firstName: string, clientRequestId: string) {
+      return request
+        .patch('/person-1')
+        .set('Accept', SupportedMimeType.CardJson)
+        .set('Authorization', auth())
+        .set(SKIP_INDEX_WAIT_HEADER, 'true')
+        .set('X-Boxel-Client-Request-Id', clientRequestId)
+        .send({
+          data: {
+            type: 'card',
+            attributes: { firstName },
+            meta: { adoptsFrom: { module: rri('./person'), name: 'Person' } },
+          },
+        });
+    }
+
+    function writeSource(
+      path: string,
+      source: string,
+      clientRequestId: string,
+    ) {
+      return request
+        .post(`/${path}`)
+        .set('Accept', SupportedMimeType.CardSource)
+        .set('Authorization', auth())
+        .set('X-Boxel-Client-Request-Id', clientRequestId)
+        .send(source);
+    }
+
+    // A module whose class no longer exists: every card adopting from it
+    // fails to index.
+    const brokenPerson = `
+      import { CardDef } from "@cardstack/base/card-api";
+      export class SomeoneElse extends CardDef {}
+    `;
+
+    function findingURLs(body: { data: { attributes: { url: string } }[] }) {
+      return body.data.map((finding) => finding.attributes.url);
+    }
+
+    test('a card write found by its id that indexed cleanly is clean', async function (assert) {
+      let write = await patchPerson('Paper', 'clean-card-write');
+      assert.strictEqual(write.status, 200, write.text);
+
+      let response = await report('clean-card-write', 30_000);
+      assert.strictEqual(response.status, 200, response.text);
+      assert.deepEqual(response.body.data, [], 'no findings');
+      assert.strictEqual(response.body.meta.write.outcome, 'clean');
+      assert.strictEqual(
+        response.body.meta.write.complete,
+        undefined,
+        'a report that followed all of it is not marked partial',
+      );
+      assert.strictEqual(
+        response.body.meta.write.touchedBy,
+        'clean-card-write',
+      );
+      assert.ok(
+        response.body.meta.write.indexedURLs.includes(
+          `${realmURL.href}person-1.json`,
+        ),
+        `the card is among what its indexing rewrote: ${JSON.stringify(response.body.meta.write.indexedURLs)}`,
+      );
+    });
+
+    test('a card document written with an error is found by its id with its error', async function (assert) {
+      let write = await writeSource(
+        'broken-1.json',
+        JSON.stringify({
+          data: {
+            type: 'card',
+            attributes: {},
+            meta: { adoptsFrom: { module: rri('./missing'), name: 'Missing' } },
+          },
+        }),
+        'broken-card-write',
+      );
+      assert.strictEqual(write.status, 204, write.text);
+
+      let response = await report('broken-card-write', 30_000);
+      assert.strictEqual(response.status, 200, response.text);
+      assert.strictEqual(response.body.meta.write.outcome, 'errors');
+      assert.ok(
+        findingURLs(response.body).includes(`${realmURL.href}broken-1.json`),
+        `the card's error is reported: ${JSON.stringify(findingURLs(response.body))}`,
+      );
+    });
+
+    // Seventeen finished index jobs for the write `clientRequestId` names, each
+    // leaving a follow-up to the next, as a long run of follow-up passes
+    // does: one more than a report follows. The first rewrote `firstURL`.
+    async function seedLongChain(clientRequestId: string, firstURL: string) {
+      let family = indexingConcurrencyGroup(realmURL.href);
+      let seed = async (
+        callers: { clientRequestId: string }[],
+        invalidations: string[],
+        followUpJobId?: number,
+      ) => {
+        let [{ id }] = (await dbAdapter.execute(
+          `INSERT INTO jobs (job_type, concurrency_group, lane_family, timeout, priority, args, status, result, finished_at)
+             VALUES ('incremental-index', $1, $2, 600, $3, $4::jsonb, 'resolved', $5::jsonb, NOW())
+             RETURNING id`,
+          {
+            bind: [
+              `${family}#user:${ownerUserId}`,
+              family,
+              userInitiatedPriority,
+              JSON.stringify({
+                realmURL: realmURL.href,
+                changes: [],
+                coalescedCallers: callers.map((caller, index) => ({
+                  waiterId: `waiter-${index}`,
+                  clientRequestId: caller.clientRequestId,
+                  urls: [],
+                  clientAuthored: null,
+                  initiatedBy: ownerUserId,
+                  announcesPass: false,
+                })),
+              }),
+              JSON.stringify({
+                invalidations,
+                ignoreData: {},
+                stats: {},
+                phaseTimings:
+                  followUpJobId === undefined ? {} : { followUpJobId },
+              }),
+            ],
+          },
+        )) as { id: number }[];
+        return Number(id);
+      };
+      let next: number | undefined;
+      for (let index = 0; index < 16; index++) {
+        next = await seed([], [`${realmURL.href}person-1.json`], next);
+      }
+      await seed([{ clientRequestId }], [firstURL], next);
+    }
+
+    test('a write whose indexing took more jobs than one report follows is incomplete, not clean', async function (assert) {
+      await seedLongChain('long-clean-write', `${realmURL.href}person-1.json`);
+
+      let response = await report('long-clean-write', 0);
+      assert.strictEqual(response.status, 200, response.text);
+      assert.deepEqual(
+        response.body.data,
+        [],
+        'no findings in what it followed',
+      );
+      assert.strictEqual(response.body.meta.write.outcome, 'incomplete');
+      assert.false(response.body.meta.write.complete);
+      assert.deepEqual(response.body.meta.write.indexedURLs, [
+        `${realmURL.href}person-1.json`,
+      ]);
+    });
+
+    test('a finding in the part of a long write that the report followed makes it errors, marked not complete', async function (assert) {
+      let write = await writeSource(
+        'broken-2.json',
+        JSON.stringify({
+          data: {
+            type: 'card',
+            attributes: {},
+            meta: { adoptsFrom: { module: rri('./missing'), name: 'Missing' } },
+          },
+        }),
+        'broken-write-before-long-one',
+      );
+      assert.strictEqual(write.status, 204, write.text);
+      assert.strictEqual(
+        (await report('broken-write-before-long-one', 30_000)).body.meta.write
+          .outcome,
+        'errors',
+        'the broken card is indexed with its error',
+      );
+      await seedLongChain('long-broken-write', `${realmURL.href}broken-2.json`);
+
+      let response = await report('long-broken-write', 0);
+      assert.strictEqual(response.status, 200, response.text);
+      assert.strictEqual(response.body.meta.write.outcome, 'errors');
+      assert.false(response.body.meta.write.complete);
+      assert.ok(
+        findingURLs(response.body).includes(`${realmURL.href}broken-2.json`),
+        `the card's error is reported: ${JSON.stringify(findingURLs(response.body))}`,
+      );
+    });
+
+    test('a module write found by its id reports the errors on cards that use it, which were not written', async function (assert) {
+      let write = await writeSource('person.gts', brokenPerson, 'module-write');
+      assert.strictEqual(write.status, 204, write.text);
+
+      let response = await report('module-write', 30_000);
+      assert.strictEqual(response.status, 200, response.text);
+      assert.strictEqual(response.body.meta.write.outcome, 'errors');
+      let urls = findingURLs(response.body);
+      assert.ok(
+        urls.includes(`${realmURL.href}person-1.json`),
+        `the dependent card's error is reported: ${JSON.stringify(urls)}`,
+      );
+    });
+
+    test('a write whose indexing has not finished is pending within its wait', async function (assert) {
+      let release = await holdIndexingLane(dbAdapter, realmURL.href, {
+        priority: userInitiatedPriority,
+      });
+      try {
+        let write = await patchPerson('Paper', 'held-write');
+        assert.strictEqual(write.status, 200, write.text);
+
+        let started = Date.now();
+        let response = await report('held-write', 300);
+        assert.strictEqual(response.status, 200, response.text);
+        assert.strictEqual(response.body.meta.write.outcome, 'pending');
+        assert.deepEqual(response.body.data, []);
+        assert.ok(
+          Date.now() - started < 5_000,
+          'the report answered within its wait, not after indexing',
+        );
+      } finally {
+        await release();
+      }
+      let response = await report('held-write', 30_000);
+      assert.strictEqual(response.body.meta.write.outcome, 'clean');
+    });
+
+    test('a request that asks not to wait answers at once, whatever waitMs it names', async function (assert) {
+      let release = await holdIndexingLane(dbAdapter, realmURL.href, {
+        priority: userInitiatedPriority,
+      });
+      try {
+        let write = await patchPerson('Paper', 'no-wait-write');
+        assert.strictEqual(write.status, 200, write.text);
+        let started = Date.now();
+        let response = await report('no-wait-write', 30_000).set(
+          SKIP_INDEX_WAIT_HEADER,
+          'true',
+        );
+        assert.strictEqual(response.status, 200, response.text);
+        assert.strictEqual(response.body.meta.write.outcome, 'pending');
+        assert.ok(
+          Date.now() - started < 5_000,
+          'the report did not wait for the held indexing',
+        );
+      } finally {
+        await release();
+      }
+    });
+
+    test('a rendering of what the write indexed whose transient render failures used up their retries makes it errors, not clean', async function (assert) {
+      let write = await patchPerson('Paper', 'stale-render-write');
+      assert.strictEqual(write.status, 200, write.text);
+      let response = await report('stale-render-write', 30_000);
+      assert.strictEqual(response.body.meta.write.outcome, 'clean');
+      // Any rendering job in flight lands first, so it cannot overwrite the
+      // row this test stamps.
+      await settlePrerenderHtmlJobs(dbAdapter, realmURL.href, {
+        timeout: 60_000,
+      });
+      let cardURL = `${realmURL.href}person-1.json`;
+      await dbAdapter.execute(
+        `INSERT INTO prerendered_html (url, file_alias, realm_url, type, generation, diagnostics)
+         VALUES ($1, $1, $2, 'instance', 0, $3::jsonb)
+         ON CONFLICT (url, realm_url, type)
+         DO UPDATE SET error_doc = NULL, diagnostics = EXCLUDED.diagnostics`,
+        {
+          bind: [
+            cardURL,
+            realmURL.href,
+            JSON.stringify({
+              transientRenderFailure: ['instance'],
+              transientRenderFailureRenders:
+                TRANSIENT_RENDER_FAILURE_RETRY_CAP + 1,
+              transientRenderError: {
+                status: 504,
+                message: 'Render timed-out after 60000 ms',
+              },
+            }),
+          ],
+        },
+      );
+
+      response = await report('stale-render-write', 0);
+      assert.strictEqual(response.status, 200, response.text);
+      assert.strictEqual(response.body.meta.write.outcome, 'errors');
+      assert.deepEqual(
+        response.body.data.map(
+          (finding: {
+            type: string;
+            attributes: { channel: string; url: string };
+          }) =>
+            `${finding.type}:${finding.attributes.channel}:${finding.attributes.url}`,
+        ),
+        [`transient-render-retries-exhausted:html:${cardURL}`],
+      );
+      assert.strictEqual(response.body.meta.transientRenderRetriesExhausted, 1);
+    });
+
+    test('two writes merged into one index job are each found by their own id', async function (assert) {
+      let release = await holdIndexingLane(dbAdapter, realmURL.href, {
+        priority: userInitiatedPriority,
+      });
+      try {
+        assert.strictEqual(
+          (await patchPerson('Paper', 'first-write')).status,
+          200,
+        );
+        assert.strictEqual(
+          (await writeSource('person.gts', brokenPerson, 'second-write'))
+            .status,
+          204,
+        );
+      } finally {
+        await release();
+      }
+      for (let id of ['first-write', 'second-write']) {
+        let response = await report(id, 30_000);
+        assert.strictEqual(response.status, 200, response.text);
+        assert.notStrictEqual(
+          response.body.meta.write.outcome,
+          'no-index-pass',
+          `${id} is found`,
+        );
+        assert.notStrictEqual(response.body.meta.write.outcome, 'pending');
+      }
+    });
+
+    test('a write whose index job is rejected is index-failed', async function (assert) {
+      await installSwapFailure(dbAdapter, realmURL.href);
+      try {
+        let write = await patchPerson('Paper', 'rejected-write');
+        assert.strictEqual(write.status, 200, write.text);
+        let response = await report('rejected-write', 30_000);
+        assert.strictEqual(response.status, 200, response.text);
+        assert.strictEqual(response.body.meta.write.outcome, 'index-failed');
+        assert.ok(
+          String(response.body.meta.write.failure).includes(
+            'injected index swap failure',
+          ),
+          `the failure says why: ${response.body.meta.write.failure}`,
+        );
+      } finally {
+        await removeSwapFailure(dbAdapter);
+      }
+    });
+
+    test('a write made through one realm server is reported by another on the same database', async function (assert) {
+      // A second realm server: the same realm, directory and database, with
+      // nothing in its memory of the first one's index passes.
+      let virtualNetwork = createVirtualNetwork();
+      let { realm: peer } = await createRealm({
+        dir: testRealmPath,
+        definitionLookup: new CachingDefinitionLookup(
+          dbAdapter,
+          await getTestPrerenderer(),
+          virtualNetwork,
+          testCreatePrerenderAuth,
+        ),
+        realmURL: realmURL.href,
+        permissions: { [ownerUserId]: ['read', 'write', 'realm-owner'] },
+        virtualNetwork,
+        publisher,
+        runner,
+        dbAdapter,
+      });
+      let askPeer = async (waitMs: number) => {
+        let response = await peer.handle(
+          new Request(
+            `${realmURL.href}_indexing-errors?touchedBy=peer-write&waitMs=${waitMs}`,
+            {
+              headers: {
+                Accept: SupportedMimeType.JSONAPI,
+                Authorization: `Bearer ${createJWT(peer, ownerUserId, DEFAULT_PERMISSIONS)}`,
+              },
+            },
+          ),
+        );
+        return (await response!.json()) as {
+          data: { attributes: { url: string } }[];
+          meta: { write: { outcome: string } };
+        };
+      };
+      try {
+        let release = await holdIndexingLane(dbAdapter, realmURL.href, {
+          priority: userInitiatedPriority,
+        });
+        try {
+          let write = await writeSource(
+            'person.gts',
+            brokenPerson,
+            'peer-write',
+          );
+          assert.strictEqual(write.status, 204, write.text);
+          assert.strictEqual(
+            (await askPeer(300)).meta.write.outcome,
+            'pending',
+            'the peer sees the write pending, though it started no pass',
+          );
+        } finally {
+          await release();
+        }
+        let answered = await askPeer(30_000);
+        assert.strictEqual(answered.meta.write.outcome, 'errors');
+        assert.ok(
+          findingURLs(answered).includes(`${realmURL.href}person-1.json`),
+          `the peer reports the dependent's error: ${JSON.stringify(findingURLs(answered))}`,
+        );
+      } finally {
+        peer.__testOnlyClearCaches();
+        peer.unsubscribe();
+      }
+    });
+
+    test('a card delete is found by its id', async function (assert) {
+      let removal = await request
+        .delete('/person-1')
+        .set('Accept', SupportedMimeType.CardJson)
+        .set('Authorization', auth())
+        .set('X-Boxel-Client-Request-Id', 'card-delete');
+      assert.strictEqual(removal.status, 204, removal.text);
+
+      let response = await report('card-delete', 30_000);
+      assert.strictEqual(response.status, 200, response.text);
+      assert.strictEqual(response.body.meta.write.outcome, 'clean');
+      assert.ok(
+        response.body.meta.write.indexedURLs.includes(
+          `${realmURL.href}person-1.json`,
+        ),
+        `the removed card is among what its indexing rewrote: ${JSON.stringify(response.body.meta.write.indexedURLs)}`,
+      );
+    });
+
+    test('a file delete is found by its id, with the errors on cards that used it', async function (assert) {
+      let removal = await request
+        .delete('/pet.gts')
+        .set('Accept', SupportedMimeType.CardSource)
+        .set('Authorization', auth())
+        .set('X-Boxel-Client-Request-Id', 'file-delete');
+      assert.strictEqual(removal.status, 204, removal.text);
+
+      let response = await report('file-delete', 30_000);
+      assert.strictEqual(response.status, 200, response.text);
+      assert.strictEqual(response.body.meta.write.outcome, 'errors');
+      assert.ok(
+        findingURLs(response.body).includes(`${realmURL.href}pet-1.json`),
+        `the card adopting from it is reported: ${JSON.stringify(findingURLs(response.body))}`,
+      );
+    });
+
+    test('an id no index job carries has no index pass, and a filter that is not well formed is refused', async function (assert) {
+      let response = await report('no-such-write', 0);
+      assert.strictEqual(response.status, 200, response.text);
+      assert.deepEqual(response.body.data, []);
+      assert.strictEqual(response.body.meta.write.outcome, 'no-index-pass');
+
+      for (let query of [
+        'touchedBy=some-write&waitMs=-1',
+        'touchedBy=some-write&waitMs=abc',
+        'touchedBy=some-write&waitMs=60001',
+        'waitMs=100',
+        'touchedBy=',
+      ]) {
+        let refused = await request
+          .get(`/_indexing-errors?${query}`)
+          .set('Accept', SupportedMimeType.JSONAPI)
+          .set('Authorization', auth());
+        assert.strictEqual(refused.status, 400, `${query}: ${refused.text}`);
+      }
     });
   });
 });

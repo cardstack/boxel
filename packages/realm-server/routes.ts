@@ -1,4 +1,6 @@
+import type { CallerLimit } from './lib/oauth-provider/caller-limit.ts';
 import { bearerChallenge } from './lib/oauth-provider/resource.ts';
+import { findOrMountRealm } from './lib/realm-routing.ts';
 import type {
   ChangeJournal,
   DBAdapter,
@@ -23,14 +25,16 @@ import handleDeleteRealm from './handlers/handle-delete-realm.ts';
 import {
   handleFetchDisplayName,
   handleEditWorkspaceList,
-  handleFetchWorkspaceList,
+  workspaceListCodec,
 } from './handlers/handle-workspace-list.ts';
-import {
-  callerTarget,
-  cleared,
-  type ClearedDeps,
-} from './middleware/cleared.ts';
-import { listWorkspacesDescriptor } from './realm-procedures/procedures/list-workspaces.ts';
+import { serve } from './realm-procedures/http.ts';
+import type { RealmServerDeps } from './realm-procedures/server.ts';
+import { listWorkspaces } from './realm-procedures/procedures/list-workspaces.ts';
+import { capture } from './realm-procedures/procedures/capture.ts';
+import { connectStatus } from './realm-procedures/procedures/connect-status.ts';
+import { visitorAccess } from './realm-procedures/procedures/visitor-access.ts';
+import { connectPreview } from './realm-procedures/procedures/connect-preview.ts';
+import { connectCode } from './realm-procedures/procedures/connect-code.ts';
 import {
   handleDataKeyReseal,
   handleDataKeyStatus,
@@ -63,15 +67,15 @@ import handleUnarchiveRealm from './handlers/handle-unarchive-realm.ts';
 import handleArchivedRealms from './handlers/handle-archived-realms.ts';
 import {
   healthCheck,
+  identifiesAnyone,
   jwtMiddleware as userTokenMiddleware,
+  notARun,
+  runTokenMiddleware,
   grafanaAuthorization,
   operatorAuthorization,
-  sendResponseForUnauthorizedRequest,
 } from './middleware/index.ts';
 import type Koa from 'koa';
-import { runTokenOf } from '@cardstack/runtime-common/run-token';
-import { verifyRunToken } from './lib/run-token.ts';
-import { checksItself, guardOf, tagGuard } from './lib/route-guards.ts';
+import { checksItself } from './lib/route-guards.ts';
 import handleCreateUserRequest from './handlers/handle-create-user.ts';
 import handleClientTelemetry from './handlers/handle-client-telemetry.ts';
 import handleQueueStatusRequest from './handlers/handle-queue-status.ts';
@@ -88,19 +92,27 @@ import {
 import handleUpsertRealmUserPermission from './handlers/handle-upsert-realm-user-permission.ts';
 import handleRemoveRealmUserPermission from './handlers/handle-remove-realm-user-permission.ts';
 import handleRevokeUserSessions from './handlers/handle-revoke-user-sessions.ts';
+import handleHandoffRedeem from './handlers/handle-handoff-token.ts';
 import handleInviteCheck from './handlers/handle-invite-check.ts';
 import handleCreateStripeSessionRequest from './handlers/handle-create-stripe-session.ts';
-import handleRequestForward from './handlers/handle-request-forward.ts';
+import { requestForwardCodec } from './handlers/handle-request-forward.ts';
+import { requestForward } from './realm-procedures/procedures/request-forward.ts';
 import {
-  handleRunJournal,
-  handleAIBatchStatus,
-  handleSubmitAIBatch,
+  readAIBatchCodec,
+  readRunJournalCodec,
+  submitAIBatchCodec,
 } from './handlers/handle-ai-batches.ts';
+import {
+  INVALID_BATCH_RUN_TOKEN,
+  readAIBatch,
+  readRunJournal,
+  submitAIBatch,
+} from './realm-procedures/procedures/ai-batches.ts';
 import { handleAIBatchCallback } from './handlers/handle-ai-batch-callback.ts';
+import { waitingAutomationApprovals } from './realm-procedures/procedures/waiting-automation-approvals.ts';
 import {
   AI_BATCHES_PATH,
   AI_BATCH_CALLBACK_PATH,
-  aiBatchCallbackURL,
 } from './lib/openrouter-batches.ts';
 import { RUN_JOURNAL_PATH } from '@cardstack/runtime-common/automation-run-journal';
 import handleOpenRouterPassthrough from './handlers/handle-openrouter-passthrough.ts';
@@ -110,26 +122,42 @@ import handleRealmAuth from './handlers/handle-realm-auth.ts';
 import handleRealmEventRooms from './handlers/handle-realm-event-rooms.ts';
 import handleSetRealmCatalog from './handlers/handle-set-realm-catalog.ts';
 import handleDelegateSession from './handlers/handle-delegate-session.ts';
+import {
+  connectCodeCodec,
+  connectPreviewCodec,
+} from './handlers/handle-connect.ts';
 import handleWorkerRequest from './handlers/handle-worker-request.ts';
 import handleGetBoxelClaimedDomainRequest from './handlers/handle-get-boxel-claimed-domain.ts';
 import handleClaimBoxelDomainRequest from './handlers/handle-claim-boxel-domain.ts';
 import handleDeleteBoxelClaimedDomainRequest from './handlers/handle-delete-boxel-claimed-domain.ts';
 import {
   handleHostURLHomePageCheck,
+  visitorAccessCodec,
   handleListHostURLs,
   handleMountHostURL,
-  handleSetCanonicalHostURL,
   handleUnmountHostURL,
+  handleUpdateHostURL,
+  connectStatusCodec,
 } from './handlers/handle-host-urls.ts';
 import handleUnlistedRealmPathRequest from './handlers/handle-unlisted-realm-path.ts';
-import handlePrerenderProxy from './handlers/handle-prerender-proxy.ts';
-import handleSearch from './handlers/handle-search.ts';
+import handlePrerenderProxy, {
+  prerenderModuleCodec,
+} from './handlers/handle-prerender-proxy.ts';
+import { prerenderModule } from './realm-procedures/procedures/prerender-module.ts';
+import searchCodec from './handlers/handle-search.ts';
 import type { JobScopedSearchCache } from './job-scoped-search-cache.ts';
 import type { LiveSearchCache } from './live-search-cache.ts';
-import handleRealmIndexCounts from './handlers/handle-realm-index-counts.ts';
-import handleRealmInfo from './handlers/handle-realm-info.ts';
-import handleFederatedTypes from './handlers/handle-federated-types.ts';
-import { multiRealmAuthorization } from './middleware/multi-realm-authorization.ts';
+import { realmIndexCountsCodec } from './handlers/handle-realm-index-counts.ts';
+import { realmInfoCodec } from './handlers/handle-realm-info.ts';
+import { cardTypeSummariesCodec } from './handlers/handle-federated-types.ts';
+import { identifyFederatedCaller } from './middleware/identify-federated-caller.ts';
+import { federatedRealms } from './lib/federated-realms.ts';
+import { searchEntries } from './realm-procedures/procedures/search-entries.ts';
+import {
+  readCardTypeSummaries,
+  readRealmIndexCounts,
+  readRealmInfo,
+} from './realm-procedures/procedures/federated-reads.ts';
 import handleDownloadRealm from './handlers/handle-download-realm.ts';
 import {
   handleBotRegistrationRequest,
@@ -154,11 +182,12 @@ import {
 } from './handlers/handle-webhook-commands.ts';
 import handleWebhookReceiverRequest from './handlers/handle-webhook-receiver.ts';
 import handleRunCommand from './handlers/handle-run-command.ts';
-import handleCapture from './handlers/handle-capture.ts';
+import { captureCodec } from './handlers/handle-capture.ts';
 import { buildCreatePrerenderAuth } from './prerender/auth.ts';
 import { buildCreateOAuthTabAuth } from './lib/oauth-tab-token.ts';
 import type { RealmRegistryReconciler } from './lib/realm-registry-reconciler.ts';
 import type { HostURLResolver } from './lib/realm-host-urls.ts';
+import { translateFederatedSearchAtHostURLs } from './lib/realm-host-urls-boundary.ts';
 import type { HostURLDomains } from './lib/realm-host-urls-domains.ts';
 import {
   KEY_APPROVAL_NOTICES_PATH,
@@ -167,6 +196,7 @@ import {
   KEY_POLICY_NOTICES_PATH,
   KEY_SHARE_NOTICES_PATH,
   KEY_SHARES_PATH,
+  HANDOFF_REDEEM_PATH,
   KEY_WRITE_TICKETS_PATH,
   OAUTH_PATH,
   OAUTH_SIGN_IN_TOKEN_PATH,
@@ -188,6 +218,7 @@ import {
   handleGoogleSignIn,
   handleGoogleSignInStart,
   handleMintLoginToken,
+  handleMintHandoffToken,
   handleOAuthSignInToken,
   handleRenewSecureSession,
   handlePasswordChange,
@@ -219,6 +250,7 @@ import {
   handleListKeyBindings,
   handlePreviewKeyBindings,
   handleKeyBindingBatch,
+  waitingAutomationApprovalsCodec,
   handleRevokeKeyBinding,
 } from './handlers/handle-key-bindings.ts';
 import {
@@ -326,11 +358,15 @@ export type CreateRoutesArgs = {
   // than minting tokens, so the feature stays inert until a secret is
   // provisioned.
   aiBotDelegationSecret?: string;
-  // Shared secret the homeserver's invite module presents to `/_invite-check`
-  // (ADR 011 §1.6). Optional: when unset the endpoint responds 503, which the
-  // module treats as a denial, so an unconfigured homeserver admits no invite
-  // between end users rather than every one.
-  matrixInviteCheckSecret?: string;
+  // Shared secret the homeserver's Boxel modules present to `/_invite-check`
+  // (ADR 011 §1.6) and `/_handoff-redeem` (ADR 061 §1.4). Optional: when unset
+  // those endpoints respond 503, which the modules treat as a denial, so an
+  // unconfigured homeserver admits no invite between end users rather than
+  // every one, and signs no one in with a hand-off token.
+  matrixModuleSecret?: string;
+  // Keeps other accounts on the secure origin and switches between them
+  // (`ACCOUNT_SWITCHER_ENABLED`). Off, hand-off tokens aren't minted.
+  accountSwitcherEnabled?: boolean;
   virtualNetwork: VirtualNetwork;
   queue: QueuePublisher;
   realms: Realm[];
@@ -382,12 +418,17 @@ export type CreateRoutesArgs = {
   // the secure origin is answered only for requests from its origin, and key
   // write tickets are minted for requests from its origin and for the CLI.
   secureOriginURL?: URL;
+  // The caller limit on first-time account setups. Unset, `ACCOUNT_SETUP_LIMIT`.
+  accountSetupCallerLimit?: CallerLimit;
   // The Google client the secure window signs in with. Unset, the secure
   // window offers only a password.
   googleSignIn?: GoogleSignInConfig;
   // Boxel's OAuth provider (see `lib/oauth-provider/`). Unset, the provider
   // is off and none of its routes are served.
   oauthProvider?: OAuthProviderService;
+  // Boxel Connect (`lib/boxel-connect.ts`). Unset, a host URL's Connect switch
+  // can't be turned on and no site reports Connect as available.
+  connectEnabled?: boolean;
 };
 
 export function createRoutes(args: CreateRoutesArgs) {
@@ -431,16 +472,23 @@ export function createRoutes(args: CreateRoutesArgs) {
       admitsCommandTabTokens?: boolean;
     } = {},
   ) => userTokenMiddleware(secretSeed, dbAdapter, { ...opts, boxelApi });
-  let multiRealmDeps = { ...args, boxelApi };
-  // What the realm server's Clear asks, for the routes `cleared` admits
-  // (`middleware/cleared.ts`), with the Boxel API's scopes and challenge for
-  // an OAuth caller it refuses.
-  let clearedDeps: ClearedDeps = {
-    dbAdapter: args.dbAdapter,
+  let federatedDeps = { ...args, boxelApi };
+  // The realm server as its procedures and its Clear read it, for the
+  // routes served from a procedure (`serve`), with the Boxel API's scopes and
+  // challenge for an OAuth caller Clear refuses. A run's change is reported
+  // in the background, so the call that made it isn't held up by it.
+  let server: RealmServerDeps = {
+    ...args,
     matrixServerName: args.matrixClient.serverName,
-    serverURL: args.serverURL,
+    federatedRealms: federatedRealms(args),
+    createPrerenderAuth,
+    reportRunChange: realmServerRunChangeReporter({
+      ...args,
+      background: true,
+    }),
     oauthResource: boxelApi
       ? {
+          id: boxelApi.resource.id,
           scopes: boxelApi.resource.scopes,
           challenge: (options) =>
             bearerChallenge(boxelApi.issuer, boxelApi.resource, options),
@@ -452,13 +500,13 @@ export function createRoutes(args: CreateRoutesArgs) {
     registerOAuthProviderRoutes(router, args.oauthProvider, {
       realmSecretSeed: args.realmSecretSeed,
       accountContact: accountContactLookup(args),
-      serverURL: args.serverURL,
-      workspaceList: {
-        dbAdapter: args.dbAdapter,
-        matrixClient: args.matrixClient,
-        matrixAdminUsername: args.matrixAdminUsername,
-        matrixAdminPassword: args.matrixAdminPassword,
-      },
+      server,
+      realmFor: (url) =>
+        findOrMountRealm(url, {
+          realms: args.realms,
+          reconciler: args.reconciler,
+          dbAdapter: args.dbAdapter,
+        }),
     });
   }
 
@@ -542,8 +590,7 @@ export function createRoutes(args: CreateRoutesArgs) {
   router.get(
     '/_user-realms',
     jwtMiddleware(args.realmSecretSeed, args.dbAdapter),
-    cleared(listWorkspacesDescriptor, clearedDeps, callerTarget),
-    handleFetchWorkspaceList(args),
+    serve(listWorkspaces, server, workspaceListCodec),
   );
   router.patch(
     '/_user-realms',
@@ -593,10 +640,31 @@ export function createRoutes(args: CreateRoutesArgs) {
     }),
     handleEndSecureSession(args),
   );
+  // Boxel Connect (ADR 052): the secure window's consent for a site, asked
+  // with the window's own session, which the realm server's Clear checks.
+  router.post(
+    '/_connect-preview',
+    jwtMiddleware(args.realmSecretSeed, args.dbAdapter),
+    serve(connectPreview, server, connectPreviewCodec(args)),
+  );
+  router.post(
+    '/_connect-code',
+    jwtMiddleware(args.realmSecretSeed, args.dbAdapter),
+    serve(
+      connectCode,
+      { ...server, rateLimitStore: new DBRateLimitStore(args.dbAdapter) },
+      connectCodeCodec(args),
+    ),
+  );
   router.post(
     `${SECURE_SESSION_PATH}/login-token`,
     jwtMiddleware(args.realmSecretSeed, args.dbAdapter),
     handleMintLoginToken(args),
+  );
+  router.post(
+    `${SECURE_SESSION_PATH}/handoff-token`,
+    jwtMiddleware(args.realmSecretSeed, args.dbAdapter),
+    handleMintHandoffToken(args),
   );
   // Only an OAuth token reaches this: `boxel:sign-in-as-you` maps it.
   router.post(
@@ -698,6 +766,15 @@ export function createRoutes(args: CreateRoutesArgs) {
     KEY_BINDINGS_PATH,
     jwtMiddleware(args.realmSecretSeed, args.dbAdapter),
     handleApproveKeyBindings(args),
+  );
+  router.get(
+    `${KEY_BINDINGS_PATH}/waiting`,
+    jwtMiddleware(args.realmSecretSeed, args.dbAdapter),
+    serve(
+      waitingAutomationApprovals,
+      server,
+      waitingAutomationApprovalsCodec(args),
+    ),
   );
   router.post(
     `${KEY_BINDINGS_PATH}/batch`,
@@ -826,68 +903,33 @@ export function createRoutes(args: CreateRoutesArgs) {
     handleSecureWindowCards(args),
   );
   // A request carrying an automation run's token skips the session check,
-  // which refuses it on its signature. Its own signature is verified here, in
-  // the session check's place, so a bearer that only looks like a run token
-  // is refused before the handler reads anything. The handler then checks
-  // the run itself.
+  // which refuses it on its signature: its own signature is verified here,
+  // so a bearer that only looks like a run token is refused before anything
+  // is read, and the realm server's Clear admits the run it names.
   //
   // The route spends the user's AI credits, so a command an OAuth app runs may reach
   // it from its tab with a tab token whose grant holds `boxel:spend-credit`.
-  let requestForwardSession = jwtMiddleware(
-    args.realmSecretSeed,
-    args.dbAdapter,
-    { admitsCommandTabTokens: true },
-  );
-  let requestForwardGuard = async (ctxt: Koa.Context, next: Koa.Next) => {
-    let runToken = runTokenOf(ctxt.req.headers['authorization'] ?? null);
-    if (!runToken) {
-      return await requestForwardSession(ctxt, next);
-    }
-    if (!verifyRunToken(runToken, args.realmSecretSeed)) {
-      return await sendResponseForUnauthorizedRequest(
-        ctxt,
-        AuthenticationErrorMessages.TokenInvalid,
-      );
-    }
-    await next();
-  };
   router.post(
     REQUEST_FORWARD_PATH,
-    tagGuard(requestForwardGuard, {
-      guard: 'run token or jwtMiddleware',
-      options: guardOf(requestForwardSession)?.options,
-    }),
-    handleRequestForward({
-      dbAdapter: args.dbAdapter,
-      definitionLookup: args.definitionLookup,
-      virtualNetwork: args.virtualNetwork,
-      realmSecretSeed: args.realmSecretSeed,
-      matrixServerName: args.matrixClient.serverName,
-      reportRunChange: realmServerRunChangeReporter({
-        ...args,
-        background: true,
+    runTokenMiddleware(args.realmSecretSeed, {
+      invalid: AuthenticationErrorMessages.TokenInvalid,
+      otherwise: jwtMiddleware(args.realmSecretSeed, args.dbAdapter, {
+        admitsCommandTabTokens: true,
       }),
     }),
+    serve(requestForward, server, requestForwardCodec),
   );
-  // An automation run's calls to OpenRouter's Batch API. They carry a run
-  // token, which the handler checks itself, since an ordinary session is
-  // refused.
+  // An automation run's calls to OpenRouter's Batch API, and its journal
+  // read. Only a run calls them: its token is verified here, and the realm
+  // server's Clear admits the run it names, refusing anyone else.
+  let runOnly = runTokenMiddleware(args.realmSecretSeed, {
+    invalid: INVALID_BATCH_RUN_TOKEN,
+    otherwise: notARun,
+  });
   router.post(
     AI_BATCHES_PATH,
-    checksItself(
-      'run token',
-      handleSubmitAIBatch({
-        dbAdapter: args.dbAdapter,
-        realmSecretSeed: args.realmSecretSeed,
-        virtualNetwork: args.virtualNetwork,
-        matrixServerName: args.matrixClient.serverName,
-        reportRunChange: realmServerRunChangeReporter({
-          ...args,
-          background: true,
-        }),
-        callbackURL: aiBatchCallbackURL(args.serverURL),
-      }),
-    ),
+    runOnly,
+    serve(submitAIBatch, server, submitAIBatchCodec),
   );
   // OpenRouter's completion webhook for a batch submitted with this server's
   // `callback_url`. It carries no session: the handler verifies the
@@ -912,35 +954,13 @@ export function createRoutes(args: CreateRoutesArgs) {
   // before its script runs.
   router.get(
     RUN_JOURNAL_PATH,
-    checksItself(
-      'run token',
-      handleRunJournal({
-        dbAdapter: args.dbAdapter,
-        realmSecretSeed: args.realmSecretSeed,
-        virtualNetwork: args.virtualNetwork,
-        matrixServerName: args.matrixClient.serverName,
-        reportRunChange: realmServerRunChangeReporter({
-          ...args,
-          background: true,
-        }),
-      }),
-    ),
+    runOnly,
+    serve(readRunJournal, server, readRunJournalCodec),
   );
   router.get(
     `${AI_BATCHES_PATH}/:batchId`,
-    checksItself(
-      'run token',
-      handleAIBatchStatus({
-        dbAdapter: args.dbAdapter,
-        realmSecretSeed: args.realmSecretSeed,
-        virtualNetwork: args.virtualNetwork,
-        matrixServerName: args.matrixClient.serverName,
-        reportRunChange: realmServerRunChangeReporter({
-          ...args,
-          background: true,
-        }),
-      }),
-    ),
+    runOnly,
+    serve(readAIBatch, server, readAIBatchCodec),
   );
   // Batched client performance beacons. The host sends its server session
   // token as `Authorization: Bearer <token>`, and the secure origin's pages
@@ -967,42 +987,43 @@ export function createRoutes(args: CreateRoutesArgs) {
       dbAdapter: args.dbAdapter,
     }),
   );
+  // The federated search, served from its procedure: the realms it names,
+  // each host URL among them translated to its realm's URL first, are
+  // Clear's `realms` target, read by the codec (`federatedRealmsTarget`)
+  // once `identifyFederatedCaller` has verified the credential.
   router.all(
     '/_federated-search',
-    multiRealmAuthorization(multiRealmDeps, { unreadableRealms: 'carry' }),
-    handleSearch({
-      reconciler: args.reconciler,
-      realmsRootPath: args.realmsRootPath,
-      searchCache,
-      dbAdapter: args.dbAdapter,
-      virtualNetwork: args.virtualNetwork,
-      liveSearchCache: args.liveSearchCache,
-      linkShapePolicy: args.linkShapePolicy,
-    }),
+    translateFederatedSearchAtHostURLs(args.hostURLResolver),
+    identifyFederatedCaller(federatedDeps),
+    serve(
+      searchEntries,
+      server,
+      searchCodec({
+        reconciler: args.reconciler,
+        searchCache,
+        dbAdapter: args.dbAdapter,
+        virtualNetwork: args.virtualNetwork,
+        liveSearchCache: args.liveSearchCache,
+      }),
+    ),
   );
+  // The other federated reads, each served from its procedure the same way:
+  // the realms they name are Clear's `realms` target, which refuses a realm
+  // the caller can't read.
   router.all(
     '/_federated-info',
-    multiRealmAuthorization(multiRealmDeps),
-    handleRealmInfo({
-      dbAdapter: args.dbAdapter,
-      reconciler: args.reconciler,
-    }),
+    identifyFederatedCaller(federatedDeps),
+    serve(readRealmInfo, server, realmInfoCodec),
   );
   router.all(
     '/_federated-index-counts',
-    multiRealmAuthorization(multiRealmDeps),
-    handleRealmIndexCounts({
-      dbAdapter: args.dbAdapter,
-      reconciler: args.reconciler,
-    }),
+    identifyFederatedCaller(federatedDeps),
+    serve(readRealmIndexCounts, server, realmIndexCountsCodec),
   );
   router.all(
     '/_federated-types',
-    multiRealmAuthorization(multiRealmDeps),
-    handleFederatedTypes({
-      dbAdapter: args.dbAdapter,
-      reconciler: args.reconciler,
-    }),
+    identifyFederatedCaller(federatedDeps),
+    serve(readCardTypeSummaries, server, cardTypeSummariesCodec),
   );
   router.post(
     '/_prerender-card',
@@ -1015,16 +1036,13 @@ export function createRoutes(args: CreateRoutesArgs) {
       createPrerenderAuth,
     }),
   );
+  // The module check: a procedure whose Clear refuses every credential with
+  // a ceiling, since the module it loads is the caller's choice (ADR 021
+  // §1.5).
   router.post(
     '/_prerender-module',
     jwtMiddleware(args.realmSecretSeed, args.dbAdapter),
-    handlePrerenderProxy({
-      kind: 'module',
-      prerenderer: args.prerenderer,
-      dbAdapter: args.dbAdapter,
-      matrixServerName: args.matrixClient.serverName,
-      createPrerenderAuth,
-    }),
+    serve(prerenderModule, server, prerenderModuleCodec),
   );
   router.post(
     '/_prerender-file-extract',
@@ -1037,8 +1055,8 @@ export function createRoutes(args: CreateRoutesArgs) {
       createPrerenderAuth,
     }),
   );
-  // Captures a card or a file in a realm (see handle-capture). The
-  // endpoint's former names answer through the same handler: `boxel-cli` is
+  // Captures a card or a file in a realm (the `capture` procedure). The
+  // endpoint's former names answer through the same procedure: `boxel-cli` is
   // installed and pinned independently of this server, and a host tab can run
   // an older build than the server it talks to, so released clients post
   // there for as long as those versions are in use.
@@ -1046,7 +1064,7 @@ export function createRoutes(args: CreateRoutesArgs) {
     router.post(
       path,
       jwtMiddleware(args.realmSecretSeed, args.dbAdapter),
-      handleCapture({ ...args, boxelApi }),
+      serve(capture, server, captureCodec),
     );
   }
   router.post(
@@ -1287,7 +1305,12 @@ export function createRoutes(args: CreateRoutesArgs) {
   // while no secret is configured.
   router.get(
     '/_invite-check',
-    checksItself('invite-check secret', handleInviteCheck(args)),
+    checksItself('Synapse module secret', handleInviteCheck(args)),
+  );
+  // Shared-secret authenticated inside the handler, as `/_invite-check` is.
+  router.post(
+    HANDOFF_REDEEM_PATH,
+    checksItself('Synapse module secret', handleHandoffRedeem(args)),
   );
   router.post(
     '/_realm-auth',
@@ -1344,6 +1367,11 @@ export function createRoutes(args: CreateRoutesArgs) {
     jwtMiddleware(args.realmSecretSeed, args.dbAdapter),
     handleHostURLHomePageCheck(args),
   );
+  router.get(
+    '/_host-urls/visitor-access',
+    jwtMiddleware(args.realmSecretSeed, args.dbAdapter),
+    serve(visitorAccess, server, visitorAccessCodec),
+  );
   router.post(
     '/_host-urls',
     jwtMiddleware(args.realmSecretSeed, args.dbAdapter),
@@ -1352,12 +1380,18 @@ export function createRoutes(args: CreateRoutesArgs) {
   router.patch(
     '/_host-urls/:id',
     jwtMiddleware(args.realmSecretSeed, args.dbAdapter),
-    handleSetCanonicalHostURL(args),
+    handleUpdateHostURL(args),
   );
   router.delete(
     '/_host-urls/:id',
     jwtMiddleware(args.realmSecretSeed, args.dbAdapter),
     handleUnmountHostURL(args),
+  );
+  // Whether Boxel Connect is available on a site (`lib/boxel-connect.ts`).
+  router.get(
+    '/_connect-status',
+    identifiesAnyone(),
+    serve(connectStatus, server, connectStatusCodec),
   );
   router.post(
     '/_unlisted-realm-path',

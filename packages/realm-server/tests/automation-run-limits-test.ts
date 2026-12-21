@@ -68,6 +68,7 @@ const GENERATION_COST_USD = 0.003;
 const ROOMY = 'automation/roomy';
 const TIGHT = 'automation/tight';
 const NO_AI = 'automation/no-ai';
+const SHARED = 'automation/shared';
 
 const feedModule = `
   import { CardDef } from "@cardstack/base/card-api";
@@ -85,6 +86,13 @@ const feedModule = `
       params: { bytes: StringField },
       url: '${VENDOR}/large',
       query: { bytes: params('bytes') },
+    };
+
+    @operation static slowLarge = {
+      base: 'callApi',
+      params: { bytes: StringField },
+      url: '${VENDOR}/large',
+      query: { bytes: params('bytes'), ms: '300' },
     };
 
     @operation static streamed = {
@@ -125,7 +133,9 @@ module(basename(import.meta.filename), function (hooks) {
     AllowedProxyDestinations.reset();
   });
 
-  const declared = [{ type: FEED, names: ['latest', 'large', 'streamed'] }];
+  const declared = [
+    { type: FEED, names: ['latest', 'large', 'slowLarge', 'streamed'] },
+  ];
 
   // Proxy endpoints' keys are sealed as they are written.
   setupSecretsKeyring(hooks);
@@ -143,6 +153,11 @@ module(basename(import.meta.filename), function (hooks) {
         operations: declared,
         path: TIGHT,
         caps: { callApiCalls: 1, responseBytes: 200, resolveCalls: 1 },
+      }),
+      ...automationFixture({
+        operations: declared,
+        path: SHARED,
+        caps: { callApiCalls: 5, responseBytes: 200, resolveCalls: 1 },
       }),
       ...automationFixture({
         operations: declared,
@@ -329,6 +344,35 @@ module(basename(import.meta.filename), function (hooks) {
     assert.true(
       row.callApiResponseBytes < 100000,
       `the rest of the body was never read: ${row.callApiResponseBytes}`,
+    );
+  });
+
+  test('calls a run has out at once share its responseBytes cap', async function (assert) {
+    let { token, run } = await runOf(SHARED);
+    // Each response fits the cap alone, and both are admitted before either
+    // is read, so only the bytes counted as they are read can refuse one.
+    let answers = await Promise.all([
+      callApi(token, 'slowLarge', { bytes: '150' }),
+      callApi(token, 'slowLarge', { bytes: '150' }),
+    ]);
+    assert.strictEqual(vendor.requests.length, 2, 'both calls were sent');
+    let refused = answers.filter(
+      (answer) => errorOf(answer.body).code === 'run-cap-reached',
+    );
+    assert.strictEqual(
+      refused.length,
+      1,
+      `one response passes the cap: ${JSON.stringify(answers)}`,
+    );
+    assert.strictEqual(errorOf(refused[0]!.body).meta?.cap, 'responseBytes');
+
+    let row = (await getAutomationRun(dbAdapter, run.id))!;
+    assert.strictEqual(row.state, 'error');
+    assert.strictEqual(row.errorReason, HIT_A_CAP_REASON);
+    assert.strictEqual(
+      row.callApiResponseBytes,
+      300,
+      'each byte read is counted once',
     );
   });
 

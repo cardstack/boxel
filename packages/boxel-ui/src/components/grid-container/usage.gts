@@ -4,8 +4,8 @@ import { tracked } from '@glimmer/tracking';
 import FreestyleUsage from 'ember-freestyle/components/freestyle/usage';
 
 import {
-  type FittedFormatId,
   fittedFormatById,
+  type FittedFormatId,
   fittedFormatIds,
 } from '../../helpers.gts';
 import CardContainer from '../card-container/index.gts';

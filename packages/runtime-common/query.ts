@@ -286,6 +286,11 @@ export function assertQuery(
   for (let [key, value] of Object.entries(query)) {
     switch (key) {
       case 'filter':
+        if (filterNestsDeeperThan(value, MAX_FILTER_DEPTH)) {
+          throw new InvalidQueryError(
+            `${pointer.concat('filter').join('/')}: a filter may nest at most ${MAX_FILTER_DEPTH} levels deep`,
+          );
+        }
         assertFilter(value, pointer.concat('filter'));
         break;
       case 'sort':
@@ -504,6 +509,43 @@ const FILTER_OPERATOR_ASSERTS: Record<
 };
 
 const FILTER_OPERATORS = Object.keys(FILTER_OPERATOR_ASSERTS);
+
+// The deepest a filter may nest, counting the root filter as the first level
+// and each filter under a `not`, `any` or `every` as one more. Validating,
+// translating and compiling a filter each recurse once per level, so a filter
+// nested thousands deep exhausts the call stack. Ten is the depth `parseQuery`
+// allows a GET search's query string, which spends at least one of its levels
+// on each filter level, so every filter a GET search can express fits.
+export const MAX_FILTER_DEPTH = 10;
+
+// Whether `filter` nests more than `maxDepth` filter levels deep, measured
+// with an explicit stack because the filter it measures may be too deep to
+// recurse through. A member that isn't a filter is left for the validator.
+export function filterNestsDeeperThan(
+  filter: unknown,
+  maxDepth: number,
+): boolean {
+  let stack: [unknown, number][] = [[filter, 1]];
+  while (stack.length > 0) {
+    let [node, depth] = stack.pop()!;
+    if (node === null || typeof node !== 'object') {
+      continue;
+    }
+    if (depth > maxDepth) {
+      return true;
+    }
+    let { not, any, every } = node as Record<string, unknown>;
+    let children = [
+      not,
+      ...(Array.isArray(any) ? any : []),
+      ...(Array.isArray(every) ? every : []),
+    ];
+    for (let child of children) {
+      stack.push([child, depth + 1]);
+    }
+  }
+  return false;
+}
 
 // The operator keys present on a filter node, in the canonical operator
 // order. Exactly one is legal; the client-side matcher consults this too

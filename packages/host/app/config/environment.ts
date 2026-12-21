@@ -55,6 +55,8 @@ export default config as {
   minSaveTaskDurationMs: number;
   cardRenderTimeout: number;
   sqlSchema: string;
+  // Test builds only: see `indexVisitProducer` in config/environment.js.
+  indexVisitProducer?: string;
   assetsURL: string;
   stripePaymentLink: string;
   featureFlags?: {
@@ -62,6 +64,10 @@ export default config as {
     // place of v1 publishing.
     hostModeV2?: boolean;
     LIMIT_REQUESTS_IN_FLIGHT?: boolean;
+    ACCOUNT_SWITCHER?: boolean;
+    // Boxel Connect: a site's visitor connects their Boxel account to the
+    // site's realm (`services/boxel-connect.ts`).
+    boxelConnect?: boolean;
   };
   publishedRealmDomainOverrides: string;
   publishedRealmBoxelSpaceDomain: string;

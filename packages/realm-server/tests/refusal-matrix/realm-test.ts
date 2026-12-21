@@ -94,6 +94,82 @@ const REALM_PROBES: RealmProbe[] = [
     accept: SupportedMimeType.CardSource,
   },
   {
+    // A name with no extension of its own: a reader is redirected to the
+    // file it resolves to, and a caller the policy judges reads it as named.
+    label: 'GET card+source of a name with no extension',
+    lands: `GET ${SupportedMimeType.CardSource} /.*`,
+    method: 'GET',
+    path: '/person-1',
+    accept: SupportedMimeType.CardSource,
+  },
+  {
+    label: 'GET card+source of a file that is not there',
+    lands: `GET ${SupportedMimeType.CardSource} /.*`,
+    method: 'GET',
+    path: '/no-such-file.gts',
+    accept: SupportedMimeType.CardSource,
+  },
+  {
+    // The realm root names no file, so no `readSource` grant reaches it.
+    label: 'GET card+source of the realm root',
+    lands: `GET ${SupportedMimeType.CardSource} /.*`,
+    method: 'GET',
+    path: '/',
+    accept: SupportedMimeType.CardSource,
+  },
+  {
+    label: 'HEAD card+source of the realm root',
+    lands: `HEAD ${SupportedMimeType.CardSource} /.*`,
+    method: 'HEAD',
+    path: '/',
+    accept: SupportedMimeType.CardSource,
+  },
+  {
+    label: 'GET card+source of the permissions path',
+    lands: `GET ${SupportedMimeType.CardSource} /.*`,
+    method: 'GET',
+    path: '/_permissions',
+    accept: SupportedMimeType.CardSource,
+  },
+  {
+    label: 'HEAD card+source of the permissions path',
+    lands: `HEAD ${SupportedMimeType.CardSource} /.*`,
+    method: 'HEAD',
+    path: '/_permissions',
+    accept: SupportedMimeType.CardSource,
+  },
+  {
+    // A source read of a hashed stylesheet's URL is answered by the
+    // stylesheet serve, on its path alone. No stylesheet has this hash.
+    label: 'GET card+source of a hashed stylesheet',
+    lands: 'GET * /_scoped-css/*',
+    method: 'GET',
+    path: `/_scoped-css/person.gts.md5-${'0'.repeat(32)}.glimmer-scoped.css`,
+    accept: SupportedMimeType.CardSource,
+  },
+  {
+    // No route takes it: the realm's fallback file and module serve.
+    label: 'GET a file with no route',
+    lands: 'GET * *',
+    method: 'GET',
+    path: '/sample.md',
+    accept: 'text/plain',
+  },
+  {
+    label: 'HEAD a file with no route',
+    lands: 'HEAD * *',
+    method: 'HEAD',
+    path: '/sample.md',
+    accept: 'text/plain',
+  },
+  {
+    label: 'GET the realm root with no route',
+    lands: 'GET * *',
+    method: 'GET',
+    path: '/',
+    accept: 'text/plain',
+  },
+  {
     label: 'GET /_capture/',
     method: 'GET',
     path: '/_capture/person-1',
@@ -125,6 +201,106 @@ const REALM_PROBES: RealmProbe[] = [
     method: 'HEAD',
     path: '/person-1',
     accept: SupportedMimeType.JSON,
+  },
+  // The card and file views, each served from a procedure, and the
+  // permissions path's twin of each that answers a path.
+  {
+    label: 'GET card+html',
+    lands: `GET ${SupportedMimeType.CardHtml} /.*`,
+    method: 'GET',
+    path: '/person-1',
+    accept: SupportedMimeType.CardHtml,
+  },
+  {
+    label: 'GET card+html of the permissions path',
+    lands: `GET ${SupportedMimeType.CardHtml} /.*`,
+    method: 'GET',
+    path: '/_permissions',
+    accept: SupportedMimeType.CardHtml,
+  },
+  {
+    label: 'GET file-meta+html',
+    lands: `GET ${SupportedMimeType.FileMetaHtml} /.*`,
+    method: 'GET',
+    path: '/sample.md',
+    accept: SupportedMimeType.FileMetaHtml,
+  },
+  {
+    label: 'GET file-meta+html of the permissions path',
+    lands: `GET ${SupportedMimeType.FileMetaHtml} /.*`,
+    method: 'GET',
+    path: '/_permissions',
+    accept: SupportedMimeType.FileMetaHtml,
+  },
+  {
+    label: 'GET markdown',
+    lands: `GET ${SupportedMimeType.Markdown} /.*`,
+    method: 'GET',
+    path: '/person-1',
+    accept: SupportedMimeType.Markdown,
+  },
+  {
+    label: 'GET markdown of the permissions path',
+    lands: `GET ${SupportedMimeType.Markdown} /.*`,
+    method: 'GET',
+    path: '/_permissions',
+    accept: SupportedMimeType.Markdown,
+  },
+  {
+    label: 'GET file-meta',
+    lands: `GET ${SupportedMimeType.FileMeta} /.*`,
+    method: 'GET',
+    path: '/sample.md',
+    accept: SupportedMimeType.FileMeta,
+  },
+  {
+    label: 'GET file-meta of the permissions path',
+    lands: `GET ${SupportedMimeType.FileMeta} /.*`,
+    method: 'GET',
+    path: '/_permissions',
+    accept: SupportedMimeType.FileMeta,
+  },
+  {
+    label: 'GET /_types',
+    lands: `GET ${SupportedMimeType.CardTypeSummary} /_types`,
+    method: 'GET',
+    path: '/_types',
+    accept: SupportedMimeType.CardTypeSummary,
+  },
+  {
+    label: 'GET /_dependencies',
+    lands: `GET ${SupportedMimeType.JSONAPI} /_dependencies`,
+    method: 'GET',
+    path: '/_dependencies?url=person-1',
+    accept: SupportedMimeType.JSONAPI,
+  },
+  {
+    label: 'GET /_card-dependencies',
+    lands: `GET ${SupportedMimeType.CardDependencies} /_card-dependencies`,
+    method: 'GET',
+    path: '/_card-dependencies?url=person-1',
+    accept: SupportedMimeType.CardDependencies,
+  },
+  {
+    label: 'HEAD discovery of the permissions path',
+    lands: `HEAD ${SupportedMimeType.JSON} /.*`,
+    method: 'HEAD',
+    path: '/_permissions',
+    accept: SupportedMimeType.JSON,
+  },
+  {
+    label: 'HEAD /_readiness-check',
+    lands: `HEAD ${SupportedMimeType.JSON} /_readiness-check`,
+    method: 'HEAD',
+    path: '/_readiness-check',
+    accept: SupportedMimeType.JSON,
+  },
+  {
+    label: 'HEAD /_search',
+    lands: `HEAD ${SupportedMimeType.CardJson} /_search`,
+    method: 'HEAD',
+    path: '/_search',
+    accept: SupportedMimeType.CardJson,
   },
   {
     label: 'GET /_readiness-check',
@@ -247,7 +423,6 @@ function postureOf(description: DispatchDescription): string {
       'coarseReadOnly',
       'appliesArchivedSeal',
       'admitsVerifiedNonReaders',
-      'grantableBytes',
       'operationalEndpoint',
       'aclOnly',
       'takesRunWrites',
@@ -257,6 +432,9 @@ function postureOf(description: DispatchDescription): string {
   // differ only in that are different postures.
   if (description.anonymous) {
     flags.push(`anonymous ${JSON.stringify(description.anonymous)}`);
+  }
+  if (description.headAsksRead) {
+    flags.push(`headAsksRead ${JSON.stringify(description.headAsksRead)}`);
   }
   return `${level}: ${flags.join(', ') || 'no options'}`;
 }

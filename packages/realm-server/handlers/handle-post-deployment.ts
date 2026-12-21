@@ -1,4 +1,5 @@
 import type Koa from 'koa';
+import * as Sentry from '@sentry/node';
 import {
   SupportedMimeType,
   systemInitiatedPriority,
@@ -11,6 +12,11 @@ import {
 import type { CreateRoutesArgs } from '../routes.ts';
 import { boxelUIChecker } from '../lib/boxel-ui-change-checker.ts';
 import { getFullReindexRealmUrls } from '../lib/full-reindex-realm-urls.ts';
+import {
+  listReindexRequests,
+  readSeenReindexRequests,
+  stageSeenReindexRequests,
+} from '../lib/reindex-requests.ts';
 
 export default function handlePostDeployment({
   assetsURL,
@@ -39,10 +45,36 @@ export default function handlePostDeployment({
     let boxelUiChangeCheckerResult =
       await boxelUIChecker.compareCurrentBoxelUIChecksum(assetsURL);
 
-    if (
+    let checksumChanged =
       boxelUiChangeCheckerResult.currentChecksum !==
-      boxelUiChangeCheckerResult.previousChecksum
-    ) {
+      boxelUiChangeCheckerResult.previousChecksum;
+
+    // Requests wait for a later deploy when the hook can't read them, or can't
+    // read or write the record of seen requests: requests queued but never
+    // recorded would be queued again on every deploy. Either way the
+    // checksum's reindex is still queued. The error goes to Sentry and into the
+    // response body, but the hook still answers 200: a failed hook fails the
+    // whole release, which in production skips the jobs that wait on it
+    // (ADR 063 §1.6).
+    let newReindexRequests: string[] = [];
+    let recordNewReindexRequests: (() => void) | undefined;
+    let reindexRequestsError: string | undefined;
+    try {
+      let seen = readSeenReindexRequests();
+      let unseen = listReindexRequests().filter((name) => !seen.has(name));
+      if (unseen.length > 0) {
+        recordNewReindexRequests = stageSeenReindexRequests([
+          ...seen,
+          ...unseen,
+        ]);
+      }
+      newReindexRequests = unseen;
+    } catch (error) {
+      Sentry.captureException(error);
+      reindexRequestsError = `Reindex requests wait for a later deploy: ${error}`;
+    }
+
+    if (checksumChanged || newReindexRequests.length > 0) {
       let realmUrls = await getFullReindexRealmUrls(dbAdapter);
 
       // A deploy's reindex: no realm's users asked for it, so no realm's pass
@@ -59,16 +91,39 @@ export default function handlePostDeployment({
         },
       });
 
-      boxelUIChecker.writeCurrentBoxelUIChecksum(
-        boxelUiChangeCheckerResult.currentChecksum,
-      );
+      // Recorded only once the queue has the job, so a failed publish leaves
+      // both triggers to fire on the next deploy.
+      if (recordNewReindexRequests) {
+        try {
+          recordNewReindexRequests();
+        } catch (error) {
+          Sentry.captureException(error);
+          reindexRequestsError = `Reindex requests were queued but not recorded, so the next deploy queues them again: ${error}`;
+        }
+      }
+      if (checksumChanged) {
+        boxelUIChecker.writeCurrentBoxelUIChecksum(
+          boxelUiChangeCheckerResult.currentChecksum,
+        );
+      }
     }
 
     await setContextResponse(
       ctxt,
-      new Response(JSON.stringify(boxelUiChangeCheckerResult, null, 2), {
-        headers: { 'content-type': SupportedMimeType.JSON },
-      }),
+      new Response(
+        JSON.stringify(
+          {
+            ...boxelUiChangeCheckerResult,
+            newReindexRequests,
+            ...(reindexRequestsError ? { reindexRequestsError } : {}),
+          },
+          null,
+          2,
+        ),
+        {
+          headers: { 'content-type': SupportedMimeType.JSON },
+        },
+      ),
     );
   };
 }

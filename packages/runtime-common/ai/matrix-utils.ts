@@ -283,6 +283,7 @@ function notMatrixMediaError(url: string) {
 export async function fetchMatrixMedia(
   client: Pick<MatrixClient, 'mxcUrlToHttp' | 'getAccessToken'>,
   url: string,
+  signal?: AbortSignal,
 ): Promise<Response> {
   let key = matrixMediaKey(url);
   let downloadUrl = key
@@ -304,6 +305,7 @@ export async function fetchMatrixMedia(
     headers: {
       Authorization: `Bearer ${client.getAccessToken()}`,
     },
+    signal,
   });
   if (!response.ok) {
     throw mediaResponseError(response.status);
