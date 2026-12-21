@@ -833,6 +833,14 @@ module(basename(import.meta.filename), function (hooks) {
     );
     assert.deepEqual(await violationsIn(page), [], 'sign-up: no violation');
 
+    // The name field has focus, and leaving it shows its error line, which
+    // pushes the buttons below it down. Blur it first and wait for the line,
+    // so the click lands on a button that has stopped moving.
+    await page.evaluate(() => (document.activeElement as HTMLElement)?.blur());
+    await page.waitForSelector(
+      '[data-test-secure-field="name"] [data-test-boxel-input-error-message]',
+      { timeout: 10000 },
+    );
     await page.evaluate(() => {
       (window as any).__document = 'register';
     });
