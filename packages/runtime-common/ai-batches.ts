@@ -5,11 +5,7 @@
 // row, to the person its run acted as, by the settle job once it ends.
 
 import { MANUAL_RUN_TRIGGER } from './automation-declaration.ts';
-import {
-  runAICommitted,
-  runCreditHoldCounts,
-  type CreditHold,
-} from './automation-runs.ts';
+import { runCreditHoldCounts, type CreditHold } from './automation-runs.ts';
 import { CREDITS_PER_USD } from './constants.ts';
 import type { DBAdapter } from './db.ts';
 import {
@@ -255,15 +251,11 @@ export async function creditHoldOfUnsettledAIBatches(
 ): Promise<BatchCreditHold> {
   let [row] = await querier([
     'SELECT COALESCE(SUM(held), 0) AS held, COUNT(run_id) AS runs, COALESCE(MAX(held), 0) AS largest FROM (',
-    // A run's batches hold no more than its AI estimate while what it has
-    // spent and reserved is within it. LEAST ignores a null, so a run with
-    // no estimate, or one past it (whose reservations past it were checked
-    // against the balance), holds its batches' whole reservations.
-    'SELECT b.run_id, LEAST(SUM(COALESCE(b.held_credits, b.reserved_credits, CAST(r.ai_reservations ->> b.run_ai_reservation AS numeric), b.estimated_usd *',
+    // Each batch holds what it recorded holding (`held_credits`), or, for a
+    // batch recorded before batches did, what it reserved.
+    'SELECT b.run_id, SUM(COALESCE(b.held_credits, b.reserved_credits, CAST(r.ai_reservations ->> b.run_ai_reservation AS numeric), b.estimated_usd *',
     param(2 * CREDITS_PER_USD),
-    ')), MAX(CASE WHEN r.ai_hold_credits > 0 AND',
-    ...runAICommitted('r'),
-    '<= r.ai_hold_credits THEN r.ai_hold_credits END)) AS held FROM ai_batches b LEFT JOIN automation_runs r ON r.id = b.run_id',
+    ')) AS held FROM ai_batches b LEFT JOIN automation_runs r ON r.id = b.run_id',
     'WHERE b.settled_at IS NULL',
     'AND b.submitted_at > now() - make_interval(secs =>',
     param(AI_BATCH_HOLD_SECONDS),

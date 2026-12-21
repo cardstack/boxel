@@ -9,7 +9,10 @@ import type {
   SpendingRefusalReason,
 } from '@cardstack/runtime-common/automation-admission';
 import {
+  finishAutomationRun,
   getAutomationRun,
+  type ReportAutomationChange,
+  type ReportRunChange,
   reserveAutomationRunAICredits,
   type AutomationRunAIReservation,
   creditHoldOfRunsInFlight,
@@ -28,7 +31,11 @@ import {
   param,
   type Expression,
 } from '@cardstack/runtime-common';
-import type { AutomationRow } from '@cardstack/runtime-common/automations';
+import {
+  setAutomationWaitingForCredits,
+  type AutomationRow,
+} from '@cardstack/runtime-common/automations';
+import { MANUAL_RUN_TRIGGER } from '@cardstack/runtime-common/automation-declaration';
 import { lowerCreditCap } from '@cardstack/runtime-common/automation-run-limits';
 import {
   automationCreditsSince,
@@ -675,6 +682,45 @@ async function aiCreditsChargedToRun(
     param(runId),
   ] as Expression);
   return Number(row?.charged ?? 0);
+}
+
+// Ends a run whose AI request or batch the balance didn't cover
+// (`reserveRunAICreditsWithinBalance`), as a call past a cap ends one: a run
+// that went on without the AI it asked for would only fail later, or send
+// the batch's requests at the normal price. Its reason, `insufficient-credits`,
+// counts toward no failure streak. A run of the automation's own (not a
+// Preview or a Run now, which are charged to whoever clicked) also moves the
+// automation to *waiting for credits*, which ends once the payer's credits
+// cover a run again (`endCreditWaits`), as a refusal at admission does.
+export async function endRunForCredits(
+  dbAdapter: DBAdapter,
+  { runId, attempt }: { runId: string; attempt: number },
+  message: string,
+  {
+    reportRunChange,
+    reportAutomationChange,
+  }: {
+    reportRunChange?: ReportRunChange;
+    reportAutomationChange?: ReportAutomationChange;
+  } = {},
+): Promise<void> {
+  let ended = await finishAutomationRun(dbAdapter, runId, attempt, {
+    state: 'error',
+    reason: 'insufficient-credits',
+    message,
+  });
+  if (!ended) {
+    return;
+  }
+  await reportRunChange?.(runId);
+  if (ended.trigger !== MANUAL_RUN_TRIGGER) {
+    await setAutomationWaitingForCredits(
+      dbAdapter,
+      ended.automationId,
+      { payer: ended.actsAs, waiting: true },
+      { reportAutomationChange },
+    );
+  }
 }
 
 // The refusal of an AI request or batch whose reservation the balance

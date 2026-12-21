@@ -453,7 +453,13 @@ their other runs' checks, and in order:
    (`admitAutomationRunAIRequest`) and each batch (`reserveBatch`) goes
    through `reserveRunAICreditsWithinBalance`, which, under the same cost
    lock, refuses a reservation the person's balance, less what their runs in
-   flight and unsettled batches hold, doesn't cover, with a 403. So with no
+   flight and unsettled batches hold, doesn't cover, with a 403, and ends
+   the run (`endRunForCredits` in `realm-server/lib/automation-spending.ts`):
+   reason `insufficient-credits`, which no failure streak counts, and, for a
+   run of the automation's own (not a Preview or Run now), the automation
+   moves to `waiting-for-credits` as after a refusal at admission. The
+   ended run's later calls are refused `run-not-running`, so a refused
+   batch's requests are never sent at the normal price. So with no
    history every reservation is checked, and a run that spends past its
    estimate stops at the balance, not its cap. A run admitted before runs
    recorded an estimate (`ai_hold_credits` null) keeps its old hold, which

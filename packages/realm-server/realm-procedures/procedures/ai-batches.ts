@@ -36,9 +36,11 @@ import { currentPricing } from '../../lib/pricing.ts';
 import { checkAutomationModel } from '../../lib/automation-models.ts';
 import { settleAutomationRunAIRequest } from '../../lib/automation-ai-spending.ts';
 import {
+  endRunForCredits,
   insufficientCreditsForAIMessage,
   reserveRunAICreditsWithinBalance,
 } from '../../lib/automation-spending.ts';
+import { realmServerAutomationChangeReporter } from '../../lib/run-change-reporter.ts';
 import {
   estimateAIBatch,
   openRouterModelsRealmURL,
@@ -181,7 +183,10 @@ export type AIBatchHost = Pick<
   | 'definitionLookup'
   | 'serverURL'
   | 'reportRunChange'
->;
+> &
+  // Mounts a run's realm to tell its direct writers when ending the run for
+  // credits moves its automation to waiting for credits.
+  Partial<Pick<RealmServerDeps, 'reconciler'>>;
 
 // Who may call: only an automation run, as the person it acts as, admitted
 // by the realm server's Clear (`clear.ts`), which reads the run's row on
@@ -401,8 +406,9 @@ async function submitAIBatchRun(
     );
   }
 
-  let reserved = await reserveBatch(requester, dbAdapter, {
+  let reserved = await reserveBatch(requester, host, {
     run,
+    attempt,
     // The caps admission recorded for the run, or the caps snapshot for a
     // run with none recorded.
     aiCreditsCap: run.heldCaps?.aiCredits ?? automation.capsSnapshot.aiCredits,
@@ -995,9 +1001,10 @@ async function batchCaller(
 // the batch would pass the cap or the run can no longer make AI requests.
 async function reserveBatch(
   requester: RunRequester,
-  dbAdapter: DBAdapter,
+  host: AIBatchHost,
   {
     run,
+    attempt,
     aiCreditsCap,
     batchCredits,
     listedCredits,
@@ -1005,6 +1012,7 @@ async function reserveBatch(
     model,
   }: {
     run: AutomationRun;
+    attempt: number;
     aiCreditsCap: number;
     batchCredits: number;
     listedCredits: number;
@@ -1015,6 +1023,7 @@ async function reserveBatch(
   | { reservationId: string; reservedCredits: number; heldCredits: number }
   | Refusal
 > {
+  let { dbAdapter } = host;
   let credits = batchCredits + listedCredits;
   // The cap counts the batch's worst case; the balance, its estimate.
   let held = await aiBatchHoldEstimate(
@@ -1031,15 +1040,27 @@ async function reserveBatch(
     held,
   });
   switch (reservation.kind) {
-    case 'insufficient-credits':
-      return forbidden(
-        requester,
-        insufficientCreditsForAIMessage(
-          `this batch of ${requestCount} requests`,
-          held,
-          { estimated: held < credits },
-        ),
+    case 'insufficient-credits': {
+      // The run ends rather than send the batch's requests at the normal
+      // price, which would cost twice the batch.
+      let message = insufficientCreditsForAIMessage(
+        `this batch of ${requestCount} requests`,
+        held,
+        { estimated: held < credits },
       );
+      await endRunForCredits(dbAdapter, { runId: run.id, attempt }, message, {
+        reportRunChange: host.reportRunChange,
+        ...(host.reconciler
+          ? {
+              reportAutomationChange: realmServerAutomationChangeReporter({
+                virtualNetwork: host.virtualNetwork,
+                reconciler: host.reconciler,
+              }),
+            }
+          : {}),
+      });
+      return forbidden(requester, `${message} Boxel ended the run.`);
+    }
     case 'reserved':
       return {
         reservationId: reservation.reservationId,

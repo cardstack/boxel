@@ -33,10 +33,14 @@ import {
   type DefinitionLookup,
 } from '@cardstack/runtime-common';
 import {
+  holdAutomationRunCredits,
   recordAutomationRunAdmitted,
   type AutomationRunHeldCaps,
 } from '@cardstack/runtime-common/automation-runs';
-import { switchOnAutomation } from '@cardstack/runtime-common/automations';
+import {
+  getAutomation,
+  switchOnAutomation,
+} from '@cardstack/runtime-common/automations';
 import { MAX_RUN_BATCHES } from '@cardstack/runtime-common/automation-run-journal';
 import {
   startDueWaitingRuns,
@@ -1234,6 +1238,56 @@ module(basename(import.meta.filename), function () {
       let response = await submit(token, twoRequests());
 
       assert.strictEqual(response.status, 401);
+      assert.strictEqual(sent.length, 0, 'nothing went to OpenRouter');
+    });
+
+    test('a scheduled first run whose batch the balance doesn’t cover ends for credits, and its automation waits for credits', async function (assert) {
+      await switchOn();
+      let { run, token } = await runningRun();
+      // A first run holds no AI (its automation has no history) and its
+      // compute and network hold takes the payer's whole balance, so any AI
+      // it reserves is past what the balance covers.
+      await holdAutomationRunCredits(
+        dbAdapter,
+        run.id,
+        1,
+        Math.max(0, Math.floor(await payerCredits())),
+        0,
+      );
+
+      let refused = await submit(token, twoRequests());
+
+      assert.strictEqual(refused.status, 403, refused.text);
+      assert.ok(
+        /Boxel ended the run\.$/.test(refused.body.errors[0]),
+        refused.body.errors[0],
+      );
+      let row = await getAutomationRun(dbAdapter, run.id);
+      assert.deepEqual(
+        [row?.state, row?.errorReason, row?.aiCreditsReserved],
+        ['error', 'insufficient-credits', 0],
+        'the run ends for credits, with nothing reserved',
+      );
+      assert.strictEqual(
+        (await getAutomation(dbAdapter, AUTOMATION))?.state,
+        'waiting-for-credits',
+        'the automation waits for credits, as a refusal at admission leaves it',
+      );
+      let resolve = await request
+        .post('/_request-forward')
+        .set('Accept', 'application/json')
+        .set('Content-Type', 'application/json')
+        .set('Authorization', `Bearer ${token}`)
+        .send({
+          url: 'https://openrouter.ai/api/v1/chat/completions',
+          method: 'POST',
+          requestBody: JSON.stringify(chatBody('Classify ticket one')),
+        });
+      assert.deepEqual(
+        [resolve.status, resolve.body.errors],
+        [401, ['The automation run is not running']],
+        "the ended run's token sends none of the batch's requests at the normal price",
+      );
       assert.strictEqual(sent.length, 0, 'nothing went to OpenRouter');
     });
 

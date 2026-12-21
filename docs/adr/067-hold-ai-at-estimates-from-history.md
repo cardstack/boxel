@@ -8,13 +8,14 @@ scope:
   - packages/realm-server/lib/ai-batch-estimate.ts
   - packages/realm-server/lib/automation-estimate.ts
   - packages/realm-server/lib/automation-spending.ts
+  - packages/realm-server/lib/run-token-forward.ts
   - packages/realm-server/realm-procedures/procedures/ai-batches.ts
 supersedes:
   - 029
   - 030
 ---
 
-# 067. Hold a batch at its batch price plus one fallback, and pick a price tier from a token estimate
+# 067. Hold AI at estimates from history, and bound a batch at its batch price plus one fallback
 
 Boxel bounds an automation run's AI spending before each request is sent, and
 holds that bound against the payer's balance while the run goes on. The bound
@@ -22,9 +23,13 @@ for batched AI had grown to hundreds of times what runs cost. A request was
 priced at a rate tier its prompt never reached, then counted twice in its
 batch, and the run's minimum balance counted the AI spending cap twice again.
 A run resuming after its own batch was also held to that batch on top of its
-minimum. This ADR replaces two rules: the last paragraph of ADR 030 §1.4, and,
-in ADR 029 §1.5, how a request's worst case picks a rate tier. The rest of
-both ADRs stands.
+minimum. Runs now hold, and the switch-on estimate prices, a pessimistic
+estimate of their AI from the automation's history, while the AI spending
+cap still bounds what a run may spend. This ADR replaces the last paragraph
+of ADR 030 §1.4 and three rules of ADR 029 §1.5: how a request's worst case
+picks a rate tier, the minimum balance that counts the AI spending cap in
+full, and the switch-on estimate built on that minimum. The rest of both
+ADRs stands.
 
 ## 1. Decision
 
@@ -61,18 +66,21 @@ most its compute and network can cost, never below the floor. The run MUST
 record the estimate.
 
 While what the run has spent and reserved on AI is within its estimate, its
-hold MUST NOT grow with what its AI requests and batches reserve, and its
-unsettled batches together MUST hold no more than the estimate. An AI
-request or batch whose reservation takes the run's spending and
-reservations past its estimate MUST, under the cost lock of the person the
-run acts as, read the run and check that their balance, less what their
-runs in flight and unsettled batches hold, covers the part past the
-estimate, and MUST be refused when it doesn't. A batch's reservation counts
-here at what the batch holds (§1.1). The run's hold MUST count what it has
-spent and reserved past the estimate, and its batches MUST then hold all of
-what they hold. A later pass of the run MUST hold at least
-what the run has already spent and reserved on AI, less what the ledger has
-charged it, even when its estimate is lower.
+hold MUST NOT grow with what its AI requests and batches reserve. An AI
+request or batch whose reservation takes the run's spending and reservations
+past its estimate MUST, under the cost lock of the person the run acts as,
+read the run and check that their balance, less what their runs in flight and
+unsettled batches hold, covers the part past the estimate, and MUST be
+refused when it doesn't. The refusal MUST end the run with the reason
+`insufficient-credits`, which counts toward no failure streak, and a refused
+batch's requests MUST NOT be sent at the normal price. When the run is one of
+its automation's own, not a Preview or a Run now, the automation MUST then
+wait for credits, as after a refusal at admission. A batch's reservation
+counts here at what the batch holds (§1.1). The run's hold MUST count what it
+has spent and reserved past the estimate, and its batches MUST then hold all
+of what they hold. A later pass of the run MUST hold at least what the run
+has already spent and reserved on AI, less what the ledger has charged it,
+even when its estimate is lower.
 
 A run's hold MUST be reduced by what the ledger has charged it for AI, plain
 and batched. A run admitted before runs recorded an estimate MUST keep the
