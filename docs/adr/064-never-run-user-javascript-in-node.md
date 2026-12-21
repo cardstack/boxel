@@ -10,6 +10,7 @@ scope:
   - packages/runtime-common/transpile.ts
   - packages/runtime-common/amd-transpile/**
   - packages/runtime-common/automation-admission.ts
+  - packages/runtime-common/card-operations/**
   - packages/runtime-common/worker.ts
   - packages/runtime-common/tasks/indexer.ts
   - packages/runtime-common/tasks/full-reindex.ts
@@ -65,13 +66,17 @@ only in a browser.
 
 ### 1.4. Node may evaluate BXL under a budget
 
-A Node process MAY evaluate the BXL that user modules declare: computed
-fields, helpers and operations. A BXL helper MUST reach the evaluator as BXL
-source that a parser read, never as a JavaScript function. The index pass
-MUST evaluate a card's BXL in a thread pool, off the worker's main thread,
-with a time budget and a memory budget for each card. The budgets MUST be
-enforced from outside the thread that evaluates the BXL. A card that exceeds
-a budget MUST cost only that card's result.
+A Node process MAY evaluate the BXL that realms declare: computed fields,
+helpers, operations, and a policy's predicates and grant expressions. A BXL
+helper MUST reach the evaluator as BXL source that a parser read, never as a
+JavaScript function. A Node process MUST evaluate that BXL in a thread pool,
+off the thread that runs the index pass or serves requests, with a time
+budget and a memory budget. The budgets MUST be enforced from outside the
+thread that evaluates the BXL. The index pass MUST budget each card, and a
+card that exceeds a budget MUST cost only that card's result. The realm
+server MUST budget each request's evaluations, and a request that exceeds a
+budget MUST cost only that request. An evaluation that exceeds a budget MUST
+be treated as one that threw.
 
 ### 1.5. Work that needs user JavaScript runs in a prerender tab
 
@@ -145,7 +150,21 @@ Metering doesn't bound a single regular expression match, because BXL's
 pool keeps a runaway formula from stalling the pass [4]. `Worker.terminate()`
 stops a worker thread in the middle of a regular expression match: on Node
 24.22.1, the version `.mise.toml` pins, it ended a worker stuck backtracking
-on `/^(a+)+$/` in about 2 ms [11]. In the browser `bxl.with` receives helpers
+on `/^(a+)+$/` in about 2 ms [11].
+
+The realm server evaluates the same kind of BXL while it serves a request: a
+policy's `where` predicates and grant expressions, and an operation's
+`transform` stages and programs. Anyone who may write the realm can write
+them, and grant expressions run for callers who aren't signed in. The
+`policy` profile accepts a `where` that matches `^(a+)+$`, which held the
+thread for 29 seconds on a 30-character value, past BXL's own two-second
+limit, and one that builds thirty 40-million-character strings, which ended
+the process [13]. One realm server process serves every realm on it [3], so
+a stall there stops every realm, and a crash ends every request in flight.
+So the realm server budgets these evaluations the way the index pass does
+[14]. Each evaluation then costs a message to another thread and back.
+
+In the browser `bxl.with` receives helpers
 as values, but in Node the parser reads only each helper's import address, and
 the resolver reads the helper's `def` from its module's parsed form [4].
 
@@ -178,6 +197,21 @@ the resolver reads the helper's `def` from its module's parsed form [4].
 - **Evaluate BXL on the worker's main thread, with step metering only.**
   Metering doesn't bound a single regular expression match [3], so one
   formula could stall the pass.
+- **Exempt the BXL the realm server evaluates during a request.** The
+  `policy` profile admits both a regular expression that runs for seconds and
+  allocation that ends the process [13], and a stall there stops every realm
+  on the process, not one index pass.
+- **Deny regular expression calls in the profiles a request evaluates.** It
+  ends the regular expression stall but not the allocation [13], and it takes
+  `test`, `match` and the other regular expression calls away from authors.
+- **Match authored patterns with a linear-time engine, such as RE2.** RE2
+  doesn't backtrack, so a match takes time linear in its input [15]. It drops
+  backreferences and lookaround, which authored patterns may use. The browser
+  would still match with JavaScript's `RegExp`, so a pattern could match
+  differently on the server, and allocation stays unbounded.
+- **Turn on V8's fallback to a linear-time engine for patterns that
+  backtrack too much.** With the flag on, the same `where` still held the
+  thread for 27 seconds [13].
 
 ## 4. Sources
 
@@ -207,6 +241,19 @@ the resolver reads the helper's `def` from its module's parsed form [4].
 12. `packages/bxl/src/bxl/profiles/function-safety.ts`:
     `BXL_DERIVE_DENIED_CALLS` includes `BXL_VOLATILE_CALLS` (`NOW`, `RAND`,
     `TODAY`).
+13. A test run on 2026-12-21 on Node 24.22.1, parsing each source with the
+    `policy` profile and running it with `prepareBxlTransform`, as
+    `packages/runtime-common/card-operations/gate.ts` runs a `where`. Neither
+    source had a profile error. `.name | test("^(a+)+$")` on 29 `a`s and a
+    `b` ran for 29.3 seconds without throwing, past the default `maxMillis`
+    of 2,000 in `packages/bxl/src/jqtools/evaluate/runtimeState.ts`, and for
+    27 seconds with `--enable-experimental-regexp-engine-on-excessive-backtracks`.
+    `[range(0;30)] | map("x" * 40000000) | length > 0`, with a 1 GB heap,
+    ended the process with a JavaScript heap out-of-memory error.
+14. Hassan Abdel-Rahman, 2026-12-21: the BXL the realm server evaluates
+    during a request gets the same out-of-thread budget as the index pass.
+15. RE2's documentation: [Why RE2](https://github.com/google/re2/wiki/WhyRE2)
+    and [Syntax](https://github.com/google/re2/wiki/Syntax).
 
 ## 5. Remediation
 
