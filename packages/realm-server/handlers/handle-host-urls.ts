@@ -38,7 +38,11 @@ import {
 import { renderAgainAfterHostURLChange } from '../lib/host-url-rerender.ts';
 import { endConnectionsForHostURL } from '../lib/boxel-connect.ts';
 import type { AdmittedRequester } from '../realm-procedures/procedure.ts';
-import { callerTarget, type ServeCodec } from '../realm-procedures/http.ts';
+import {
+  callerTarget,
+  realmTarget,
+  type ServeCodec,
+} from '../realm-procedures/http.ts';
 import {
   CONNECT_STATUS_FAILURE,
   type ConnectStatus,
@@ -52,7 +56,10 @@ import {
   checkAnonymousHomePage,
   type AnonymousHomePageReport,
 } from '../lib/anonymous-home-page.ts';
-import { visitorAccess } from '../lib/visitor-access.ts';
+import {
+  VISITOR_ACCESS_FAILURE,
+  type VisitorAccessOutcome,
+} from '../realm-procedures/procedures/visitor-access.ts';
 
 // The endpoints that list, add (mount) and remove (unmount) a realm's host
 // URLs, and mark one canonical (ADR 033). Each change is stored, then
@@ -194,44 +201,38 @@ export function handleHostURLHomePageCheck(
   };
 }
 
-// What the Host URLs dialog can open to visitors who aren't signed in
-// (`lib/visitor-access.ts`), as a `visitor-access` resource: the realm's
-// openings so far, and the policy rules each narrower opening would add, with
-// the cards they would show and keep private. It writes nothing.
-export function handleHostURLVisitorAccess(
-  args: CreateRoutesArgs,
-): (ctxt: Koa.Context, next: Koa.Next) => Promise<void> {
-  return async function (ctxt: Koa.Context) {
-    try {
-      let rawRealmURL = ctxt.query.realm;
-      let realmURL =
-        typeof rawRealmURL === 'string' ? normalizeRealmURL(rawRealmURL) : null;
-      if (!realmURL) {
-        await sendResponseForBadRequest(
-          ctxt,
-          'The realm query parameter must be a realm URL',
-        );
-        return;
-      }
-      let realm = await administeredRealm(ctxt, args, realmURL.href);
-      if (!realm) {
-        return;
-      }
-      let mounted = await args.reconciler.lookupOrMount(realm.url);
-      if (!mounted) {
-        await sendResponseForNotFound(ctxt, `Realm not found: ${realm.url}`);
-        return;
-      }
-      let report = await visitorAccess(mounted, args.dbAdapter);
-      await sendDocument(ctxt, 200, {
-        data: { type: 'visitor-access', id: realm.url, attributes: report },
-      });
-    } catch (error) {
-      log.error('Error reading what a realm can open to visitors:', error);
-      await sendResponseForSystemError(ctxt, 'Internal server error', error);
+// `GET /_host-urls/visitor-access?realm=…`: the adapter over the
+// `visitorAccess` procedure. The answer is a `visitor-access` resource: what
+// the Host URLs dialog can open to visitors who aren't signed in
+// (`lib/visitor-access.ts`), and the cards it would show and keep private. It
+// writes nothing.
+export const visitorAccessCodec: ServeCodec<
+  Record<string, never>,
+  VisitorAccessOutcome,
+  AdmittedRequester<'user'>
+> = {
+  target: realmTarget((ctxt) => ctxt.query.realm),
+  async input() {
+    return {};
+  },
+  async encode(ctxt, outcome, clearance) {
+    if ('notMounted' in outcome) {
+      await sendResponseForNotFound(
+        ctxt,
+        `Realm not found: ${outcome.notMounted}`,
+      );
+      return;
     }
-  };
-}
+    await sendDocument(ctxt, 200, {
+      data: {
+        type: 'visitor-access',
+        id: clearance.subject.kind === 'realm' ? clearance.subject.realm : '',
+        attributes: outcome,
+      },
+    });
+  },
+  failure: VISITOR_ACCESS_FAILURE,
+};
 
 export function handleMountHostURL(
   args: CreateRoutesArgs,
