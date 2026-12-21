@@ -11,11 +11,14 @@ const {
   readdirSync,
   readFileSync,
   removeSync,
+  statSync,
   symlinkSync,
   writeFileSync,
   writeJSONSync,
 } = fsExtra;
 import { dirSync } from 'tmp';
+import ts from 'typescript';
+import { Preprocessor } from 'content-tag';
 import {
   INDEXER_VERSION_INPUTS,
   INDEXER_VERSION_PACKAGES,
@@ -183,18 +186,26 @@ module(basename(import.meta.filename), function () {
       );
     let uncovered: string[] = [];
     for (let input of INDEXER_VERSION_INPUTS) {
-      let dir = join(repoRoot, input);
-      if (!existsSync(dir)) {
+      let path = join(repoRoot, input);
+      if (!existsSync(path)) {
         continue;
       }
-      let files = readdirSync(dir, { recursive: true, withFileTypes: true })
-        .filter((e) => e.isFile() && /\.(m?[jt]s|gts|gjs)$/.test(e.name))
-        .map((e) => join(e.parentPath, e.name))
-        .filter((file) => !file.includes(`${sep}node_modules${sep}`));
+      let files = statSync(path).isFile()
+        ? [path]
+        : readdirSync(path, { recursive: true, withFileTypes: true })
+            .filter((e) => e.isFile())
+            .map((e) => join(e.parentPath, e.name))
+            .filter((file) => !file.includes(`${sep}node_modules${sep}`));
+      files = files.filter((file) => /\.(m?[jt]s|gts|gjs)$/.test(file));
       for (let file of files) {
         for (let specifier of runtimeSpecifiers(file)) {
           let covered;
-          if (specifier.startsWith('node:')) {
+          if (specifier === undefined) {
+            uncovered.push(
+              `${relative(repoRoot, file)} has a dynamic import whose specifier isn't a string literal`,
+            );
+            continue;
+          } else if (specifier.startsWith('node:')) {
             covered = true;
           } else if (specifier.startsWith('.')) {
             covered = inInputs(
@@ -217,24 +228,47 @@ module(basename(import.meta.filename), function () {
   });
 });
 
-// The specifiers a file loads at run time: static imports other than
-// `import type`, side-effect imports, re-exports other than `export type`,
-// and dynamic imports, outside comments.
-function runtimeSpecifiers(file: string): string[] {
-  let source = readFileSync(file, 'utf8')
-    .replace(/\/\*[\s\S]*?\*\//g, '')
-    .replace(/^\s*\/\/.*$/gm, '');
-  let specifiers = new Set<string>();
-  for (let pattern of [
-    /^\s*import\s+(?!type\b)[^;]*?\sfrom\s+['"]([^'"]+)['"]/gms,
-    /^\s*import\s+['"]([^'"]+)['"]/gm,
-    /^\s*export\s+(?!type\b)[^;]*?\sfrom\s+['"]([^'"]+)['"]/gms,
-    /\bimport\(\s*['"]([^'"]+)['"]\s*\)/g,
-  ]) {
-    for (let match of source.matchAll(pattern)) {
-      specifiers.add(match[1]);
-    }
+// The specifiers a file loads at run time, read from its syntax tree: static
+// imports and re-exports other than type-only ones, side-effect imports, and
+// dynamic imports. A dynamic import whose specifier isn't a string literal is
+// `undefined`, since nothing can say what it loads.
+function runtimeSpecifiers(file: string): (string | undefined)[] {
+  let source = readFileSync(file, 'utf8');
+  if (/\.g[jt]s$/.test(file)) {
+    source = new Preprocessor().process(source, { filename: file }).code;
   }
+  let sourceFile = ts.createSourceFile(
+    file,
+    source,
+    ts.ScriptTarget.Latest,
+    false,
+    /\.m?js$|\.gjs$/.test(file) ? ts.ScriptKind.JS : ts.ScriptKind.TS,
+  );
+  let specifiers = new Set<string | undefined>();
+  let visit = (node: ts.Node) => {
+    if (
+      ts.isImportDeclaration(node) &&
+      !node.importClause?.isTypeOnly &&
+      ts.isStringLiteral(node.moduleSpecifier)
+    ) {
+      specifiers.add(node.moduleSpecifier.text);
+    } else if (
+      ts.isExportDeclaration(node) &&
+      !node.isTypeOnly &&
+      node.moduleSpecifier &&
+      ts.isStringLiteral(node.moduleSpecifier)
+    ) {
+      specifiers.add(node.moduleSpecifier.text);
+    } else if (
+      ts.isCallExpression(node) &&
+      node.expression.kind === ts.SyntaxKind.ImportKeyword
+    ) {
+      let [arg] = node.arguments;
+      specifiers.add(arg && ts.isStringLiteralLike(arg) ? arg.text : undefined);
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(sourceFile);
   return [...specifiers];
 }
 
