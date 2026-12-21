@@ -120,12 +120,14 @@ export interface HomePageCheck {
 // What the Host URLs dialog can open to visitors who aren't signed in, as
 // `/_host-urls/visitor-access` reports it. See `lib/visitor-access.ts` in the
 // realm server.
-export type VisitorAccessOption = 'linked' | 'home';
+export type VisitorAccessOption = 'linked';
 
 export interface VisitorAccessRule {
   targetType: { module: string; name: string };
   paths: string[];
-  grants: { operation: 'read' | 'readSource'; where: string }[];
+  grants: { operation: 'read' | 'query' | 'readSource'; where: string }[];
+  // Marks the rule as one the Host URLs dialog wrote.
+  source: 'host-urls-dialog';
 }
 
 export interface VisitorAccessCard {
@@ -140,6 +142,7 @@ export interface VisitorAccessPreview {
   privateCount: number;
   refusedLinks: { from: string; to: string }[];
   truncated: boolean;
+  unjudgedGrants: number;
 }
 
 export interface VisitorAccessReport {

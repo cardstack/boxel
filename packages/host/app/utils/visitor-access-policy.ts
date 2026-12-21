@@ -8,13 +8,17 @@ import type { VisitorAccessRule } from '@cardstack/host/services/realm-server';
 // Writes the policy rules the Host URLs dialog opens a realm to visitors who
 // aren't signed in with, and finds the ones it wrote before.
 //
-// The dialog's rules carry no mark of their own. A rule is the dialog's when it
-// has the one form the dialog writes: a type, some paths, and only `read` or
+// The dialog marks each rule it writes with `source: VISITOR_RULE_SOURCE`. A
+// rule is the dialog's when it carries that mark and still has the one form
+// the dialog writes: a type, some paths, and only `read`, `query` or
 // `readSource` grants, each with exactly the condition that admits a visitor
-// who isn't signed in and nothing else. A rule someone has changed in any
-// other way is theirs, and the dialog leaves it alone.
+// who isn't signed in and nothing else. A rule without the mark, or one
+// someone has changed in any other way, is theirs, and the dialog leaves it
+// alone.
 
 export const ANONYMOUS_VISITOR = 'actor() == "anonymous"';
+
+export const VISITOR_RULE_SOURCE = 'host-urls-dialog' as const;
 
 // Where the dialog puts a realm's policy card when the realm names none.
 export const NEW_POLICY_CARD_PATH = 'policy';
@@ -45,8 +49,14 @@ export function isVisitorRule(rule: unknown): boolean {
   if (!rule || typeof rule !== 'object') {
     return false;
   }
-  let { targetType, paths, grants, ...rest } = rule as Record<string, unknown>;
-  if (Object.values(rest).some((value) => !isUnset(value))) {
+  let { targetType, paths, grants, source, ...rest } = rule as Record<
+    string,
+    unknown
+  >;
+  if (
+    source !== VISITOR_RULE_SOURCE ||
+    Object.values(rest).some((value) => !isUnset(value))
+  ) {
     return false;
   }
   if (
@@ -65,7 +75,9 @@ export function isVisitorRule(rule: unknown): boolean {
     }
     let { operation, where, ...others } = grant as Record<string, unknown>;
     return (
-      (operation === 'read' || operation === 'readSource') &&
+      (operation === 'read' ||
+        operation === 'query' ||
+        operation === 'readSource') &&
       predicateSource(where) === ANONYMOUS_VISITOR &&
       Object.values(others).every(isUnset)
     );
@@ -79,7 +91,7 @@ export function visitorRulesIn(rules: unknown[]): VisitorAccessRule[] {
     let { targetType, paths, grants } = rule as {
       targetType: { module: string; name: string };
       paths: string[];
-      grants: { operation: 'read' | 'readSource' }[];
+      grants: { operation: 'read' | 'query' | 'readSource' }[];
     };
     return {
       targetType: { module: targetType.module, name: targetType.name },
@@ -88,6 +100,7 @@ export function visitorRulesIn(rules: unknown[]): VisitorAccessRule[] {
         operation,
         where: ANONYMOUS_VISITOR,
       })),
+      source: VISITOR_RULE_SOURCE,
     };
   });
 }

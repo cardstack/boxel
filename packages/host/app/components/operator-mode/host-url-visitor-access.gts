@@ -36,23 +36,25 @@ import {
 // Opening the whole realm does that, and opens every draft with it, so the
 // dialog recommends a narrower opening: rules in the realm's policy that open
 // the home card and the cards a visitor reaches from it. Before anything is
-// saved, it shows which cards each choice opens and which stay private.
+// saved, it shows which cards a visitor would see and which stay private,
+// counting the rules someone else wrote as well as the dialog's own.
 //
 // "Make private again" removes what the dialog opened: its own rules, which
-// it finds by their form (`utils/visitor-access-policy.ts`), and the
-// permission that lets everyone read the realm. Rules anyone else wrote stay.
+// it finds by the mark it writes on them (`utils/visitor-access-policy.ts`),
+// and the permission that lets everyone read the realm. Rules anyone else
+// wrote stay.
 //
-// The three choices it writes are shortcuts for common setups. A fourth,
-// custom choice writes nothing: it explains that the policy card can open
-// anything else, and opens that card in code mode.
+// The two choices it writes are shortcuts for common setups. A third, custom
+// choice writes nothing: it explains that the policy card can open anything
+// else, and opens that card in code mode.
 
 type Choice = VisitorAccessOption | 'everyone' | 'custom';
 
 // What visitors can see now, as far as the dialog can tell.
 type Current =
   | Choice
-  // The dialog's rules are in the policy, but no longer match either of its
-  // choices: the realm changed since they were written.
+  // The dialog's rules are in the policy, but no longer match what it
+  // proposes: the realm changed since they were written.
   | 'outdated'
   // Only rules someone else wrote open anything, if they do.
   | 'policy'
@@ -64,7 +66,6 @@ const LISTED = 8;
 
 const CHOICE_LABELS: Record<Choice, string> = {
   linked: 'The home card and the cards it leads to',
-  home: 'Only the home card',
   everyone: 'Every card in this workspace',
   custom: 'Custom rules in the policy card',
 };
@@ -131,13 +132,10 @@ export default class HostURLVisitorAccess extends Component<Signature> {
       return 'everyone';
     }
     if (this.dialogRules.length > 0) {
-      for (let option of ['linked', 'home'] as const) {
-        let proposal = report.options[option];
-        if (proposal && sameRules(this.dialogRules, proposal.rules)) {
-          return option;
-        }
-      }
-      return 'outdated';
+      let proposal = report.options.linked;
+      return proposal && sameRules(this.dialogRules, proposal.rules)
+        ? 'linked'
+        : 'outdated';
     }
     return this.otherRuleCount > 0 ? 'policy' : 'private';
   }
@@ -149,7 +147,7 @@ export default class HostURLVisitorAccess extends Component<Signature> {
       return this.choice;
     }
     let current = this.current;
-    if (current === 'everyone' || current === 'linked' || current === 'home') {
+    if (current === 'everyone' || current === 'linked') {
       return current;
     }
     // Rules someone else wrote are a custom setup.
@@ -206,14 +204,7 @@ export default class HostURLVisitorAccess extends Component<Signature> {
         value: 'linked',
         label: `${CHOICE_LABELS.linked} (recommended)`,
         description:
-          'The home card, the pages the workspace’s routes serve, and the cards a visitor reaches from them by following links, with their images and code. A new card of the same type in the same folder is shown too.',
-        disabled: narrow,
-      },
-      {
-        value: 'home',
-        label: CHOICE_LABELS.home,
-        description:
-          'The home card, with its images and code. Links from it to other cards are refused.',
+          'The home card, the pages the workspace’s routes serve, and the cards a visitor reaches from them by following links, with their images and code. A new card of the same type in the same folder is shown too, so keep drafts in a folder of their own.',
         disabled: narrow,
       },
       {
@@ -223,7 +214,7 @@ export default class HostURLVisitorAccess extends Component<Signature> {
           'Every card, file and module in the workspace, including drafts and cards that nothing links to.',
       },
       // Not a setup the dialog writes: it points to the policy card, where
-      // rules can open anything the three shortcuts above don't.
+      // rules can open anything the two shortcuts above don't.
       {
         value: 'custom',
         label: CHOICE_LABELS.custom,
@@ -246,8 +237,6 @@ export default class HostURLVisitorAccess extends Component<Signature> {
         return 'Visitors who are not signed in can read every card in this workspace.';
       case 'linked':
         return 'Visitors who are not signed in can read the home card and the cards it leads to.';
-      case 'home':
-        return 'Visitors who are not signed in can read only the home card.';
       case 'outdated':
         return 'Visitors who are not signed in can read the cards this dialog opened earlier. The workspace has changed since, so saving again opens what it holds now.';
       case 'policy':
@@ -270,10 +259,7 @@ export default class HostURLVisitorAccess extends Component<Signature> {
   private get canMakePrivate(): boolean {
     let current = this.current;
     return (
-      current === 'everyone' ||
-      current === 'linked' ||
-      current === 'home' ||
-      current === 'outdated'
+      current === 'everyone' || current === 'linked' || current === 'outdated'
     );
   }
 
@@ -435,8 +421,9 @@ export default class HostURLVisitorAccess extends Component<Signature> {
                 @title='Some links will be refused'
                 data-test-visitor-access-refused-links
               >
-                These cards link to cards that stay private, so a visitor who
-                follows the link is refused:
+                Visitors see these linked cards inside the card that links to
+                them, but a visitor who follows the link to open one on its own
+                is refused:
                 <ul class='cards'>
                   {{#each (this.refusedLinksListed this.preview) as |link|}}
                     <li data-test-visitor-access-refused-link={{link.to}}>
@@ -447,6 +434,12 @@ export default class HostURLVisitorAccess extends Component<Signature> {
                   {{/each}}
                 </ul>
               </Alert>
+            {{/if}}
+            {{#if this.preview.unjudgedGrants}}
+              <p class='muted' data-test-visitor-access-unjudged>
+                Other rules in this workspace’s policy may also let visitors see
+                cards. These counts don’t include them.
+              </p>
             {{/if}}
             {{#if this.preview.truncated}}
               <p class='muted' data-test-visitor-access-truncated>
@@ -475,8 +468,8 @@ export default class HostURLVisitorAccess extends Component<Signature> {
               </p>
             {{else}}
               <p>
-                This workspace has no policy card yet. Save one of the first two
-                choices to create
+                This workspace has no policy card yet. Save the first choice to
+                create
                 <code>policy.json</code>, then change its rules. Or create a
                 <code>RealmPolicy</code>
                 card yourself and set

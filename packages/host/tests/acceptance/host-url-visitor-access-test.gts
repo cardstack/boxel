@@ -7,11 +7,7 @@ import { realmPolicyRef } from '@cardstack/runtime-common';
 
 import { realmConfigCardJSON, testRealmURL } from '../helpers';
 import { setupCatalogTestSubset } from '../helpers/catalog-test-subset';
-import {
-  HOME_RULES,
-  LINKED_RULES,
-  type FakeHostURLs,
-} from '../helpers/fake-host-urls';
+import { LINKED_RULES, type FakeHostURLs } from '../helpers/fake-host-urls';
 import { openManager, setupHostURLManager } from '../helpers/host-url-manager';
 
 // The Host URLs dialog's choice of what visitors who aren't signed in can see.
@@ -26,8 +22,14 @@ async function readRealmJSON(path: string) {
   return status === 200 ? JSON.parse(content) : undefined;
 }
 
-// A rule written by hand: it carries a rate limit, so it is not one the
-// dialog wrote, and the dialog leaves it alone.
+// Rules written by hand, which the dialog leaves alone. One carries a rate
+// limit. The other has exactly the form of a rule the dialog writes, but not
+// its mark.
+const PLAIN_RULE = {
+  targetType: { module: `${testRealmURL}person`, name: 'Person' },
+  paths: ['Drafts/'],
+  grants: [{ operation: 'read', where: 'actor() == "anonymous"' }],
+};
 const HAND_WRITTEN_RULE = {
   targetType: { module: `${testRealmURL}person`, name: 'Person' },
   paths: ['Person/'],
@@ -71,14 +73,10 @@ module('Acceptance | host URL manager | visitor access', function (hooks) {
       .dom(`[data-test-visitor-access-private-card="${testRealmURL}Drafts/1"]`)
       .exists();
     assert.dom('[data-test-visitor-access-refused-links]').doesNotExist();
-
-    await click('[data-test-pretui-radio-option="home"] input');
+    assert.dom('[data-test-visitor-access-unjudged]').doesNotExist();
     assert
-      .dom('[data-test-visitor-access-opened-count]')
-      .containsText('Visitors will see 1 card.');
-    assert
-      .dom(`[data-test-visitor-access-refused-link="${testRealmURL}Person/1"]`)
-      .containsText('index → Person/1');
+      .dom('[data-test-pretui-radio-option="home"]')
+      .doesNotExist('opening only the home card is not offered');
 
     await click('[data-test-pretui-radio-option="everyone"] input');
     assert.dom('[data-test-visitor-access-preview]').doesNotExist();
@@ -117,7 +115,27 @@ module('Acceptance | host URL manager | visitor access', function (hooks) {
     assert.dom('[data-test-visitor-access-make-private]').exists();
   });
 
-  test('switching from every card to the home card writes its rules, then stops everyone reading the realm', async function (assert) {
+  test('the preview names links a visitor sees only inside a card, and rules it can not judge', async function (assert) {
+    let { preview } = fake.visitorAccessOptions.linked!;
+    preview.refusedLinks = [
+      { from: `${testRealmURL}Person/1`, to: `${testRealmURL}Drafts/1` },
+    ];
+    preview.unjudgedGrants = 1;
+    await openManager();
+    await waitFor('[data-test-visitor-access-preview]');
+
+    assert
+      .dom(`[data-test-visitor-access-refused-link="${testRealmURL}Drafts/1"]`)
+      .containsText('Person/1 → Drafts/1');
+    assert
+      .dom('[data-test-visitor-access-refused-links]')
+      .containsText('Visitors see these linked cards inside the card');
+    assert
+      .dom('[data-test-visitor-access-unjudged]')
+      .containsText('Other rules in this workspace’s policy may also let');
+  });
+
+  test('switching from every card to the recommended choice writes its rules, then stops everyone reading the realm', async function (assert) {
     fake.everyoneCanRead = true;
     await openManager();
     await waitFor('[data-test-visitor-access-current="everyone"]');
@@ -126,12 +144,12 @@ module('Acceptance | host URL manager | visitor access', function (hooks) {
       .isChecked('what is open now is selected');
     assert.dom('[data-test-visitor-access-save]').isDisabled();
 
-    await click('[data-test-pretui-radio-option="home"] input');
+    await click('[data-test-pretui-radio-option="linked"] input');
     await click('[data-test-visitor-access-save]');
-    await waitFor('[data-test-visitor-access-current="home"]');
+    await waitFor('[data-test-visitor-access-current="linked"]');
 
     let policy = await readRealmJSON('policy.json');
-    assert.deepEqual(policy.data.attributes.rules, HOME_RULES);
+    assert.deepEqual(policy.data.attributes.rules, LINKED_RULES);
     assert.deepEqual(fake.calls, ['everyone can not read']);
   });
 
@@ -158,7 +176,6 @@ module('Acceptance | host URL manager | visitor access', function (hooks) {
       .dom('[data-test-visitor-access-foreign-policy]')
       .containsText('http://elsewhere.test/org/policies/shared');
     assert.dom('[data-test-pretui-radio-option="linked"] input').isDisabled();
-    assert.dom('[data-test-pretui-radio-option="home"] input').isDisabled();
     assert.dom('[data-test-pretui-radio-option="everyone"] input').isChecked();
     assert
       .dom('[data-test-pretui-radio-option="custom"] input')
@@ -169,7 +186,7 @@ module('Acceptance | host URL manager | visitor access', function (hooks) {
 module(
   'Acceptance | host URL manager | visitor access with a policy',
   function (hooks) {
-    // A policy card in the realm that holds a rule written by hand and the
+    // A policy card in the realm that holds two rules written by hand and the
     // rules the dialog wrote for "the home card and the cards it leads to".
     let state = setupHostURLManager(
       hooks,
@@ -181,7 +198,9 @@ module(
         'access/policy.json': {
           data: {
             type: 'card',
-            attributes: { rules: [HAND_WRITTEN_RULE, ...LINKED_RULES] },
+            attributes: {
+              rules: [HAND_WRITTEN_RULE, PLAIN_RULE, ...LINKED_RULES],
+            },
             meta: { adoptsFrom: realmPolicyRef },
           },
         },
@@ -203,8 +222,8 @@ module(
       let policy = await readRealmJSON('access/policy.json');
       assert.deepEqual(
         policy.data.attributes.rules,
-        [HAND_WRITTEN_RULE],
-        'the rule written by hand is kept',
+        [HAND_WRITTEN_RULE, PLAIN_RULE],
+        'the rules written by hand are kept, even one of the dialog’s form',
       );
       assert.strictEqual(
         await readRealmJSON('policy.json'),
@@ -237,18 +256,24 @@ module(
       );
     });
 
-    test('changing the choice replaces the rules it wrote and keeps the others', async function (assert) {
+    test('saving again after the realm changes replaces the rules it wrote and keeps the others', async function (assert) {
+      let changed = LINKED_RULES.map((rule) =>
+        rule.grants[0].operation === 'read'
+          ? { ...rule, paths: [...rule.paths, 'People/'] }
+          : rule,
+      );
+      fake.visitorAccessOptions.linked!.rules = changed;
       await openManager();
-      await waitFor('[data-test-visitor-access-current="linked"]');
+      await waitFor('[data-test-visitor-access-current="outdated"]');
 
-      await click('[data-test-pretui-radio-option="home"] input');
       await click('[data-test-visitor-access-save]');
-      await waitFor('[data-test-visitor-access-current="home"]');
+      await waitFor('[data-test-visitor-access-current="linked"]');
 
       let policy = await readRealmJSON('access/policy.json');
       assert.deepEqual(policy.data.attributes.rules, [
         HAND_WRITTEN_RULE,
-        ...HOME_RULES,
+        PLAIN_RULE,
+        ...changed,
       ]);
     });
   },

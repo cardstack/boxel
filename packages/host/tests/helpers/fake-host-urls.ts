@@ -27,6 +27,7 @@ export const VIEWABLE: HomePageCheck = {
 };
 
 const ANONYMOUS_VISITOR = 'actor() == "anonymous"';
+const source = 'host-urls-dialog';
 
 // The rules the fake proposes for "the home card and the cards it leads to":
 // the Person cards in their folder, and their module.
@@ -35,20 +36,13 @@ export const LINKED_RULES: VisitorAccessRule[] = [
     targetType: { module: `${testRealmURL}person`, name: 'Person' },
     paths: ['Person/'],
     grants: [{ operation: 'read', where: ANONYMOUS_VISITOR }],
+    source,
   },
   {
     targetType: { module: '@cardstack/base/ts-file-def', name: 'TsFileDef' },
     paths: ['person.gts'],
     grants: [{ operation: 'readSource', where: ANONYMOUS_VISITOR }],
-  },
-];
-
-// The rules the fake proposes for "only the home card".
-export const HOME_RULES: VisitorAccessRule[] = [
-  {
-    targetType: { module: '@cardstack/base/cards-grid', name: 'CardsGrid' },
-    paths: ['index.json'],
-    grants: [{ operation: 'read', where: ANONYMOUS_VISITOR }],
+    source,
   },
 ];
 
@@ -69,22 +63,7 @@ export function visitorAccessOptions(): VisitorAccessReport['options'] {
         privateCount: 1,
         refusedLinks: [],
         truncated: false,
-      },
-    },
-    home: {
-      rules: HOME_RULES,
-      preview: {
-        opened: [{ id: `${testRealmURL}index`, title: 'Home' }],
-        openedCount: 1,
-        private: [
-          { id: `${testRealmURL}Drafts/1`, title: 'Draft' },
-          { id: `${testRealmURL}Person/1`, title: 'A' },
-        ],
-        privateCount: 2,
-        refusedLinks: [
-          { from: `${testRealmURL}index`, to: `${testRealmURL}Person/1` },
-        ],
-        truncated: false,
+        unjudgedGrants: 0,
       },
     },
   };

@@ -9,9 +9,12 @@ import {
   hasExecutableExtension,
   isScopedCSSRequest,
   param,
+  parsePathSpecifier,
+  pathSpecifierMatches,
   prerenderedJoin,
   query,
   type HostRoute,
+  type PathSpecifier,
 } from '@cardstack/runtime-common';
 import { cardModules, homePage } from './anonymous-home-page.ts';
 import { realmHoldsExtensionlessSourceModule } from './realm-routing.ts';
@@ -21,19 +24,24 @@ import { realmHoldsExtensionlessSourceModule } from './realm-routing.ts';
 //
 // A realm served at a host URL must let those visitors read its home card and
 // load that card's code (ADR 033 §1.6). Opening the whole realm does that, but
-// also opens every draft and private card in it. The dialog offers two
-// narrower openings, each written as rules in the realm's policy:
+// also opens every draft and private card in it. The dialog offers a narrower
+// opening, written as rules in the realm's policy: the home card, the cards
+// the realm's routes serve, and every card in this realm a visitor reaches
+// from them by following links, with the files they show and the code they
+// load. A type a field-match route serves is opened to a visitor's searches
+// too, since the route finds its card with one.
 //
-// - `linked`: the home card, the cards the realm's routes serve, and every
-//   card in this realm a visitor reaches from them by following links, with
-//   the files they show and the code they load.
-// - `home`: the home card only, with the files it shows and the code it
-//   loads.
+// Nothing narrower is offered. A granted `read` assembles the card's whole
+// link closure, whatever the linked cards' types, so opening only the home
+// card would still show every card it links to.
 //
 // A card rule names a card type and the folders its reached cards are stored
 // in, so a card of that type added to one of those folders later is opened
 // too, as a new post is. A card stored at the realm's root is named by its own
 // file, since naming the root would open every card of its type.
+//
+// Every rule the dialog writes carries `source: VISITOR_RULE_SOURCE`, which is
+// how it finds its own rules again. Every other rule is someone else's.
 //
 // This module only proposes rules, and says which cards they would open. It
 // writes nothing: the dialog writes the rules through the realm, as any other
@@ -43,6 +51,9 @@ import { realmHoldsExtensionlessSourceModule } from './realm-routing.ts';
 // The condition every grant the dialog writes carries. A grant admits a
 // visitor who isn't signed in only when its condition names one.
 export const ANONYMOUS_VISITOR = 'actor() == "anonymous"';
+
+// The `source` of every rule the dialog writes.
+export const VISITOR_RULE_SOURCE = 'host-urls-dialog' as const;
 
 // The types the dialog's code and file rules are written on. A module's
 // source is matched on `TsFileDef`, which `GtsFileDef` descends from, and
@@ -65,12 +76,13 @@ const MAX_CARDS_WALKED = 500;
 // always whole.
 const MAX_CARDS_LISTED = 100;
 
-export type VisitorAccessOption = 'linked' | 'home';
+export type VisitorAccessOption = 'linked';
 
 export interface VisitorAccessRule {
   targetType: { module: string; name: string };
   paths: string[];
-  grants: { operation: 'read' | 'readSource'; where: string }[];
+  grants: { operation: 'read' | 'query' | 'readSource'; where: string }[];
+  source: typeof VISITOR_RULE_SOURCE;
 }
 
 export interface VisitorAccessCard {
@@ -84,18 +96,24 @@ export interface VisitorAccessLink {
 }
 
 export interface VisitorAccessPreview {
-  // The cards in this realm the rules would let a visitor read.
+  // The cards in this realm a visitor would see: the cards the rules let a
+  // visitor read, and every card they link to, which a read carries with it.
   opened: VisitorAccessCard[];
   openedCount: number;
-  // The cards in this realm they would still be refused.
+  // The cards in this realm a visitor would not see.
   private: VisitorAccessCard[];
   privateCount: number;
-  // Links from an opened card to a card in this realm the rules leave
-  // closed. A visitor following one is refused.
+  // Links from a card a visitor sees to a card in this realm the rules don't
+  // let them read on its own. The visitor sees the linked card inside the
+  // other, but is refused when they follow the link.
   refusedLinks: VisitorAccessLink[];
   // Whether the walk from the home card stopped before it reached every
   // linked card.
   truncated: boolean;
+  // How many grants in the policy's other rules may admit a visitor who isn't
+  // signed in on a condition the preview can't judge. The cards they open are
+  // not counted above.
+  unjudgedGrants: number;
 }
 
 export interface VisitorAccessProposal {
@@ -152,22 +170,16 @@ export async function visitorAccess(
   let homeCardId = home.cardId;
   let rows = await indexRows(realm, dbAdapter);
   let routes = await routeSeeds(realm);
+  let kept = policyCardInRealm
+    ? await keptRules(realm, policyCard!)
+    : { matchers: [], unjudgedGrants: 0 };
 
-  let homeReach = await reach(realm, rows, [homeCardId], { follow: false });
-  let linkedReach = await reach(realm, rows, [homeCardId, ...routes.cardIds], {
-    follow: true,
-  });
-
-  let homeRules = rulesFor(realm, rows, homeReach, {
-    exactCards: true,
-    routeTypes: [],
-    routeFolders: [],
-  });
-  let linkedRules = rulesFor(realm, rows, linkedReach, {
-    exactCards: false,
-    routeTypes: routes.typeKeys,
-    routeFolders: routes.folders,
-  });
+  let linkedReach = await reach(realm, rows, [
+    homeCardId,
+    ...routes.cardIds,
+    ...routeServedCards(realm, rows, routes),
+  ]);
+  let linkedRules = rulesFor(realm, rows, linkedReach, routes);
 
   return {
     ...base,
@@ -175,17 +187,12 @@ export async function visitorAccess(
     options: {
       linked: {
         rules: linkedRules,
-        preview: preview(
-          realm,
-          rows,
-          linkedRules,
-          linkedReach.truncated,
+        preview: preview(realm, rows, {
+          rules: linkedRules,
+          kept,
+          truncated: linkedReach.truncated,
           policyCard,
-        ),
-      },
-      home: {
-        rules: homeRules,
-        preview: preview(realm, rows, homeRules, false, policyCard),
+        }),
       },
     },
   };
@@ -307,6 +314,144 @@ async function routeSeeds(realm: Realm): Promise<RouteSeeds> {
   return seeds;
 }
 
+// The cards the realm's dynamic routes serve now: every card of a type a
+// field-match route serves, and every card stored under a folder a card id
+// route serves. The walk starts from them as it does from the home card, so
+// the code and files they need are opened too.
+function routeServedCards(
+  realm: Realm,
+  rows: Map<string, IndexRow>,
+  routes: RouteSeeds,
+): string[] {
+  let served: string[] = [];
+  for (let row of rows.values()) {
+    if (row.kind !== 'instance') {
+      continue;
+    }
+    let local = cardLocalPath(realm, row.url.href);
+    if (
+      routes.typeKeys.some((key) => row.types.includes(key)) ||
+      routes.folders.some((folder) => local.startsWith(folder))
+    ) {
+      served.push(row.url.href);
+    }
+  }
+  return served;
+}
+
+// A grant in a rule the dialog didn't write that admits a visitor who isn't
+// signed in to read a card: its type key, and the path limits of its rule and
+// of the grant itself.
+interface CardMatcher {
+  key: string;
+  paths: PathSpecifier[];
+}
+
+interface KeptRules {
+  matchers: CardMatcher[];
+  unjudgedGrants: number;
+}
+
+// The read grants in the policy's other rules that may admit a visitor who
+// isn't signed in. One with no condition, or with exactly the dialog's, opens
+// what its rule names, and the preview counts it. One whose condition names a
+// visitor who isn't signed in some other way, such as with other terms beside
+// it, can't be judged here, and is only counted.
+async function keptRules(realm: Realm, policyCard: string): Promise<KeptRules> {
+  let result: KeptRules = { matchers: [], unjudgedGrants: 0 };
+  let source = await realm.realmIndexQueryEngine.instanceSource(
+    new URL(policyCard),
+  );
+  let rules = (source?.instance?.attributes as { rules?: unknown } | undefined)
+    ?.rules;
+  if (!Array.isArray(rules)) {
+    return result;
+  }
+  for (let rule of rules) {
+    if (!rule || typeof rule !== 'object') {
+      continue;
+    }
+    let { targetType, paths, grants, source } = rule as Record<string, unknown>;
+    if (source === VISITOR_RULE_SOURCE || !Array.isArray(grants)) {
+      continue;
+    }
+    let key = typeKeyOf(targetType, policyCard);
+    let rulePaths = specifierOf(paths);
+    for (let grant of grants) {
+      if (!grant || typeof grant !== 'object') {
+        continue;
+      }
+      let {
+        operation,
+        where,
+        paths: grantPaths,
+      } = grant as Record<string, unknown>;
+      if (operation !== 'read') {
+        continue;
+      }
+      let condition = predicateSource(where);
+      let ownPaths = specifierOf(grantPaths);
+      if (
+        (condition === undefined || condition === ANONYMOUS_VISITOR) &&
+        key &&
+        rulePaths &&
+        ownPaths
+      ) {
+        result.matchers.push({ key, paths: [rulePaths, ownPaths] });
+      } else if (condition?.includes('"anonymous"')) {
+        result.unjudgedGrants++;
+      }
+    }
+  }
+  return result;
+}
+
+// A predicate is stored either as its source or as `{ bxl, snapshot }`. An
+// empty one is no condition.
+function predicateSource(where: unknown): string | undefined {
+  let source =
+    typeof where === 'string'
+      ? where
+      : where && typeof where === 'object' && 'bxl' in where
+        ? (where as { bxl: unknown }).bxl
+        : undefined;
+  return typeof source === 'string' && source.trim() !== ''
+    ? source.trim()
+    : undefined;
+}
+
+// A rule's type as the index keys it, with a relative module resolved against
+// the policy card, as the policy resolves it.
+function typeKeyOf(
+  targetType: unknown,
+  policyCard: string,
+): string | undefined {
+  if (!targetType || typeof targetType !== 'object') {
+    return undefined;
+  }
+  let { module, name } = targetType as Record<string, unknown>;
+  if (typeof module !== 'string' || typeof name !== 'string') {
+    return undefined;
+  }
+  let resolved = module.startsWith('.')
+    ? new URL(module, policyCard).href
+    : module;
+  return `${resolved}/${name}`;
+}
+
+// A path limit as written, or undefined when it can't be read, which leaves
+// the whole rule out as the realm leaves it out.
+function specifierOf(paths: unknown): PathSpecifier | undefined {
+  if (paths === undefined || paths === null) {
+    return { prefixes: [] };
+  }
+  if (!Array.isArray(paths) || !paths.every((p) => typeof p === 'string')) {
+    return undefined;
+  }
+  let parsed = parsePathSpecifier(paths);
+  return parsed.ok ? parsed.specifier : undefined;
+}
+
 interface Reach {
   cards: Set<string>;
   files: Set<string>;
@@ -315,7 +460,7 @@ interface Reach {
 }
 
 // The cards, files and modules in this realm that serving the seed cards
-// needs. With `follow`, every card in this realm a seed's deps name is walked
+// needs. Every card in this realm a seed's deps name is walked
 // in turn. A card's deps (both index channels, see `IndexRow`) name the
 // cards it links to and the files it shows, as well as its modules (see
 // `cardModules`).
@@ -323,7 +468,6 @@ async function reach(
   realm: Realm,
   rows: Map<string, IndexRow>,
   seeds: string[],
-  { follow }: { follow: boolean },
 ): Promise<Reach> {
   let result: Reach = {
     cards: new Set(),
@@ -353,7 +497,7 @@ async function reach(
       let target = rowFor(rows, url);
       if (target?.kind === 'file' && !isModule(realm, target.url)) {
         result.files.add(target.url.href);
-      } else if (target?.kind === 'instance' && follow) {
+      } else if (target?.kind === 'instance') {
         queue.push(target.url.href);
       }
     }
@@ -392,9 +536,9 @@ function isModule(realm: Realm, url: URL): boolean {
 
 // The realm path a rule names for a card or file: the folder it is stored in,
 // or, at the realm's root, its own file.
-function pathFor(local: string, exact: boolean): string {
+function pathFor(local: string): string {
   let slash = local.lastIndexOf('/');
-  if (exact || slash === -1) {
+  if (slash === -1) {
     return local;
   }
   return local.slice(0, slash + 1);
@@ -408,15 +552,12 @@ function rulesFor(
   realm: Realm,
   rows: Map<string, IndexRow>,
   reached: Reach,
-  {
-    exactCards,
-    routeTypes,
-    routeFolders,
-  }: { exactCards: boolean; routeTypes: string[]; routeFolders: string[] },
+  { typeKeys: routeTypes, folders: routeFolders }: RouteSeeds,
 ): VisitorAccessRule[] {
-  let grant = (operation: 'read' | 'readSource') => [
-    { operation, where: ANONYMOUS_VISITOR },
-  ];
+  let grant = (operation: 'read' | 'query' | 'readSource') => ({
+    operation,
+    where: ANONYMOUS_VISITOR,
+  });
 
   // Card rules, one for each type, naming where its cards are stored.
   let pathsByType = new Map<string, Set<string>>();
@@ -428,15 +569,16 @@ function rulesFor(
   for (let id of reached.cards) {
     let typeKey = rows.get(id)?.typeKey;
     if (typeKey) {
-      addPath(typeKey, pathFor(cardLocalPath(realm, id), exactCards));
+      addPath(typeKey, pathFor(cardLocalPath(realm, id)));
     }
   }
   // A type a route serves is opened in every folder its cards are stored in
-  // now, so each page the route serves can be read.
+  // now, so each page the route serves can be read, and found by the search
+  // the route resolves with: a search runs only under a `query` grant.
   for (let typeKey of routeTypes) {
     for (let row of rows.values()) {
       if (row.kind === 'instance' && row.types.includes(typeKey)) {
-        addPath(typeKey, pathFor(cardLocalPath(realm, row.url.href), false));
+        addPath(typeKey, pathFor(cardLocalPath(realm, row.url.href)));
       }
     }
   }
@@ -451,7 +593,10 @@ function rulesFor(
     rules.push({
       targetType: { module: ref.module, name: ref.name },
       paths: sortedPaths(paths),
-      grants: grant('read'),
+      grants: routeTypes.includes(typeKey)
+        ? [grant('read'), grant('query')]
+        : [grant('read')],
+      source: VISITOR_RULE_SOURCE,
     });
   }
   // A card id route names its cards by folder, whatever their type.
@@ -459,7 +604,8 @@ function rulesFor(
     rules.push({
       targetType: { module: '@cardstack/base/card-api', name: 'CardDef' },
       paths: sortedPaths(new Set(routeFolders)),
-      grants: grant('read'),
+      grants: [grant('read')],
+      source: VISITOR_RULE_SOURCE,
     });
   }
   if (reached.modules.size > 0) {
@@ -470,18 +616,20 @@ function rulesFor(
     rules.push({
       targetType: TS_FILE_DEF,
       paths: sortedPaths(paths),
-      grants: grant('readSource'),
+      grants: [grant('readSource')],
+      source: VISITOR_RULE_SOURCE,
     });
   }
   if (reached.files.size > 0) {
     let paths = new Set<string>();
     for (let file of reached.files) {
-      paths.add(pathFor(realm.paths.local(new URL(file)), exactCards));
+      paths.add(pathFor(realm.paths.local(new URL(file))));
     }
     rules.push({
       targetType: FILE_DEF,
       paths: sortedPaths(paths),
-      grants: grant('readSource'),
+      grants: [grant('readSource')],
+      source: VISITOR_RULE_SOURCE,
     });
   }
   return rules;
@@ -510,68 +658,94 @@ function sortedPaths(paths: Set<string>): string[] {
   return [...paths].sort();
 }
 
-// Whether a realm path a rule names covers a card's stored path: a folder
-// covers what is stored beneath it, and a file covers itself.
-function covers(path: string, local: string): boolean {
-  return path.endsWith('/') ? local.startsWith(path) : local === path;
-}
-
-// The cards the rules open, judged as the realm judges a read: a card rule
-// covers a card whose adoption chain holds the rule's type and whose stored
-// path the rule's paths cover.
+// The cards a visitor would see under the proposed rules and the policy's
+// other rules, judged as the realm judges a read: a card rule covers a card
+// whose adoption chain holds the rule's type and whose stored path the rule's
+// paths cover. A card a visitor can read carries its whole link closure, so
+// every card linked from one is seen too.
 function preview(
   realm: Realm,
   rows: Map<string, IndexRow>,
-  rules: VisitorAccessRule[],
-  truncated: boolean,
-  policyCard: string | undefined,
+  {
+    rules,
+    kept,
+    truncated,
+    policyCard,
+  }: {
+    rules: VisitorAccessRule[];
+    kept: KeptRules;
+    truncated: boolean;
+    policyCard: string | undefined;
+  },
 ): VisitorAccessPreview {
   // The realm's config card and its policy card are never opened by a grant,
   // so the preview counts neither among the cards a visitor is refused.
   let infrastructure = (row: IndexRow) =>
     cardLocalPath(realm, row.url.href) === 'realm.json' ||
     row.url.href === policyCard?.replace(/\.json$/, '');
-  let cardRules = rules
-    .filter(
-      (rule) => rule.targetType !== TS_FILE_DEF && rule.targetType !== FILE_DEF,
-    )
-    .map((rule) => ({
-      key: `${rule.targetType.module}/${rule.targetType.name}`,
-      paths: rule.paths,
-    }));
-  let opened: IndexRow[] = [];
-  let closed: IndexRow[] = [];
+  let matchers: CardMatcher[] = [
+    ...rules
+      .filter((rule) =>
+        rule.grants.some(({ operation }) => operation === 'read'),
+      )
+      .map((rule) => ({
+        key: `${rule.targetType.module}/${rule.targetType.name}`,
+        paths: [specifierOf(rule.paths) ?? { prefixes: [] }],
+      })),
+    ...kept.matchers,
+  ];
+  let readable = new Set<string>();
   for (let row of rows.values()) {
-    if (row.kind !== 'instance') {
-      continue;
-    }
-    if (infrastructure(row)) {
+    if (row.kind !== 'instance' || infrastructure(row)) {
       continue;
     }
     let local = cardLocalPath(realm, row.url.href);
-    let isOpened = cardRules.some(
-      ({ key, paths }) =>
-        row.types.includes(key) && paths.some((path) => covers(path, local)),
-    );
-    (isOpened ? opened : closed).push(row);
+    if (
+      matchers.some(
+        ({ key, paths }) =>
+          row.types.includes(key) &&
+          paths.every((specifier) =>
+            pathSpecifierMatches(specifier, local, 'file'),
+          ),
+      )
+    ) {
+      readable.add(row.url.href);
+    }
   }
-  let openedIds = new Set(opened.map((row) => row.url.href));
-  let refusedLinks: VisitorAccessLink[] = [];
-  for (let row of opened) {
+  let linksFrom = (row: IndexRow) => {
+    let targets: IndexRow[] = [];
     for (let dep of row.deps) {
       let url = depURL(realm, dep);
-      if (!url) {
-        continue;
-      }
-      let target = rowFor(rows, url);
-      if (
-        target?.kind === 'instance' &&
-        !openedIds.has(target.url.href) &&
-        !infrastructure(target)
-      ) {
-        refusedLinks.push({ from: row.url.href, to: target.url.href });
+      let target = url ? rowFor(rows, url) : undefined;
+      if (target?.kind === 'instance' && !infrastructure(target)) {
+        targets.push(target);
       }
     }
+    return targets;
+  };
+  let seen = new Set(readable);
+  let queue = [...readable];
+  let refusedLinks: VisitorAccessLink[] = [];
+  while (queue.length > 0) {
+    let id = queue.shift()!;
+    for (let target of linksFrom(rows.get(id)!)) {
+      let to = target.url.href;
+      if (!readable.has(to)) {
+        refusedLinks.push({ from: id, to });
+      }
+      if (!seen.has(to)) {
+        seen.add(to);
+        queue.push(to);
+      }
+    }
+  }
+  let opened: IndexRow[] = [];
+  let closed: IndexRow[] = [];
+  for (let row of rows.values()) {
+    if (row.kind !== 'instance' || infrastructure(row)) {
+      continue;
+    }
+    (seen.has(row.url.href) ? opened : closed).push(row);
   }
   let card = (row: IndexRow): VisitorAccessCard => ({
     id: row.url.href,
@@ -585,5 +759,6 @@ function preview(
     privateCount: closed.length,
     refusedLinks: refusedLinks.slice(0, MAX_CARDS_LISTED),
     truncated,
+    unjudgedGrants: kept.unjudgedGrants,
   };
 }
