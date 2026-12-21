@@ -11,10 +11,12 @@ import type { VisitorAccessRule } from '@cardstack/host/services/realm-server';
 // The dialog marks each rule it writes with `source: VISITOR_RULE_SOURCE`. A
 // rule is the dialog's when it carries that mark and still has the one form
 // the dialog writes: a type, some paths, and only `read`, `query` or
-// `readSource` grants, each with exactly the condition that admits a visitor
-// who isn't signed in and nothing else. A rule without the mark, or one
-// someone has changed in any other way, is theirs, and the dialog leaves it
-// alone.
+// `readSource` grants, each with either exactly the condition that admits a
+// visitor who isn't signed in or no condition, and nothing else. The dialog
+// writes each grant in both forms, so a signed-in user who isn't a member of
+// the realm sees what a visitor who isn't signed in sees. A rule without the
+// mark, or one someone has changed in any other way, is theirs, and the dialog
+// leaves it alone.
 
 export const ANONYMOUS_VISITOR = 'actor() == "anonymous"';
 
@@ -78,7 +80,9 @@ export function isVisitorRule(rule: unknown): boolean {
       (operation === 'read' ||
         operation === 'query' ||
         operation === 'readSource') &&
-      predicateSource(where) === ANONYMOUS_VISITOR &&
+      (isUnset(where) ||
+        isUnset(predicateSource(where)?.trim()) ||
+        predicateSource(where) === ANONYMOUS_VISITOR) &&
       Object.values(others).every(isUnset)
     );
   });
@@ -91,15 +95,16 @@ export function visitorRulesIn(rules: unknown[]): VisitorAccessRule[] {
     let { targetType, paths, grants } = rule as {
       targetType: { module: string; name: string };
       paths: string[];
-      grants: { operation: 'read' | 'query' | 'readSource' }[];
+      grants: { operation: 'read' | 'query' | 'readSource'; where?: unknown }[];
     };
     return {
       targetType: { module: targetType.module, name: targetType.name },
       paths: [...paths],
-      grants: grants.map(({ operation }) => ({
-        operation,
-        where: ANONYMOUS_VISITOR,
-      })),
+      grants: grants.map(({ operation, where }) =>
+        predicateSource(where) === ANONYMOUS_VISITOR
+          ? { operation, where: ANONYMOUS_VISITOR }
+          : { operation },
+      ),
       source: VISITOR_RULE_SOURCE,
     };
   });

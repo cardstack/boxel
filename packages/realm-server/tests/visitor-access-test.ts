@@ -28,6 +28,7 @@ import { visitorHostRouteLookups } from '../lib/host-route-lookups.ts';
 import type { RealmHttpServer as Server } from '../server.ts';
 import {
   closeServer,
+  createJWT,
   createVirtualNetwork,
   matrixURL,
   realmConfigCardJSON,
@@ -210,8 +211,10 @@ function routedRealmJSON(name: string, policy?: string) {
   });
 }
 
+// The dialog writes each grant once for a visitor who isn't signed in and once
+// with no condition, for a signed-in user.
 function grant(operation: 'read' | 'query' | 'readSource') {
-  return { operation, where: ANONYMOUS_VISITOR };
+  return [{ operation, where: ANONYMOUS_VISITOR }, { operation }];
 }
 
 // The rules the dialog proposes for "the home card and the cards it leads
@@ -222,25 +225,25 @@ function linkedRules(realmURL: string): VisitorAccessRule[] {
     {
       targetType: { module: `${realmURL}author`, name: 'Author' },
       paths: ['people/'],
-      grants: [grant('read')],
+      grants: grant('read'),
       source,
     },
     {
       targetType: { module: `${realmURL}home`, name: 'Home' },
       paths: ['index.json'],
-      grants: [grant('read')],
+      grants: grant('read'),
       source,
     },
     {
       targetType: { module: `${realmURL}post`, name: 'Post' },
       paths: ['posts/'],
-      grants: [grant('read')],
+      grants: grant('read'),
       source,
     },
     {
       targetType: TS_FILE_DEF,
       paths: ['author.gts', 'home.gts', 'post.gts'],
-      grants: [grant('readSource')],
+      grants: grant('readSource'),
       source,
     },
   ];
@@ -255,31 +258,31 @@ function routedRules(realmURL: string): VisitorAccessRule[] {
     {
       targetType: { module: `${realmURL}author`, name: 'Author' },
       paths: ['people/'],
-      grants: [grant('read')],
+      grants: grant('read'),
       source,
     },
     {
       targetType: { module: `${realmURL}home`, name: 'Home' },
       paths: ['index.json'],
-      grants: [grant('read')],
+      grants: grant('read'),
       source,
     },
     {
       targetType: { module: `${realmURL}post`, name: 'Post' },
       paths: ['posts/'],
-      grants: [grant('read'), grant('query')],
+      grants: [...grant('read'), ...grant('query')],
       source,
     },
     {
       targetType: { module: '@cardstack/base/card-api', name: 'CardDef' },
       paths: ['people/'],
-      grants: [grant('read')],
+      grants: grant('read'),
       source,
     },
     {
       targetType: TS_FILE_DEF,
       paths: ['author.gts', 'home.gts', 'post.gts'],
-      grants: [grant('readSource')],
+      grants: grant('readSource'),
       source,
     },
   ];
@@ -525,6 +528,32 @@ module(basename(import.meta.filename), function (hooks) {
       await read('secret/bob'),
       200,
       'an author stored outside the opened folders',
+    );
+
+    // A signed-in user who isn't a member of the realm sees what a visitor
+    // who isn't signed in sees.
+    let signedInRead = async (path: string) => {
+      let response = await opened.handle(
+        new Request(`${OPENED}${path}`, {
+          headers: {
+            Accept: SupportedMimeType.CardJson,
+            Authorization: `Bearer ${createJWT(opened, '@stranger:localhost')}`,
+          },
+        }),
+      );
+      response?.nodeStream?.destroy();
+      await response?.body?.cancel().catch(() => undefined);
+      return response?.status;
+    };
+    assert.strictEqual(
+      await signedInRead('posts/first'),
+      200,
+      'a signed-in user reads a linked post',
+    );
+    assert.notStrictEqual(
+      await signedInRead('secret/bob'),
+      200,
+      'but not an author stored outside the opened folders',
     );
 
     let report = await visitorAccess(opened, db);

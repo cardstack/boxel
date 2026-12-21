@@ -241,11 +241,11 @@ export default class HostURLVisitorAccess extends Component<Signature> {
   private get currentSummary(): string {
     switch (this.current) {
       case 'everyone':
-        return 'Visitors who are not signed in can read every card in this workspace.';
+        return 'Anyone, signed in or not, can read every card in this workspace.';
       case 'linked':
-        return 'Visitors who are not signed in can read the home card and the cards it leads to.';
+        return 'Anyone, signed in or not, can read the home card and the cards it leads to.';
       case 'outdated':
-        return 'Visitors who are not signed in can read the cards this dialog opened earlier. The workspace has changed since, so saving again opens what it holds now.';
+        return 'Anyone, signed in or not, can read the cards this dialog opened earlier. The workspace has changed since, so saving again opens what it holds now.';
       case 'policy':
         return 'Visitors who are not signed in can read only what the rules in this workspace’s policy open to them.';
       default:

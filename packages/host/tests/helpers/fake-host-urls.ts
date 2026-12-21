@@ -35,13 +35,19 @@ export const LINKED_RULES: VisitorAccessRule[] = [
   {
     targetType: { module: `${testRealmURL}person`, name: 'Person' },
     paths: ['Person/'],
-    grants: [{ operation: 'read', where: ANONYMOUS_VISITOR }],
+    grants: [
+      { operation: 'read', where: ANONYMOUS_VISITOR },
+      { operation: 'read' },
+    ],
     source,
   },
   {
     targetType: { module: '@cardstack/base/ts-file-def', name: 'TsFileDef' },
     paths: ['person.gts'],
-    grants: [{ operation: 'readSource', where: ANONYMOUS_VISITOR }],
+    grants: [
+      { operation: 'readSource', where: ANONYMOUS_VISITOR },
+      { operation: 'readSource' },
+    ],
     source,
   },
 ];

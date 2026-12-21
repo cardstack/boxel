@@ -48,8 +48,12 @@ import { realmHoldsExtensionlessSourceModule } from './realm-routing.ts';
 // change to the policy card is written, and the realm decides every read by
 // them as it decides any other.
 
-// The condition every grant the dialog writes carries. A grant admits a
-// visitor who isn't signed in only when its condition names one.
+// The dialog writes each grant twice: once with this condition, and once with
+// no condition. A grant admits a visitor who isn't signed in only when its
+// condition names one, and a grant with no condition admits every signed-in
+// user, so together they open what they name to everyone. Without the second
+// grant, a signed-in user who isn't a member of the realm would see less than
+// a visitor who isn't signed in.
 export const ANONYMOUS_VISITOR = 'actor() == "anonymous"';
 
 // The `source` of every rule the dialog writes.
@@ -81,7 +85,7 @@ export type VisitorAccessOption = 'linked';
 export interface VisitorAccessRule {
   targetType: { module: string; name: string };
   paths: string[];
-  grants: { operation: 'read' | 'query' | 'readSource'; where: string }[];
+  grants: { operation: 'read' | 'query' | 'readSource'; where?: string }[];
   source: typeof VISITOR_RULE_SOURCE;
 }
 
@@ -635,10 +639,10 @@ function rulesFor(
   reached: Reach,
   { typeKeys: routeTypes, folders: routeFolders }: RouteSeeds,
 ): VisitorAccessRule[] {
-  let grant = (operation: 'read' | 'query' | 'readSource') => ({
-    operation,
-    where: ANONYMOUS_VISITOR,
-  });
+  let grant = (operation: 'read' | 'query' | 'readSource') => [
+    { operation, where: ANONYMOUS_VISITOR },
+    { operation },
+  ];
 
   // Card rules, one for each type, naming where its cards are stored.
   let pathsByType = new Map<string, Set<string>>();
@@ -675,8 +679,8 @@ function rulesFor(
       targetType: { module: ref.module, name: ref.name },
       paths: sortedPaths(paths),
       grants: routeTypes.includes(typeKey)
-        ? [grant('read'), grant('query')]
-        : [grant('read')],
+        ? [...grant('read'), ...grant('query')]
+        : grant('read'),
       source: VISITOR_RULE_SOURCE,
     });
   }
@@ -685,7 +689,7 @@ function rulesFor(
     rules.push({
       targetType: { module: '@cardstack/base/card-api', name: 'CardDef' },
       paths: sortedPaths(new Set(routeFolders)),
-      grants: [grant('read')],
+      grants: grant('read'),
       source: VISITOR_RULE_SOURCE,
     });
   }
@@ -697,7 +701,7 @@ function rulesFor(
     rules.push({
       targetType: TS_FILE_DEF,
       paths: sortedPaths(paths),
-      grants: [grant('readSource')],
+      grants: grant('readSource'),
       source: VISITOR_RULE_SOURCE,
     });
   }
@@ -711,7 +715,7 @@ function rulesFor(
     rules.push({
       targetType: FILE_DEF,
       paths: sortedPaths(paths),
-      grants: [grant('readSource')],
+      grants: grant('readSource'),
       source: VISITOR_RULE_SOURCE,
     });
   }

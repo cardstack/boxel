@@ -126,7 +126,7 @@ export type VisitorAccessOption = 'linked';
 export interface VisitorAccessRule {
   targetType: { module: string; name: string };
   paths: string[];
-  grants: { operation: 'read' | 'query' | 'readSource'; where: string }[];
+  grants: { operation: 'read' | 'query' | 'readSource'; where?: string }[];
   // Marks the rule as one the Host URLs dialog wrote.
   source: 'host-urls-dialog';
 }
