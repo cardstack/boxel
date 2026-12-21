@@ -556,6 +556,70 @@ module(basename(import.meta.filename), function () {
       });
     });
 
+    test('differences in a result that read a newer cross-realm card are stale-cross-realm-read', function (assert) {
+      let browser = cardResult({
+        searchDoc: { name: 'Mango', theme: { name: 'old' } },
+        writtenAt: 1000,
+      });
+      let node = (targetWrittenAt: number): NodeIndexResult => ({
+        ...cardResult({ searchDoc: { name: 'Mango', theme: { name: 'new' } } }),
+        crossRealmReads: [
+          { id: `${realm}Person/2`, writtenAt: 500 },
+          { id: 'http://test-realm-2/Theme/1', writtenAt: targetWrittenAt },
+        ],
+      });
+      assert.deepEqual(compare(browser, node(1001)), {
+        verdict: 'superseded',
+        differences: [
+          {
+            column: 'search_doc',
+            path: 'theme.name',
+            code: 'stale-cross-realm-read',
+          },
+        ],
+      });
+      for (let notNewer of [1000, 999]) {
+        assert.deepEqual(
+          compare(browser, node(notNewer)),
+          {
+            verdict: 'mismatch',
+            differences: [{ column: 'search_doc', path: 'theme.name' }],
+          },
+          `a target written at ${notNewer}, not after the row, excuses nothing`,
+        );
+      }
+      assert.strictEqual(
+        compare({ ...browser, writtenAt: undefined }, node(1)).verdict,
+        'superseded',
+        'when the row time is unknown, every cross-realm read counts as newer',
+      );
+      assert.strictEqual(
+        compare(
+          { ...browser, writtenAt: undefined },
+          {
+            ...cardResult({
+              searchDoc: { name: 'Mango', theme: { name: 'new' } },
+            }),
+            crossRealmReads: [
+              { id: 'http://test-realm-2/Theme/9', writtenAt: null },
+            ],
+          },
+        ).verdict,
+        'mismatch',
+        'a target with no row is never newer',
+      );
+      assert.strictEqual(
+        compare(cardResult({ writtenAt: 1000 }), {
+          ...cardResult(),
+          crossRealmReads: [
+            { id: 'http://test-realm-2/Theme/1', writtenAt: 2000 },
+          ],
+        }).verdict,
+        'match',
+        'a newer cross-realm read with no difference is still a match',
+      );
+    });
+
     test('a card result without a source content hash is superseded', function (assert) {
       assert.deepEqual(
         compare(cardResult(), cardResult({ sourceContentHash: null })),

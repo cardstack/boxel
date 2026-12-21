@@ -7,8 +7,9 @@ import type { BrokenLinkSummary } from '../index.ts';
 //   match       every column agrees, apart from allowed differences
 //   mismatch    some difference has no allowed-difference code
 //   superseded  the two results weren't built from the same inputs: the
-//               source content hashes differ, or the Node result read outside
-//               the snapshot
+//               source content hashes differ, the Node result read outside
+//               the snapshot, or it read a card in another realm whose row
+//               is newer than the browser's row
 //   timeout     the Node producer ran out of time
 //   rejected    the Node producer refused the card's definition
 export type IndexResultVerdict =
@@ -37,7 +38,12 @@ export type AllowedDifferenceCode =
   // dependency tracking rather than a mismatch.
   | 'browser-overcapture'
   // A difference in a result that read outside the snapshot.
-  | 'off-snapshot-read';
+  | 'off-snapshot-read'
+  // A difference in a result that read a card in another realm on this
+  // server whose row was written after the browser's row. A pass re-indexes
+  // only its own realm, so the browser's row may have been built from an
+  // older version of that card.
+  | 'stale-cross-realm-read';
 
 export type IndexResultColumn =
   | 'pristine_doc'
@@ -89,6 +95,11 @@ export interface ComparedCardResult {
   // the serialized document. Compared when either side supplies them.
   relationshipLinks?: string[];
   brokenLinks: BrokenLinkSummary[];
+  // On the browser's result, when the visit wrote its committed row: the
+  // row's `diagnostics.indexedAt`, not its `indexed_at` column, which a
+  // render-only restamp moves without a new visit. Absent when unknown, and
+  // then every cross-realm read counts as newer.
+  writtenAt?: number;
 }
 
 export interface ComparedCardError {
@@ -98,6 +109,8 @@ export interface ComparedCardError {
   // typed marker that says how it failed, such as `stack-overflow`.
   error: { type: string; status: number; code?: string };
   deps: string[];
+  // See `ComparedCardResult.writtenAt`.
+  writtenAt?: number;
 }
 
 // What only the Node producer reports.
@@ -113,6 +126,11 @@ export interface NodeIndexResultFacts {
   }[];
   // Cards read from outside the snapshot, such as from another server.
   offSnapshotReads?: string[];
+  // Cards read from the committed rows of another realm on this server, each
+  // with when its row became visible to other realms, on the clock of the
+  // browser result's `writtenAt`. Null when the card has no row, which the
+  // browser can't have read an older version of either.
+  crossRealmReads?: readonly { id: string; writtenAt: number | null }[];
 }
 
 export type BrowserIndexResult = ComparedCardResult | ComparedCardError;
@@ -194,19 +212,40 @@ export function compareIndexResults(
     }
   }
 
-  // The Node producer reports which reads left the snapshot, not which
-  // values they fed, so every difference in such a result traces to them.
-  if (node.offSnapshotReads?.length) {
+  // The Node producer reports which reads it made, not which values they
+  // fed, so every difference in a result with such a read traces to it.
+  let readCode = readCodeFor(browser.writtenAt, node);
+  if (readCode) {
     for (let difference of differences) {
-      difference.code ??= 'off-snapshot-read';
+      difference.code ??= readCode;
     }
   }
 
   return { verdict: verdictFor(differences), differences };
 }
 
+function readCodeFor(
+  rowWrittenAt: number | undefined,
+  node: NodeIndexResultFacts,
+): AllowedDifferenceCode | undefined {
+  if (node.offSnapshotReads?.length) {
+    return 'off-snapshot-read';
+  }
+  let stale = node.crossRealmReads?.some(
+    ({ writtenAt }) =>
+      writtenAt !== null &&
+      (rowWrittenAt === undefined || writtenAt > rowWrittenAt),
+  );
+  return stale ? 'stale-cross-realm-read' : undefined;
+}
+
 function verdictFor(differences: IndexResultDifference[]): IndexResultVerdict {
-  if (differences.some((d) => d.code === 'off-snapshot-read')) {
+  if (
+    differences.some(
+      (d) =>
+        d.code === 'off-snapshot-read' || d.code === 'stale-cross-realm-read',
+    )
+  ) {
     return 'superseded';
   }
   return differences.some((d) => !d.code) ? 'mismatch' : 'match';

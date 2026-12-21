@@ -13,13 +13,14 @@ import type { IndexVisitOutput } from '../index-runner/index-visit-producer.ts';
 // requires: a `match`, allowed differences included. Indexing tests call it
 // on their fixtures, so a parity gap fails in CI before the shadow sees it.
 // The Node producer's output carries, beside the visit's output, what only
-// it reports. The failure message lists each difference's column, path and
+// it reports. Both producers visit the same realm state, so no cross-realm
+// read can be stale and the helper takes none. The failure message lists each difference's column, path and
 // code, never a value. Returns the comparison, so a test can assert the
 // allowed differences it expects.
 export function assertRowParity(
   assert: Assert,
   browser: IndexVisitOutput,
-  node: IndexVisitOutput & NodeIndexResultFacts,
+  node: IndexVisitOutput & Omit<NodeIndexResultFacts, 'crossRealmReads'>,
   options: CompareIndexResultsOptions,
 ): IndexResultComparison {
   let { renderEdgeModules, nulledFields, offSnapshotReads } = node;
