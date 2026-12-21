@@ -1554,8 +1554,8 @@ class StatusPageField extends GlimmerComponent<StatusPageFieldSignature> {
         headers: { Accept: SupportedMimeType.CardJson },
         credentials: 'omit',
       });
-      await response.body?.cancel();
       this.visitorReads.set(cardURL, response.ok);
+      await response.body?.cancel().catch(() => {});
     } catch {
       // The realm couldn't be asked, so there is nothing to warn about.
     }
