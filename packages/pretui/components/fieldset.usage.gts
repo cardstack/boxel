@@ -96,6 +96,14 @@ export class FieldsetUsage extends Component {
         <Args.Yield @name='legend' @description='The legend, when it needs markup.' />
         <Args.Yield @name='default' @description='The controls.' />
       </:api>
+      <:cssVars as |Css|>
+        <Css.Basic
+          @name='pretui-fieldset-gap'
+          @type='dimension'
+          @description='The gap between the controls, and the base of the space under the legend (three quarters of it). Set it to match the forms beside the fieldset.'
+          @defaultValue='var(--space-3, 0.5rem)'
+        />
+      </:cssVars>
     </FreestyleUsage>
   </template>
 }

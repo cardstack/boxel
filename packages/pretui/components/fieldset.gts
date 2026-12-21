@@ -66,7 +66,7 @@ export class Fieldset extends Component<FieldsetSignature> {
     <style scoped>
       @layer PretComponent {
         .pretui-fieldset {
-          --fs-gap: var(--space-3, 0.5rem);
+          --fs-gap: var(--pretui-fieldset-gap, var(--space-3, 0.5rem));
           --fs-text: var(--text-ui-md, 0.78rem);
           --fs-small: var(--text-ui-sm, 0.72rem);
           --fs-strong: var(--weight-strong, 600);
@@ -77,17 +77,18 @@ export class Fieldset extends Component<FieldsetSignature> {
           display: flex;
           flex-direction: column;
           gap: var(--fs-gap);
-          font-size: var(--fs-text);
         }
         .pretui-fieldset-legend {
           margin: 0;
           padding: 0;
+          font-size: var(--fs-text);
           font-weight: var(--fs-strong);
           color: var(--foreground);
         }
-        /* a <legend> is laid out outside the flex flow, so its spacing is its own */
-        .pretui-fieldset-legend + .pretui-fieldset-desc,
-        .pretui-fieldset-legend + .pretui-fieldset-body {
+        /* a <legend> is laid out outside the flex flow, so its spacing is its own;
+           a hidden legend takes none */
+        .pretui-fieldset-legend:not([data-hidden='true']) + .pretui-fieldset-desc,
+        .pretui-fieldset-legend:not([data-hidden='true']) + .pretui-fieldset-body {
           margin-block-start: calc(var(--fs-gap) * 0.75);
         }
         .pretui-fieldset-legend[data-hidden='true'] {
