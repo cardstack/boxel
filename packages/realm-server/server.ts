@@ -1102,6 +1102,7 @@ export class RealmServer {
       matrixClient: this.matrixClient,
       getIndexHTML: this.getIndexHTML,
       virtualNetwork: this.virtualNetwork,
+      hostURLDomains: this.hostURLDomains,
       cardSizeLimitBytes: this.cardSizeLimitBytes,
       fileSizeLimitBytes: this.fileSizeLimitBytes,
       audioSizeLimitBytes: this.audioSizeLimitBytes,
