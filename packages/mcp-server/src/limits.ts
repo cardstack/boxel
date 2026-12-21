@@ -114,7 +114,11 @@ export function boundedResult<K extends string, T>(
 // the text is already only the start of its source (a read that stopped at
 // its `maxBytes`), so the result says so even where it fits. The text is cut
 // between characters, never inside one, and escaping is counted: a text of
-// quotes or newlines takes more of the limit than its length.
+// quotes or newlines takes more of the limit than its length. A cut text
+// carries no `metadata.etag`: that is the version of the whole, and a write
+// that sent it back with the cut text would pass its version check and
+// shorten the source, so a cut answers as the realm's own cut read does,
+// with no version.
 export function boundedTextResult<K extends string>(
   value: Record<string, unknown> &
     Record<K, string> & { metadata: Record<string, unknown> },
@@ -126,13 +130,14 @@ export function boundedTextResult<K extends string>(
   let characters = Array.from(value[text]);
   let withLength = (count: number) => {
     let truncated = alreadyCut || count < characters.length;
+    let { etag: _whole, ...cutMetadata } = value.metadata;
     return {
       ...value,
       [text]:
         count < characters.length
           ? characters.slice(0, count).join('')
           : value[text],
-      metadata: { ...value.metadata, ...(truncated ? { truncated } : {}) },
+      metadata: truncated ? { ...cutMetadata, truncated } : value.metadata,
     };
   };
   let fits = (count: number) =>

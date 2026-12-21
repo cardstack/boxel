@@ -352,7 +352,7 @@ test('text over the size limit is cut to fit, between characters, and marked tru
   );
   let value = result.structuredContent as {
     text: string;
-    metadata: { truncated?: boolean };
+    metadata: { truncated?: boolean; etag?: string };
   };
   assert.ok(
     Buffer.byteLength(JSON.stringify(value), 'utf8') <= limit,
@@ -362,6 +362,11 @@ test('text over the size limit is cut to fit, between characters, and marked tru
   assert.ok(!/[\uD800-\uDBFF]$/.test(value.text), 'no half of a character');
   assert.equal(value.metadata.truncated, true);
   assert.equal(report.truncated, true);
+  assert.equal(
+    value.metadata.etag,
+    undefined,
+    "a cut text carries no version: it isn't the whole file's",
+  );
 });
 
 test('a read the realm already cut is marked truncated, though it fits', async () => {
