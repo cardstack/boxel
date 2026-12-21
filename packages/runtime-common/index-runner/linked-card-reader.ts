@@ -7,8 +7,10 @@ import type { SerializedError } from '../error.ts';
 // Linked-card reads for a Node index visit, served from one committed
 // snapshot of the index, so a visit compared with the browser's row reads
 // exactly the inputs that row was built from. A pass commits every row it
-// writes at once, and re-indexes a card in the same commit as anything it
-// read, so any one committed snapshot is consistent.
+// writes at once, and re-indexes a card in the same commit as anything in its
+// realm it read, so a committed snapshot is consistent within each realm. A
+// pass never re-indexes another realm, so the reader lists the targets it
+// read from other realms (`crossRealmReads`).
 //
 // `withLinkedCardSnapshot` opens one read-only, repeatable-read transaction
 // and hands its callback a reader whose every database read runs inside it,
@@ -63,6 +65,12 @@ export interface LinkedCardReader {
   // The ids read over HTTP from another server, outside the snapshot, in
   // the order first read. A difference that traces to one is `superseded`.
   readonly offSnapshotReads: readonly string[];
+  // The ids read from the committed rows of another realm on this server,
+  // whatever they held, in the order first read.
+  // They are inside the snapshot, but a pass re-indexes only its own realm,
+  // so the linking card's row may have been built from an older row of one
+  // of them, which a newer pass of that realm has since replaced.
+  readonly crossRealmReads: readonly string[];
 }
 
 export interface LinkedCardSnapshot {
@@ -81,17 +89,32 @@ export interface LinkedCardSnapshotOptions {
   // Fetches files as the indexing realm's identity, for the bytes of every
   // target and for targets on another server.
   fetch: typeof globalThis.fetch;
+  // How long one file fetch may take before the target reads as
+  // `read-failed`. The snapshot holds a pooled connection in an open
+  // transaction while it waits.
+  fetchTimeoutMs?: number;
 }
 
+const DEFAULT_FETCH_TIMEOUT_MS = 30_000;
+
+// The snapshot holds one pooled connection in an open transaction until `fn`
+// returns, so `fn` should do only the visit's reads and evaluation.
 export async function withLinkedCardSnapshot<T>(
-  { dbAdapter, realmURL, realmUserId, fetch }: LinkedCardSnapshotOptions,
+  {
+    dbAdapter,
+    realmURL,
+    realmUserId,
+    fetch,
+    fetchTimeoutMs = DEFAULT_FETCH_TIMEOUT_MS,
+  }: LinkedCardSnapshotOptions,
   fn: (snapshot: LinkedCardSnapshot) => Promise<T>,
 ): Promise<T> {
   return await dbAdapter.withTransaction(
     async (txQuerier) => {
       // Postgres takes a repeatable-read snapshot at the transaction's first
-      // query, so this must run before any read. SQLite runs every
-      // transaction on its one connection and has no isolation levels.
+      // query, so this must run before any read. SQLite has no snapshot to
+      // take: its one shared connection sees, inside this transaction, every
+      // write made on it while `fn` runs.
       if (dbAdapter.kind === 'pg') {
         await txQuerier([
           'SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY',
@@ -102,6 +125,7 @@ export async function withLinkedCardSnapshot<T>(
         realmURL,
         realmUserId,
         fetch,
+        fetchTimeoutMs,
       );
       return await fn({ links, query: txQuerier });
     },
@@ -127,7 +151,9 @@ class SnapshotLinkedCardReader implements LinkedCardReader {
   #realmURL: URL;
   #realmUserId: string;
   #fetch: typeof globalThis.fetch;
+  #fetchTimeoutMs: number;
   #offSnapshotReads = new Set<string>();
+  #crossRealmReads = new Set<string>();
   // One answer per target for the life of the snapshot, so a target read
   // twice reads as the same bytes both times.
   #reads = new Map<string, Promise<LinkedCardSnapshotRead>>();
@@ -138,19 +164,30 @@ class SnapshotLinkedCardReader implements LinkedCardReader {
     realmURL: URL,
     realmUserId: string,
     fetch: typeof globalThis.fetch,
+    fetchTimeoutMs: number,
   ) {
     this.#query = (expression: Expression) => query(expression, coerceTypes);
     this.#realmURL = realmURL;
     this.#realmUserId = realmUserId;
     this.#fetch = fetch;
+    this.#fetchTimeoutMs = fetchTimeoutMs;
   }
 
   get offSnapshotReads(): readonly string[] {
     return [...this.#offSnapshotReads];
   }
 
+  get crossRealmReads(): readonly string[] {
+    return [...this.#crossRealmReads];
+  }
+
   read(id: string): Promise<LinkedCardSnapshotRead> {
-    let cardURL = id.replace(/\.json$/, '');
+    // Spelled the way the index stores a row's URL, which a link's query
+    // or fragment doesn't change.
+    let url = new URL(id);
+    url.search = '';
+    url.hash = '';
+    let cardURL = url.href.replace(/\.json$/, '');
     let read = this.#reads.get(cardURL);
     if (!read) {
       read = this.#read(cardURL);
@@ -168,6 +205,9 @@ class SnapshotLinkedCardReader implements LinkedCardReader {
         return { status: 'error', reason: 'unreadable' };
       case 'other-server':
         return await this.#readOffSnapshot(cardURL);
+    }
+    if (realm.url !== this.#realmURL.href) {
+      this.#crossRealmReads.add(cardURL);
     }
 
     let [row] = (await this.#query([
@@ -199,8 +239,7 @@ class SnapshotLinkedCardReader implements LinkedCardReader {
 
     let file = await this.#fetchSource(row.url);
     let rowContentHash = row.source_content_hash ?? null;
-    let fileContentHash =
-      file.status === 'found' ? computeContentHash(file.content) : null;
+    let fileContentHash = file.status === 'found' ? file.contentHash : null;
     if (file.status !== 'found' && file.status !== 'not-found') {
       return { status: 'error', reason: file.status };
     }
@@ -314,25 +353,37 @@ class SnapshotLinkedCardReader implements LinkedCardReader {
   async #fetchSource(
     fileURL: string,
   ): Promise<
-    | { status: 'found'; content: string }
+    | { status: 'found'; content: string; contentHash: string }
     | { status: 'not-found' }
     | { status: 'unreadable' }
     | { status: 'read-failed' }
   > {
+    // The deadline covers the body as well as the headers.
+    let signal = AbortSignal.timeout(this.#fetchTimeoutMs);
     let response: Response;
     try {
       response = await this.#fetch(fileURL, {
         headers: { Accept: SupportedMimeType.CardSource },
+        signal,
       });
     } catch {
       return { status: 'read-failed' };
     }
     if (response.ok) {
+      let bytes: Uint8Array;
       try {
-        return { status: 'found', content: await response.text() };
+        bytes = new Uint8Array(await response.arrayBuffer());
       } catch {
         return { status: 'read-failed' };
       }
+      // Hashed as bytes, the way the render hashes the source it reads:
+      // decoding first would drop a byte-order mark and replace malformed
+      // sequences, so the hash could never equal the row's.
+      return {
+        status: 'found',
+        content: new TextDecoder().decode(bytes),
+        contentHash: computeContentHash(bytes),
+      };
     }
     await response.body?.cancel().catch(() => undefined);
     if (response.status === 404) {

@@ -14,6 +14,7 @@ const PUBLIC_REALM = 'http://127.0.0.1:4444/public/';
 const SHARED_REALM = 'http://127.0.0.1:4444/shared/';
 const PRIVATE_REALM = 'http://127.0.0.1:4444/private/';
 const ARCHIVED_REALM = 'http://127.0.0.1:4444/archived/';
+const NESTED_REALM = `${REALM}nested/`;
 const OTHER_SERVER = 'http://elsewhere.example/realm/';
 const REALM_USER = '@realm/indexing_1:localhost';
 const PERSON_TYPE = `${REALM}person/Person`;
@@ -34,13 +35,21 @@ module(basename(import.meta.filename), function () {
     let dbAdapter: PgAdapter;
     // What each file URL serves, as a realm server would answer a
     // card+source GET from the indexing realm.
-    let files: Map<string, { status: number; body?: string }>;
+    // `hang` never answers, until the request is aborted.
+    let files: Map<string, { status: number; body?: string; hang?: true }>;
     let fetched: string[];
 
-    let fetch = (async (input: RequestInfo | URL) => {
+    let fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
       let url = String(input);
       fetched.push(url);
       let file = files.get(url) ?? { status: 404 };
+      if (file.hang) {
+        return await new Promise<Response>((_resolve, reject) => {
+          init?.signal?.addEventListener('abort', () =>
+            reject(init.signal?.reason),
+          );
+        });
+      }
       return new Response(file.body ?? null, { status: file.status });
     }) as typeof globalThis.fetch;
 
@@ -77,13 +86,17 @@ module(basename(import.meta.filename), function () {
       files.set(`${cardURL}.json`, { status: 200, body: content });
     }
 
-    function snapshot<T>(fn: (snapshot: LinkedCardSnapshot) => Promise<T>) {
+    function snapshot<T>(
+      fn: (snapshot: LinkedCardSnapshot) => Promise<T>,
+      opts: { fetchTimeoutMs?: number } = {},
+    ) {
       return withLinkedCardSnapshot(
         {
           dbAdapter,
           realmURL: new URL(REALM),
           realmUserId: REALM_USER,
           fetch,
+          ...opts,
         },
         fn,
       );
@@ -99,6 +112,7 @@ module(basename(import.meta.filename), function () {
         await grant(SHARED_REALM, REALM_USER, true);
         await grant(PRIVATE_REALM, '@someone:localhost', true);
         await grant(ARCHIVED_REALM, '*', true);
+        await grant(NESTED_REALM, '@someone:localhost', true);
         await dbAdapter.execute(
           `INSERT INTO realm_metadata (url, archived_at) VALUES ($1, NOW())`,
           { bind: [ARCHIVED_REALM] },
@@ -125,13 +139,35 @@ module(basename(import.meta.filename), function () {
           read,
           'the id with its extension reads the same target',
         );
+        assert.deepEqual(
+          await links.read(`${REALM}Person/mango?format=fitted#top`),
+          read,
+          'so does the id with a query and a fragment',
+        );
         assert.deepEqual(links.offSnapshotReads, []);
+        assert.deepEqual(links.crossRealmReads, []);
       });
       await assert.rejects(
         snapshot(({ query }) => query(['DELETE FROM boxel_index'])),
         /read-only transaction/,
         'the snapshot cannot write',
       );
+    });
+
+    test("compares the file's bytes with the row's hash, so a file that starts with a byte-order mark still matches", async function (assert) {
+      let content = `\uFEFF${cardFile('Mango')}`;
+      await indexCard(REALM, `${REALM}Person/mango`, content);
+
+      await snapshot(async ({ links }) => {
+        assert.deepEqual(await links.read(`${REALM}Person/mango`), {
+          status: 'found',
+          fileURL: `${REALM}Person/mango.json`,
+          content: cardFile('Mango'),
+          sourceContentHash: computeContentHash(content),
+          types: [PERSON_TYPE],
+          offSnapshot: false,
+        });
+      });
     });
 
     test('a target whose file moved ahead of its committed row is superseded, even when the row moves after the snapshot opens', async function (assert) {
@@ -245,6 +281,11 @@ module(basename(import.meta.filename), function () {
           "a realm that grants the indexing realm's user read",
         );
         assert.deepEqual(links.offSnapshotReads, []);
+        assert.deepEqual(
+          links.crossRealmReads,
+          [`${PUBLIC_REALM}Person/1`, `${SHARED_REALM}Person/1`],
+          'each is listed, since its realm is indexed by its own passes',
+        );
       });
     });
 
@@ -261,6 +302,11 @@ module(basename(import.meta.filename), function () {
           { status: 'error', reason: 'unreadable' },
           'whether or not the target exists',
         );
+        assert.deepEqual(
+          await links.read(`${NESTED_REALM}Person/1`),
+          { status: 'error', reason: 'unreadable' },
+          'a realm nested inside a readable realm decides for itself',
+        );
       });
       assert.deepEqual(fetched, [], 'its file is never fetched');
     });
@@ -269,29 +315,49 @@ module(basename(import.meta.filename), function () {
       let content = cardFile('Remote');
       files.set(`${OTHER_SERVER}Person/1.json`, { status: 200, body: content });
       files.set(`${OTHER_SERVER}Person/private.json`, { status: 403 });
-
-      await snapshot(async ({ links }) => {
-        assert.deepEqual(await links.read(`${OTHER_SERVER}Person/1`), {
-          status: 'found',
-          fileURL: `${OTHER_SERVER}Person/1.json`,
-          content,
-          sourceContentHash: null,
-          types: null,
-          offSnapshot: true,
-        });
-        assert.deepEqual(await links.read(`${OTHER_SERVER}Person/missing`), {
-          status: 'not-found',
-        });
-        assert.deepEqual(await links.read(`${OTHER_SERVER}Person/private`), {
-          status: 'error',
-          reason: 'unreadable',
-        });
-        assert.deepEqual(links.offSnapshotReads, [
-          `${OTHER_SERVER}Person/1`,
-          `${OTHER_SERVER}Person/missing`,
-          `${OTHER_SERVER}Person/private`,
-        ]);
+      files.set(`${OTHER_SERVER}Person/failing.json`, { status: 500 });
+      files.set(`${OTHER_SERVER}Person/stalled.json`, {
+        status: 200,
+        hang: true,
       });
+
+      await snapshot(
+        async ({ links }) => {
+          assert.deepEqual(await links.read(`${OTHER_SERVER}Person/1`), {
+            status: 'found',
+            fileURL: `${OTHER_SERVER}Person/1.json`,
+            content,
+            sourceContentHash: null,
+            types: null,
+            offSnapshot: true,
+          });
+          assert.deepEqual(await links.read(`${OTHER_SERVER}Person/missing`), {
+            status: 'not-found',
+          });
+          assert.deepEqual(await links.read(`${OTHER_SERVER}Person/private`), {
+            status: 'error',
+            reason: 'unreadable',
+          });
+          assert.deepEqual(await links.read(`${OTHER_SERVER}Person/failing`), {
+            status: 'error',
+            reason: 'read-failed',
+          });
+          assert.deepEqual(
+            await links.read(`${OTHER_SERVER}Person/stalled`),
+            { status: 'error', reason: 'read-failed' },
+            'a fetch that outlasts its deadline fails',
+          );
+          assert.deepEqual(links.offSnapshotReads, [
+            `${OTHER_SERVER}Person/1`,
+            `${OTHER_SERVER}Person/missing`,
+            `${OTHER_SERVER}Person/private`,
+            `${OTHER_SERVER}Person/failing`,
+            `${OTHER_SERVER}Person/stalled`,
+          ]);
+          assert.deepEqual(links.crossRealmReads, []);
+        },
+        { fetchTimeoutMs: 200 },
+      );
     });
   });
 });
