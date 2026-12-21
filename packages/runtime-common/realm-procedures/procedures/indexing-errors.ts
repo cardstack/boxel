@@ -72,6 +72,10 @@ export const DEFAULT_WRITE_WAIT_MS = 10_000;
 // - `errors`: indexed, and `data` lists the findings. A rendering whose
 //   transient render failures used up their retries is one of them: it kept
 //   an older render, so the write is not known to be good.
+// - `incomplete`: its indexing took more index jobs than one report follows,
+//   and no finding is on any row the jobs it followed rewrote. The jobs left
+//   out may not have finished, so the write is not known to be good: the
+//   report on the whole realm (without `touchedBy`) covers the rest.
 // - `pending`: its indexing had not finished when the wait ran out. Ask
 //   again.
 // - `index-failed`: one of its index jobs was rejected; `failure` says why.
@@ -80,6 +84,7 @@ export const DEFAULT_WRITE_WAIT_MS = 10_000;
 export type WriteOutcome =
   | 'clean'
   | 'errors'
+  | 'incomplete'
   | 'pending'
   | 'index-failed'
   | 'no-index-pass';
@@ -87,8 +92,12 @@ export type WriteOutcome =
 export interface WriteReport {
   touchedBy: string;
   outcome: WriteOutcome;
-  // The index rows the write's indexing rewrote (`clean` and `errors`).
+  // The index rows the write's indexing rewrote (`clean`, `errors` and
+  // `incomplete`): for `incomplete`, those its followed jobs rewrote.
   indexedURLs?: string[];
+  // False when the report followed only part of the write's indexing
+  // (`incomplete`, or `errors` found in that part).
+  complete?: false;
   // The rejected job's message (`index-failed`).
   failure?: string;
 }
@@ -269,8 +278,14 @@ async function writeReport(
       transientRenderRetriesExhausted: retriesExhaustedCount(data),
       write: {
         touchedBy,
-        outcome: data.length > 0 ? 'errors' : 'clean',
+        outcome:
+          data.length > 0
+            ? 'errors'
+            : outcome.complete
+              ? 'clean'
+              : 'incomplete',
         indexedURLs: outcome.urls,
+        ...(outcome.complete ? {} : { complete: false as const }),
       },
     },
   };

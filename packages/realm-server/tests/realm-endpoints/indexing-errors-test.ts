@@ -13,6 +13,7 @@ import {
   TRANSIENT_RENDER_FAILURE_RETRY_CAP,
 } from '@cardstack/runtime-common';
 import type { DBAdapter } from '@cardstack/runtime-common';
+import { indexingConcurrencyGroup } from '@cardstack/runtime-common/jobs/indexing';
 
 import {
   createJWT,
@@ -973,6 +974,11 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function () {
       assert.deepEqual(response.body.data, [], 'no findings');
       assert.strictEqual(response.body.meta.write.outcome, 'clean');
       assert.strictEqual(
+        response.body.meta.write.complete,
+        undefined,
+        'a report that followed all of it is not marked partial',
+      );
+      assert.strictEqual(
         response.body.meta.write.touchedBy,
         'clean-card-write',
       );
@@ -1003,6 +1009,104 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function () {
       assert.strictEqual(response.body.meta.write.outcome, 'errors');
       assert.ok(
         findingURLs(response.body).includes(`${realmURL.href}broken-1.json`),
+        `the card's error is reported: ${JSON.stringify(findingURLs(response.body))}`,
+      );
+    });
+
+    // Seventeen finished index jobs for the write `clientRequestId` names, each
+    // leaving a follow-up to the next, as a long run of follow-up passes
+    // does: one more than a report follows. The first rewrote `firstURL`.
+    async function seedLongChain(clientRequestId: string, firstURL: string) {
+      let family = indexingConcurrencyGroup(realmURL.href);
+      let seed = async (
+        callers: { clientRequestId: string }[],
+        invalidations: string[],
+        followUpJobId?: number,
+      ) => {
+        let [{ id }] = (await dbAdapter.execute(
+          `INSERT INTO jobs (job_type, concurrency_group, lane_family, timeout, priority, args, status, result, finished_at)
+             VALUES ('incremental-index', $1, $2, 600, $3, $4::jsonb, 'resolved', $5::jsonb, NOW())
+             RETURNING id`,
+          {
+            bind: [
+              `${family}#user:${ownerUserId}`,
+              family,
+              userInitiatedPriority,
+              JSON.stringify({
+                realmURL: realmURL.href,
+                changes: [],
+                coalescedCallers: callers.map((caller, index) => ({
+                  waiterId: `waiter-${index}`,
+                  clientRequestId: caller.clientRequestId,
+                  urls: [],
+                  clientAuthored: null,
+                  initiatedBy: ownerUserId,
+                  announcesPass: false,
+                })),
+              }),
+              JSON.stringify({
+                invalidations,
+                ignoreData: {},
+                stats: {},
+                phaseTimings:
+                  followUpJobId === undefined ? {} : { followUpJobId },
+              }),
+            ],
+          },
+        )) as { id: number }[];
+        return Number(id);
+      };
+      let next: number | undefined;
+      for (let index = 0; index < 16; index++) {
+        next = await seed([], [`${realmURL.href}person-1.json`], next);
+      }
+      await seed([{ clientRequestId }], [firstURL], next);
+    }
+
+    test('a write whose indexing took more jobs than one report follows is incomplete, not clean', async function (assert) {
+      await seedLongChain('long-clean-write', `${realmURL.href}person-1.json`);
+
+      let response = await report('long-clean-write', 0);
+      assert.strictEqual(response.status, 200, response.text);
+      assert.deepEqual(
+        response.body.data,
+        [],
+        'no findings in what it followed',
+      );
+      assert.strictEqual(response.body.meta.write.outcome, 'incomplete');
+      assert.false(response.body.meta.write.complete);
+      assert.deepEqual(response.body.meta.write.indexedURLs, [
+        `${realmURL.href}person-1.json`,
+      ]);
+    });
+
+    test('a finding in the part of a long write that the report followed makes it errors, marked not complete', async function (assert) {
+      let write = await writeSource(
+        'broken-2.json',
+        JSON.stringify({
+          data: {
+            type: 'card',
+            attributes: {},
+            meta: { adoptsFrom: { module: rri('./missing'), name: 'Missing' } },
+          },
+        }),
+        'broken-write-before-long-one',
+      );
+      assert.strictEqual(write.status, 204, write.text);
+      assert.strictEqual(
+        (await report('broken-write-before-long-one', 30_000)).body.meta.write
+          .outcome,
+        'errors',
+        'the broken card is indexed with its error',
+      );
+      await seedLongChain('long-broken-write', `${realmURL.href}broken-2.json`);
+
+      let response = await report('long-broken-write', 0);
+      assert.strictEqual(response.status, 200, response.text);
+      assert.strictEqual(response.body.meta.write.outcome, 'errors');
+      assert.false(response.body.meta.write.complete);
+      assert.ok(
+        findingURLs(response.body).includes(`${realmURL.href}broken-2.json`),
         `the card's error is reported: ${JSON.stringify(findingURLs(response.body))}`,
       );
     });

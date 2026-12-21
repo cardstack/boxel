@@ -188,6 +188,7 @@ module(basename(import.meta.filename), function (hooks) {
       jobIds: [jobId],
       urls: [`${realmURL}a.json`, `${realmURL}b.json`],
       writers: ['@writer:localhost'],
+      complete: true,
     });
     assert.ok(
       Date.now() - started < 10_000,
@@ -218,6 +219,7 @@ module(basename(import.meta.filename), function (hooks) {
           jobIds: [jobId],
           urls: [`${realmURL}a.json`],
           writers: [writer],
+          complete: true,
         },
         `${id} is found`,
       );
@@ -249,6 +251,7 @@ module(basename(import.meta.filename), function (hooks) {
       jobIds: [to],
       urls: [`${realmURL}a.json`],
       writers: [],
+      complete: true,
     });
   });
 
@@ -293,7 +296,49 @@ module(basename(import.meta.filename), function (hooks) {
       jobIds: [jobId, dependents, followUp],
       urls: [`${realmURL}a.json`, `${realmURL}d.json`, `${realmURL}f.json`],
       writers: [],
+      complete: true,
     });
+  });
+
+  test('a chain of jobs longer than one report follows is indexed but not complete', async function (assert) {
+    // Seventeen finished jobs, each leaving a follow-up to the next. The
+    // last is seeded first so each can name the one after it.
+    let chain: number[] = [];
+    let next: number | undefined;
+    for (let index = 16; index >= 1; index--) {
+      next = await seedJob(dbAdapter, {
+        status: 'resolved',
+        result: indexed(
+          [`${realmURL}${index}.json`],
+          next === undefined ? {} : { followUpJobId: next },
+        ),
+      });
+      chain.unshift(next);
+    }
+    let first = await seedJob(dbAdapter, {
+      status: 'resolved',
+      callers: [{ clientRequestId: 'long-write' }],
+      result: indexed([`${realmURL}0.json`], { followUpJobId: chain[0] }),
+    });
+    chain.unshift(first);
+
+    let outcome = await awaitWriteIndexed(dbAdapter, realmURL, 'long-write', {
+      timeoutMs: 5_000,
+    });
+    assert.deepEqual(
+      outcome,
+      {
+        kind: 'indexed',
+        jobIds: chain.slice(0, 16),
+        urls: chain
+          .slice(0, 16)
+          .map((_, index) => `${realmURL}${index}.json`)
+          .sort(),
+        writers: [],
+        complete: false,
+      },
+      'the first 16 jobs are followed, and the answer says the rest were left out',
+    );
   });
 
   test('a rejected job, or a rejected job it left work to, fails the write with its message', async function (assert) {

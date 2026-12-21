@@ -599,7 +599,9 @@ export async function awaitRealmIndexSettled(
 //   its extension). `writers` is who the write was made by, as its caller
 //   entry records it, so a caller can tell its own write from another's.
 //   They are Matrix user ids, so an answer that carries them to anyone but
-//   their owner is held to ADR 011.
+//   their owner is held to ADR 011. `complete` is false when the jobs went
+//   past `WRITE_INDEX_JOBS_LIMIT`: only the first ones were followed, so
+//   `urls` is what they rewrote, and the jobs left out may not have finished.
 //
 // A write to a realm's ignore rules (`.gitignore`, `.boxelignore`) also
 // starts a from-scratch index pass, which carries no caller, so it is not
@@ -609,7 +611,13 @@ export type WriteIndexOutcome =
   | { kind: 'no-index-pass' }
   | { kind: 'pending'; jobIds: number[] }
   | { kind: 'index-failed'; jobId: number; message: string }
-  | { kind: 'indexed'; jobIds: number[]; urls: string[]; writers: string[] };
+  | {
+      kind: 'indexed';
+      jobIds: number[];
+      urls: string[];
+      writers: string[];
+      complete: boolean;
+    };
 
 // How long a report on one write keeps looking for the write's index job
 // before it answers that there is none, and how often it looks meanwhile.
@@ -618,8 +626,9 @@ const WRITE_ENQUEUE_POLL_MS = 200;
 
 // How many jobs one write's indexing is followed across before the rest is
 // left out. A write takes one job, two with a hand-off, and one more for each
-// dependents or follow-up job; the bound only stops a malformed chain of
-// results from being followed without end.
+// dependents or follow-up job. A follow-up job can leave a follow-up of its
+// own while other writes keep committing, so a real chain can go past the
+// bound; the answer then says it is not complete.
 const WRITE_INDEX_JOBS_LIMIT = 16;
 
 interface WriteIndexJobRow {
@@ -752,6 +761,7 @@ async function readWriteIndexOutcome(
   let pending: number[] = [];
   let urls = new Set<string>();
   let failed: { jobId: number; message: string } | undefined;
+  let complete = true;
   let frontier: WriteIndexJobRow[] = carriers;
   while (frontier.length > 0) {
     let next: number[] = [];
@@ -795,6 +805,7 @@ async function readWriteIndexOutcome(
     let unseen = [...new Set(next)].filter((id) => !seen.has(id));
     let room = WRITE_INDEX_JOBS_LIMIT - seen.size;
     if (unseen.length > Math.max(room, 0)) {
+      complete = false;
       log.warn(
         `the indexing of write ${clientRequestId} in ${realmURL} leads to more than ${WRITE_INDEX_JOBS_LIMIT} index jobs; jobs ${unseen
           .slice(Math.max(room, 0))
@@ -826,6 +837,7 @@ async function readWriteIndexOutcome(
     jobIds,
     urls: [...urls].sort(),
     writers: [...writers].sort(),
+    complete,
   };
 }
 
