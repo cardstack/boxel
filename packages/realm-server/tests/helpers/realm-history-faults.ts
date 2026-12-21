@@ -96,6 +96,8 @@ export interface JournalEvent {
 export interface RecordingRealmOptions {
   realmURL: URL;
   fileSystem?: Record<string, string>;
+  // The largest file the realm accepts, so a batch can fail partway.
+  fileSizeLimitBytes?: number;
 }
 
 export class RecordingRealm {
@@ -521,6 +523,9 @@ export function setupRecordingRealm(
       [OTHER_WRITER]: ['read', 'write'],
     },
     fileSystem: options.fileSystem ?? {},
+    ...(options.fileSizeLimitBytes !== undefined
+      ? { fileSizeLimitBytes: options.fileSizeLimitBytes }
+      : {}),
     history: { journal: new PostgresChangeJournal() },
     onRealmSetup(args: {
       testRealm: Realm;
