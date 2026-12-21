@@ -11,12 +11,15 @@
 
 import {
   parseNativeJq,
+  parseNativeJqForRuntime,
   prepareNativeJqAsync,
   prepareNativeJq,
   prepareNativeJqForRuntime,
+  prepareParsedNativeJq,
   runNativeJq,
   runNativeJqForRuntime,
   runNativeJqAsync,
+  type ParsedNativeProgram,
   type PreparedNativeJq,
   tokenizeNativeJq,
 } from './bxl/bridge/native.ts';
@@ -521,21 +524,20 @@ export function currentBxlComputeCycle(): number {
   return bxlComputeCycle;
 }
 
+// Runs on the parsed tree before it is prepared: preparation follows each
+// helper call into the helper's body, so a recursive helper must be refused
+// first or it overflows the stack there.
 function assertComputeViaDeriveProfile(
-  source: string,
+  parsed: ParsedNativeProgram,
   options: BxlOptions,
-  prepared?: PreparedNativeJq,
 ) {
-  const astOptions = {
+  const program = bxlAstProgramFromNativeParsed(parsed, {
     attachment: 'formula',
     libraries: options.libraries,
     profile: 'derive',
     readableSyntax: options.readableSyntax,
     schema: options.schema,
-  } satisfies BxlAstOptions;
-  const program = prepared
-    ? bxlAstProgramFromNativeParsed(prepared, astOptions)
-    : parseBxlAst(source, astOptions);
+  });
   const issues = program.profileIssues.filter(
     (issue) => issue.severity === 'error',
   );
@@ -1052,13 +1054,15 @@ export function bxl(
     ...options,
     readableSyntax: options.readableSyntax ?? defaultReadable,
   };
-  const preparedNative = prepareNativeJqForRuntime(source, {
+  const nativeOptions = {
     schema: merged.schema,
     readableSyntax: merged.readableSyntax,
     libraries: merged.libraries ?? DEFAULT_BUILTIN_LIBRARIES,
     runtimeLimits: merged.runtimeLimits,
-  });
-  assertComputeViaDeriveProfile(source, merged, preparedNative);
+  };
+  const parsedNative = parseNativeJqForRuntime(source, nativeOptions);
+  assertComputeViaDeriveProfile(parsedNative, merged);
+  const preparedNative = prepareParsedNativeJq(parsedNative, nativeOptions);
   const prepared = preparedBxlFromNative(preparedNative, merged);
   const ShapeClass = options.as;
   const memoize = normalizeMemoizationMode(merged.memoize);

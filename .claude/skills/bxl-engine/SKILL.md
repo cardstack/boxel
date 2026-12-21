@@ -303,6 +303,43 @@ where a volatile call means a computed field that changes on every index.
 Classification is by base name, case-folded and without arity, so jq's `now`
 and Excel's `NOW` are one entry.
 
+### `derive` checks helpers before anything prepares them
+
+`derive` accepts a user `def`. Two things keep that safe, and neither shows up
+as a failing test if it breaks.
+
+- **A helper's body is checked only because the profile visitor walks into
+  it.** There is no separate rule for "a banned call inside a helper": `NOW()`
+  in a helper, or in a helper that a helper calls, is refused by the same
+  `derive-call-banned` check as `NOW()` at the top level. A validator that
+  skipped `def` bodies would let every banned call through a one-line wrapper.
+- **Recursion is refused on the tree, before preparation.** Preparation's
+  dependency walk (`collectExpressionDeps` in `src/bxl/bridge/native.ts`)
+  follows each helper call into the helper's body, so a recursive helper
+  overflows the stack there; the evaluator is not where it fails.
+  `validateDeriveHelperRecursion` (`src/bxl/ast/index.ts`) builds the helper
+  call graph and reports each cycle as `derive-def-recursive`, and `bxl()`
+  parses, checks the profile, then prepares the same tree with
+  `prepareParsedNativeJq`. Move the profile check after preparation and a
+  recursive `computeVia` throws `RangeError` instead of a diagnostic.
+
+The graph keys helpers by `name/arity` and merges same-named definitions, so a
+call links to every helper of that key whatever its scope. That
+over-approximates jq's lexical scoping on purpose: the dependency walk resolves
+a call by name in the caller's scope, and the graph has to cover every program
+the walk would recurse on. A helper nested in another is its own vertex, so a
+nested helper that names its parent is recursion only if the parent calls it.
+Both checks see only what `childNodes` returns, so a node kind whose
+expressions it leaves out is a hole in both. A computed destructuring key
+(`. as {(f): $x}`) runs, and preparation walks it, so the binding node carries it
+as `keys`. A new AST node kind that holds an expression has
+to return it from `childNodes` for the same reason.
+
+Preparation's walk follows a helper call into its body once per calling scope
+and origin (`markDefWalked`), not once per call. Walked per call, a chain of
+helpers that each call the previous one twice is exponential to prepare, and
+preparation has no runtime budget.
+
 ### Bound names reach every nested compile, or they read as fields
 
 The readable compiler resolves a bare name against the schema's field labels,
