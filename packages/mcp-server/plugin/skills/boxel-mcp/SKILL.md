@@ -13,13 +13,14 @@ With a local checkout of the workspace, use the `boxel` CLI; without one, use th
 
 ## Tools
 
-| Tool                    | What it does                                                                                                                                                                                                         |
-| ----------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `boxel_list_workspaces` | Lists the workspaces you can open through this connection, each with its URL and your permission there (`read` or `write`). Start here.                                                                              |
-| `boxel_search_cards`    | Finds cards with a card query (`filter`, `sort`, `page`) when you know the card type or fields, in your workspaces or in realms you name, such as the catalog. Where a script calls `realm.cards.search`, call this. |
-| `search`                | Finds cards, specs and files that match some text across your workspaces, best match first. Use it to find a file.                                                                                                   |
-| `boxel_view`            | Draws one card or file as the app shows it (`isolated`, `embedded` or `fitted`) and answers with the picture, to check that a template renders and looks right.                                                      |
-| `boxel_docs`            | Reads the Boxel skills: with no arguments, the topics; with `topic`, one skill or a file it links to, a page at a time; with `query`, the passages that match.                                                       |
+| Tool                    | What it does                                                                                                                                                                                                                 |
+| ----------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `boxel_list_workspaces` | Lists the workspaces you can open through this connection, each with its URL and your permission there (`read` or `write`). Start here.                                                                                      |
+| `boxel_search_cards`    | Finds cards with a card query (`filter`, `sort`, `page`) when you know the card type or fields, in your workspaces or in realms you name, such as the catalog. Where a script calls `realm.cards.search`, call this.         |
+| `search`                | Finds cards, specs and files that match some text across your workspaces, best match first. Use it to find a file.                                                                                                           |
+| `boxel_view`            | Draws one card or file as the app shows it (`isolated`, `embedded` or `fitted`) and answers with the picture, to check that a template renders and looks right.                                                              |
+| `boxel_docs`            | Reads the Boxel skills: with no arguments, the topics; with `topic`, one skill or a file it links to, a page at a time; with `query`, the passages that match.                                                               |
+| `boxel_check`           | Says whether writes to one workspace indexed cleanly, by the workspace and the writeIds the writes answered with: `ok`, `errors` (listed), `pending`, `index-failed`, `unavailable` or `incomplete`, with what to do `next`. |
 
 ## Reading the skills here
 
