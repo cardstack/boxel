@@ -129,6 +129,66 @@ module('Pretui | components/radio-group', function (hooks) {
     assert.deepEqual(radios().map((r) => r.disabled), [true, true], 'the group wins over the option');
   });
 
+  test('a disabled option the owner selects is checked and aria-disabled until the selection moves', async function (assert) {
+    const PERIODS: RadioOption[] = [
+      { value: 'week', label: 'Week' },
+      { value: 'month', label: 'Month', disabled: true },
+      { value: 'year', label: 'Year' },
+    ];
+    let seen: string[] = [];
+    const record = (v: string) => seen.push(v);
+    let asked: string[] = [];
+    const recordControlled = (v: string) => asked.push(v);
+    await render(
+      <template>
+        <RadioGroup @options={{PERIODS}} @defaultValue='month' @onValueChange={{record}} />
+        <RadioGroup @options={{PERIODS}} @value='month' @onValueChange={{recordControlled}} />
+      </template>,
+    );
+    let [own, controlled] = Array.from(document.querySelectorAll('[data-test-pretui-radio-group]')).map((group) =>
+      Array.from(group.querySelectorAll('input')),
+    );
+    const state = (inputs: HTMLInputElement[]) => inputs.map((i) => [i.checked, i.disabled, i.getAttribute('aria-disabled')]);
+    const monthSelected = [
+      [false, false, null],
+      [true, false, 'true'],
+      [false, false, null],
+    ];
+    assert.deepEqual(state(own!), monthSelected, 'checked and still focusable, so a screen reader hears the selection and Tab reaches the group');
+    assert.deepEqual(state(controlled!), monthSelected);
+
+    await click(own![1]!);
+    assert.deepEqual(seen, [], 'activating the unavailable selection reports nothing');
+    assert.deepEqual(state(own!), monthSelected, 'and changes nothing');
+
+    await click(own![2]!);
+    assert.deepEqual(seen, ['year'], 'the reader can still pick an enabled option');
+    assert.deepEqual(
+      state(own!),
+      [
+        [false, false, null],
+        [false, true, null],
+        [true, false, null],
+      ],
+      'once the selection moves on, it is natively disabled like any other',
+    );
+
+    await click(controlled![2]!);
+    await click(controlled![1]!);
+    assert.deepEqual(asked, ['year'], 'an owner that keeps its value is never asked for the disabled option');
+
+    await render(<template><RadioGroup @options={{PERIODS}} @value='month' @disabled={{true}} /></template>);
+    assert.deepEqual(
+      radios().map((r) => [r.disabled, r.getAttribute('aria-disabled')]),
+      [
+        [true, null],
+        [true, null],
+        [true, null],
+      ],
+      '@disabled disables every radio natively, the selection included',
+    );
+  });
+
   test('accepts the @isDisabled alias', async function (assert) {
     await render(<template><RadioGroup @options={{OPTIONS}} @isDisabled={{true}} /></template>);
     assert.deepEqual(radios().map((r) => r.disabled), [true, true, true]);
