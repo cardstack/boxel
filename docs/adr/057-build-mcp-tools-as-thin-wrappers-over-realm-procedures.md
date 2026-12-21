@@ -150,7 +150,11 @@ one write (`indexingErrors` with the writeId as `touchedBy`,
 names, between calls: the realm's index jobs hold the write, so any replica
 answers, after a restart too. A tool MUST pass the report's refusal on as
 §1.2 says, `forbidden` included; whom the report admits is the realm's to
-decide.
+decide. A check MAY ask one report per writeId, all at once, under the one
+call token its call takes, for at most 20 writeIds (`MAX_CHECKED_WRITES`):
+the realm reports on one write at a time, and the check's budget caps every
+report's wait. That departs from §1.3 until the realm can report on several
+writes in one call.
 
 ## 2. Rationale
 

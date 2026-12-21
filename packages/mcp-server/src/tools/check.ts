@@ -19,7 +19,8 @@ export const CHECK_TOOL_NAME = 'boxel_check';
 // The time a call checks within, for all its writes together.
 export const CHECK_BUDGET_MS = 30_000;
 
-// The most writes one call checks.
+// The most writes one call checks, each asked about at once under the call's
+// one token (ADR 057 §1.8).
 export const MAX_CHECKED_WRITES = 20;
 
 const BUDGET_SECONDS = CHECK_BUDGET_MS / 1000;
@@ -43,7 +44,7 @@ export const checkTool: McpTool = {
       '`writes`, and what to do in `next`. Rules: never write again while a ' +
       'write is `pending`; fix `errors` at most three rounds, then show the ' +
       'user. Read-only, so it is safe to call again. Writes to several ' +
-      'workspaces take one call per workspace. `deep` is not available yet.',
+      'workspaces take one call per workspace.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -58,10 +59,6 @@ export const checkTool: McpTool = {
           minItems: 1,
           maxItems: MAX_CHECKED_WRITES,
           description: 'The writeIds the writes answered with.',
-        },
-        deep: {
-          type: 'boolean',
-          description: 'A deeper check. Not available yet.',
         },
       },
       required: ['workspace', 'writeIds'],
@@ -80,7 +77,7 @@ export const checkTool: McpTool = {
     if (isRealmRefusal(input)) {
       return refusedResult(input, report);
     }
-    let { workspace, writeIds, deep } = input;
+    let { workspace, writeIds } = input;
     let checked = await checkWrites(
       realmAccess,
       caller,
@@ -95,7 +92,6 @@ export const checkTool: McpTool = {
     let { errors, ...rest } = checked;
     let answer = {
       ...rest,
-      ...(deep === true ? { deep: 'unavailable' } : {}),
       ...(errors ? { errors } : {}),
     };
     return answer.errors
@@ -120,8 +116,8 @@ export const checkTool: McpTool = {
 
 function inputOf(
   args: Record<string, unknown>,
-): { workspace: string; writeIds: string[]; deep?: boolean } | RealmRefusal {
-  let { workspace, writeIds, deep, ...rest } = args;
+): { workspace: string; writeIds: string[] } | RealmRefusal {
+  let { workspace, writeIds, ...rest } = args;
   let invalid = (message: string): RealmRefusal => ({
     refused: 'invalid-input',
     message,
@@ -142,12 +138,5 @@ function inputOf(
       `writeIds must be from 1 to ${MAX_CHECKED_WRITES} writeIds.`,
     );
   }
-  if (deep !== undefined && typeof deep !== 'boolean') {
-    return invalid('deep must be true or false.');
-  }
-  return {
-    workspace,
-    writeIds: [...new Set(writeIds as string[])],
-    ...(deep !== undefined ? { deep } : {}),
-  };
+  return { workspace, writeIds: [...new Set(writeIds as string[])] };
 }

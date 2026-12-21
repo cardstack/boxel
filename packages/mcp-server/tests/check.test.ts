@@ -439,7 +439,7 @@ test('refuses arguments it does not take', async () => {
       workspace: NOTES,
       writeIds: Array.from({ length: 21 }, (_, n) => `w${n}`),
     },
-    { workspace: NOTES, writeIds: ['w1'], deep: 'yes' },
+    { workspace: NOTES, writeIds: ['w1'], deep: true },
     { workspace: NOTES, writeIds: ['w1'], paths: ['a.gts'] },
   ]) {
     let report: McpCallReport = {};
@@ -451,15 +451,6 @@ test('refuses arguments it does not take', async () => {
     assert.equal(result.isError, true, JSON.stringify(args));
     assert.equal(report.refused, 'invalid-input', JSON.stringify(args));
   }
-});
-
-test('answers a deep check as not available, and checks as usual', async () => {
-  let result = await callTool(
-    { workspace: NOTES, writeIds: ['w1'], deep: true },
-    realm({ w1: reportOn('w1', 'clean') }),
-  );
-  assert.equal(result.structuredContent?.checks, 'ok');
-  assert.equal(result.structuredContent?.deep, 'unavailable');
 });
 
 test("passes a workspace's refusal on as an error result, with the realm's code", async () => {
