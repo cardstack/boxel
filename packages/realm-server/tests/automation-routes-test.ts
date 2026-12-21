@@ -1714,6 +1714,15 @@ module(basename(import.meta.filename), function (hooks) {
         id: cardURL(KEYED),
         version: shown.version,
       });
+      let [{ limits }] = batch.automations;
+      assert.strictEqual(limits.length, 8, 'the batch lists every cap');
+      assert.true(
+        limits.every(
+          (l: { approved?: unknown; raised: boolean; text: string }) =>
+            l.approved === undefined && !l.raised && l.text.length > 0,
+        ),
+        'a first approval has no earlier ceiling to compare with',
+      );
       let operations = batch.groups.flatMap(
         (g: { operations: unknown[] }) => g.operations,
       );
@@ -2562,6 +2571,128 @@ module(basename(import.meta.filename), function (hooks) {
         );
       });
     }
+
+    test('a re-approval’s batch lists every cap beside the ceiling last approved, marking only the raised one', async function (assert) {
+      await switchOnApproved();
+      let approvedCaps: Record<string, number | null> = {};
+      await editCard(KEYED, (attributes) => {
+        approvedCaps = attributes.caps as Record<string, number | null>;
+        attributes.caps = {
+          ...approvedCaps,
+          callApiCalls: Number(approvedCaps.callApiCalls) + 5,
+          writes: Number(approvedCaps.writes) - 1,
+        };
+      });
+      await syncAfterEdit();
+      let asked = await request
+        .post('/_key-bindings/batch')
+        .set('Authorization', await secureSessionAuth(dbAdapter, OWNER))
+        .set('Content-Type', 'application/vnd.api+json')
+        .send({
+          data: {
+            type: 'key-binding-batch',
+            attributes: { automation: cardURL(KEYED) },
+          },
+        });
+      assert.strictEqual(asked.status, 200, asked.text);
+      let [automation] = asked.body.data.attributes.automations;
+      let limits = automation.limits as {
+        cap: string;
+        label: string;
+        value: number | null;
+        approved?: { value: number | null };
+        raised: boolean;
+      }[];
+      assert.deepEqual(
+        limits.map(({ cap }) => cap),
+        [
+          'callApiCalls',
+          'responseBytes',
+          'resolveCalls',
+          'aiCredits',
+          'writes',
+          'seconds',
+          'dailyCredits',
+          'monthlyCredits',
+        ],
+        'every cap the approval binds, in the order the card lists them',
+      );
+      let byCap = Object.fromEntries(limits.map((l) => [l.cap, l]));
+      assert.deepEqual(
+        [
+          byCap.callApiCalls.value,
+          byCap.callApiCalls.approved?.value,
+          byCap.callApiCalls.raised,
+        ],
+        [
+          Number(approvedCaps.callApiCalls) + 5,
+          approvedCaps.callApiCalls,
+          true,
+        ],
+        'the raised cap, beside the ceiling last approved',
+      );
+      assert.deepEqual(
+        [byCap.writes.value, byCap.writes.approved?.value, byCap.writes.raised],
+        [Number(approvedCaps.writes) - 1, approvedCaps.writes, false],
+        'a lowered cap isn’t marked',
+      );
+      assert.deepEqual(
+        limits.filter((l) => l.raised).map((l) => l.cap),
+        ['callApiCalls'],
+      );
+      assert.deepEqual(
+        automation.changes.raisedCaps.map((c: { cap: string }) => c.cap),
+        ['callApiCalls'],
+        'the limits mark the same rise the summary names',
+      );
+    });
+
+    test('a re-approval of an approval whose version predates caps reads the ceilings it was matched on', async function (assert) {
+      await switchOnApproved();
+      // An approval recorded before caps entered its version keeps them only
+      // in the caps column, as the backfill left it.
+      await dbAdapter.execute(
+        `UPDATE automation_key_approvals SET version = version - 'caps' WHERE automation_id = $1`,
+        { bind: [automationId(KEYED)] },
+      );
+      let approvedCaps: Record<string, number | null> = {};
+      await editCard(KEYED, (attributes) => {
+        approvedCaps = attributes.caps as Record<string, number | null>;
+        attributes.caps = {
+          ...approvedCaps,
+          callApiCalls: Number(approvedCaps.callApiCalls) + 5,
+        };
+      });
+      await syncAfterEdit();
+      let asked = await request
+        .post('/_key-bindings/batch')
+        .set('Authorization', await secureSessionAuth(dbAdapter, OWNER))
+        .set('Content-Type', 'application/vnd.api+json')
+        .send({
+          data: {
+            type: 'key-binding-batch',
+            attributes: { automation: cardURL(KEYED) },
+          },
+        });
+      assert.strictEqual(asked.status, 200, asked.text);
+      let [automation] = asked.body.data.attributes.automations;
+      let limits = automation.limits as {
+        cap: string;
+        approved?: { value: number | null };
+        raised: boolean;
+      }[];
+      let calls = limits.find((l) => l.cap === 'callApiCalls');
+      assert.deepEqual(
+        [calls?.approved?.value, calls?.raised],
+        [approvedCaps.callApiCalls, true],
+        'the raised cap, beside the ceiling from the caps column',
+      );
+      assert.deepEqual(
+        automation.changes.raisedCaps.map((c: { cap: string }) => c.cap),
+        ['callApiCalls'],
+        'the summary names the rise too',
+      );
+    });
 
     test('a change to the schedule keeps the approval', async function (assert) {
       await switchOnApproved();

@@ -1829,7 +1829,7 @@
       ]
     },
     "shell.css": {
-      "bytes": 136780,
+      "bytes": 138742,
       "sources": [
         {
           "package": "@cardstack/boxel-ui@0.0.0",
@@ -1926,6 +1926,10 @@
         {
           "package": "@cardstack/pretui@0.0.0",
           "module": "components/cd535640b0.css"
+        },
+        {
+          "package": "@cardstack/pretui@0.0.0",
+          "module": "components/ce0f90010a.css"
         },
         {
           "package": "@cardstack/pretui@0.0.0",
@@ -2153,6 +2157,10 @@
         },
         {
           "package": "@cardstack/secure-origin",
+          "module": "src/shell/keys/82dcaac743.css"
+        },
+        {
+          "package": "@cardstack/secure-origin",
           "module": "src/shell/keys/9042e19054.css"
         },
         {
@@ -2182,10 +2190,6 @@
         {
           "package": "@cardstack/secure-origin",
           "module": "src/shell/keys/e8a207d923.css"
-        },
-        {
-          "package": "@cardstack/secure-origin",
-          "module": "src/shell/keys/e97d672c75.css"
         },
         {
           "package": "@cardstack/secure-origin",
@@ -2250,7 +2254,7 @@
       ]
     },
     "shell.js": {
-      "bytes": 677143,
+      "bytes": 681781,
       "modules": [
         {
           "package": "@cardstack/boxel-icons@0.0.0",
@@ -2524,6 +2528,12 @@
         },
         {
           "package": "@cardstack/pretui@0.0.0",
+          "module": "components/table.gts",
+          "sha256": "60aead2c689579820cbb9912f6155be7ffcfed07fea0bc575e0bd9d4a54b0f02",
+          "size": 1563
+        },
+        {
+          "package": "@cardstack/pretui@0.0.0",
           "module": "components/textarea.gts",
           "sha256": "508de3ba8b964ab8829678785d95352417d2435bd56ec5de70e9ee47b7fa6a20",
           "size": 2297
@@ -2787,7 +2797,7 @@
         {
           "package": "@cardstack/secure-origin",
           "module": "src/shell/keys/approve-page.gts",
-          "size": 55392
+          "size": 59162
         },
         {
           "package": "@cardstack/secure-origin",
