@@ -11,9 +11,10 @@ function attempt(
   program: string,
   input: unknown,
   runtimeLimits?: NativeRuntimeLimits,
+  readableSyntax?: boolean,
 ): { outputs?: unknown[]; error?: unknown } {
   try {
-    const run = runNativeJq(program, input, { runtimeLimits });
+    const run = runNativeJq(program, input, { runtimeLimits, readableSyntax });
     return { outputs: run.outputs, error: (run as { error?: unknown }).error };
   } catch (error) {
     return { error };
@@ -261,14 +262,32 @@ for (const recursive of [
 ]) {
   const { error } = attempt(recursive, 0);
   ok(
-    /exceeded the 80 call depth runtime limit/.test(message(error)),
+    /exceeded the 50 call depth runtime limit/.test(message(error)),
     `${recursive} stops at the call-depth limit, not ${message(error)}`,
   );
 }
 deepStrictEqual(
-  outputs('def f: if . <= 0 then 0 else (. - 1 | f) + 1 end; f', 60),
-  [60],
+  outputs('def f: if . <= 0 then 0 else (. - 1 | f) + 1 end; f', 45),
+  [45],
 );
+// A readable formula recursing through IF or IFS reaches the limit too,
+// rather than the stack, however cold the stack is.
+for (const readable of [
+  'DEF f(x): IF(x <= 0, 0, f(x - 1) + 1); f(.)',
+  'DEF f(x): IF(ISBLANK(x), 0, IF(x <= 0, 0, MAX(x, 1) + f(x - 1))); f(.)',
+  'DEF f(x): IFS(ISBLANK(x), 0, x <= 0, 0, TRUE, f(x - 1) + 1); f(.)',
+]) {
+  deepStrictEqual(
+    attempt(readable, 45, undefined, true).outputs?.length,
+    1,
+    `${readable} recurses 45 deep`,
+  );
+  const { error } = attempt(readable, 5000, undefined, true);
+  ok(
+    /exceeded the 50 call depth runtime limit/.test(message(error)),
+    `${readable} stops at the call-depth limit, not ${message(error)}`,
+  );
+}
 deepStrictEqual(
   attempt('def f: if . <= 0 then 0 else (. - 1 | f) + 1 end; f', 90, {
     maxDepth: 100,

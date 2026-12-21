@@ -22,8 +22,17 @@ import { EXCEL_ERROR, throwExcelError } from '../../formulajs/errors.ts';
 import { isoWeekNumber } from '../../formulajs/isoWeek.ts';
 import { excelWildcardSearch } from '../../formulajs/wildcard.ts';
 import { compare } from '../../jqtools/evaluate/compare.ts';
-import type { BareNativeFilter } from '../../jqtools/evaluate/filters/lib/nativeFilter.ts';
-import { wrapBareNativeFilters } from '../../jqtools/evaluate/filters/lib/nativeFilter.ts';
+import type {
+  BareNativeFilter,
+  FilterArgument,
+} from '../../jqtools/evaluate/filters/lib/nativeFilter.ts';
+import {
+  closureNativeFilters,
+  wrapBareNativeFilters,
+} from '../../jqtools/evaluate/filters/lib/nativeFilter.ts';
+import type { Item, ItemIterator } from '../../jqtools/evaluate/utils/utils.ts';
+import { createItem, isTrue } from '../../jqtools/evaluate/utils/utils.ts';
+import { JqValueError } from '../../jqtools/errors.ts';
 
 function asRowObject(value: unknown): Record<string, unknown> {
   if (!value || typeof value !== 'object' || Array.isArray(value)) {
@@ -2707,7 +2716,67 @@ const bareNativeFilters: Record<string, BareNativeFilter> = {
 // first-call latency than the bytes save.
 import { formulaDateSerialNativeFilters } from './formula-dateSerial-native.ts';
 
+// IF and IFS take their branches as closures, so a formula that recurses
+// through one costs a native frame per level rather than a jq definition plus
+// a closure for each argument, and recursion reaches `maxDepth` before the
+// stack runs out. Both also have a second implementation in the
+// compiled-scalar fast path, jqtools/evaluate/compiledScalar.ts, which answers
+// any formula that compiles wholly to scalars; keep the two in step. Both read
+// a condition with jq truthiness: only null and false are false, so the number
+// 0 takes the true branch where Excel takes the false one. Each output of a
+// condition picks its branch before the condition produces the next, as jq's
+// `if` does, and the branches see the input as a value with no path, as
+// `. as $in | $in | ...` would.
+function* excelIf(
+  input: Item,
+  test: FilterArgument,
+  valueIfTrue: FilterArgument,
+  valueIfFalse?: FilterArgument,
+): ItemIterator {
+  let value = createItem(input.value);
+  for (let condition of test(value)) {
+    if (isTrue(condition.value)) {
+      yield* valueIfTrue(value);
+    } else if (valueIfFalse) {
+      yield* valueIfFalse(value);
+    } else {
+      yield createItem(false);
+    }
+  }
+}
+
+// IFS(c1, v1, c2, v2, ...) is `if c1 then v1 elif c2 then v2 ... else NA end`.
+function* excelIfs(
+  value: Item,
+  pairs: FilterArgument[],
+  start: number,
+): ItemIterator {
+  if (start >= pairs.length) {
+    throw new JqValueError(EXCEL_ERROR.na, EXCEL_ERROR.na);
+  }
+  for (let condition of pairs[start](value)) {
+    if (isTrue(condition.value)) {
+      yield* pairs[start + 1](value);
+    } else {
+      yield* excelIfs(value, pairs, start + 2);
+    }
+  }
+}
+
+const IFS_ARITIES = [4, 6, 8, 10, 12, 14, 16];
+
 export const formulaContribNativeFilters = {
   ...wrapBareNativeFilters(bareNativeFilters),
+  ...closureNativeFilters({
+    'IF/2': (input, test, valueIfTrue) => excelIf(input, test, valueIfTrue),
+    'IF/3': excelIf,
+    ...Object.fromEntries(
+      IFS_ARITIES.map((arity) => [
+        `IFS/${arity}`,
+        (input: Item, ...pairs: FilterArgument[]) =>
+          excelIfs(createItem(input.value), pairs, 0),
+      ]),
+    ),
+  }),
   ...formulaDateSerialNativeFilters,
 };

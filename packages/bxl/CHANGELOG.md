@@ -122,9 +122,12 @@ versions may change syntax behavior until `1.0.0`.
   jq's output order and laziness when its condition or update emits several
   values.
 
-- A recursive `def` stops at a new `maxDepth` runtime limit, 80 nested calls
-  of the program's own `def`s by default (builtins such as `walk` don't count), instead of overflowing the JavaScript stack after one to
-  two hundred depending on the engine and how warm it is. Recursion the limit
+- A recursive `def` stops at a new `maxDepth` runtime limit, 50 nested calls
+  of the program's own `def`s by default (builtins such as `walk` don't
+  count), instead of overflowing the JavaScript stack at a depth that
+  depended on the engine and how warm it was. `IF` and `IFS` are native, so a
+  readable `DEF` that recurses through them uses about as much stack per
+  call as a plain jq `def`, and reaches the limit before the stack too. Recursion the limit
   doesn't count, such as `..` over deeply nested data, still overflows the
   stack, and now surfaces as a runtime-limit error too. `try` and `?` no
   longer catch a runtime-limit error or a stack overflow, so a program can't

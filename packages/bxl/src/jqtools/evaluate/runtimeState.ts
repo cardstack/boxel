@@ -27,7 +27,9 @@ export interface NativeRuntimeLimits {
   // count, so a builtin such as `walk` isn't limited by how deep its data is.
   // The evaluator runs each call on the JavaScript stack, so this stops deep
   // recursion with a runtime-limit error, at the same depth on every engine,
-  // before the stack overflows.
+  // before the stack overflows. The default sits below the depth at which a
+  // cold stack overflows for readable formulas that recurse through IF and
+  // IFS, which use more stack per call than a plain jq `def`.
   maxDepth?: number;
   maxOutputs?: number;
   maxOutputBytes?: number;
@@ -61,7 +63,7 @@ const DEFAULT_RUNTIME_LIMITS: Required<
   Omit<NativeRuntimeLimits, 'signal' | 'clock'>
 > = {
   maxSteps: 250_000,
-  maxDepth: 80,
+  maxDepth: 50,
   maxOutputs: 10_000,
   maxOutputBytes: 5_000_000,
   maxMillis: 2_000,
