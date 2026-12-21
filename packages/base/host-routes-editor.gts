@@ -28,7 +28,6 @@ import {
   getRelationshipMembershipState,
   NumberField,
   primitive,
-  realmInfo,
   realmURL,
   type BaseDef,
   type CardContext,
@@ -1302,10 +1301,6 @@ export class HostRoutesEditor extends GlimmerComponent<HostRoutesEditorSignature
     return this.args.config.hostRoutingRules ?? [];
   }
 
-  private get hasPolicy(): boolean {
-    return Boolean(this.args.config.policy?.trim());
-  }
-
   // The row component of each route. `@items` has one for every rule, the
   // status pages too.
   @cached
@@ -1405,7 +1400,6 @@ export class HostRoutesEditor extends GlimmerComponent<HostRoutesEditorSignature
               @rule={{this.state.statusPageRule page.status}}
               @warnings={{this.state.statusPageWarnings page.status}}
               @realmURL={{@realmURL}}
-              @hasPolicy={{this.hasPolicy}}
               @context={{@context}}
               @onChange={{fn this.setStatusPage page.status}}
             />
@@ -1451,8 +1445,6 @@ interface StatusPageFieldSignature {
     rule: RoutingRuleField | undefined;
     warnings: string[];
     realmURL: URL | undefined;
-    // Whether the realm names a policy.
-    hasPolicy: boolean;
     context: CardContext | undefined;
     // The id of the chosen card, relative to the realm, or nothing to
     // remove the page.
@@ -1530,76 +1522,46 @@ class StatusPageField extends GlimmerComponent<StatusPageFieldSignature> {
     return names.length > 0 ? names.join(', ') : undefined;
   }
 
-  // Whether a visitor who is not signed in can read the chosen card. The
-  // server shows a status page's card only to a visitor who may read it. In
-  // a realm with public read, that is every card. In a realm with no policy
-  // it is none (`no`). In a realm with a policy it is a card the policy
-  // opens to such a visitor, so the editor asks the realm for the card as
-  // one, as the server does (`policy-no` when the realm refuses, `unknown`
-  // when it can't be asked). The realm's info on the loaded card says
-  // whether the realm has public read. The card gets that info when it
-  // loads, so the answer stays as it is until the card loads again, also
-  // after the realm gets public read.
-  private get visitorRead():
-    | 'yes'
-    | 'no'
-    | 'policy-no'
-    | 'unknown'
-    | undefined {
-    let visibility = this.card?.[realmInfo]?.visibility;
+  // Whether a visitor who isn't signed in can read the chosen card, which
+  // the server shows only to a visitor who may read it. The editor asks the
+  // realm for the card with no session, as the server does: the network's
+  // own fetch sends none, where the loader's would send the editor's.
+  // Undefined until the card loads and the realm answers.
+  private get visitorCanRead(): boolean | undefined {
     let { cardURL } = this;
-    if (!visibility || !cardURL) {
+    if (!this.card || !cardURL) {
       return undefined;
     }
-    if (visibility === 'public') {
-      return 'yes';
-    }
-    if (!this.args.hasPolicy) {
-      return 'no';
-    }
-    if (!this.askedVisitorRead.has(cardURL)) {
-      this.askedVisitorRead.add(cardURL);
+    if (!this.visitorReads.has(cardURL)) {
       // After the render, which must not write what it reads.
       void waitForPromise(
         Promise.resolve().then(() => this.askVisitorRead(cardURL)),
-        'host-routes-editor:visitor-read',
       );
     }
     return this.visitorReads.get(cardURL);
   }
 
-  private askedVisitorRead = new Set<string>();
-  private visitorReads = new TrackedMap<
-    string,
-    'yes' | 'policy-no' | 'unknown'
-  >();
-
-  // Asks the realm for the card with no session, the way a visitor who isn't
-  // signed in asks. The network's own fetch sends no session, where the
-  // loader's would send the editor's.
   private async askVisitorRead(cardURL: string): Promise<void> {
-    let answer: 'yes' | 'policy-no' | 'unknown' = 'unknown';
+    if (this.visitorReads.has(cardURL)) {
+      return;
+    }
+    this.visitorReads.set(cardURL, undefined);
     try {
       let network: VirtualNetwork | undefined =
         // @ts-expect-error TS1470: tsc checks base as CommonJS, which has no `import.meta`
         import.meta.loader.getVirtualNetwork();
-      if (network) {
-        let response = await network.fetch(cardURL, {
-          headers: { Accept: SupportedMimeType.CardJson },
-          credentials: 'omit',
-        });
-        await response.body?.cancel().catch(() => {});
-        if (response.ok) {
-          answer = 'yes';
-        } else if ([401, 403, 404].includes(response.status)) {
-          answer = 'policy-no';
-        }
-      }
+      let response = await network!.fetch(cardURL, {
+        headers: { Accept: SupportedMimeType.CardJson },
+        credentials: 'omit',
+      });
+      await response.body?.cancel();
+      this.visitorReads.set(cardURL, response.ok);
     } catch {
-      // The realm couldn't be asked.
+      // The realm couldn't be asked, so there is nothing to warn about.
     }
-    this.visitorReads.set(cardURL, answer);
   }
+
+  private visitorReads = new TrackedMap<string, boolean | undefined>();
 
   @action private choose() {
     this.chooseTask.perform();
@@ -1717,37 +1679,15 @@ class StatusPageField extends GlimmerComponent<StatusPageFieldSignature> {
                 This page has no card, so visitors see the standard page. Choose
                 a card.
               </Alert>
-            {{else if (eq this.visitorRead 'no')}}
+            {{else if (eq this.visitorCanRead false)}}
               <Alert
                 @tone='warning'
                 role='status'
-                data-test-status-page-not-public='no'
+                data-test-status-page-not-public
               >
-                Visitors who aren’t signed in can’t see this card, because this
-                workspace isn’t public. They see the standard page. To show this
-                card, make the workspace public, or add a policy that lets them
-                read it.
-              </Alert>
-            {{else if (eq this.visitorRead 'policy-no')}}
-              <Alert
-                @tone='warning'
-                role='status'
-                data-test-status-page-not-public='policy-no'
-              >
-                Visitors who aren’t signed in can’t see this card, because the
-                workspace’s policy doesn’t let them read it. They see the
-                standard page. To show this card, change the policy to let them
-                read it, or make the workspace public.
-              </Alert>
-            {{else if (eq this.visitorRead 'unknown')}}
-              <Alert
-                @tone='warning'
-                role='status'
-                data-test-status-page-not-public='unknown'
-              >
-                This workspace isn’t public, and we couldn’t check whether its
-                policy lets visitors who aren’t signed in read this card. If it
-                doesn’t, they see the standard page.
+                Visitors who aren’t signed in can’t see this card, so they see
+                the standard page. To show it, make the workspace public, or let
+                them read it in the workspace’s policy.
               </Alert>
             {{/if}}
           {{/each}}

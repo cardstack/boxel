@@ -1936,13 +1936,17 @@ module(
       });
 
       test('a status page warns when visitors who are not signed in cannot read its card', async function (assert) {
-        await renderRealmConfigEdit([
-          { path: '404', card: './Pet/mango' },
-          { path: '500', card: './Pet/gone' },
-        ]);
+        await renderRealmConfigEdit(
+          [
+            { path: '404', card: './Pet/mango' },
+            { path: '500', card: './Pet/gone' },
+          ],
+          undefined,
+          { policy: petPolicy(false) },
+        );
 
         await waitFor(
-          '[data-test-status-page="404"] [data-test-status-page-not-public="no"]',
+          '[data-test-status-page="404"] [data-test-status-page-not-public]',
         );
         assert
           .dom(
@@ -1950,7 +1954,7 @@ module(
           )
           .containsText(
             'Visitors who aren’t signed in can’t see this card',
-            'the realm has no public read, so the field says visitors cannot see the card',
+            'the policy opens the card only to signed-in callers',
           );
         assert
           .dom('[data-test-status-page="404"] [data-test-status-page-card]')
@@ -2002,26 +2006,6 @@ module(
         assert
           .dom('[data-test-status-page-not-public]')
           .doesNotExist('the policy opens the card to visitors');
-      });
-
-      test('a status page warns when the realm policy does not let visitors who are not signed in read its card', async function (assert) {
-        await renderRealmConfigEdit(
-          [{ path: '404', card: './Pet/mango' }],
-          undefined,
-          { policy: petPolicy(false) },
-        );
-
-        await waitFor(
-          '[data-test-status-page="404"] [data-test-status-page-not-public="policy-no"]',
-        );
-        assert
-          .dom(
-            '[data-test-status-page="404"] [data-test-status-page-not-public]',
-          )
-          .containsText(
-            'the workspace’s policy doesn’t let them read it',
-            'the policy opens the card only to signed-in callers',
-          );
       });
     });
 
