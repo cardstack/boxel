@@ -3,7 +3,7 @@ import { hash } from '@ember/helper';
 import { service } from '@ember/service';
 import Component from '@glimmer/component';
 
-import { formatDistance } from 'date-fns';
+import { formatDistance, isSameDay } from 'date-fns';
 import { didCancel, task } from 'ember-concurrency';
 
 import { LoadingIndicator } from '@cardstack/boxel-ui/components';
@@ -56,7 +56,7 @@ const Value: TemplateOnlyComponent<ValueSignature> = <template>
     {{/if}}</span>
   <style scoped>
     .value {
-      color: var(--boxel-dark);
+      color: var(--foreground, var(--boxel-dark));
       font: 600 var(--boxel-font-sm);
       display: flex;
       align-items: center;
@@ -66,21 +66,35 @@ const Value: TemplateOnlyComponent<ValueSignature> = <template>
       --boxel-loading-indicator-size: var(--boxel-icon-xs);
     }
     .value.out-of-credit {
-      --icon-color: #ff0000;
-      color: #ff0000;
+      --icon-color: var(--destructive-ink);
+      color: var(--destructive-ink);
     }
   </style>
 </template>;
+
+type SubscriptionValue = ComponentLike<{
+  Args: { displayCreditIcon?: boolean };
+  Element: HTMLElement;
+}>;
 
 interface WithSubscriptionDataSignature {
   Args: {};
   Blocks: {
     default: [
       {
-        plan: ComponentLike;
-        monthlyCredit: ComponentLike;
-        additionalCredit: ComponentLike;
+        // Each takes `@displayCreditIcon={{false}}` to leave out its icon.
+        plan: SubscriptionValue;
+        monthlyCredit: SubscriptionValue;
+        additionalCredit: SubscriptionValue;
         dailyGrantNote: string[] | null;
+        // The note on the daily free credit for the account menu: when the
+        // next grant tops up a low balance, or, on the day a grant topped it
+        // up, that it did.
+        dailyGrantMenuNote: string[] | null;
+        // The plan's monthly credit, as numbers, for a meter of what is left.
+        monthlyCreditLeft: number | null;
+        monthlyCreditIncluded: number | null;
+        isOutOfPlanCreditAllowance: boolean;
         isOutOfCredit: boolean;
         isLoading: boolean;
       },
@@ -222,6 +236,31 @@ export default class WithSubscriptionData extends Component<WithSubscriptionData
     ];
   }
 
+  private get monthlyCreditLeft() {
+    return this.isLoading
+      ? null
+      : (this.creditsAvailableInPlanAllowance ?? null);
+  }
+
+  private get monthlyCreditIncluded() {
+    return this.isLoading
+      ? null
+      : (this.creditsIncludedInPlanAllowance ?? null);
+  }
+
+  private get dailyGrantMenuNote() {
+    if (awaitsDailyGrant(this.billingService.subscriptionData)) {
+      return this.dailyGrantNote;
+    }
+    if (
+      !this.lastDailyCreditGrantAt ||
+      !isSameDay(new Date(this.lastDailyCreditGrantAt * 1000), nowDate())
+    ) {
+      return null;
+    }
+    return this.dailyGrantNote;
+  }
+
   private loadSubscriptionData = task(async () => {
     await this.billingService.loadSubscriptionData();
   });
@@ -254,6 +293,10 @@ export default class WithSubscriptionData extends Component<WithSubscriptionData
           displayCreditIcon=true
         )
         dailyGrantNote=this.dailyGrantNote
+        dailyGrantMenuNote=this.dailyGrantMenuNote
+        monthlyCreditLeft=this.monthlyCreditLeft
+        monthlyCreditIncluded=this.monthlyCreditIncluded
+        isOutOfPlanCreditAllowance=this.isOutOfPlanCreditAllowance
         isOutOfCredit=this.isOutOfCredit
         isLoading=this.isLoading
       )

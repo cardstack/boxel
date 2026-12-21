@@ -10,7 +10,7 @@
 // Who a run acts as and who canceled it are Matrix ids, so they follow ADR 011
 // §1.2 like the payer on `_automation-status` (see `automation-identities.ts`).
 
-import { MANUAL_RUN_TRIGGER } from './automation-declaration.ts';
+import { automationRef, MANUAL_RUN_TRIGGER } from './automation-declaration.ts';
 import {
   identityShower,
   withHiddenIdentities,
@@ -26,7 +26,9 @@ import {
 } from './automation-run-milestones.ts';
 import {
   capInErrorText,
+  getAutomationRun,
   HIT_A_CAP_REASON,
+  isAutomationRunId,
   listActiveRuns,
   listAutomationRuns,
   pageOfAutomationRun,
@@ -43,7 +45,10 @@ import {
   type Expression,
   type Querier,
 } from './expression.ts';
-import { RealmPaths } from './paths.ts';
+import { getAutomation } from './automations.ts';
+import { AUTOMATION_RUN_CARD_PREFIX, RealmPaths } from './paths.ts';
+import { ri } from './realm-identifiers.ts';
+import type { LooseSingleCardDocument } from './index.ts';
 import type { VirtualNetwork } from './virtual-network.ts';
 
 export const AUTOMATION_RUN_LIST_PATH = '_automation-runs';
@@ -321,6 +326,117 @@ export async function answerAutomationRunList({
       },
     },
   };
+}
+
+// The name of the catalog card a run is served as: an export of the module
+// that defines Automation.
+export const AUTOMATION_RUN_CARD_NAME = 'AutomationRun';
+
+export type AutomationRunCardAnswer =
+  | { status: 200; document: LooseSingleCardDocument }
+  | { status: 404; message: string };
+
+// Answers `GET <realm>_automation-runs/<run id>` (card+json) for `viewer`:
+// the run as an AutomationRun card, which links to its automation and names
+// the run, and whose view reads the rest live from the run list. Only a
+// direct writer of the realm is shown the run, as only a direct writer is
+// listed the runs. Anyone else, and a run of another realm or no run at all,
+// is told there is no such card, so a reader of one realm learns nothing of
+// its runs.
+export async function answerAutomationRunCard({
+  dbAdapter,
+  realmURL,
+  matrixServerName,
+  virtualNetwork,
+  viewer,
+  runId,
+}: {
+  dbAdapter: DBAdapter;
+  realmURL: URL;
+  matrixServerName: string;
+  virtualNetwork: VirtualNetwork;
+  viewer: string | undefined;
+  runId: string;
+}): Promise<AutomationRunCardAnswer> {
+  let notFound = {
+    status: 404 as const,
+    message: `${realmURL.href}${AUTOMATION_RUN_CARD_PREFIX}${runId} not found`,
+  };
+  if (
+    !viewer ||
+    !isAutomationRunId(runId) ||
+    !(await isDirectWriter(dbAdapter, realmURL, viewer, matrixServerName))
+  ) {
+    return notFound;
+  }
+  let run = await getAutomationRun(dbAdapter, runId);
+  if (!run) {
+    return notFound;
+  }
+  let automationURL = virtualNetwork.toURL(run.automationId);
+  if (!new RealmPaths(realmURL).inRealm(automationURL)) {
+    return notFound;
+  }
+  let name = await runCardName(dbAdapter, run);
+  return {
+    status: 200,
+    document: {
+      data: {
+        type: 'card',
+        id: `${realmURL.href}${AUTOMATION_RUN_CARD_PREFIX}${run.id}`,
+        attributes: {
+          runId: run.id,
+          cardInfo: { name },
+        },
+        relationships: {
+          automation: { links: { self: automationURL.href } },
+        },
+        meta: {
+          adoptsFrom: {
+            module: automationRef.module,
+            name: AUTOMATION_RUN_CARD_NAME,
+          },
+          realmURL: ri(realmURL.href),
+        },
+      },
+    },
+  };
+}
+
+// The trigger label of a follow-up run, which Boxel starts to pick up a
+// batch's results, where the automation has no trigger of that label.
+const FOLLOW_UP_RUN_TRIGGER = 'batch';
+const ISO_INSTANT = /^\d{4}-\d{2}-\d{2}T/;
+
+// A run card's title: what started the run, named as the Automation card's
+// run list names it, and when, so the runs of one trigger read apart in the
+// stack and among recent cards. The time is UTC: the server doesn't know
+// the viewer's time zone, and the card's own view shows the run's times in
+// it.
+async function runCardName(
+  dbAdapter: DBAdapter,
+  run: AutomationRun,
+): Promise<string> {
+  let { startedBy: by, trigger, slot } = startedBy(run);
+  let started: string;
+  if (by === 'preview') {
+    started = 'Preview';
+  } else if (by === 'run-now') {
+    started = 'Run now';
+  } else if (
+    trigger === FOLLOW_UP_RUN_TRIGGER &&
+    !(await getAutomation(dbAdapter, run.automationId))?.triggerRuns[
+      FOLLOW_UP_RUN_TRIGGER
+    ]?.declared
+  ) {
+    started = 'Batched AI follow-up';
+  } else {
+    started = trigger || 'Unnamed trigger';
+  }
+  // A schedule's slot is the instant it fired for; a webhook's is a
+  // delivery's id, and a manual run's none, so those name when they began.
+  let at = slot && ISO_INSTANT.test(slot) ? slot : run.createdAt;
+  return `${started} run, ${new Date(at).toISOString().slice(0, 16).replace('T', ' ')} UTC`;
 }
 
 function startedBy(

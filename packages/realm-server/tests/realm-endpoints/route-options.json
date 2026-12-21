@@ -216,6 +216,18 @@
   {
     "method": "GET",
     "mimeType": "application/vnd.api+json",
+    "path": "/_definition",
+    "consumesCoarseOutcome": false,
+    "coarseReadOnly": false,
+    "appliesArchivedSeal": false,
+    "admitsVerifiedNonReaders": false,
+    "operationalEndpoint": false,
+    "aclOnly": true,
+    "takesRunWrites": false
+  },
+  {
+    "method": "GET",
+    "mimeType": "application/vnd.api+json",
     "path": "/_dependencies",
     "consumesCoarseOutcome": false,
     "coarseReadOnly": false,
@@ -356,6 +368,22 @@
     "operationalEndpoint": false,
     "aclOnly": true,
     "takesRunWrites": false
+  },
+  {
+    "method": "GET",
+    "mimeType": "application/vnd.card+json",
+    "path": "/_automation-runs/[^/]+",
+    "consumesCoarseOutcome": true,
+    "coarseReadOnly": false,
+    "appliesArchivedSeal": true,
+    "admitsVerifiedNonReaders": false,
+    "operationalEndpoint": false,
+    "aclOnly": false,
+    "takesRunWrites": false,
+    "anonymous": {
+      "operations": ["read", "query"],
+      "counted": "never"
+    }
   },
   {
     "method": "GET",

@@ -12,7 +12,7 @@ import {
   X_BOXEL_LOGGING_CORRELATION_ID_HEADER,
 } from '@cardstack/runtime-common';
 import type Koa from 'koa';
-import mime from 'mime-types';
+import { inferContentType } from '@cardstack/runtime-common/infer-content-type';
 import { isWriteLockTimeout } from '@cardstack/runtime-common/card-operations';
 import {
   withConnectionOrdering,
@@ -1395,7 +1395,7 @@ export async function setContextResponse(
   }
   if (!headers.get('content-type')) {
     let fileName = url.split('/').pop()!;
-    ctxt.type = mime.lookup(fileName) || 'application/octet-stream';
+    ctxt.type = inferContentType(fileName);
   }
 
   if (nodeStream) {

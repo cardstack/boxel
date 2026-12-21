@@ -85,8 +85,12 @@ export interface ParsedNativeProgram {
 export class NativeJqDialectError extends Error {
   readonly phase: 'tokenize' | 'parse' | 'evaluate';
 
-  constructor(phase: 'tokenize' | 'parse' | 'evaluate', message: string) {
-    super(message);
+  constructor(
+    phase: 'tokenize' | 'parse' | 'evaluate',
+    message: string,
+    options?: { cause?: unknown },
+  ) {
+    super(message, options);
     this.phase = phase;
     this.name = 'NativeJqDialectError';
   }
@@ -105,7 +109,9 @@ function wrapPhaseError(
       ? String((error as { message: unknown }).message)
       : String(error);
 
-  return new NativeJqDialectError(phase, message);
+  // The original error rides along as `cause`, so a caller can tell a
+  // runtime-limit abort from an error the program raised.
+  return new NativeJqDialectError(phase, message, { cause: error });
 }
 
 function compileProgram(program: string, options: NativeDialectOptions = {}) {
@@ -136,6 +142,17 @@ export function parseNativeJq(
   options: NativeDialectOptions = {},
 ): ParsedNativeProgram {
   return parseNativeProgram(program, options, true);
+}
+
+/**
+ * `parseNativeJq` without the token list, for a caller that inspects the tree
+ * and then prepares it with `prepareParsedNativeJq`, and so never reads tokens.
+ */
+export function parseNativeJqForRuntime(
+  program: string,
+  options: NativeDialectOptions = {},
+): ParsedNativeProgram {
+  return parseNativeProgram(program, options, false);
 }
 
 function parseNativeProgram(
@@ -358,6 +375,13 @@ type DependencyOrigin = 'root' | 'derived' | 'unknown';
 interface DependencyScope {
   defs: Map<string, DefAst>;
   vars: Map<string, DependencyOrigin>;
+  /**
+   * Helper bodies already walked from this scope, by the origin they were
+   * walked with. A scope is never changed once walked from, so a second call
+   * to the same helper from it adds nothing; skipping it keeps the walk
+   * linear in the program instead of exponential in helper fan-out.
+   */
+  walkedDefs?: Map<DefAst, Set<DependencyOrigin>>;
 }
 
 function extendDependencyScope(scope: DependencyScope): DependencyScope {
@@ -365,6 +389,24 @@ function extendDependencyScope(scope: DependencyScope): DependencyScope {
     defs: new Map(scope.defs),
     vars: new Map(scope.vars),
   };
+}
+
+function markDefWalked(
+  scope: DependencyScope,
+  def: DefAst,
+  origin: DependencyOrigin,
+): boolean {
+  scope.walkedDefs ??= new Map();
+  let origins = scope.walkedDefs.get(def);
+  if (!origins) {
+    origins = new Set();
+    scope.walkedDefs.set(def, origins);
+  }
+  if (origins.has(origin)) {
+    return false;
+  }
+  origins.add(origin);
+  return true;
 }
 
 function bindDefArgs(scope: DependencyScope, args: ArgAst[]) {
@@ -529,7 +571,7 @@ function collectExpressionDeps(
       }
       collectExcelContribFilterDeps(node, deps, scope, currentOrigin);
       const localDef = scope.defs.get(node.name);
-      if (localDef) {
+      if (localDef && markDefWalked(scope, localDef, currentOrigin)) {
         const defScope = extendDependencyScope(scope);
         bindDefArgs(defScope, localDef.args);
         collectExpressionDeps(localDef.body, deps, defScope, currentOrigin);

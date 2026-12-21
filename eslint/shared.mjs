@@ -202,6 +202,25 @@ export function rootConfig(pkg) {
   ];
 }
 
+// No Node process runs user JavaScript, not even to compile it for a syntax
+// check (ADR 064 §1.2). `@typescript-eslint/no-restricted-imports` is used
+// instead of the core rule because packages set the core rule per block, and a
+// later block's setting replaces an earlier one.
+export const NO_USER_JS_IN_NODE_RULES = {
+  'no-eval': 'error',
+  'no-new-func': 'error',
+  '@typescript-eslint/no-restricted-imports': [
+    'error',
+    {
+      paths: ['vm', 'node:vm', 'isolated-vm'].map((name) => ({
+        name,
+        message:
+          'No Node process runs user JavaScript; parse it instead (ADR 064 §1.2).',
+      })),
+    },
+  ],
+};
+
 // QUnit's recommended rules for a package's test modules.
 export function qunitTests(files) {
   return {

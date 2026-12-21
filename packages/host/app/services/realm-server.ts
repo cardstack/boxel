@@ -49,9 +49,11 @@ import {
   refusalReason,
   setCanonicalHostURL as setCanonicalHostURLOperation,
   unmountHostURL as unmountHostURLOperation,
+  visitorAccess as visitorAccessOperation,
   type HostURL,
   type HostURLHomePage,
   type HostURLList,
+  type VisitorAccessReport,
 } from '@cardstack/runtime-common/realm-operations';
 
 import ENV from '@cardstack/host/config/environment';
@@ -59,6 +61,7 @@ import { resolvedRealmURLHref } from '@cardstack/host/lib/realm-utils';
 import { TokenRefreshSchedule } from '@cardstack/host/lib/token-refresh-schedule';
 import { RealmServerSessionLocalStorageKey } from '@cardstack/host/utils/local-storage-keys';
 import {
+  areSharedSessionsHeld,
   heldOAuthTabTokens,
   readRealmSessions,
 } from '@cardstack/host/utils/realm-sessions';
@@ -1396,7 +1399,10 @@ export default class RealmServerService
     if (hostsOwnAssets) {
       url = new URL(resolvedBaseRealmURL).origin;
     } else {
-      url = globalThis.location.origin;
+      // The realm server that serves this page writes its own URL here. The
+      // page's origin is not always it: on a site-name host URL the realm is
+      // mounted at `/`, so `/_catalog-realms` there names a file in the realm.
+      url = new URL(ENV.realmServerURL).origin;
     }
 
     return new URL(url);
@@ -1438,7 +1444,9 @@ export default class RealmServerService
     } else {
       this.auth = { type: 'anonymous' };
     }
-    window.localStorage.setItem(sessionLocalStorageKey, value ?? '');
+    if (!areSharedSessionsHeld()) {
+      window.localStorage.setItem(sessionLocalStorageKey, value ?? '');
+    }
     this.tokenRefresher.perform();
   }
 
@@ -2009,6 +2017,10 @@ export default class RealmServerService
 
   async checkHomePage(realmURL: string): Promise<HostURLHomePage> {
     return this.hostURLOperation(checkHostURLHomePageOperation, { realmURL });
+  }
+
+  async visitorAccess(realmURL: string): Promise<VisitorAccessReport> {
+    return this.hostURLOperation(visitorAccessOperation, { realmURL });
   }
 
   // Runs a shared host URL operation with the realm-server token. A refusal

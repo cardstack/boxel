@@ -353,7 +353,12 @@ that carries its own uploaded bundle imports that bundle by relative path
 instead — then assign the returned function to `computeVia`:
 
 ```ts
-import { expression, fx, jq } from '@cardstack/bxl';
+import { bxl, expression, fx, jq } from '@cardstack/bxl';
+
+// The tag reads as bxl(fx`…`) with no options.
+@field total = contains(NumberField, {
+  computeVia: bxl`Subtotal * 2`,
+});
 
 // An aggregate's iterating argument has to be collected: function arguments
 // are jq streams, so the uncollected `SUM(LineItems[].Amount)` would run once
@@ -371,7 +376,9 @@ import { expression, fx, jq } from '@cardstack/bxl';
 });
 ```
 
-No tag and `fx` both mean readable BXL. `jq` means plain jq. `{ as:
+No tag, `fx`, and the `` bxl`…` `` tag all mean readable BXL; the tag
+refuses a JavaScript `${…}` (a type error, and a throw at runtime).
+`jq` means plain jq. `{ as:
 SomeFieldDef }` is optional, but useful when a structured result should be
 materialized as a more specific FieldDef subclass for Boxel rendering, e.g.
 `contains(RegularStatusField, { computeVia: expression(..., { as:
@@ -381,10 +388,44 @@ short version of the rules.
 `expression()` validates the source against the `derive` execution profile
 when the factory is constructed. That keeps Boxel `computeVia` deterministic:
 volatile calls (`NOW`, `RAND`, `now`), request/mutation context (`@User`,
-`$new`, `$old`), authored jq `try` / `catch`, `def`, `error`, and runtime
-metadata helpers are rejected before the field can run. `evaluateBxl` remains
+`$new`, `$old`), authored jq `try` / `catch`, recursive `def` helpers, `error`,
+and runtime metadata helpers are rejected before the field can run. A
+non-recursive `def` is allowed, and its body is checked like the rest of the
+expression. `evaluateBxl` remains
 the full compute surface for ad-hoc tooling unless you explicitly ask for a
 profile.
+
+### Reading the card itself
+
+A few inputs a formula needs aren't fields. These builtins read them from
+the card the formula runs on, or, after a path, from whatever card or field
+value the path reached. Each one is deterministic and allowed in `derive`:
+
+| Builtin                                        | Answers                                                                                         | JavaScript it replaces                      |
+| ---------------------------------------------- | ----------------------------------------------------------------------------------------------- | ------------------------------------------- |
+| `cardDisplayName()`                            | The display name of the card's type, or of a field value's field type                           | `this.constructor.displayName`              |
+| `cardMeta("lastModified")`, `cardMeta()`       | When the card last changed, in seconds, or `{ lastModified }`; any other key is an error        | `getCardMeta(this, 'lastModified')`         |
+| `resolveURL(ref)`, `resolveURL(ref, base)`     | `ref` resolved against the card's id, or a field value's location, or `base`                    | `new URL(ref, this[relativeTo])`            |
+| `formatNumber(n)`, `formatNumber(n, decimals)` | `n` as `toLocaleString('en-US')` writes it, whatever the host's locale                          | `n.toLocaleString()`                        |
+| `markdownText(s)`                              | The text a reader sees in a Markdown body, on one line, with links, escapes and markup resolved | Stripping Markdown with regular expressions |
+
+```bxl
+IF(LEN(TRIM(Title)) > 0, Title, "Untitled " & cardDisplayName())
+resolveURL(LogoURL)
+words(markdownText(Body))
+Customer | cardDisplayName()
+```
+
+Write them with parentheses: with them, any casing calls the builtin, but a
+bare PascalCase `CardDisplayName` in readable syntax is a field label and
+reads as `null`. `cardMeta` reads only `lastModified`: the realm fills in
+its other metadata after indexing or when it serves the card, so a computed
+field that stored it would disagree with the live card. A prefix-form `ref`
+(`@scope/name/…`) is already absolute, and against a prefix-form base a
+reference resolves inside that realm, `$REALM/…` from its root. A
+value that isn't a card or field value has no type, metadata or location,
+so these read as `null` there, as does a relative reference with nothing to
+resolve against.
 
 ### Linked cards, cycles, and bounded references
 
@@ -659,7 +700,7 @@ These six guarantees are what let the platform embed BXL inside Guides, workflow
 
 ### Runtime knobs
 
-- **Budgets on by default** — step count, output count, output bytes, wall-clock. Hosts tighten via `runtimeLimits`.
+- **Budgets on by default** — step count, call depth, output count, output bytes, wall-clock. Hosts tighten via `runtimeLimits`. A program that recurses past the call depth (50 nested calls of its own `def`s by default; builtin calls don't count), or through data nested deeply enough to exhaust the JavaScript stack, stops with a runtime-limit error that `try` can't catch.
 - **Deterministic** — no clock or random unless the host injects them.
 - **Worker-safe** — for hard memory ceilings or non-cooperative cancellation, run BXL in a Worker or isolate and terminate from the host.
 
@@ -684,7 +725,7 @@ Profiles are the practical answer. BXL stays one language and one AST, but hosts
 | `derive`        | Headless write/index-time computation    | `computeVia`, denormalized fields, search facets                                             | Allows deterministic record-local Excel/jq computation, including lazy extensions and aggregation, while rejecting request context and volatile runtime behavior.                                                                                                     |
 | `mutation`      | Bounded single-Card DML planning         | `updateCard` tool calls, streaming edits, atomic field changes, and collection rearrangement | Resolves readable, schema-known locations against one loaded Card or Field and produces a pure mutation plan; enforces exact-one versus explicit bulk intent while keeping authorization, persistence, network access, and cross-document search outside the profile. |
 
-Boxel `computeVia` belongs in `derive`, not `compute`: it often needs aggregation over nested record data, but it runs in a headless write/index-time environment where the result should not depend on the current user, request, wall clock, or runtime metadata. The `bxl()` / `expression()` factory enforces this profile when it constructs a compute function. In particular, unrestricted `prepareBxl()` accepts jq `def`, while `bxl()` / `expression()` rejects it with `derive-def-banned`; use a built-in helper when the same computation must run as `computeVia`.
+Boxel `computeVia` belongs in `derive`, not `compute`: it often needs aggregation over nested record data, but it runs in a headless write/index-time environment where the result should not depend on the current user, request, wall clock, or runtime metadata. The `bxl()` / `expression()` factory enforces this profile when it constructs a compute function. In particular, `bxl()` / `expression()` accepts a jq `def` only when no helper calls itself, directly or through other helpers; a recursive helper is rejected with `derive-def-recursive` before the expression is prepared.
 
 Profile violations are parser diagnostics:
 

@@ -791,6 +791,7 @@ const fromScratchIndex: Task<FromScratchArgs, FromScratchResult> = ({
   reportRealmEvent,
 }) =>
   async function (args) {
+    let startedAt = Date.now();
     let { jobInfo, realmUsername, realmURL } = args;
     log.debug(
       `${jobIdentity(args.jobInfo)} starting from-scratch indexing for job: ${JSON.stringify(args)}`,
@@ -883,14 +884,14 @@ const fromScratchIndex: Task<FromScratchArgs, FromScratchResult> = ({
       createIndexVisitProducer,
       realmOwnerUserId: userId,
     });
-    let {
-      stats,
-      ignoreData,
-      invalidations,
-      generation,
-      baseGeneration,
-      phaseTimings,
-    } = await IndexRunner.fromScratch(currentRun);
+    let fromScratch = await IndexRunner.fromScratch(currentRun);
+    let { stats, ignoreData, invalidations, generation, baseGeneration } =
+      fromScratch;
+    let phaseTimings = withEnqueueToCommit(fromScratch.phaseTimings, {
+      jobInfo,
+      startedAt,
+      committedAt: currentRun.committedAt,
+    });
 
     log.debug(
       `${jobIdentity(jobInfo)} completed from-scratch indexing for realm ${
@@ -1177,8 +1178,12 @@ const incrementalIndex: Task<
       ignoreData,
       generation,
       baseGeneration,
-      phaseTimings,
     } = pass;
+    let phaseTimings = withEnqueueToCommit(pass.phaseTimings, {
+      jobInfo,
+      startedAt,
+      committedAt: currentRun.committedAt,
+    });
 
     log.debug(
       `${jobIdentity(jobInfo)} completed incremental indexing for ${changes
@@ -1336,6 +1341,33 @@ const incrementalIndex: Task<
       ...(chargedRunIndexing ? { chargedRunIndexing } : {}),
     };
   };
+
+// Adds `enqueueToCommitMs` to a committed pass's phase timings: the job's
+// queue wait, measured on the database's clock at claim, plus the task's own
+// run from its start to the commit, measured on the worker's. Each part is
+// read on one clock, so no difference crosses the two. Left as is when the
+// job wasn't claimed from a queue or the pass didn't commit.
+function withEnqueueToCommit(
+  phaseTimings: IndexPhaseTimings | undefined,
+  {
+    jobInfo,
+    startedAt,
+    committedAt,
+  }: {
+    jobInfo: JobInfo | undefined;
+    startedAt: number;
+    committedAt: number | undefined;
+  },
+): IndexPhaseTimings | undefined {
+  let queueWaitMs = queueClaimOf(jobInfo)?.queueWaitMs;
+  if (queueWaitMs == null || committedAt === undefined) {
+    return phaseTimings;
+  }
+  return {
+    ...(phaseTimings ?? {}),
+    enqueueToCommitMs: queueWaitMs + Math.max(0, committedAt - startedAt),
+  };
+}
 
 // Reads a realm file's source as text with the pass's authorized fetch, for
 // the automation hook to compare an automation's script with its key

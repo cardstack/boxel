@@ -579,9 +579,7 @@ class RealmResource {
           })}`,
         );
       }
-      throw new Error(
-        `Failed to fetch realm info for ${this.realmURL}: ${response.status}`,
-      );
+      throw new Error(realmInfoFetchFailure(this.realmURL, response.status));
     }
     let json = await waitForPromise(response.json());
     let realmData = Array.isArray(json.data) ? json.data[0] : json.data;
@@ -663,6 +661,15 @@ class RealmResource {
   // Lets every visitor, signed in or not, read the realm. Only a direct writer
   // of the realm may change its permissions.
   async grantPublicRead(): Promise<void> {
+    await this.patchEveryoneRead(['read']);
+  }
+
+  // Removes the permission that lets everyone read the realm.
+  async revokePublicRead(): Promise<void> {
+    await this.patchEveryoneRead([]);
+  }
+
+  private async patchEveryoneRead(permissions: 'read'[]): Promise<void> {
     await this.loginTask.perform();
     let response = await this.network.authedFetch(
       `${this.realmURL}_permissions`,
@@ -677,14 +684,16 @@ class RealmResource {
           data: {
             id: this.realmURL,
             type: 'permissions',
-            attributes: { permissions: { '*': ['read'] } },
+            attributes: { permissions: { '*': permissions } },
           },
         }),
       },
     );
     if (!response.ok) {
       throw new Error(
-        `Failed to let every visitor read ${this.realmURL}: ${response.status}`,
+        permissions.length > 0
+          ? `Failed to let every visitor read ${this.realmURL}: ${response.status}`
+          : `Failed to stop every visitor reading ${this.realmURL}: ${response.status}`,
       );
     }
     this.realmPermissions = undefined;
@@ -873,6 +882,21 @@ class RealmResource {
   isUnpublishingRealm = (publishedRealmURL: string): boolean => {
     return this._unPublishingRealms.includes(publishedRealmURL);
   };
+}
+
+// The message a realm resource throws when the realm answers its info request
+// with anything but 200. A card that needs the realm's info reports it as its
+// error, and the refused card reads a refusal from it (`isRealmInfoRefusal`).
+export function realmInfoFetchFailure(realmURL: string, status: number) {
+  return `Failed to fetch realm info for ${realmURL}: ${status}`;
+}
+
+const REALM_INFO_REFUSAL = /Failed to fetch realm info for \S+: (401|403)\b/;
+
+// Whether a message is `realmInfoFetchFailure`'s for a realm that refused the
+// account, with 401 or 403.
+export function isRealmInfoRefusal(text: string) {
+  return REALM_INFO_REFUSAL.test(text);
 }
 
 export default class RealmService extends Service {
@@ -1396,6 +1420,19 @@ export default class RealmService extends Service {
       throw new Error(`Unknown realm ${url}`);
     }
     await resource.grantPublicRead();
+  }
+
+  async revokePublicRead(url: string): Promise<void> {
+    url = this.toLookupURL(url);
+    let resource = this.knownRealm(url);
+    if (!resource) {
+      await this.identifyRealm.perform(url);
+      resource = this.knownRealm(url);
+    }
+    if (!resource) {
+      throw new Error(`Unknown realm ${url}`);
+    }
+    await resource.revokePublicRead();
   }
 
   removeRealm(url: string) {

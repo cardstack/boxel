@@ -127,6 +127,9 @@ const TAB_READ_ROUTES: readonly OAuthRoute[] = [
     '/_automations-reading',
     '/_automation-webhooks',
   ].map((path) => realm('GET', path, SupportedMimeType.JSON)),
+  // A run as its read-only card, which the same views open. It answers a
+  // direct writer of the realm alone, as the run list does.
+  realm('GET', '/_automation-runs/[^/]+', SupportedMimeType.CardJson),
   ...[
     SupportedMimeType.CardJson,
     SupportedMimeType.CardHtml,
@@ -177,6 +180,7 @@ const BOXEL_API_READ_ROUTES: readonly OAuthRoute[] = [
   // below.
   server('GET', '/_host-urls'),
   server('GET', '/_host-urls/home-page-check'),
+  server('GET', '/_host-urls/visitor-access'),
   server('GET', '/_boxel-claimed-domains'),
   server('GET', '/_check-boxel-domain-availability'),
   // A capture only reads: its tab tokens allow reading whatever the grant

@@ -124,10 +124,18 @@ const boundedProfiles: BxlProfile[] = [
   'predicate',
   'derive',
 ];
-const boundedProfileCases = [
+const boundedProfileCases: Array<{
+  expression: string;
+  suffix: string;
+  readableSyntax?: boolean;
+  profiles?: BxlProfile[];
+}> = [
   {
     expression: 'def triple(x): x * 3; triple(2)',
     suffix: 'def-banned',
+    // `derive` accepts a non-recursive helper; its cases follow the other
+    // derive allowances below.
+    profiles: ['policy', 'authorization', 'predicate'],
   },
   {
     expression: '..',
@@ -158,6 +166,9 @@ const boundedProfileCases = [
 
 for (const profile of boundedProfiles) {
   for (const testCase of boundedProfileCases) {
+    if (testCase.profiles && !testCase.profiles.includes(profile)) {
+      continue;
+    }
     expectProfileIssue(
       testCase.expression,
       profile,
@@ -316,6 +327,15 @@ strictEqual(
   'derive profile allows deterministic lazy aggregate formula helpers',
 );
 strictEqual(
+  parseBxlAst(
+    '[cardDisplayName(), cardMeta("lastModified"), resolveURL("a.png"), ' +
+      'formatNumber(Amount, 2), words(markdownText("x"))]',
+    { schema, profile: 'derive' },
+  ).profileIssues.length,
+  0,
+  'derive profile allows the card-input builtins',
+);
+strictEqual(
   parseBxlAst('reduce .lineItems[] as $item (0; . + $item.lineTotal)', {
     schema,
     profile: 'derive',
@@ -354,6 +374,44 @@ strictEqual(
   }).profileIssues.length,
   0,
   'derive profile allows optional stream projection for record-local arrays',
+);
+strictEqual(
+  parseBxlAst(
+    'def triple(x): x * 3; def ninefold: triple(triple(.)); ninefold',
+    {
+      profile: 'derive',
+      readableSyntax: false,
+    },
+  ).profileIssues.length,
+  0,
+  'derive profile allows non-recursive helpers, including one calling another',
+);
+strictEqual(
+  parseBxlAst('def outer: def inner: outer; 1; outer', {
+    profile: 'derive',
+    readableSyntax: false,
+  }).profileIssues.length,
+  0,
+  'a helper nested in another is its own vertex: naming the enclosing helper from a nested helper the enclosing one never calls is not recursion',
+);
+expectProfileIssue(
+  'def again: again; again',
+  'derive',
+  'derive-def-recursive',
+  {
+    readableSyntax: false,
+    messageIncludes: 'again/0 may call itself',
+  },
+);
+expectProfileIssue('def a: def b: a; b; a', 'derive', 'derive-def-recursive', {
+  readableSyntax: false,
+  messageIncludes: 'a/0 → b/0 → a/0 may call back into itself',
+});
+expectProfileIssue(
+  'def stamp: NOW(); def caption: stamp | tostring; caption',
+  'derive',
+  'derive-call-banned',
+  { readableSyntax: false, messageIncludes: 'volatile calls' },
 );
 expectProfileIssue('RAND() > 0.5', 'derive', 'derive-call-banned', {
   messageIncludes: 'volatile calls',

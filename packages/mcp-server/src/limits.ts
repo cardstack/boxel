@@ -10,7 +10,10 @@
 // 150k characters. Calls finish within Codex's default tool timeout of 60 s,
 // the shortest of the clients'. JSON with URLs runs at about 3 bytes a token,
 // so 60,000 bytes is about 20k tokens, and 55 s leaves room under 60 s for
-// the answer to reach the client.
+// the answer to reach the client. A result's images are held apart from its
+// text: Claude's API refuses an image over 5 MB, and a client sending one
+// breaks the model's turn, so images are kept to 5,000,000 base64 characters,
+// about 3.75 MB of image.
 
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 import { toolResult } from './tool-results.ts';
@@ -19,13 +22,14 @@ import type { Limits, McpCallReport } from './types.ts';
 // The values a server starts with. The rate buckets are conservative: a
 // model working at its usual pace stays well inside `call`, and the buckets
 // for work that reaches the prerender pool are tighter, since every replica's
-// renders share that pool. Nothing takes from `capture`, `prerender-module`
-// or `definition-miss` yet: no tool renders or loads a definition. A tool
-// that does names its bucket on its procedure's descriptor
-// (`limits.bucket`), or takes it from its work (`WorkLimits.take`) when only
-// the work can tell it needs one.
+// renders share that pool. A tool that renders or loads a definition names
+// its bucket on its procedure's descriptor (`limits.bucket`), as the capture
+// `boxel_view` runs names `capture`, or takes it from its work
+// (`WorkLimits.take`) when only the work can tell it needs one, as a
+// definition read takes `definition-miss` on a cache miss.
 export const DEFAULT_LIMITS: Limits = {
   resultBytes: 60_000,
+  imageBytes: 5_000_000,
   callTimeoutMs: 55_000,
   rate: {
     call: { burst: 60, refillPerMinute: 60 },
@@ -55,6 +59,18 @@ export function resultTextBytes(result: CallToolResult): number {
   for (let item of result.content ?? []) {
     if (item.type === 'text') {
       bytes += utf8Bytes(item.text);
+    }
+  }
+  return bytes;
+}
+
+// The size of a result's images as the image limit counts it: the
+// characters of their base64 data, all its image items together.
+export function resultImageBytes(result: CallToolResult): number {
+  let bytes = 0;
+  for (let item of result.content ?? []) {
+    if (item.type === 'image') {
+      bytes += item.data.length;
     }
   }
   return bytes;

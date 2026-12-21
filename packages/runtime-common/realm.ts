@@ -28,6 +28,7 @@ import { resolveRangeHeader } from './http-range.ts';
 import { isPlainObject } from './is-plain-object.ts';
 import {
   awaitRealmIndexSettled,
+  awaitWriteIndexed,
   INDEX_WRITING_JOB_TYPES,
   indexLag,
   readLaneHoldersBestEffort,
@@ -138,6 +139,7 @@ import {
   type SearchEntryQuery,
 } from './search-entry.ts';
 import {
+  resolveRRIReference,
   ri,
   rri,
   type RealmResourceIdentifier,
@@ -171,14 +173,15 @@ import {
 import type { StoredHostRoutes } from './index-structure.ts';
 import type { LocalPath } from './paths.ts';
 import {
+  AUTOMATION_RUN_CARD_PREFIX,
   CAPTURE_SERVING_PREFIX,
-  PARTIAL_WRITE_SUFFIX,
   RealmPaths,
   sameResourceIn,
   ensureTrailingSlash,
   isCaptureServingPath,
   withoutCaptureServingPrefix,
   isPartialWritePath,
+  reservedPathReason,
   join,
   partialWritePath,
 } from './paths.ts';
@@ -405,6 +408,7 @@ import {
   param,
   dbExpression,
   dbAdapterQuerier,
+  type Expression,
   mintRealmLoaderEpoch,
   type Querier,
   type CodeRef,
@@ -730,6 +734,12 @@ import {
   type RenewConnectSessionInput,
 } from './realm-procedures/procedures/renew-connect-session.ts';
 import {
+  definitionDocument,
+  readDefinition,
+  type DefinitionRead,
+  type ReadDefinitionInput,
+} from './realm-procedures/procedures/read-definition.ts';
+import {
   indexingErrors,
   runStagedMessage,
   type IndexingErrorRow,
@@ -737,6 +747,10 @@ import {
   type IndexingErrorsReport,
   type StaleRenderingRow,
 } from './realm-procedures/procedures/indexing-errors.ts';
+import {
+  readAutomationRunCard,
+  type ReadAutomationRunCardInput,
+} from './realm-procedures/procedures/read-automation-run-card.ts';
 import {
   checkCapabilities as capabilityCheck,
   type CapabilityCheckResult,
@@ -755,6 +769,7 @@ import {
   type DependenciesInput,
   type DependenciesRead,
 } from './realm-procedures/procedures/dependencies.ts';
+import { lint, type LintInput } from './realm-procedures/procedures/lint.ts';
 import type { StagedRendering } from './realm-procedures/procedures/staged-rendering.ts';
 import {
   createCard,
@@ -1756,6 +1771,8 @@ const READINESS_CHECK_PATH = '/_readiness-check';
 //   the whole realm at once: every type it holds, every file's modification
 //   time, and every card's indexing state. A grant reaches a card, not the
 //   realm.
+// - `_definition` answers what one of the realm's modules declares, which is
+//   code, as `_dependencies` analyzes it, and no grant reaches code.
 // - `_host-routes` answers the realm's whole validated route tree, which is
 //   as visible as the realm and names no one card.
 // - `_dependencies`, `_card-dependencies` and `_lint` analyze the realm's
@@ -3168,17 +3185,9 @@ function writeSizeType(
 // set. Removals stay admitted everywhere: they are the recovery path for
 // anything already stored under a reserved name.
 function reservedWriteDestination(localPath: LocalPath): string | undefined {
-  if (isCaptureServingPath(localPath)) {
-    return (
-      `'${CAPTURE_SERVING_PREFIX}' is reserved for serving captures and ` +
-      `cannot be written to`
-    );
-  }
-  if (isPartialWritePath(localPath)) {
-    return (
-      `'${PARTIAL_WRITE_SUFFIX}' names a file the realm is part-way through ` +
-      `writing, and cannot be written to`
-    );
+  let reserved = reservedPathReason(localPath);
+  if (reserved) {
+    return `${reserved}, so it cannot be written to`;
   }
   if (localPath === PERMISSIONS_PATH) {
     return (
@@ -3637,11 +3646,9 @@ export interface RealmAdapter {
     dbAdapter: DBAdapter,
   ): Promise<void>;
 
-  // optional, set this to override _lint endpoint behavior in tests
-  lintStub?(
-    request: Request,
-    requestContext: RequestContext,
-  ): Promise<LintResult>;
+  // Optional: lints in place of the realm's lint job, in tests, where ESLint
+  // can't run. Handed the source and the file name the lint is for.
+  lintStub?(args: LintArgs): Promise<LintResult>;
 }
 
 const DEFAULT_PUBLISHED_ROBOTS_TXT = 'User-agent: *\nAllow: /\n';
@@ -4234,9 +4241,41 @@ const connectRenewCodec: RealmCodec<RenewConnectSessionInput, ConnectRenewal> =
     },
   };
 
+// The run card route's codec around `readAutomationRunCard`: the run's id is
+// the path's last segment. A run moves and ends without the realm hearing of
+// it, so its card is never cached.
+function automationRunCardCodec(
+  paths: RealmPaths,
+): RealmCodec<ReadAutomationRunCardInput, LooseSingleCardDocument> {
+  return {
+    target: (request) => ({ url: request.url }),
+    input: async (request) => ({
+      url: request.url,
+      runId: decodeURIComponent(
+        paths
+          .local(new URL(request.url))
+          .slice(AUTOMATION_RUN_CARD_PREFIX.length),
+      ),
+    }),
+    encode: (document, { requestContext }) =>
+      createResponse({
+        body: JSON.stringify(document),
+        init: {
+          headers: {
+            'content-type': SupportedMimeType.CardJson,
+            'cache-control': 'no-store',
+          },
+        },
+        requestContext,
+      }),
+  };
+}
+
 // The indexing errors route's codec around `indexingErrors`: a request that
 // asks not to wait on indexing, or one from inside a render, answers from the
-// index as it stands. The stored error documents lose their stacks for a
+// index as it stands. `?touchedBy=<client request id>&waitMs=<n>` asks for
+// the report on that one write; a `waitMs` that isn't a whole number reaches
+// the procedure as one it refuses. The stored error documents lose their stacks for a
 // caller the realm withholds them from (`Disclosure.withholdStacks`), as a
 // 200 that reports them.
 const indexingErrorsCodec: RealmCodec<
@@ -4244,10 +4283,19 @@ const indexingErrorsCodec: RealmCodec<
   IndexingErrorsReport
 > = {
   target: (request) => ({ url: request.url }),
-  input: async (request) => ({
-    url: request.url,
-    skipIndexWait: skipsIndexWait(request),
-  }),
+  input: async (request) => {
+    let search = new URL(request.url).searchParams;
+    let touchedBy = search.get('touchedBy');
+    let waitMs = search.get('waitMs');
+    return {
+      url: request.url,
+      skipIndexWait: skipsIndexWait(request),
+      ...(touchedBy !== null ? { touchedBy } : {}),
+      ...(waitMs !== null
+        ? { waitMs: /^\d+$/.test(waitMs) ? Number(waitMs) : NaN }
+        : {}),
+    };
+  },
   encode: (report, { requestContext }) => {
     if (withholdsStacksFrom(requestContext)) {
       removeStacks(report.data);
@@ -4261,6 +4309,56 @@ const indexingErrorsCodec: RealmCodec<
     });
   },
 };
+
+// The definition route's codec around `readDefinition`: the type is named by
+// the `module` and `name` query parameters. A module may be a URL, a prefix
+// form (`@cardstack/base/string`, as a definition names a field's type) or a
+// path relative to the realm. A type the module doesn't export is the realm's
+// 404, and a definition not built in time a 503 that says when to retry, as
+// the card read answers its type's.
+const definitionCodec: RealmCodec<ReadDefinitionInput, DefinitionRead> = {
+  target: (request) => ({ url: request.url }),
+  input: async (request) => ({ codeRef: codeRefNamedBy(request) }),
+  encode: (read, { request, requestContext }) => {
+    if (!read) {
+      let { module, name } = codeRefNamedBy(request);
+      return notFound(
+        request,
+        requestContext,
+        `${module} exports no card, field or file type named ${name}`,
+      );
+    }
+    if (read.kind === 'not-ready') {
+      let error = new CardError(read.detail, {
+        status: 503,
+        title: read.title,
+        id: request.url,
+      });
+      if (read.retryAfterSeconds !== undefined) {
+        error.meta = { retryAfterSeconds: read.retryAfterSeconds };
+      }
+      return responseWithError(error, requestContext);
+    }
+    return createResponse({
+      body: JSON.stringify(definitionDocument(read.definition), null, 2),
+      init: { headers: { 'content-type': SupportedMimeType.JSONAPI } },
+      requestContext,
+    });
+  },
+};
+
+// The type a definition request names. A parameter left out is empty, which
+// the procedure refuses.
+function codeRefNamedBy(request: Request): ResolvedCodeRef {
+  let params = new URL(request.url).searchParams;
+  let module = params.get('module') ?? '';
+  return {
+    module: rri(
+      module ? resolveRRIReference(module, new URL(request.url)) : '',
+    ),
+    name: params.get('name') ?? '',
+  };
+}
 
 // The capability check route's codec around `capabilityCheck`: the body's
 // questions, and what the realm records about a caller who isn't signed in.
@@ -4420,6 +4518,26 @@ const cardDependenciesCodec: RealmCodec<
         });
     }
   },
+};
+
+// The lint route's codec around `lint`: the body is the source, and the
+// `X-Filename` header names the file it is for, percent-encoded
+// (`lint-headers.ts`). An empty source is refused by the mapper
+// (`empty-lint-source`), in the route's own words.
+const lintCodec: RealmCodec<LintInput, LintResult> = {
+  target: (request) => ({ url: request.url }),
+  input: async (request) => ({
+    source: await request.text(),
+    filename: decodeLintFilename(request.headers.get(LINT_FILENAME_HEADER)),
+  }),
+  encode: (result, { requestContext }) =>
+    createResponse({
+      body: JSON.stringify(result),
+      init: {
+        headers: { 'content-type': SupportedMimeType.JSON },
+      },
+      requestContext,
+    }),
 };
 
 // The rendering and sparse fieldset a card+html or file-meta+html read's query
@@ -4882,6 +5000,22 @@ export interface ServedRealm {
   // The realm, mounted if it is not. One found among the realms this process
   // has already published may still be starting.
   mount(): Promise<Realm | undefined>;
+}
+
+// Narrows a query of an index table to the rows at `urls`, or leaves it
+// whole where there are none to narrow to. One parameter however many URLs a
+// write's indexing rewrote, since a module's fan-out can reach more rows than
+// a statement takes parameters. Postgres only: a list comes from the jobs
+// table, which only Postgres has.
+function urlsPredicate(urls: string[] | undefined): Expression {
+  if (!urls) {
+    return [];
+  }
+  return [
+    `AND url IN (SELECT jsonb_array_elements_text(CAST(`,
+    param(JSON.stringify(urls)),
+    `AS jsonb)))`,
+  ];
 }
 
 // An index row or rendering whose run of transient render failures has used up
@@ -5561,11 +5695,7 @@ export class Realm {
       // These read the realm's modules, or answer for the whole realm at
       // once, so they are answered on the realm ACL alone (see
       // `CONSUMES_COARSE_OUTCOME`).
-      .query('/_lint', SupportedMimeType.JSON, this.lint.bind(this), {
-        name: 'lint.check',
-        level: 'read',
-        posture: ACL_ONLY,
-      })
+      .query('/_lint', SupportedMimeType.JSON, this.serve(lint, lintCodec))
       .get('/_mtimes', SupportedMimeType.Mtimes, this.realmMtimes.bind(this), {
         name: 'mtimes.read',
         level: 'read',
@@ -5608,6 +5738,11 @@ export class Realm {
         '/_indexing-errors',
         SupportedMimeType.JSONAPI,
         this.serve(indexingErrors, indexingErrorsCodec),
+      )
+      .get(
+        '/_definition',
+        SupportedMimeType.JSONAPI,
+        this.serve(readDefinition, definitionCodec),
       )
       // The realm's validated host routes, which answer for the whole realm
       // at once, so they are answered on the realm ACL alone too.
@@ -5735,6 +5870,16 @@ export class Realm {
           level: 'read',
           posture: AUTOMATION_VIEW_ROUTE,
         },
+      )
+      // One run of an automation as a read-only AutomationRun card, for
+      // the realm's direct writers; anyone else is told there is no such
+      // card (see `answerAutomationRunCard`). Registered before the card
+      // read below, which would otherwise claim the path. Every write under
+      // the path is refused (see `reservedWriteDestination`).
+      .get(
+        `/${AUTOMATION_RUN_CARD_PREFIX}[^/]+`,
+        SupportedMimeType.CardJson,
+        this.serve(readAutomationRunCard, automationRunCardCodec(this.paths)),
       )
       // The incoming webhooks an automation card's webhook trigger may name,
       // for the card's editor. A caller who isn't a direct writer, including
@@ -11160,6 +11305,9 @@ export class Realm {
       history?: WriteContext;
       // See `WriteOptions.broadcastRealmEvents`.
       broadcastRealmEvents?: boolean;
+      // The client request id the removal's index pass records, so a report
+      // on this write (`_indexing-errors?touchedBy=`) finds it.
+      clientRequestId?: string | null;
     },
   ): Promise<void> {
     await this.#dbAdapter.withFileWriteLocks(this.url, [path], () =>
@@ -11174,6 +11322,7 @@ export class Realm {
       initiatingUser?: string | null;
       history?: WriteContext;
       broadcastRealmEvents?: boolean;
+      clientRequestId?: string | null;
     },
   ): Promise<void> {
     let url = this.paths.fileURL(path);
@@ -11209,6 +11358,7 @@ export class Realm {
           [{ url, operation: 'delete' }],
           {
             initiatedBy: options?.initiatingUser ?? null,
+            clientRequestId: options?.clientRequestId ?? null,
             broadcastRealmEvents,
             announcesOwnWrite: true,
           },
@@ -11230,6 +11380,7 @@ export class Realm {
         [{ url, operation: 'delete' }],
         {
           initiatedBy: options?.initiatingUser ?? null,
+          clientRequestId: options?.clientRequestId ?? null,
           broadcastRealmEvents,
           onSettled: (deferredInvalidations, meta) => {
             this.broadcastIncrementalInvalidationEvent(deferredInvalidations, {
@@ -15803,13 +15954,19 @@ export class Realm {
         ? 'public, max-age=60, stale-while-revalidate=86400'
         : `${cacheVisibility}, max-age=60, must-revalidate`
       : `${cacheVisibility}, max-age=0`;
+    // The content type is part of the validator: a 304 doesn't resend it, so a
+    // cache holding the file under a type the realm no longer serves would
+    // otherwise keep that type for as long as the bytes stay the same.
+    let etagVariant =
+      [options?.etagVariant, contentType].filter(Boolean).join(':') ||
+      undefined;
     let etag = quotedEtag(
       buildEtag(
         totalEtagBase(
           options?.etagBase,
           ref.lastModifiedMs ?? ref.lastModified,
         ) ?? ref.lastModified,
-        options?.etagVariant,
+        etagVariant,
       ),
     );
     let lastModified = formatRFC7231(ref.lastModified * 1000);
@@ -20626,6 +20783,7 @@ export class Realm {
       initiatingUser: requestContext.authenticatedUser ?? null,
       history: writeContextFromHeaders(request.headers),
       broadcastRealmEvents: !realmEventsSuppressed(request),
+      clientRequestId: request.headers.get('X-Boxel-Client-Request-Id'),
     };
     // The removal of the file the path resolved to, as the operation it
     // amounts to: a card's document is removed as the card's `delete`, which
@@ -24947,6 +25105,9 @@ export class Realm {
         [staged],
         {
           ...admission.batch,
+          // So a report on this write (`_indexing-errors?touchedBy=`) finds
+          // its index pass.
+          clientRequestId: request.headers.get('X-Boxel-Client-Request-Id'),
           history: writeContextFromHeaders(request.headers),
           // A 204 reads nothing from the index, so the removal's own pass is
           // waited for only as long as `indexWaitOptions` allows.
@@ -25512,8 +25673,32 @@ export class Realm {
         return key ? await this.#runHasStaged(key) : false;
       },
       drainForIndexReport: (wait) => this.#drainForIndexReportWait(wait),
-      indexingErrorRows: () => this.#indexingErrorRows(),
-      staleRenderingRows: () => this.#staleRenderingRows(),
+      writeIndexOutcome: (clientRequestId, waitMs) =>
+        awaitWriteIndexed(this.#dbAdapter, this.url, clientRequestId, {
+          timeoutMs: waitMs,
+        }),
+      indexingErrorRows: (urls) => this.#indexingErrorRows(urls),
+      staleRenderingRows: (urls) => this.#staleRenderingRows(urls),
+      automationRunCard: async (runId, viewer) => {
+        // Loaded on first use, like the run list it answers beside.
+        let { answerAutomationRunCard } =
+          await import('./automation-run-list.ts');
+        let answer = await answerAutomationRunCard({
+          dbAdapter: this.#dbAdapter,
+          realmURL: new URL(this.url),
+          matrixServerName: this.#matrixClient.serverName,
+          virtualNetwork: this.#virtualNetwork,
+          viewer,
+          runId,
+        });
+        return answer.status === 200 ? answer.document : undefined;
+      },
+      sessionRevoked: (user, issuedAt) =>
+        isSessionRevoked(this.#dbAdapter, user, issuedAt),
+      cachedDefinitionEntry: (codeRef) =>
+        this.#definitionLookup.lookupCachedDefinitionEntry(codeRef),
+      definitionEntry: (codeRef) =>
+        this.#requestDefinitionLookup.lookupDefinitionEntry(codeRef),
       stagedFile: async (run, path) => {
         let key = overlay(run);
         return key
@@ -25595,6 +25780,7 @@ export class Realm {
       },
       cardDependencies: (url) =>
         this.#realmIndexQueryEngine.getCardDependencies(url),
+      lint: (args) => this.#lint(args),
       unshareableFormatsOf: async (url) =>
         (
           await readPlan(
@@ -26161,49 +26347,21 @@ export class Realm {
     }
   }
 
-  private async lint(
-    request: Request,
-    requestContext: RequestContext,
-  ): Promise<Response> {
-    let result;
-    // eslint does not work well in a browser environment, so our TestRealmAdapter supplies a replaceable stub
+  // Lints a module's source as the realm's lint job does. ESLint does not run
+  // well in a browser, so a test adapter can stand in for the job
+  // (`RealmAdapter.lintStub`).
+  async #lint({ source, filename }: Required<LintArgs>): Promise<LintResult> {
     if (this.#adapter.lintStub) {
-      result = await this.#adapter.lintStub(request, requestContext);
-    } else {
-      // Get source from plain text request body
-      const source = await request.text();
-      const filename =
-        decodeLintFilename(request.headers.get(LINT_FILENAME_HEADER)) ??
-        'input.gts';
-      if (!source || source.trim() === '') {
-        return createResponse({
-          body: JSON.stringify({
-            error: 'Empty source code provided',
-          }),
-          init: {
-            status: 400,
-            headers: { 'content-type': 'application/json' },
-          },
-          requestContext,
-        });
-      }
-
-      let job = await this.#queue.publish<LintResult>({
-        jobType: `lint-source`,
-        concurrencyGroup: `lint:${this.url}:${Math.random().toString().slice(-1)}`,
-        timeout: 30,
-        priority: userInitiatedPriority,
-        args: { source, filename } satisfies LintArgs,
-      });
-      result = await job.done;
+      return await this.#adapter.lintStub({ source, filename });
     }
-    return createResponse({
-      body: JSON.stringify(result),
-      init: {
-        headers: { 'content-type': SupportedMimeType.JSON },
-      },
-      requestContext,
+    let job = await this.#queue.publish<LintResult>({
+      jobType: `lint-source`,
+      concurrencyGroup: `lint:${this.url}:${Math.random().toString().slice(-1)}`,
+      timeout: 30,
+      priority: userInitiatedPriority,
+      args: { source, filename } satisfies LintArgs,
     });
+    return await job.done;
   }
 
   private async publishability(
@@ -26677,11 +26835,15 @@ export class Realm {
   }
 
   // The realm's index rows that failed to index or carry a finding, for the
-  // indexing errors report (`indexingErrors`).
-  async #indexingErrorRows(): Promise<IndexingErrorRow[]> {
+  // indexing errors report (`indexingErrors`); given `urls`, only those rows.
+  async #indexingErrorRows(urls?: string[]): Promise<IndexingErrorRow[]> {
+    if (urls?.length === 0) {
+      return [];
+    }
     return (await query(this.#dbAdapter, [
       `SELECT url, type, has_error, error_doc, diagnostics FROM boxel_index WHERE realm_url =`,
       param(ensureTrailingSlash(this.url)),
+      ...urlsPredicate(urls),
       `AND (is_deleted IS NULL OR is_deleted = FALSE)`,
       `AND (`,
       `  has_error = TRUE`,
@@ -26705,10 +26867,14 @@ export class Realm {
   // same test. One that had a good render keeps it and reads as healthy, so
   // the report is where that shows; one that had none (`noGoodRowToKeep`)
   // shows as errored as well.
-  async #staleRenderingRows(): Promise<StaleRenderingRow[]> {
+  async #staleRenderingRows(urls?: string[]): Promise<StaleRenderingRow[]> {
+    if (urls?.length === 0) {
+      return [];
+    }
     return (await query(this.#dbAdapter, [
       `SELECT url, type, diagnostics FROM prerendered_html WHERE realm_url =`,
       param(ensureTrailingSlash(this.url)),
+      ...urlsPredicate(urls),
       `AND (is_deleted IS NULL OR is_deleted = FALSE)`,
       `AND ${transientRetriesExhaustedSQL}`,
       `ORDER BY type, url`,

@@ -992,6 +992,15 @@ def clamp(lo; hi; x): (x | if . < lo then lo elif . > hi then hi else . end);
 clamp(0; 100; .score)
 ```
 
+_Parameters shadow field labels._ Inside a helper's body, a parameter name takes precedence over a field label of the same name, so a helper reads the same on every card that calls it. Labels that aren't parameters still read the record:
+
+```
+def netOf(subtotal; discount): subtotal - subtotal * discount / 100;
+netOf(Subtotal; "Discount Percent")
+```
+
+Here `subtotal` and `discount` inside the body are the arguments, even on a card with Subtotal and Discount fields; the call site's `Subtotal` and `"Discount Percent"` are the fields. A multi-word label that starts with a parameter's name, such as `Discount Percent` beside a parameter `discount`, is still the field. A `$x` parameter binds only the variable `$x`. A zero-arity helper's own name takes precedence over a label the same way, in its body and in the rest of the expression: `def qty: 5; qty + 1` is `6` even on a card with a Qty field. A helper with several parameters can't take the name of a variadic builtin such as `sum`, `max` or `concat`: calls to those pack their arguments into one array, so the definition is refused with an error naming the builtin.
+
 Helpers are **scoped to the expression**. There is no module system, and that's deliberate: a BXL expression is a self-contained, serializable piece of data, not a program that imports from other files. If you need the same helper in ten expressions, prepend the `def` to each one at build time, or materialize a single larger expression that holds them together.
 
 ## Control Flow
@@ -1611,7 +1620,7 @@ CONVERT(1024, "byte", "kibyte") // 1 (binary prefix)
 
 ## Computed Fields
 
-In Boxel, BXL expressions live inside `computeVia` on a field definition. The field type acts as the output contract. `expression()` validates the source against the `derive` profile when it is constructed, so volatile calls, request/mutation context, authored jq `try` / `catch`, jq `def` / `error`, and runtime metadata helpers are rejected before the field runs.
+In Boxel, BXL expressions live inside `computeVia` on a field definition. The field type acts as the output contract. `expression()` validates the source against the `derive` profile when it is constructed, so volatile calls, request/mutation context, authored jq `try` / `catch`, recursive jq `def` helpers, `error`, and runtime metadata helpers are rejected before the field runs.
 
 _Basic pattern_
 

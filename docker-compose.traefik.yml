@@ -2,6 +2,8 @@ services:
   traefik:
     image: traefik:v3.2
     container_name: boxel-traefik
+    # docker-compose.traefik.github-actions.yml replaces this list on GitHub
+    # Actions, so a port added here must also be added there.
     ports:
       - "80:80"
       - "443:443"
