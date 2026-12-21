@@ -12,6 +12,23 @@ versions may change syntax behavior until `1.0.0`.
 
 ### Added
 
+- **Card-input builtins.** A computed field can now read what a JavaScript
+  `computeVia` reached for outside the card's fields: `cardDisplayName()`
+  (the type's display name), `cardMeta("lastModified")` / `cardMeta()` (when
+  the card last changed, the one metadata key whose indexed value matches a
+  live read), `resolveURL(ref)` /
+  `resolveURL(ref, base)` (a URL resolved against the card's id or a field
+  value's location, keeping a prefix-form id inside its realm),
+  `formatNumber(n)` / `formatNumber(n, decimals)`
+  (`toLocaleString('en-US')`, whatever the host's locale) and
+  `markdownText(s)` (the plain text of a Markdown body). They read the card
+  the formula runs on, or whatever card or field value a path reached, and
+  are allowed in `derive`. They live in a new eager `card-input` library
+  that `DEFAULT_BUILTIN_LIBRARIES` includes. `createLinkedEvaluationPass`
+  answers them too: a `LinkedCardType` and a compound `LinkedFieldDefinition`
+  take a `displayName`, and a `LinkedCard` and a found `LinkedCardRead` take
+  `meta`.
+
 - **Evaluating formulas that read through links, without card-api.**
   `createLinkedEvaluationPass(reader, options)` evaluates a computed field
   over cards held as stored data, reading each linked card through a
@@ -111,6 +128,34 @@ versions may change syntax behavior until `1.0.0`.
   reads as no links.
 
 ### Fixed
+
+- `until`, `while`, `repeat`, `recurse/1`, `recurse/2` and everything built
+  on them (`range/3`, `paths`, `bsearch`), plus `splits` and `split/2`, run
+  any number of iterations up to the runtime limits. They used to recurse
+  once per iteration and overflow the JavaScript stack after a few hundred,
+  so `0 | until(. >= 200; . + 1)` failed with "Maximum call stack size
+  exceeded" and a loop that never ends did the same instead of stopping at
+  the step limit. Each now stops with the usual step-limit error, and keeps
+  jq's output order and laziness when its condition or update emits several
+  values.
+
+- A recursive `def` stops at a new `maxDepth` runtime limit, 50 nested calls
+  of the program's own `def`s by default (builtins such as `walk` don't
+  count), instead of overflowing the JavaScript stack at a depth that
+  depended on the engine and how warm it was. `IF` and `IFS` are native, so a
+  readable `DEF` that recurses through them uses about as much stack per
+  call as a plain jq `def`, and reaches the limit before the stack too. Recursion the limit
+  doesn't count, such as `..` over deeply nested data, still overflows the
+  stack, and now surfaces as a runtime-limit error too. `try` and `?` no
+  longer catch a runtime-limit error or a stack overflow, so a program can't
+  swallow the limit meant to stop it. A host that needs deeper recursion
+  raises `maxDepth` through `runtimeLimits`.
+
+- `if` is lazy, as in jq: each output of the condition picks its branch
+  before the condition produces the next, and a branch yields each value as
+  it comes. `if . > 2 then ., break $out else . end` used to drop the `.`
+  before the break, and a condition that errored on a later output failed
+  the whole `if` even when a consumer such as `limit` had already stopped.
 
 - Inside a `def`, a parameter takes precedence over a field label of the
   same name. The readable compiler used to compile such a parameter as the

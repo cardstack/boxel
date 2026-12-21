@@ -1,6 +1,6 @@
 ---
 name: bxl-engine
-description: Architecture of the BXL expression engine (`packages/bxl`) — how a formula gets from readable syntax to a value, how the builtin registry resolves libraries, and the invariants a change must preserve. Leads with the ones that fail silently rather than turning a test red — a coverage recorder that keeps passing while exercising a different dispatch route than production, a second `IF`/`IFS` implementation that registry-enumerated coverage structurally cannot see, a fast-path allowlist that truncates multi-output filters, and execution-profile safety lists that nothing checks against the registry. Use when editing or reviewing anything under `packages/bxl/src`, adding or fixing a builtin, writing or changing function-coverage cases, or working out why a formula behaves differently in the suite than it does in a card. Also covers evaluating formulas that read through links over stored cards and a host-supplied reader (`createLinkedEvaluationPass`), and its null and `computed-cycle` rules.
+description: Architecture of the BXL expression engine (`packages/bxl`) — how a formula gets from readable syntax to a value, how the builtin registry resolves libraries, and the invariants a change must preserve. Leads with the ones that fail silently rather than turning a test red — a coverage recorder that keeps passing while exercising a different dispatch route than production, a second `IF`/`IFS` implementation that registry-enumerated coverage structurally cannot see, a fast-path allowlist that truncates multi-output filters, and execution-profile safety lists that nothing checks against the registry. Use when editing or reviewing anything under `packages/bxl/src`, adding or fixing a builtin, writing or changing function-coverage cases, or working out why a formula behaves differently in the suite than it does in a card. Also covers evaluating formulas that read through links over stored cards and a host-supplied reader (`createLinkedEvaluationPass`), and its null and `computed-cycle` rules, and the card-input builtins (`cardDisplayName`, `cardMeta`, `resolveURL`, `formatNumber`, `markdownText`) that read the card a formula runs on rather than its fields.
 ---
 
 # BXL engine — architecture and the invariants a change must preserve
@@ -68,6 +68,33 @@ Two things follow, and both are load-bearing:
   by the size of its input, never by anything the program controls.
 - **The two implementations must agree exactly.** Where the same function
   exists on both routes, a change to one is a change to half of production.
+
+The step budget bounds work, not depth. The streaming evaluator runs jq
+recursion on the JavaScript stack, so a builtin defined as one recursive call
+per iteration overflows it after a few hundred iterations, long before the
+step limit applies, and fails with "Maximum call stack size exceeded" instead
+of the runtime-limit error. That is why `until`, `while`, `repeat` and
+`recurse` are natives registered through `closureNativeFilters`: the evaluator
+hands them one closure per argument instead of evaluated values, and they walk
+the recursion on an explicit stack. A new builtin that loops belongs there too,
+or in a jq definition built on `reduce`, `foreach` or `range`.
+
+Recursion through a program's own `def` is bounded by `maxDepth` instead, which
+counts nested calls while their bodies are on the stack (`CallDepthIterator` in
+`evaluate.ts`). Builtin library definitions, the helpers inside them and
+filter-parameter closures carry `UNCOUNTED_DEF` and don't count, or a builtin
+such as `walk` (three calls per nesting level) would spend the limit on its
+data's depth. Its default, 50, sits below the depth at which recursion
+overflows a cold V8 stack: about 109 calls for a plain jq `def`, and 68 to 83
+for a readable `DEF` recursing through nested `IF`s or an `IFS`. A warm process
+reaches about three times that, so a limit set by overflow alone would answer
+differently from one run to the next. `IF` and `IFS` are closure natives in
+`formula-contrib-native.ts` for this reason: as jq definitions they added a
+`def` and a closure per argument to every level, and readable recursion
+overflowed at about 52. The stack-overflow conversion catches what gets past
+the limit. Raising the default, or adding stack frames per call, means
+measuring again in a fresh process. Every runtime-limit error, the converted stack overflow included, is
+uncatchable by `try`, or a program could swallow the limit meant to stop it.
 
 ## The builtin registry
 
@@ -177,8 +204,8 @@ routes through the fast copy.
 `compiledScalar.ts` compiles `IF/2`, `IF/3` and every `IFS/*` arity itself,
 ahead of the allowlist check. A wholly scalar-compilable program never reaches
 the registry, so for a simple formula those compiled copies are the live
-implementation and the `def IF` / `def IFS` definitions in
-`src/bxl/bridge/formula-contrib-jq.ts` are the dead ones:
+implementation and the closure natives `excelIf` / `excelIfs` in
+`src/bxl/bridge/formula-contrib-native.ts` are the dead ones:
 
 ```
 IF(.count > 3, "big", "small")            → compiled-scalar copy
@@ -407,9 +434,9 @@ host failure and rejects the evaluation; it is never turned into `null`. So
 does a runtime limit that says nothing about the formula, an aborted `signal`
 or `maxMillis`: the evaluator wraps what it catches in `NativeJqDialectError`,
 so the pass finds the `RuntimeLimitError` down the `cause` chain and rethrows
-it instead of keeping a `null` in the memo. A formula reading the aborted field can
-catch that rethrow with `?`, so the pass also records the abort (`#abort`):
-while it is set nothing is memoized, and the attempt rejects with it.
+it instead of keeping a `null` in the memo. A formula reading the aborted field
+can't catch that rethrow: `try`, `?` and destructuring fallbacks rethrow runtime
+limits, so the abort rejects the attempt with nothing memoized.
 
 The memo keeps values as the formula produced them, stand-ins included, so a
 formula can read through a computed field that returns a card. Values become
@@ -445,6 +472,67 @@ prove — the platform module shim, `computeVia` on live instances, each lazy
 chunk loading inside the host bundle, and the cyclic-graph guard through the
 indexing path.
 
+## Card-input builtins
+
+`src/bxl/bridge/card-input-native.ts` holds the builtins that read what a
+JavaScript `computeVia` reached for outside the card's fields:
+`cardDisplayName/0`, `cardMeta/0` and `/1`, `resolveURL/1` and `/2`,
+`formatNumber/1` and `/2`, `markdownText/1`. They live in the eager
+`card-input` library, which `DEFAULT_BUILTIN_LIBRARIES` includes, so every
+computed field resolves them. Seven rules hold them together:
+
+- **They read the raw card, not the lazy view.** A card reaches a builtin as
+  the facade `materializeCardInput` built, which has no class and no
+  symbol-keyed state. `cardBehind` (`card-input.ts`) reads through
+  `MATERIALIZED_TARGET` to the instance, so `constructor.displayName`,
+  `[cardstack-meta]` and `[cardstack-relative-to]` are card-api's own. A
+  builtin added here that reads the input directly sees the facade and
+  answers `null` on every live card while plain-JSON tests stay green.
+- **Two card shapes answer them.** A card-api instance carries its type as
+  its class. A stand-in from `createLinkedEvaluationPass` has no class, so the
+  pass stamps `CARD_DISPLAY_NAME` and `CARD_META` on it, and a compound value
+  gets its owning card's id under `cardstack-relative-to`. A change to what a
+  builtin reads needs both shapes changed together; the coverage cases cover
+  the instance shape and `tests/boxel/linked-cards.ts` the stand-in.
+- **Determinism is on the builtin, not the profile.** None is classified in
+  `function-safety.ts`, so `derive` allows them as `unclassified` (see
+  "Execution-profile safety defaults to allowed"). That is right only while
+  each reads nothing but its arguments and the card: `formatNumber` pins
+  `en-US` rather than the host locale, and `resolveURL` never fetches.
+  Anything here that read the clock, zone, locale or network would need a
+  `volatile` entry.
+- **Readable dispatch must list them.** `CARD_INPUT_HELPERS` in
+  `readable-syntax.ts` maps each lower-cased name to the registry's camelCase
+  name and dispatches it as a `bxl-helper`, which is what lets a formula
+  separate arguments with commas. A name the registry gains but the map
+  lacks still resolves when spelled exactly, but `formatNumber(n, 2)` then
+  compiles to the jq comma operator and returns two values.
+- **`resolveURL` resolves ids the way the realm does.** bxl can't import
+  runtime-common, so `resolveReference` carries its own copy of
+  `resolveRRIReference` (`packages/runtime-common/realm-identifiers.ts`): a
+  prefix-form reference comes back unchanged, and against a prefix-form base
+  the `@scope/name` namespace is split off before the path resolves, so `/`
+  and `..` stop at the realm's root, and `$REALM/` starts there. Three answers
+  differ on purpose. Where runtime-common hands the reference back unplaced,
+  `$REALM/` against a URL base and a protocol-relative `//host` against a
+  prefix-form base give `null`. And where it returns an absolute reference
+  unchanged, this gives the URL parser's spelling (`a b.png` becomes
+  `a%20b.png`). A change to either resolver needs the other,
+  and the prefix-form coverage cases, changed with it.
+- **`cardMeta` reads only keys whose indexed value is the live one.**
+  `STABLE_META_KEYS` holds `lastModified`, the one key the indexing render
+  sets as a live read sees it. The realm adds `resourceCreatedAt` after the
+  render, `generation` and `renderError` only to served documents, and
+  `realmInfo` from its current settings, so a stored computed reading them
+  would index `null` or a stale value. Add a key only once the render route
+  gives it the live value.
+- **`markdownText`'s patterns cap every span.** Regex work isn't counted
+  against the runtime's step budget, so an uncapped lazy span such as
+  `[\s\S]*?` makes a body of unclosed openers (`_a _a …`) quadratic: 15 s at
+  240 KB. Each inline pattern caps what it may cross, the emphasis loop stops
+  after `EMPHASIS_PASSES`, and the coverage cases include a large body of
+  unclosed openers.
+
 ## Key files
 
 Paths are relative to `packages/bxl/`.
@@ -460,6 +548,7 @@ Paths are relative to `packages/bxl/`.
 - `src/bxl/profiles/function-safety.ts` — per-profile call classification
 - `src/bxl/bridge/card-input.ts` — the lazy, cycle-guarded card view
 - `src/bxl/bridge/linked-cards.ts` — link evaluation over stored cards and a host reader
+- `src/bxl/bridge/card-input-native.ts` — the card-input builtins
 - `src/jqtools/evaluate/runtimeState.ts` — limits, budget, output accounting
 - `tests/unit/function-coverage-cli.ts` — the registry-enumerated coverage gate
 - `tests/unit/fixtures/function-coverage/` — `runner.ts` (recording, zones),

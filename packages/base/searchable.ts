@@ -221,10 +221,10 @@ async function searchableQueryableValue(
   timings: SearchDocTimings | undefined,
 ): Promise<any> {
   if (primitive in fieldCard) {
-    // Delegate to the field's own queryableValue. The default handles
-    // serializer-backed primitives; a primitive FieldDef may override it to
-    // shape its indexed form — e.g. JsonField returns null to stay out of the
-    // search index. Reimplementing only the default here would drop that.
+    // Delegate to the field's own queryableValue, which calls the primitive's
+    // named serializer (JsonField's `json` serializer returns null, so its
+    // value stays out of the search index) or passes the value through when
+    // it names none.
     return (
       fieldCard as unknown as {
         [queryableValue](value: any, stack: BaseDef[]): any;
