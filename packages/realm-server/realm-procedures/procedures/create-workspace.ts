@@ -133,10 +133,8 @@ async function createWorkspaceRun(
   // The caller owns what it creates: nothing in the input names an owner.
   let ownerUserId = requester.bearer;
   let oauth = requester.oauth !== undefined;
-  // A `/mcp` call's lines name its caller only by pseudonym and hold none of
-  // its input (ADR 054 §1.4); its failure is reported where `/mcp` answers
-  // it. The route's lines are its own.
-  let overHTTP = clearance.transport === 'http';
+  let names = logNamesFor(clearance.transport, ownerUserId);
+  let overHTTP = names.overHTTP;
   let { endpoint, name, backgroundURL, iconURL } = input;
   let url: string;
   let info: Partial<RealmInfo>;
@@ -146,17 +144,18 @@ async function createWorkspaceRun(
       { ...host, serverURL: new URL(host.serverURL) },
       { ownerUserId, endpoint, name, backgroundURL, iconURL },
     ));
-    log.debug(`created new realm ${url} in ${Date.now() - start} ms`);
+    log.debug(`created ${names.realm(url)} in ${Date.now() - start} ms`);
   } catch (e: any) {
     if (e instanceof RealmCreationRefused) {
       if (e.existingRealmURL === undefined) {
         return invalidInput(requester, e.message);
       }
       if (oauth) {
-        await addOwnRealmToList(host, ownerUserId, e.existingRealmURL);
+        await addOwnRealmToList(host, ownerUserId, e.existingRealmURL, names);
       }
       return alreadyExists(requester, e.existingRealmURL, e.message);
     }
+    // Over `/mcp` the failure is reported where `/mcp` answers it.
     if (overHTTP) {
       log.error(`Error creating realm '${name}' for user ${ownerUserId}`, e);
     }
@@ -168,14 +167,14 @@ async function createWorkspaceRun(
         ? `it took a long time, ${creationTimeMs} ms, to create realm for ${ownerUserId}, ${JSON.stringify(
             input,
           )}`
-        : `it took a long time, ${creationTimeMs} ms, to create a realm for user ${pseudonym(ownerUserId)} over /mcp`;
+        : `it took a long time, ${creationTimeMs} ms, to create a realm for ${names.user} over /mcp`;
       console.error(msg);
       Sentry.captureMessage(msg);
     }
   }
 
   if (oauth) {
-    await addToOwnersList(host, ownerUserId, url);
+    await addToOwnersList(host, ownerUserId, url, names);
   }
 
   // Tell the owner's other sessions their realm list changed so a session
@@ -186,7 +185,7 @@ async function createWorkspaceRun(
     await host.sendEvent(ownerUserId, REALMS_LIST_UPDATED_EVENT_TYPE);
   } catch (e: any) {
     log.error(
-      `Failed to send ${REALMS_LIST_UPDATED_EVENT_TYPE} event after creating realm ${url} for ${ownerUserId}`,
+      `Failed to send ${REALMS_LIST_UPDATED_EVENT_TYPE} event after creating ${names.realm(url)} for ${names.user}`,
       e,
     );
   }
@@ -199,21 +198,42 @@ async function createWorkspaceRun(
   return { url, attributes: { ...input, ...info, status: 'pending' } };
 }
 
+// How the work's log lines name the caller and a realm. Over HTTP they are
+// the route's lines, naming both as it always did. A `/mcp` call's lines name
+// the caller only by pseudonym, as the connector's own lines do, and name no
+// realm URL, which holds the owner's username and the endpoint the call chose.
+interface LogNames {
+  overHTTP: boolean;
+  user: string;
+  realm(url: string): string;
+}
+
+function logNamesFor(transport: string, ownerUserId: string): LogNames {
+  return transport === 'http'
+    ? { overHTTP: true, user: ownerUserId, realm: (url) => `realm ${url}` }
+    : {
+        overHTTP: false,
+        user: `user ${pseudonym(ownerUserId)}`,
+        realm: () => 'a workspace over /mcp',
+      };
+}
+
 // Puts a workspace an OAuth caller just made on its owner's list, or, where
 // the list can't take it, deletes it again and fails the call.
 async function addToOwnersList(
   host: Host,
   ownerUserId: string,
   url: string,
+  names: LogNames,
 ): Promise<void> {
   try {
     await addToWorkspaceList(host, ownerUserId, url);
   } catch (e: any) {
     log.error(
-      `could not add ${url} to ${ownerUserId}'s workspace list, so it is deleted again: ${e?.message ?? e}`,
+      `could not add ${names.realm(url)} to the workspace list of ${names.user}, so it is deleted again: ${e?.message ?? e}`,
     );
     Sentry.captureException(e);
-    let deleted = await deleteUnlistedRealm(host, url, ownerUserId);
+    let deleted = await deleteUnlistedRealm(host, url, ownerUserId, names);
     // The add may have reached the list before Matrix stopped answering,
     // and the realm is gone, so it comes off the list again.
     if (deleted && e instanceof WorkspaceListEditError && e.mayHaveChanged) {
@@ -221,7 +241,7 @@ async function addToOwnersList(
         await removeFromWorkspaceList(host, ownerUserId, url);
       } catch (removeError: any) {
         log.error(
-          `${url} was deleted, and could not be taken off ${ownerUserId}'s workspace list: ${removeError?.message ?? removeError}`,
+          `${names.realm(url)} was deleted, and could not be taken off the workspace list of ${names.user}: ${removeError?.message ?? removeError}`,
         );
         Sentry.captureException(removeError);
       }
@@ -240,7 +260,12 @@ async function addToOwnersList(
 // an earlier create left off the list (its list edit failed, and deleting it
 // again failed too), so the list gets it now. The call is still refused as
 // existing. Best-effort: the answer is the same either way.
-async function addOwnRealmToList(host: Host, user: string, realmURL: string) {
+async function addOwnRealmToList(
+  host: Host,
+  user: string,
+  realmURL: string,
+  names: LogNames,
+) {
   try {
     let permissions = await fetchRealmPermissions(
       host.dbAdapter,
@@ -252,7 +277,7 @@ async function addOwnRealmToList(host: Host, user: string, realmURL: string) {
     await addToWorkspaceList(host, user, realmURL);
   } catch (e: any) {
     log.warn(
-      `could not add the existing ${realmURL} to ${user}'s workspace list: ${e?.message ?? e}`,
+      `could not add the existing ${names.realm(realmURL)} to the workspace list of ${names.user}: ${e?.message ?? e}`,
     );
   }
 }
@@ -264,6 +289,7 @@ async function deleteUnlistedRealm(
   host: Host,
   url: string,
   ownerUserId: string,
+  names: LogNames,
 ): Promise<boolean> {
   try {
     let [row] = (await query(host.dbAdapter, [
@@ -281,7 +307,7 @@ async function deleteUnlistedRealm(
     return true;
   } catch (e: any) {
     log.error(
-      `could not delete ${url} after its workspace list edit failed, so it exists off its owner's list: ${e?.message ?? e}`,
+      `could not delete ${names.realm(url)} after its workspace list edit failed, so it exists off the list of ${names.user}: ${e?.message ?? e}`,
     );
     Sentry.captureException(e);
     return false;
