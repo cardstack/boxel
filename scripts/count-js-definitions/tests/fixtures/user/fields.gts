@@ -1,3 +1,4 @@
+import { RootRelative } from '/user/extends';
 import * as api from '@cardstack/base/card-api';
 import {
   CardDef,
@@ -31,3 +32,5 @@ export class QuotedSearch extends CardDef {
   // prettier-ignore
   @field made = linksTo(Made, { 'searchable': true });
 }
+
+export class FromRoot extends RootRelative {}

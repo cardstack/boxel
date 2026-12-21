@@ -22,3 +22,6 @@ export class Namespaced extends base.CardDef {}
 export class Cast extends (Namespaced as typeof CardDef) {}
 
 export class ChildOfMixin extends WithMixin {}
+
+// A specifier relative to the server's origin is a realm module.
+export { Namespaced as RootRelative };

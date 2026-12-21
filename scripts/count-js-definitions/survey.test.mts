@@ -126,6 +126,7 @@ test('each definition carries the forms it uses, and only definitions count', ()
     'fields#LinksToMade': {},
     'fields#SearchesMade': {},
     'fields#QuotedSearch': {},
+    'fields#FromRoot': {},
     // a command extending Command and a component aren't definitions
     'non-realm#Holder': { 'non-realm-definition': ['some-npm-package'] },
     'lookalike#Lookalike': {},

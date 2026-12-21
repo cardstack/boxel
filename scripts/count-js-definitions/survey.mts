@@ -196,7 +196,8 @@ export function survey(input: SurveyInput): {
     if (mod !== undefined) {
       return { kind: 'base', mod };
     }
-    if (specifier.startsWith('./') || specifier.startsWith('../')) {
+    // relative, or relative to the realm server's origin
+    if (/^\.{0,2}\//.test(specifier)) {
       return { kind: 'url', url: new URL(specifier, from).href };
     }
     if (/^https?:\/\//.test(specifier)) {
