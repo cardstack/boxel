@@ -17,10 +17,13 @@ import {
   param,
   query,
   SupportedMimeType,
+  type ChangeJournal,
+  type Querier,
   type Realm,
 } from '@cardstack/runtime-common';
 import { commitBatch } from '@cardstack/runtime-common/card-operations';
 import { Historian } from '@cardstack/realm-historian/src/historian';
+import { reconcileKind } from '@cardstack/realm-historian/src/reconciler';
 import { Heartbeat } from '@cardstack/realm-historian/src/health';
 import {
   DEFAULT_GROUPING_LIMITS,
@@ -98,6 +101,8 @@ export interface RecordingRealmOptions {
   fileSystem?: Record<string, string>;
   // The largest file the realm accepts, so a batch can fail partway.
   fileSizeLimitBytes?: number;
+  // The journal the realm appends to, in place of the Postgres one.
+  journal?: ChangeJournal;
 }
 
 export class RecordingRealm {
@@ -155,20 +160,25 @@ export class RecordingRealm {
   // with no background work, so only the realm's events change its history.
   // `limits` replace the harness's short grouping limits, and
   // `sizeOnlyThresholdBytes` the size above which an appended change is
-  // recorded as a size-only entry.
+  // recorded as a size-only entry. `reconcile` runs a reconcile pass when it
+  // starts, and `dropWakeups` drops every journal wakeup, so only the poll
+  // every `pollMs` reads new events.
   start(
     controls: {
       before?: Partial<Record<RecorderStep, StepHook>>;
       limits?: Partial<GroupingLimits>;
       sizeOnlyThresholdBytes?: number;
+      reconcile?: boolean;
+      pollMs?: number;
+      dropWakeups?: boolean;
     } = {},
   ): Historian {
     let historian = new Historian({
-      db: this.db,
+      db: controls.dropWakeups ? withoutWakeups(this.db) : this.db,
       historyRoot: this.historyRoot,
       realmsRoot: this.realmsRoot,
       heartbeat: new Heartbeat(),
-      pollMs: 50,
+      pollMs: controls.pollMs ?? 50,
       lease: {
         shardCount: 1,
         taskCount: 1,
@@ -186,7 +196,11 @@ export class RecordingRealm {
         clockGraceMs: 0,
         sizeOnlyThresholdBytes: controls.sizeOnlyThresholdBytes,
       },
-      background: { kinds: [] },
+      background: {
+        kinds: controls.reconcile
+          ? [reconcileKind({ db: this.db, everyMs: 60 * 60_000 })]
+          : [],
+      },
       retention: false,
     });
     for (let [step, hook] of Object.entries(controls.before ?? {})) {
@@ -298,6 +312,33 @@ export class RecordingRealm {
       ],
       { actor: author },
     );
+  }
+
+  // Opens a transaction on a connection of its own and takes its id, which
+  // holds the visibility horizon back until `commit`.
+  async openTransaction(): Promise<{
+    querier: Querier;
+    commit(): Promise<void>;
+  }> {
+    let release!: () => void;
+    let released = new Promise<void>((resolve) => (release = resolve));
+    let ready!: (querier: Querier) => void;
+    let opened = new Promise<Querier>((resolve) => (ready = resolve));
+    let done = this.db.withConnection(async (query) => {
+      await query(['BEGIN']);
+      await query(['SELECT pg_current_xact_id()']);
+      ready(query);
+      await released;
+      await query(['COMMIT']);
+    });
+    let querier = await opened;
+    return {
+      querier,
+      async commit() {
+        release();
+        await done;
+      },
+    };
   }
 
   // Moves the running historian's clock `ms` further ahead of the database's.
@@ -526,7 +567,7 @@ export function setupRecordingRealm(
     ...(options.fileSizeLimitBytes !== undefined
       ? { fileSizeLimitBytes: options.fileSizeLimitBytes }
       : {}),
-    history: { journal: new PostgresChangeJournal() },
+    history: { journal: options.journal ?? new PostgresChangeJournal() },
     onRealmSetup(args: {
       testRealm: Realm;
       request: SuperTest<Test>;
@@ -560,4 +601,23 @@ export function setupRecordingRealm(
   });
 
   return recording;
+}
+
+// The database, with every journal wakeup dropped on its way to the
+// subscriber, as a lost NOTIFY would.
+function withoutWakeups(db: PgAdapter): PgAdapter {
+  return new Proxy(db, {
+    get(target, property) {
+      if (property === 'subscribe') {
+        return (channel: string, _onNotification: unknown, options: unknown) =>
+          (target.subscribe as (...args: unknown[]) => unknown)(
+            channel,
+            () => {},
+            options,
+          );
+      }
+      let value = Reflect.get(target, property, target);
+      return typeof value === 'function' ? value.bind(target) : value;
+    },
+  });
 }

@@ -3,7 +3,7 @@ const { module, test } = QUnit;
 import { basename, join } from 'path';
 import { writeFile } from 'fs/promises';
 import { PostgresChangeJournal } from '@cardstack/postgres';
-import { computeContentHash, type Querier } from '@cardstack/runtime-common';
+import { computeContentHash } from '@cardstack/runtime-common';
 import { testRealmURLFor } from './helpers/index.ts';
 import {
   OTHER_WRITER,
@@ -39,34 +39,10 @@ module(basename(import.meta.filename), function (hooks) {
     return (await realm.revisions()).length;
   }
 
-  // Opens a transaction on a connection of its own and takes its id, which
-  // holds the horizon back until `commit`.
-  async function openTransaction() {
-    let release!: () => void;
-    let released = new Promise<void>((resolve) => (release = resolve));
-    let ready!: (querier: Querier) => void;
-    let opened = new Promise<Querier>((resolve) => (ready = resolve));
-    let done = realm.db.withConnection(async (query) => {
-      await query(['BEGIN']);
-      await query(['SELECT pg_current_xact_id()']);
-      ready(query);
-      await released;
-      await query(['COMMIT']);
-    });
-    let querier = await opened;
-    return {
-      querier,
-      async commit() {
-        release();
-        await done;
-      },
-    };
-  }
-
   test('an open transaction holds back every later event until it ends', async function (assert) {
     let before = await warmUp();
     let cursor = await realm.cursor();
-    let transaction = await openTransaction();
+    let transaction = await realm.openTransaction();
     try {
       realm.start();
       await realm.write('a.txt', 'a\n');
@@ -95,7 +71,7 @@ module(basename(import.meta.filename), function (hooks) {
 
   test('an event whose transaction began first but committed last is recorded, before the newer one', async function (assert) {
     let before = await warmUp();
-    let transaction = await openTransaction();
+    let transaction = await realm.openTransaction();
     try {
       realm.start();
       // A newer transaction writes and commits while the older one is open.
