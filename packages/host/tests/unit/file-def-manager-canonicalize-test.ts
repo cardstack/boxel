@@ -592,11 +592,11 @@ module('Unit | file-def-manager canonicalize', function () {
       { filename: 'report.pdf', expected: 'application/pdf' },
       { filename: 'REPORT.PDF', expected: 'application/pdf' },
       // Audio
-      { filename: 'clip.wav', expected: 'audio/wave' },
+      { filename: 'clip.wav', expected: 'audio/wav' },
       { filename: 'song.mp3', expected: 'audio/mpeg' },
-      { filename: 'voice.aac', expected: 'audio/x-aac' },
+      { filename: 'voice.aac', expected: 'audio/aac' },
       { filename: 'track.ogg', expected: 'audio/ogg' },
-      { filename: 'lossless.flac', expected: 'audio/x-flac' },
+      { filename: 'lossless.flac', expected: 'audio/flac' },
       { filename: 'podcast.m4a', expected: 'audio/mp4' },
       { filename: 'sample.aiff', expected: 'audio/x-aiff' },
       // Video

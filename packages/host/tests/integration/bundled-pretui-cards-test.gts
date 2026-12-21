@@ -352,9 +352,14 @@ module('Integration | bundled Pret UI in cards', function (hooks) {
         'crate.glb': emptyGlb(),
         'note.wav': toneWav(),
       });
-      // Waits for the fetch only. Whether the waveform then plays depends on
-      // the browser playing the content type the realm serves for `.wav`.
-      await settledPhase(WAVEFORM);
+      // The waveform plays the fetched bytes only when the browser plays the
+      // content type the realm serves for `.wav`; otherwise it requests the
+      // URL again, outside the loader, which fails in tests.
+      assert.strictEqual(
+        await settledPhase(WAVEFORM),
+        'ready',
+        'the waveform loaded',
+      );
       await click('[data-test-pretui-model-gate]');
       assert.strictEqual(
         await settledPhase(MODEL),
