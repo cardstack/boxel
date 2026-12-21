@@ -81,12 +81,6 @@ export default defineConfig([
     },
   },
   {
-    // ESLint 9 added this rule to `eslint:recommended`, and it reports
-    // catalog code. It is off here until the catalog's code is fixed.
-    files: ['contents/**'],
-    rules: { 'no-constant-binary-expression': 'off' },
-  },
-  {
     // Node tooling: this package's own, and the catalog's scripts.
     ...NODE_GLOBALS,
     files: [
