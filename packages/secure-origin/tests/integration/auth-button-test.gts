@@ -14,6 +14,8 @@ const THEME = {
   '--boxel-button-disabled-foreground': 'rgb(129, 124, 147)',
   '--boxel-button-disabled-border': '1px solid rgb(68, 64, 81)',
   '--boxel-button-disabled-opacity': '1',
+  '--boxel-font-size-sm': '14px',
+  '--boxel-button-touch': '48px',
 };
 
 function paintTheme() {
@@ -73,6 +75,21 @@ module('Integration | AuthButton', function (hooks) {
       style('[data-test-btn] [data-test-pretui-button-label]').opacity,
       '1',
       'the label isn’t dimmed beside the spinner',
+    );
+  });
+
+  test('its label is at the small size, on a touch-tall button', async function (assert) {
+    await render(
+      <template>
+        <AuthButton @variant='primary' data-test-btn>Sign In</AuthButton>
+      </template>,
+    );
+    let button = style('[data-test-btn]');
+    assert.strictEqual(button.fontSize, '14px', 'the small button size');
+    assert.strictEqual(button.fontWeight, '600');
+    assert.true(
+      parseFloat(button.height) >= 44,
+      `at least a 44px touch target (was ${button.height})`,
     );
   });
 

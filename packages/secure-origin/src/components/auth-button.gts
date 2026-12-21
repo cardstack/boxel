@@ -3,8 +3,9 @@
 // `--boxel-button-*` variables, which the sign-in screens' themes set, over
 // Pret UI's own treatment, so the screens keep their look: a pill, the
 // heavier type, no shadow, and the theme's colors for each variant and for
-// a disabled button. A link that looks like a button is drawn by giving it
-// `@href`.
+// a disabled button. The label is set at the small size other buttons use,
+// on every auth screen alike, while the button stays touch-tall. A link that
+// looks like a button is drawn by giving it `@href`.
 import type { TemplateOnlyComponent } from '@ember/component/template-only';
 
 import { Button } from '@cardstack/pretui/components/button';
@@ -50,8 +51,8 @@ const AuthButton: TemplateOnlyComponent<Signature> = <template>
       background-color: var(--auth-btn-bg);
       color: var(--auth-btn-fg);
       box-shadow: none;
-      font: 600 var(--boxel-font);
-      font-family: inherit;
+      font-size: var(--boxel-font-size-sm);
+      font-weight: 600;
       letter-spacing: var(--boxel-lsp-xs);
     }
     .auth-btn-default {
