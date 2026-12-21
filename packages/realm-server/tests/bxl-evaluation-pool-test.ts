@@ -25,6 +25,7 @@ const RUNAWAY_REGEX = '"' + 'a'.repeat(34) + '!" | test("^(a+)+$")';
 const RUNAWAY_ALLOCATION = 'reduce range(0; 40) as $i ([0]; . + .) | length';
 
 const AUTHOR_ID = 'https://example.test/realm/Author/ada';
+const EDITOR_ID = 'https://example.test/realm/Author/grace';
 const STUCK_ID = 'https://example.test/realm/Stuck/1';
 const HUGE_ID = 'https://example.test/realm/Huge/1';
 
@@ -41,6 +42,7 @@ function card(
 ): LinkedCard {
   let defs: LinkedFields = {
     author: { type: 'linksTo' },
+    editor: { type: 'linksTo' },
     title: { type: 'contains' },
   };
   for (let [name, source] of Object.entries(fields)) {
@@ -49,22 +51,42 @@ function card(
   return {
     id,
     type: { displayName: 'Post', fields: defs },
-    fields: { author: AUTHOR_ID, title: 'Engines' },
+    fields: { author: AUTHOR_ID, editor: EDITOR_ID, title: 'Engines' },
   };
 }
 
-function reader(delayMs = 0): LinkedCardReader & { reads: string[] } {
+const authors: Record<string, string> = {
+  [AUTHOR_ID]: 'Ada',
+  [EDITOR_ID]: 'Grace',
+};
+
+// Reads each author after `delayMs`. A read of an id in `failing` rejects
+// after its own delay instead.
+function reader(
+  delayMs = 0,
+  failing: Record<string, number> = {},
+): LinkedCardReader & { reads: string[] } {
   let reads: string[] = [];
   return {
     reads,
     async read(id): Promise<LinkedCardRead> {
       reads.push(id);
-      await new Promise((r) => setTimeout(r, delayMs));
-      return id === AUTHOR_ID
-        ? { status: 'found', type: authorType, fields: { name: 'Ada' } }
+      await new Promise((r) => setTimeout(r, failing[id] ?? delayMs));
+      if (id in failing) {
+        throw new Error('the database went away');
+      }
+      return id in authors
+        ? { status: 'found', type: authorType, fields: { name: authors[id] } }
         : { status: 'not-found' };
     },
   };
+}
+
+function blockThisThread(ms: number) {
+  let until = Date.now() + ms;
+  while (Date.now() < until) {
+    // a synchronous stall, such as a long JSON parse in the worker
+  }
 }
 
 // The reason a card went over budget, or its status when it didn't.
@@ -241,6 +263,82 @@ module(basename(import.meta.filename), function (hooks) {
         },
       ],
     );
+  });
+
+  test('a stall on the worker thread is not charged to the card', async function (assert) {
+    pool = new BxlEvaluationPool({ threads: 1, timeBudgetMs: 300 });
+    let pass = pool.beginPass(reader());
+    let post = (n: number) =>
+      pass.evaluateCard({
+        card: card(
+          { shout: '.title | ascii_upcase' },
+          `https://example.test/realm/Post/${n}`,
+        ),
+        fields: ['shout'],
+        definition: 'https://example.test/realm/post/Post',
+      });
+    await post(1);
+    // The thread is ready, so this card starts now, finishes in a
+    // millisecond, and its result waits behind a stall twice the budget.
+    let evaluation = post(2);
+    // Blocking from the check phase means the timers phase runs before the
+    // poll phase that delivers the card's result.
+    await new Promise<void>((resolve) =>
+      setImmediate(() => {
+        blockThisThread(600);
+        resolve();
+      }),
+    );
+    assert.deepEqual(evaluated(await evaluation), { shout: 'ENGINES' });
+    assert.strictEqual(pool.stats().restarts, 0);
+  });
+
+  test('a read that fails a card leaves the next card reading the same link unharmed', async function (assert) {
+    pool = new BxlEvaluationPool({ threads: 1, timeBudgetMs: 300 });
+    // The author's read fails first while the editor's is still in flight.
+    let pass = pool.beginPass(reader(150, { [AUTHOR_ID]: 10 }));
+    await assert.rejects(
+      pass.evaluateCard({
+        card: card({ names: '[.author.name, .editor.name]' }),
+        fields: ['names'],
+        definition: 'https://example.test/realm/post/Post',
+      }),
+      /the database went away/,
+    );
+    let evaluation = await pass.evaluateCard({
+      card: card(
+        { editorName: '.editor.name' },
+        'https://example.test/realm/Post/2',
+      ),
+      fields: ['editorName'],
+      definition: 'https://example.test/realm/post/Post',
+    });
+    assert.deepEqual(evaluated(evaluation), { editorName: 'Grace' });
+  });
+
+  test('closing the pool fails the cards running and queued, and stops its threads', async function (assert) {
+    pool = new BxlEvaluationPool({ threads: 1, timeBudgetMs: 30_000 });
+    let pass = pool.beginPass(reader());
+    let running = pass.evaluateCard({
+      card: card({ stuck: RUNAWAY_REGEX }, STUCK_ID),
+      fields: ['stuck'],
+      definition: 'https://example.test/realm/post/Stuck',
+    });
+    let queued = pass.evaluateCard({
+      card: card({ shout: '.title | ascii_upcase' }),
+      fields: ['shout'],
+      definition: 'https://example.test/realm/post/Post',
+    });
+    while (pool.stats().busyThreads === 0) {
+      await new Promise((r) => setTimeout(r, 10));
+    }
+    let rejections = Promise.all([
+      assert.rejects(running, /pool is closed/),
+      assert.rejects(queued, /pool is closed/),
+    ]);
+    await pool.close();
+    await rejections;
+    assert.strictEqual(pool.stats().threads, 0);
   });
 
   test('reports queue wait, busy threads and over-budget cards by definition', async function (assert) {

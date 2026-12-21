@@ -551,11 +551,22 @@ So the pool enforces its own budget, by terminating the thread:
 | Compute time per card, `timeBudgetMs` | 1,000 ms | `bxl-time-budget`; the thread is terminated and replaced |
 | Heap per thread, `heapLimitMb`        | 128 MB   | `bxl-memory-budget`; the thread dies and is replaced     |
 
-- **Waiting on the reader isn't computing.** The `LinkedCardReader` runs on
-  the worker's own thread, because it reads the database; the thread asks for
-  each linked card by message. The card's clock stops while any read is
-  outstanding, so a slow database never fails a card. A change that let read
-  time count would fail cards for the database's latency.
+- **The clock is the thread's own compute.** A card's time is its thread's
+  event-loop active time since the card started
+  (`worker.performance.eventLoopUtilization()`), not wall time. The
+  `LinkedCardReader` runs on the worker's own thread, because it reads the
+  database, and the evaluating thread waits idle for each read, so a slow
+  database never fails a card. A stall on the worker's own thread doesn't
+  either: the budget timer can fire late, but it only checks the thread's
+  active time and waits again for what's left. A wall-clock timer would fail
+  a card that finished in a millisecond whenever the worker stalled past the
+  budget before reading its result. The flip side: a read that never settles
+  holds its card and thread, so the reader bounds its own waits.
+- **Every read is answered, even after its card ended.** The thread's pass
+  keeps a slot for each read it started, and a later card reading the same
+  card awaits that slot. When one read rejects and fails its card while
+  another is in flight, the pool still forwards the second answer; dropping
+  it would leave the next card awaiting it until its budget ran out.
 - **A formula run that outlasts BXL's own `maxMillis`** (2 s per run by
   default) also answers `bxl-time-budget`, without costing the thread. The
   pass rejects for it rather than keeping a `null`, as above, and
@@ -575,6 +586,9 @@ So the pool enforces its own budget, by terminating the thread:
 - **The codes are stable.** `bxl-time-budget` and `bxl-memory-budget` are
   what the card's evaluation fails with, and what telemetry and the card's
   error row carry. Rename one only with every reader of it.
+- **Close a pass in a `finally`.** Its memos live in every thread it touched
+  until it closes, and an unclosed pass's memos eventually fail some innocent
+  card with `bxl-memory-budget`.
 
 **Telemetry** goes to the `boxel:node-index` log channel as JSON lines. A card
 stopped over budget logs one `bxl-over-budget` line with its `definition`,

@@ -60,6 +60,9 @@ export type BxlCardEvaluation =
 // reads one view of the realm through its reader and shares one memo between
 // the cards it evaluates. An evaluator that spreads a pass over several
 // threads keeps one memo per thread.
+//
+// Close a pass in a `finally`: its memos live until it closes, and in the
+// pool they share a thread's heap with every card the thread evaluates.
 export interface BxlEvaluationPass {
   // Resolves with the card's field values, or with the reason the card went
   // over its budget. Rejects when the reader rejects or the evaluator fails
@@ -70,6 +73,9 @@ export interface BxlEvaluationPass {
 }
 
 export interface BxlEvaluator {
+  // Time a card spends waiting on `reader` doesn't count against its budget,
+  // so the reader bounds its own waits: a read that never settles holds its
+  // card, and the thread evaluating it, until it does.
   beginPass(reader: LinkedCardReader): BxlEvaluationPass;
 }
 
