@@ -41,7 +41,8 @@ test('a test file that reaches Pret UI through its prefix fails lint', async () 
       `export const a = () => import('@cardstack/pretui/components/select');`,
       'export const b = () => import(`@cardstack/pretui/components/${name}`);',
       `export type Kbd = typeof import('@cardstack/pretui/components/kbd');`,
-      `export { Button, type PretUISpec };`,
+      `import Helpers = require('@cardstack/pretui/helpers');`,
+      `export { Button, Helpers, type PretUISpec };`,
     ].join('\n'),
   );
   let rule = (line, ruleId) => ({ at: `${line}:${ruleId}`, relative: true });
@@ -53,6 +54,7 @@ test('a test file that reaches Pret UI through its prefix fails lint', async () 
     rule(6, '@cardstack/boxel/no-restricted-dynamic-imports'),
     rule(7, '@cardstack/boxel/no-restricted-dynamic-imports'),
     rule(8, '@cardstack/boxel/no-restricted-dynamic-imports'),
+    rule(9, 'no-restricted-imports'),
   ]);
 });
 
