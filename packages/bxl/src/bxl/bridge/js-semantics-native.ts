@@ -24,6 +24,17 @@
  * - `js_round(v)`: `Math.round(v)`, after converting `v` to a number. Halves
  *   round toward positive infinity, so `-2.5` gives `-2`.
  *
+ * Two kinds of field value aren't JSON, and follow JavaScript too:
+ *
+ * - A `Date` (`DateField`, `DateTimeField`) is truthy, and converts to a
+ *   number as its epoch milliseconds, so `js_round` of one is
+ *   `Math.round(date)`. Its string form depends on the host time zone, which
+ *   indexing and a viewer's browser don't share, so `js_string` of one, and
+ *   `js_add` with one, throw rather than give a value that varies by host.
+ * - A `bigint` (`BigIntegerField`) prints as its digits and concatenates with
+ *   a string, adds to another `bigint`, and throws where JavaScript throws a
+ *   `TypeError`: added to a number and passed to `Math.round`.
+ *
  * The values arrive through the card-input view, whose arrays and objects are
  * proxies, so the conversions read elements explicitly instead of handing the
  * value to `String()` and trusting the proxy to answer `toString`.
@@ -32,9 +43,21 @@ import {
   type BareNativeFilter,
   wrapBareNativeFilters,
 } from '../../jqtools/evaluate/filters/lib/nativeFilter.ts';
+import { JqEvaluateError } from '../../jqtools/errors.ts';
+
+// By brand rather than `instanceof`, so a Date from another realm counts.
+function isDate(value: unknown): value is Date {
+  return Object.prototype.toString.call(value) === '[object Date]';
+}
 
 /** ECMAScript ToString over BXL values. */
 function jsString(value: unknown): string {
+  if (isDate(value)) {
+    throw new JqEvaluateError(
+      "a Date's JavaScript string form depends on the host time zone, so it " +
+        'has no reproducible value',
+    );
+  }
   if (Array.isArray(value)) {
     // Array.prototype.join: null and undefined elements print as "".
     let out = '';
@@ -55,14 +78,24 @@ function jsString(value: unknown): string {
   return String(value);
 }
 
-/** ECMAScript ToPrimitive with no hint: arrays and objects via toString. */
-function jsPrimitive(value: unknown): unknown {
+/**
+ * ECMAScript ToPrimitive: arrays and objects via toString, and a Date via
+ * valueOf under the number hint, via toString otherwise.
+ */
+function jsPrimitive(value: unknown, hint: 'default' | 'number'): unknown {
+  if (hint === 'number' && isDate(value)) {
+    return value.getTime();
+  }
   return value !== null && typeof value === 'object' ? jsString(value) : value;
 }
 
-/** ECMAScript ToNumber over BXL values. */
+/** ECMAScript ToNumber over BXL values, which refuses a bigint. */
 function jsNumber(value: unknown): number {
-  return Number(jsPrimitive(value));
+  const primitive = jsPrimitive(value, 'number');
+  if (typeof primitive === 'bigint') {
+    throw new JqEvaluateError('Cannot convert a BigInt value to a number');
+  }
+  return Number(primitive);
 }
 
 const bareNativeFilters: Record<string, BareNativeFilter> = {
@@ -73,11 +106,19 @@ const bareNativeFilters: Record<string, BareNativeFilter> = {
     yield jsString(value);
   },
   *'js_add/2'(_input, left, right) {
-    const a = jsPrimitive(left);
-    const b = jsPrimitive(right);
-    yield typeof a === 'string' || typeof b === 'string'
-      ? jsString(a) + jsString(b)
-      : jsNumber(a) + jsNumber(b);
+    const a = jsPrimitive(left, 'default');
+    const b = jsPrimitive(right, 'default');
+    if (typeof a === 'string' || typeof b === 'string') {
+      yield jsString(a) + jsString(b);
+    } else if (typeof a === 'bigint' && typeof b === 'bigint') {
+      yield a + b;
+    } else if (typeof a === 'bigint' || typeof b === 'bigint') {
+      throw new JqEvaluateError(
+        'Cannot mix BigInt and other types, use explicit conversions',
+      );
+    } else {
+      yield jsNumber(a) + jsNumber(b);
+    }
   },
   *'js_round/1'(_input, value) {
     yield Math.round(jsNumber(value));

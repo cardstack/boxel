@@ -588,12 +588,24 @@ string, and Excel's `ROUND` rounds `-2.5` to `-3` where `Math.round` gives
 - They read arrays and objects element by element instead of calling
   `String()` on them, because a card's arrays and objects reach them as
   `materializeCardInput` proxies.
+- `LOWERCASE_BXL_HELPERS` in `readable-syntax.ts` lists them, so they
+  dispatch as helpers and take `,` or `;` between arguments. Without that
+  entry a comma is jq's operator: `js_add(a, b)` fails as `js_add/1`, and
+  `js_truthy(a, b)` silently emits two values.
+- Two field values aren't JSON and reach them raw: a `Date` (`DateField`,
+  `DateTimeField`) and a `bigint` (`BigIntegerField`). Both follow
+  JavaScript. A `Date` converts to its epoch milliseconds for `js_round`, but
+  its string form depends on the host time zone, so `js_string` and `js_add`
+  throw on one rather than give a value that varies between indexing and the
+  browser. A `bigint` throws JavaScript's `TypeError` messages where
+  JavaScript does: added to a number, or passed to `js_round`.
 - BXL has no `undefined`, so a value JavaScript read as `undefined` arrives as
   `null` and coerces as `null` does (`"null"`, `0`). The translator has to
   account for that where the two differ.
 - Their coverage cases (`tests/unit/fixtures/function-coverage/js-semantics.ts`)
-  compute every expected value by running the JavaScript operator on the same
-  input. Keep it that way: a case written down from what the helper returned
+  compute every expected value, or the error expected, by running the
+  JavaScript operator on the same input. The `Date` refusals are the one
+  written-down exception. Keep it that way: a case written down from what the helper returned
   would ratify a divergence from JavaScript, which is the one defect these
   helpers exist to prevent.
 
