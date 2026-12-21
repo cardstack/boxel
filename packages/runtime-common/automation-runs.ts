@@ -747,9 +747,9 @@ export const UNRELEASED_RUN_HOLD_SECONDS = 60 * 60;
 // it for AI, plain and batched: a request is charged as it finishes and a
 // batch once it ends, and from then the balance shows it (ADR 067 §1.2).
 // What its admission recorded covers its AI with an estimate from its
-// automation's past runs (`ai_hold_credits`, 0 with no history). Once the
-// run has spent that estimate, it also holds what it has spent and reserved
-// past it, since each reservation from then is checked against the balance
+// automation's past runs (`ai_hold_credits`, 0 with no history). It also
+// holds what it has spent and reserved past that estimate, since each
+// reservation that goes past it is checked against the balance
 // (`reserveRunAICreditsWithinBalance`); a request whose cost couldn't be
 // learned adds its reservation to `ai_credits_spent` but charges nothing, so
 // the hold keeps covering it. A run admitted before runs recorded an estimate
@@ -770,7 +770,7 @@ export async function creditsHeldByRunsInFlight(
 // What a run aliased `r`, joined to its ledger AI charges as `ai`, holds
 // before the floor at 0 (see `creditsHeldByRunsInFlight`).
 const RUN_HOLD = [
-  '(r.cost_ceiling_credits + CASE WHEN r.ai_hold_credits IS NOT NULL AND r.ai_credits_spent >= r.ai_hold_credits THEN r.ai_credits_spent + r.ai_credits_reserved - r.ai_hold_credits ELSE 0 END - COALESCE(ai.charged, 0))',
+  '(r.cost_ceiling_credits + CASE WHEN r.ai_hold_credits IS NOT NULL THEN GREATEST(r.ai_credits_spent + r.ai_credits_reserved - r.ai_hold_credits, 0) ELSE 0 END - COALESCE(ai.charged, 0))',
 ] as Expression;
 
 // Credits held, and how many runs hold them.

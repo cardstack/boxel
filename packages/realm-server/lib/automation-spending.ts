@@ -48,12 +48,14 @@ import { currentPricing, type Pricing } from './pricing.ts';
 //    caps, plus a pessimistic estimate of its AI from the automation's past
 //    runs (`aiHoldEstimate`), never below the configured floor. The AI
 //    spending cap is a limit, not what runs spend, so it isn't held
-//    (ADR 067 §1.2). Once a run has spent its estimate, 0 with no history,
-//    each AI request and batch checks the balance under the same lock when
-//    it reserves (`reserveRunAICreditsWithinBalance`), and the run's hold
-//    grows by what it reserves. A batch is billed only when it ends, after its run has
-//    stopped holding, so until then it holds what it reserved
-//    (`creditsHeldByUnsettledAIBatches`), no more than its run's estimate.
+//    (ADR 067 §1.2). An AI request or batch that takes what the run has
+//    spent and reserved past its estimate, 0 with no history, checks the
+//    balance under the same lock when it reserves
+//    (`reserveRunAICreditsWithinBalance`), and the run's hold grows by the
+//    part past it. A later pass holds at least what the run has already
+//    spent and reserved. A batch is billed only when it ends, after its run
+//    has stopped holding, so until then it holds what it reserved
+//    (`creditsHeldByUnsettledAIBatches`).
 //    This check comes first, so a refusal for a cap means the balance was
 //    enough, and admission can tell the automation is no longer waiting for
 //    credits.
@@ -304,10 +306,31 @@ async function spendingRefusal(
     automationId,
     ceilingCaps.aiCredits,
   );
-  let { ceiling, minimum } = minimumBalance(ceilingCaps, aiHold, prices);
   let user = await getUserByMatrixUserId(dbAdapter, actsAs);
 
   return await dbAdapter.withUserCostLock(actsAs, async () => {
+    // A later pass of a run holds at least what the run has already spent
+    // and reserved on AI, its batches' reservations included, so its hold
+    // covers its own batches and they don't hold beside it. What the ledger
+    // has charged the run is already out of the balance, so the pass needs
+    // only the rest.
+    let passHold = aiHold;
+    let charged = 0;
+    if (run) {
+      let current = await getAutomationRun(dbAdapter, run.id);
+      let committed = current
+        ? current.aiCreditsSpent + current.aiCreditsReserved
+        : 0;
+      if (committed > (passHold ?? 0)) {
+        passHold = Math.ceil(committed);
+      }
+      charged = await aiCreditsChargedToRun(querier, run.id);
+    }
+    let { ceiling, minimum } = minimumBalance(ceilingCaps, passHold, prices);
+    minimum = Math.max(
+      minimum - charged,
+      prices.values.minimumBalanceFloorCredits,
+    );
     let balance = user ? await sumUpAvailableCredits(dbAdapter, user.id) : 0;
     let held =
       (await creditsHeldByRunsInFlight(querier, {
@@ -316,9 +339,7 @@ async function spendingRefusal(
       })) +
       (await creditsHeldByUnsettledAIBatches(querier, {
         actsAs,
-        // The pass's estimate covers the run's own batches, so they don't
-        // hold beside it. With no estimate, its hold doesn't cover them.
-        excludeRunId: aiHold !== null ? run?.id : undefined,
+        excludeRunId: run?.id,
       }));
     if (balance - held < minimum) {
       // A run's message reaches the run's row and log, which every direct
@@ -345,7 +366,7 @@ async function spendingRefusal(
         return capRefusal;
       }
     }
-    await hold?.(ceiling, aiHold);
+    await hold?.(ceiling, passHold);
     return undefined;
   });
 }
@@ -573,18 +594,20 @@ function refuse(
 }
 
 // Reserves `credits` on the run's AI spending cap
-// (`reserveAutomationRunAICredits`). Once a run has spent the estimate of its
-// AI its admission held (`aiHoldCredits`, 0 with no history), each further
-// reservation first checks, under the cost lock of the person it acts as,
-// that their balance covers it: their balance, less what their runs in flight
-// (this run's reservations past its estimate included) and their unsettled
-// batches hold, must be at least `credits`. The reservation then adds to the
-// run's hold, so two can't both pass on one request's worth of balance, and
-// a run that spends far past its estimate, such as a script stuck in a loop,
-// stops at the balance rather than at its cap. Before then, the estimate
-// covers its reservations. A run admitted without a hold (no spending check
-// made, as with no pricing) or before runs recorded an estimate reserves on
-// its cap alone.
+// (`reserveAutomationRunAICredits`). A run's admission held an estimate of its
+// AI (`aiHoldCredits`, 0 with no history). A reservation that takes what the
+// run has spent and reserved past that estimate first checks, under the cost
+// lock of the person it acts as, that their balance covers the part past it:
+// their balance, less what their runs in flight (this run's spending and
+// reservations past its estimate included) and their unsettled batches hold,
+// must be at least that part. The reservation then adds to the run's hold, so
+// two can't both pass on one request's worth of balance, and a run that
+// spends far past its estimate, such as a script stuck in a loop or a batch
+// far larger than its history, stops at the balance rather than at its cap.
+// The run is read under the lock, so requests reserved together can't each
+// pass as fitting the estimate. A run admitted without a hold (no spending
+// check made, as with no pricing) or before runs recorded an estimate
+// reserves on its cap alone.
 export async function reserveRunAICreditsWithinBalance(
   dbAdapter: DBAdapter,
   {
@@ -606,27 +629,48 @@ export async function reserveRunAICreditsWithinBalance(
       attempt !== undefined ? { attempt } : {},
     );
   let run = await getAutomationRun(dbAdapter, runId);
-  if (
-    !run ||
-    run.costCeilingCredits === null ||
-    run.aiHoldCredits === null ||
-    run.aiCreditsSpent < run.aiHoldCredits
-  ) {
+  if (!run || run.costCeilingCredits === null || run.aiHoldCredits === null) {
     return await reserve();
   }
   let { actsAs } = run;
   let user = await getUserByMatrixUserId(dbAdapter, actsAs);
   let querier = dbAdapterQuerier(dbAdapter);
   return await dbAdapter.withUserCostLock(actsAs, async () => {
+    let current = await getAutomationRun(dbAdapter, runId);
+    if (!current || current.aiHoldCredits === null) {
+      return await reserve();
+    }
+    let pastEstimate = Math.min(
+      credits,
+      current.aiCreditsSpent +
+        current.aiCreditsReserved +
+        credits -
+        current.aiHoldCredits,
+    );
+    if (pastEstimate <= 0) {
+      return await reserve();
+    }
     let available =
       (user ? await sumUpAvailableCredits(dbAdapter, user.id) : 0) -
       (await creditsHeldByRunsInFlight(querier, { actsAs })) -
       (await creditsHeldByUnsettledAIBatches(querier, { actsAs }));
-    if (available < credits) {
+    if (available < pastEstimate) {
       return { kind: 'insufficient-credits' as const, available };
     }
     return await reserve();
   });
+}
+
+// What the ledger has charged a run for its AI, plain and batched.
+async function aiCreditsChargedToRun(
+  querier: Querier,
+  runId: string,
+): Promise<number> {
+  let [row] = await querier([
+    "SELECT COALESCE(-SUM(credit_amount), 0) AS charged FROM credits_ledger WHERE charge_kind IN ('ai', 'batched_ai') AND run_id =",
+    param(runId),
+  ] as Expression);
+  return Number(row?.charged ?? 0);
 }
 
 // The refusal of an AI request or batch whose reservation the balance
@@ -654,7 +698,8 @@ export const AI_HOLD_FACTOR = 2;
 //
 // The cap is the most a run's AI may cost, not what it costs, so holding it
 // held hundreds of times what runs spend. A run can spend more than its
-// estimate, up to its cap; what the balance doesn't cover then goes unpaid.
+// estimate, up to its cap, as far as the balance covers it
+// (`reserveRunAICreditsWithinBalance`).
 export async function aiHoldEstimate(
   querier: Querier,
   automationId: RealmResourceIdentifier,

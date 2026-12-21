@@ -486,9 +486,10 @@ their other runs' checks, and in order:
    - a run holds its ceiling, less the AI the ledger has charged it (its
      `ai` and `batched_ai` rows), since each AI request is charged as it
      finishes and each batch once it ends, and both are then out of the
-     balance. Once a run's `ai_credits_spent` reaches its `ai_hold_credits`,
-     it also holds what it has spent and reserved past the estimate, so its
-     hold grows with each checked reservation; a request whose cost couldn't
+     balance. It also holds what it has spent and reserved past its
+     `ai_hold_credits` (`ai_credits_spent + ai_credits_reserved` beyond it),
+     so its hold grows with each reservation past the estimate, each of
+     which is checked against the balance; a request whose cost couldn't
      be learned adds its reservation to `ai_credits_spent` but charges
      nothing, so the hold keeps covering it;
    - a hold counts from admission until `chargeAutomationRun` releases it
@@ -509,11 +510,10 @@ their other runs' checks, and in order:
    is billed to (the balance) and, unless a Run now submitted it, against its
    automation (the caps). While its run's own hold still counts, that hold
    covers the batch, so the batch holds nothing then. A run's batches
-   together hold no more than its `ai_hold_credits` while it hasn't spent
-   that. The
-   admission of the run's own next pass leaves its batches out of the
-   balance check when it holds an estimate, which covers them, and counts
-   them when it doesn't. The credit caps check leaves them out
+   together hold no more than its `ai_hold_credits` while what it has spent
+   and reserved is within that. The admission of the run's own next pass
+   leaves its batches out of the balance check, since the pass holds at
+   least what the run has spent and reserved. The credit caps check leaves them out
    (`excludeRunId`): they are part of the run that check already let start
    (ADR 067 §1.3). A row with no `reserved_credits` holds
    the reservation its run's row names (`ai_reservations`), or failing that

@@ -3997,7 +3997,7 @@ module(basename(import.meta.filename), function (hooks) {
       assert.strictEqual(fits.kind, 'reserved', 'one the balance covers isn’t');
     });
 
-    test('a run holds twice the most its automation’s recent runs spent on AI, no more than its AI spending cap, and its batches hold no more than that', async function (assert) {
+    test('a run holds twice the most its automation’s recent runs spent on AI, no more than its AI spending cap, and checks the balance for what it reserves past that', async function (assert) {
       await switchOn(BATCHED);
       let hold = Math.ceil(
         runCostCeiling({ ...BATCHED_CAPS, aiCredits: 0 }, testPricing())
@@ -4035,8 +4035,8 @@ module(basename(import.meta.filename), function (hooks) {
         'the run holds its compute and network and the estimate',
       );
 
-      // Its reservations don't add to its hold, and its batches between
-      // passes hold no more than the estimate.
+      // What it reserves within the estimate doesn't add to its hold, and
+      // its batches between passes hold what they reserved.
       let querier = dbAdapterQuerier(dbAdapter);
       let runsHeld = () =>
         creditsHeldByRunsInFlight(querier, {
@@ -4044,21 +4044,38 @@ module(basename(import.meta.filename), function (hooks) {
           excludeRunId: randomUUID(),
         });
       let before = await runsHeld();
-      await reserveAI(run, 3_000);
+      await reserveAI(run, 300);
       assert.strictEqual(
         await runsHeld(),
         before,
-        'a run with an estimate holds it, whatever its requests reserve',
+        'a reservation within the estimate is covered by it',
       );
-      await submittedBatch(run, 3_000);
+      await submittedBatch(run, 300);
       await query(dbAdapter, [
         'UPDATE automation_runs SET credit_hold_released_at = now() WHERE id =',
         param(run.id),
       ]);
       assert.strictEqual(
         await creditsHeldByUnsettledAIBatches(querier, { actsAs: OWNER }),
-        500,
-        'the run’s batches hold its estimate, not their whole reservations',
+        300,
+        'the run’s batch holds what it reserved',
+      );
+
+      // A batch far past the estimate is checked against the balance before
+      // anything the run reserved has settled.
+      await query(dbAdapter, [
+        "UPDATE automation_runs SET state = 'running', credit_hold_released_at = NULL WHERE id =",
+        param(run.id),
+      ]);
+      let tooBig = await reserveRunAICreditsWithinBalance(dbAdapter, {
+        runId: run.id,
+        credits: 50_000,
+        cap: 10_000_000,
+      });
+      assert.strictEqual(
+        tooBig.kind,
+        'insufficient-credits',
+        'a reservation past the estimate stops at the balance, though the run has spent nothing',
       );
 
       // An AI spending cap below twice the history bounds the estimate.
@@ -4074,8 +4091,8 @@ module(basename(import.meta.filename), function (hooks) {
         300,
       );
 
-      // Once the run has spent its estimate, what it reserves past it adds
-      // to its hold, and each reservation checks the balance.
+      // Once the run has spent and reserved past its estimate, what is past
+      // it adds to its hold, and each reservation checks the balance.
       await query(dbAdapter, [
         "UPDATE automation_runs SET state = 'running', credit_hold_released_at = NULL WHERE id =",
         param(run.id),
@@ -4113,7 +4130,7 @@ module(basename(import.meta.filename), function (hooks) {
       ]);
       assert.strictEqual(
         await creditsHeldByUnsettledAIBatches(querier, { actsAs: OWNER }),
-        3_000,
+        300,
         'and its batches hold their whole reservations',
       );
     });
@@ -4165,6 +4182,17 @@ module(basename(import.meta.filename), function (hooks) {
         'UPDATE ai_batches SET reserved_credits = 900 WHERE run_id =',
         param(waiting.id),
       ]);
+      await query(dbAdapter, [
+        'UPDATE automation_runs SET ai_credits_reserved = 900 WHERE id =',
+        param(waiting.id),
+      ]);
+      // Another run finished meanwhile, so the next pass has an estimate,
+      // 200, below the batch.
+      let finished = await newRun(BATCHED, { trigger: 'nightly' });
+      await query(dbAdapter, [
+        "UPDATE automation_runs SET state = 'complete', finished_at = now(), ai_credits_spent = 100 WHERE id =",
+        param(finished.id),
+      ]);
       let querier = dbAdapterQuerier(dbAdapter);
       assert.strictEqual(
         await creditsHeldByUnsettledAIBatches(querier, { actsAs: OWNER }),
@@ -4191,6 +4219,11 @@ module(basename(import.meta.filename), function (hooks) {
         result.state,
         'complete',
         `the resuming run is admitted on its minimum plus its batch: ${JSON.stringify(result)}`,
+      );
+      assert.strictEqual(
+        (await getAutomationRun(dbAdapter, waiting.id))?.aiHoldCredits,
+        900,
+        'the pass holds its batch, not the smaller estimate',
       );
 
       // A batch of another run of the same payer still holds against a new

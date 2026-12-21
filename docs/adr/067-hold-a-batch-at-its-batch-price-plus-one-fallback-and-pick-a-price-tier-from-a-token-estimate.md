@@ -49,28 +49,31 @@ of them spent anything. Its minimum balance MUST be that estimate plus the
 most its compute and network can cost, never below the floor. The run MUST
 record the estimate.
 
-While the run has spent less than its estimate, its hold MUST NOT grow with
-what its AI requests and batches reserve, and its unsettled batches together
-MUST hold no more than the estimate. Once it has spent its estimate, each AI
-request and batch MUST, under the cost lock of the person the run acts as,
-check that their balance, less what their runs in flight and unsettled
-batches hold, covers its worst case, and MUST be refused when it doesn't.
-The run's hold MUST then count what it has spent and reserved past the
-estimate, and its batches MUST hold their whole reservations.
+While what the run has spent and reserved on AI is within its estimate, its
+hold MUST NOT grow with what its AI requests and batches reserve, and its
+unsettled batches together MUST hold no more than the estimate. An AI
+request or batch whose reservation takes the run's spending and
+reservations past its estimate MUST, under the cost lock of the person the
+run acts as, read the run and check that their balance, less what their
+runs in flight and unsettled batches hold, covers the part past the
+estimate, and MUST be refused when it doesn't. The run's hold MUST count
+what it has spent and reserved past the estimate, and its batches MUST then
+hold their whole reservations. A later pass of the run MUST hold at least
+what the run has already spent and reserved on AI, less what the ledger has
+charged it, even when its estimate is lower.
 
 A run's hold MUST be reduced by what the ledger has charged it for AI, plain
 and batched. A run admitted before runs recorded an estimate MUST keep the
 hold it was admitted with, which covers its AI spending cap, with no balance
 check on its reservations. The AI spending cap still bounds what a run's AI
-may cost, and the switch-on estimate still prices a run at it.
+may cost. The switch-on estimate MUST price each run's AI at the same
+estimate, or at the cap before any run has spent on AI.
 
 ### 1.3. A run's own batches hold once
 
 The admission of a run's pass MUST NOT count the run's own unsettled batches
-against its payer's balance when the pass holds an estimate of its AI, since
-the estimate covers them. A pass with no estimate MUST count them, since its
-minimum balance doesn't cover them; once it holds, its hold counts them in
-their place.
+against its payer's balance, since the pass holds at least what the run has
+spent and reserved, its batches' reservations included.
 
 The admission MUST NOT count those batches against its automation's daily
 and monthly credit caps. The cap check counts what other runs hold, not the
