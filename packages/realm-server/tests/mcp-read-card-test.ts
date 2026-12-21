@@ -133,7 +133,7 @@ module(basename(import.meta.filename), function (hooks) {
     let { tools } = await client.listTools();
     for (let [name, title] of [
       [READ_CARD_TOOL_NAME, 'Read a card'],
-      [FETCH_TOOL_NAME, 'Fetch a card or file'],
+      [FETCH_TOOL_NAME, 'Fetch a file'],
     ]) {
       let tool = tools.find((listed) => listed.name === name);
       assert.ok(tool, `${name} is listed`);
@@ -142,7 +142,7 @@ module(basename(import.meta.filename), function (hooks) {
     }
   });
 
-  test('a card whose index row records an error is answered with the error', async function (assert) {
+  test('a card whose index row records an error is answered with the error, and fetch reads its file as saved', async function (assert) {
     let owner = '@mcp-read-errored:localhost';
     await permit({ [owner]: ['read'] });
     await dbAdapter.execute(
@@ -172,12 +172,12 @@ module(basename(import.meta.filename), function (hooks) {
 
     let fetched = await callTool(client, FETCH_TOOL_NAME, { id: CARD });
     assert.notOk(fetched.isError);
-    let { text, metadata } = fetched.structuredContent as {
+    let { id, text } = fetched.structuredContent as {
+      id: string;
       text: string;
-      metadata: { error?: unknown };
     };
-    assert.true(text.includes('"Mango"'), 'the stored file');
-    assert.ok(metadata.error, 'with the error');
+    assert.strictEqual(id, `${CARD}.json`, "the card's file");
+    assert.true(text.includes('"Mango"'), 'as saved');
   });
 
   test('fetches a module as its text, and an image as its metadata alone', async function (assert) {
@@ -217,7 +217,7 @@ module(basename(import.meta.filename), function (hooks) {
     assert.strictEqual(
       imageMetadata.etag,
       computeContentHash(PNG),
-      'its version, though its bytes were not read',
+      'its version',
     );
   });
 

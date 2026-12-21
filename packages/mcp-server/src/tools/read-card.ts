@@ -53,7 +53,7 @@ export const readCardTool: McpTool = {
       'to fix it. After writing the card, pass the writeId the write ' +
       'answered as `afterWrite`: the read waits up to 5 seconds for the ' +
       'write to index, and `check` says how it went, as `boxel_check` ' +
-      'answers it. Use `fetch` for a file that is not a card.',
+      "answers it. Use `fetch` for a file, or for a card's `.json` file as it is saved.",
     inputSchema: {
       type: 'object',
       properties: {

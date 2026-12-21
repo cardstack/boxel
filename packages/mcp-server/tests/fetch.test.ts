@@ -1,6 +1,6 @@
-// `fetch` with a fake `RealmAccess`: a card, a module's text, an image's
-// metadata, a card in an error state, text cut to the size limit, and how it
-// passes a refusal on.
+// `fetch` with a fake `RealmAccess`: a card's `.json` file as saved, a
+// module's text, an image's metadata, text cut to the size limit, and how it
+// passes a refusal on. It reads the file, never the card the index holds.
 
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
@@ -23,17 +23,6 @@ const REALM = 'https://boxel.example/u/notes/';
 const CARD = `${REALM}Person/mango`;
 const MODULE = `${REALM}person.gts`;
 const IMAGE = `${REALM}photo.png`;
-
-const CARD_RESOURCE = {
-  id: CARD,
-  type: 'card',
-  attributes: { firstName: 'Mango', cardTitle: 'Mango' },
-  meta: {
-    adoptsFrom: { module: '../person', name: 'Person' },
-    realmURL: REALM,
-    version: 'content-hash-1',
-  },
-};
 
 const MODULE_SOURCE = `import { CardDef } from '@cardstack/base/card-api';
 export class Person extends CardDef {
@@ -59,15 +48,25 @@ function fileMeta(url: string, name: string, contentType: string): CardRead {
   };
 }
 
+interface Seen {
+  fileReads: { url: string; maxBytes?: number }[];
+  cardReads: string[];
+}
+
+function seeing(): Seen {
+  return { fileReads: [], cardReads: [] };
+}
+
+// The realm's files, by URL, and the index's entries, which only a binary
+// file cut at the size limit asks for, for its content hash.
 function answering(
-  cards: Record<string, CardRead | RealmRefusal>,
-  files: Record<string, SourceFile | RealmRefusal> = {},
-  seen: { fileReads: { url: string; maxBytes?: number }[] } = {
-    fileReads: [],
-  },
+  files: Record<string, SourceFile | RealmRefusal>,
+  cards: Record<string, CardRead | RealmRefusal> = {},
+  seen: Seen = seeing(),
 ): RealmAccess {
   return realmAccessWith({
     async readCard({ url }) {
+      seen.cardReads.push(url);
       return (
         cards[url] ?? { refused: 'not-found', message: `no card at ${url}` }
       );
@@ -99,35 +98,51 @@ test('is served, needing boxel:read, read-only and honestly annotated', () => {
   assert.equal(fetchTool.scope, 'boxel:read');
   let { definition } = fetchTool;
   assert.equal(definition.name, FETCH_TOOL_NAME);
-  assert.equal(definition.title, 'Fetch a card or file');
+  assert.equal(definition.title, 'Fetch a file');
   assert.equal(definition.annotations?.readOnlyHint, true);
   assert.equal(definition.annotations?.destructiveHint, false);
   assert.deepEqual(definition.inputSchema.required, ['id']);
 });
 
-test('a card is its JSON, titled by its title, with both versions in its metadata', async () => {
+test("a card's URL is its .json file as saved, and the index isn't asked", async () => {
+  let stored = JSON.stringify({
+    data: {
+      attributes: { firstName: 'Mango' },
+      meta: { adoptsFrom: { module: '../person', name: 'Person' } },
+    },
+  });
+  let seen = seeing();
   let result = await call(
     { id: CARD },
-    answering({
-      [CARD]: { document: { data: CARD_RESOURCE }, etag: 'W/"index-1"' },
-    }),
+    answering(
+      {
+        [CARD]: {
+          url: `${CARD}.json`,
+          content: stored,
+          contentType: 'application/json',
+          version: 'content-hash-1',
+        },
+      },
+      {},
+      seen,
+    ),
   );
   assert.equal(result.isError, undefined);
   assert.deepEqual(result.structuredContent, {
-    id: CARD,
-    title: 'Mango',
-    url: CARD,
-    text: JSON.stringify(CARD_RESOURCE),
-    metadata: { etag: 'W/"index-1"', contentVersion: 'content-hash-1' },
+    id: `${CARD}.json`,
+    title: 'mango.json',
+    url: `${CARD}.json`,
+    text: stored,
+    metadata: { etag: 'content-hash-1', contentType: 'application/json' },
   });
+  assert.deepEqual(seen.cardReads, [], 'the card the index holds is not read');
 });
 
 test('a module is its text, with its version as its etag and its media type', async () => {
-  let seen = { fileReads: [] as { url: string; maxBytes?: number }[] };
+  let seen = seeing();
   let result = await call(
     { id: MODULE },
     answering(
-      { [MODULE]: fileMeta(MODULE, 'person.gts', 'text/x-glimmer') },
       {
         [MODULE]: {
           url: MODULE,
@@ -136,6 +151,7 @@ test('a module is its text, with its version as its etag and its media type', as
           version: 'content-hash-2',
         },
       },
+      {},
       seen,
     ),
   );
@@ -157,11 +173,24 @@ test('a module is its text, with its version as its etag and its media type', as
   );
 });
 
-test('an image is its metadata alone, its content hash as its etag, and its bytes are never read', async () => {
-  let seen = { fileReads: [] as { url: string; maxBytes?: number }[] };
+test('an image is its metadata alone, with its version as its etag', async () => {
+  let seen = seeing();
   let result = await call(
     { id: IMAGE },
-    answering({ [IMAGE]: fileMeta(IMAGE, 'photo.png', 'image/png') }, {}, seen),
+    answering(
+      {
+        [IMAGE]: {
+          url: IMAGE,
+          content: 'iVBORw0KGgo=',
+          encoding: 'base64',
+          contentType: 'image/png',
+          version: 'hash-of-photo.png',
+          size: 2048,
+        },
+      },
+      {},
+      seen,
+    ),
   );
   assert.equal(result.isError, undefined);
   assert.deepEqual(result.structuredContent, {
@@ -176,7 +205,32 @@ test('an image is its metadata alone, its content hash as its etag, and its byte
       binary: true,
     },
   });
-  assert.equal(seen.fileReads.length, 0);
+  assert.deepEqual(seen.cardReads, []);
+});
+
+test('an image cut at the size limit takes its etag from its metadata', async () => {
+  let result = await call(
+    { id: IMAGE },
+    answering(
+      {
+        [IMAGE]: {
+          url: IMAGE,
+          content: 'iVBORw0KGgo=',
+          encoding: 'base64',
+          contentType: 'image/png',
+          truncated: true,
+          size: 90_000,
+        },
+      },
+      { [IMAGE]: fileMeta(IMAGE, 'photo.png', 'image/png') },
+    ),
+  );
+  let { metadata } = result.structuredContent as {
+    metadata: Record<string, unknown>;
+  };
+  assert.equal(metadata.etag, 'hash-of-photo.png');
+  assert.equal(metadata.size, 90_000);
+  assert.equal(metadata.binary, true);
 });
 
 test('an SVG image is text, and is read', async () => {
@@ -184,17 +238,14 @@ test('an SVG image is text, and is read', async () => {
   let svg = '<svg xmlns="http://www.w3.org/2000/svg"><circle r="4"/></svg>';
   let result = await call(
     { id: url },
-    answering(
-      { [url]: fileMeta(url, 'logo.svg', 'image/svg+xml') },
-      {
-        [url]: {
-          url,
-          content: svg,
-          contentType: 'image/svg+xml',
-          version: 'svg-1',
-        },
+    answering({
+      [url]: {
+        url,
+        content: svg,
+        contentType: 'image/svg+xml',
+        version: 'svg-1',
       },
-    ),
+    }),
   );
   let value = result.structuredContent as {
     text: string;
@@ -209,18 +260,15 @@ test('a file the read answers as base64 is its metadata alone, with its version 
   let url = `${REALM}data.bin`;
   let result = await call(
     { id: url },
-    answering(
-      { [url]: fileMeta(url, 'data.bin', 'application/x-thing') },
-      {
-        [url]: {
-          url,
-          content: 'AAEC',
-          encoding: 'base64',
-          contentType: 'application/x-thing',
-          version: 'v',
-        },
+    answering({
+      [url]: {
+        url,
+        content: 'AAEC',
+        encoding: 'base64',
+        contentType: 'application/x-thing',
+        version: 'v',
       },
-    ),
+    }),
   );
   let value = result.structuredContent as {
     text: string;
@@ -232,16 +280,11 @@ test('a file the read answers as base64 is its metadata alone, with its version 
   assert.equal(value.metadata.etag, 'v');
 });
 
-test('a card in an error state is its stored file, with the error in its metadata', async () => {
+test('a card that failed to index is still its file as saved', async () => {
   let stored = JSON.stringify({ data: { attributes: { firstNme: 'Mango' } } });
   let result = await call(
     { id: CARD },
     answering(
-      {
-        [CARD]: {
-          cardError: { status: 500, message: 'firstNme is not a field' },
-        },
-      },
       {
         [CARD]: {
           url: `${CARD}.json`,
@@ -250,37 +293,35 @@ test('a card in an error state is its stored file, with the error in its metadat
           version: 'content-hash-3',
         },
       },
-    ),
-  );
-  assert.equal(result.isError, undefined);
-  assert.deepEqual(result.structuredContent, {
-    id: CARD,
-    title: 'mango',
-    url: CARD,
-    text: stored,
-    metadata: {
-      etag: 'content-hash-3',
-      contentType: 'application/json',
-      error: { status: 500, message: 'firstNme is not a field' },
-    },
-  });
-});
-
-test('a file the card read does not know is still read', async () => {
-  let url = `${REALM}notes/readme.md`;
-  let result = await call(
-    { id: url },
-    answering(
-      {},
       {
-        [url]: {
-          url,
-          content: '# Notes\n',
-          contentType: 'text/markdown',
-          version: 'v1',
+        [CARD]: {
+          cardError: { status: 500, message: 'firstNme is not a field' },
         },
       },
     ),
+  );
+  assert.equal(result.isError, undefined);
+  let value = result.structuredContent as {
+    text: string;
+    metadata: Record<string, unknown>;
+  };
+  assert.equal(value.text, stored);
+  assert.equal(value.metadata.etag, 'content-hash-3');
+  assert.equal('error' in value.metadata, false, 'the index is not asked');
+});
+
+test('a Markdown file is its text', async () => {
+  let url = `${REALM}notes/readme.md`;
+  let result = await call(
+    { id: url },
+    answering({
+      [url]: {
+        url,
+        content: '# Notes\n',
+        contentType: 'text/markdown',
+        version: 'v1',
+      },
+    }),
   );
   assert.equal(result.isError, undefined);
   assert.equal(
@@ -297,17 +338,14 @@ test('text over the size limit is cut to fit, between characters, and marked tru
   let report: McpCallReport = {};
   let result = await call(
     { id: MODULE },
-    answering(
-      { [MODULE]: fileMeta(MODULE, 'person.gts', 'text/x-glimmer') },
-      {
-        [MODULE]: {
-          url: MODULE,
-          content,
-          contentType: 'text/x-glimmer',
-          version: 'v',
-        },
+    answering({
+      [MODULE]: {
+        url: MODULE,
+        content,
+        contentType: 'text/x-glimmer',
+        version: 'v',
       },
-    ),
+    }),
     report,
     limit,
   );
@@ -329,18 +367,15 @@ test('a read the realm already cut is marked truncated, though it fits', async (
   let report: McpCallReport = {};
   let result = await call(
     { id: MODULE },
-    answering(
-      { [MODULE]: fileMeta(MODULE, 'person.gts', 'text/x-glimmer') },
-      {
-        [MODULE]: {
-          url: MODULE,
-          content: 'export',
-          contentType: 'text/x-glimmer',
-          truncated: true,
-          size: 90_000,
-        },
+    answering({
+      [MODULE]: {
+        url: MODULE,
+        content: 'export',
+        contentType: 'text/x-glimmer',
+        truncated: true,
+        size: 90_000,
       },
-    ),
+    }),
     report,
   );
   let { metadata } = result.structuredContent as {

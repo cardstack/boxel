@@ -675,7 +675,7 @@ module(basename(import.meta.filename), function (hooks) {
     );
   });
 
-  test('fetch answers a card as its JSON with both versions, and a file as its text with its version', async function (assert) {
+  test("fetch answers a card's URL as its .json file as saved, and a file as its text, each with its version", async function (assert) {
     let reader = callerOf(READ_REALM_READER, ['boxel:read']);
     let card = `${READ_REALM}${READ_WORKSPACE.card}`;
     let fetched = await callTool(fetchTool, { id: card }, reader);
@@ -686,15 +686,12 @@ module(basename(import.meta.filename), function (hooks) {
       text: string;
       metadata: Record<string, unknown>;
     };
-    assert.strictEqual(id, card);
-    assert.strictEqual(url, card);
-    let json = JSON.parse(text) as { attributes: Record<string, unknown> };
-    assert.strictEqual(json.attributes.firstName, READ_WORKSPACE.firstName);
-    assert.strictEqual(typeof metadata.etag, 'string');
-    assert.strictEqual(
-      metadata.contentVersion,
-      computeContentHash(READ_REALM_FILES[`${READ_WORKSPACE.card}.json`]),
-    );
+    let stored = READ_REALM_FILES[`${READ_WORKSPACE.card}.json`];
+    assert.strictEqual(id, `${card}.json`);
+    assert.strictEqual(url, `${card}.json`);
+    assert.strictEqual(text, stored, 'the file as saved');
+    assert.false(text.includes('greeting'), 'with no computed field');
+    assert.strictEqual(metadata.etag, computeContentHash(stored));
 
     let file = `${READ_REALM}${READ_WORKSPACE.directory}/${READ_WORKSPACE.file}`;
     let markdown = await callTool(fetchTool, { id: file }, reader);
