@@ -174,3 +174,4 @@ A job whose wait stopped on a pass also logs a warning naming the pass: `shadow_
 - **`aws-access`**: prerequisite for any staging or production query.
 - **`tail-logs`**: the Loki wrapper used above.
 - **`indexing-diagnostics`**: the browser indexer's side of a row, including `diagnostics.indexVisitClientMs`, which `browser_cost_ms` copies.
+- **`bxl-engine`**, [translator reason codes](../bxl-engine/references/translator-reasons.md): what each code means when the `computeVia` translator rejects a definition. Grouping a realm's backlog by reason starts there.
