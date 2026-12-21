@@ -1,0 +1,346 @@
+import { SupportedMimeType } from '../supported-mime-type.ts';
+import type { DBAdapter } from '../db.ts';
+import { param, type Expression, type Querier } from '../expression.ts';
+import { computeContentHash } from '../content-hash.ts';
+import type { SerializedError } from '../error.ts';
+
+// Linked-card reads for a Node index visit, served from one committed
+// snapshot of the index, so a visit compared with the browser's row reads
+// exactly the inputs that row was built from. A pass commits every row it
+// writes at once, and re-indexes a card in the same commit as anything it
+// read, so any one committed snapshot is consistent.
+//
+// `withLinkedCardSnapshot` opens one read-only, repeatable-read transaction
+// and hands its callback a reader whose every database read runs inside it,
+// so every target, in this realm or another realm on this server, is read as
+// of the same commit. A target's stored fields come from its file, never from
+// `pristine_doc`, which writes `null` for a field the file leaves out, so the
+// reader also fetches the file's bytes, and says `superseded` when they are
+// not the bytes the target's committed row was built from.
+//
+// Reads run as the indexing realm's own identity, never as the card's author:
+// a target in a realm that identity can't read is a broken link, as it is for
+// the browser index visit. A target in a realm this server doesn't serve has no
+// row here, so it is read over HTTP and recorded as an off-snapshot read.
+
+export type LinkedCardSnapshotRead =
+  // The target's file bytes. `sourceContentHash` and `types` are its
+  // committed row's; both are null for an off-snapshot read, which has no
+  // row.
+  | {
+      status: 'found';
+      fileURL: string;
+      content: string;
+      sourceContentHash: string | null;
+      types: string[] | null;
+      offSnapshot: boolean;
+    }
+  // No live instance row, no file on another server, or a realm that is
+  // archived (unmounted, so the browser reads a 404).
+  | { status: 'not-found' }
+  // A broken link of kind `error`: the committed row is an error row
+  // (`error-row`, with its error), the indexing realm's identity can't read
+  // the target (`unreadable`), or the read failed for another reason
+  // (`read-failed`).
+  | {
+      status: 'error';
+      reason: 'error-row' | 'unreadable' | 'read-failed';
+      error?: SerializedError;
+    }
+  // The target's file no longer holds the bytes its committed row was built
+  // from, so the browser never saw what a read now would. The caller skips
+  // the URL rather than comparing it.
+  | {
+      status: 'superseded';
+      fileURL: string;
+      fileContentHash: string | null;
+      rowContentHash: string | null;
+    };
+
+export interface LinkedCardReader {
+  // `id` is an absolute card id, with or without its `.json` extension.
+  read(id: string): Promise<LinkedCardSnapshotRead>;
+  // The ids read over HTTP from another server, outside the snapshot, in
+  // the order first read. A difference that traces to one is `superseded`.
+  readonly offSnapshotReads: readonly string[];
+}
+
+export interface LinkedCardSnapshot {
+  links: LinkedCardReader;
+  // The snapshot's own querier, so definition lookups read the same commit.
+  query: Querier;
+}
+
+export interface LinkedCardSnapshotOptions {
+  dbAdapter: DBAdapter;
+  // The realm being indexed, whose own files are always readable.
+  realmURL: URL;
+  // The indexing realm's matrix user id, whose permission rows decide which
+  // other realms on this server it can read.
+  realmUserId: string;
+  // Fetches files as the indexing realm's identity, for the bytes of every
+  // target and for targets on another server.
+  fetch: typeof globalThis.fetch;
+}
+
+export async function withLinkedCardSnapshot<T>(
+  { dbAdapter, realmURL, realmUserId, fetch }: LinkedCardSnapshotOptions,
+  fn: (snapshot: LinkedCardSnapshot) => Promise<T>,
+): Promise<T> {
+  return await dbAdapter.withTransaction(
+    async (txQuerier) => {
+      // Postgres takes a repeatable-read snapshot at the transaction's first
+      // query, so this must run before any read. SQLite runs every
+      // transaction on its one connection and has no isolation levels.
+      if (dbAdapter.kind === 'pg') {
+        await txQuerier([
+          'SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY',
+        ]);
+      }
+      let links = new SnapshotLinkedCardReader(
+        txQuerier,
+        realmURL,
+        realmUserId,
+        fetch,
+      );
+      return await fn({ links, query: txQuerier });
+    },
+    { label: `linked-card snapshot for ${realmURL.href}`, maxAttempts: 1 },
+  );
+}
+
+const coerceTypes = Object.freeze({
+  types: 'JSON',
+  error_doc: 'JSON',
+  has_error: 'BOOLEAN',
+  read: 'BOOLEAN',
+} as const);
+
+type TargetRealm =
+  | { kind: 'same-server'; url: string }
+  | { kind: 'archived' }
+  | { kind: 'unreadable' }
+  | { kind: 'other-server' };
+
+class SnapshotLinkedCardReader implements LinkedCardReader {
+  #query: Querier;
+  #realmURL: URL;
+  #realmUserId: string;
+  #fetch: typeof globalThis.fetch;
+  #offSnapshotReads = new Set<string>();
+  // One answer per target for the life of the snapshot, so a target read
+  // twice reads as the same bytes both times.
+  #reads = new Map<string, Promise<LinkedCardSnapshotRead>>();
+  #realms = new Map<string, Promise<TargetRealm>>();
+
+  constructor(
+    query: Querier,
+    realmURL: URL,
+    realmUserId: string,
+    fetch: typeof globalThis.fetch,
+  ) {
+    this.#query = (expression: Expression) => query(expression, coerceTypes);
+    this.#realmURL = realmURL;
+    this.#realmUserId = realmUserId;
+    this.#fetch = fetch;
+  }
+
+  get offSnapshotReads(): readonly string[] {
+    return [...this.#offSnapshotReads];
+  }
+
+  read(id: string): Promise<LinkedCardSnapshotRead> {
+    let cardURL = id.replace(/\.json$/, '');
+    let read = this.#reads.get(cardURL);
+    if (!read) {
+      read = this.#read(cardURL);
+      this.#reads.set(cardURL, read);
+    }
+    return read;
+  }
+
+  async #read(cardURL: string): Promise<LinkedCardSnapshotRead> {
+    let realm = await this.#targetRealm(cardURL);
+    switch (realm.kind) {
+      case 'archived':
+        return { status: 'not-found' };
+      case 'unreadable':
+        return { status: 'error', reason: 'unreadable' };
+      case 'other-server':
+        return await this.#readOffSnapshot(cardURL);
+    }
+
+    let [row] = (await this.#query([
+      'SELECT url, source_content_hash, types, has_error, error_doc',
+      'FROM boxel_index WHERE (url =',
+      param(`${cardURL}.json`),
+      'OR file_alias =',
+      param(cardURL),
+      ") AND type = 'instance' AND realm_url =",
+      param(realm.url),
+      'AND (is_deleted = FALSE OR is_deleted IS NULL) LIMIT 1',
+    ])) as unknown as {
+      url: string;
+      source_content_hash: string | null;
+      types: string[] | null;
+      has_error: boolean | null;
+      error_doc: SerializedError | null;
+    }[];
+    if (!row) {
+      return { status: 'not-found' };
+    }
+    if (row.has_error) {
+      return {
+        status: 'error',
+        reason: 'error-row',
+        ...(row.error_doc ? { error: row.error_doc } : {}),
+      };
+    }
+
+    let file = await this.#fetchSource(row.url);
+    let rowContentHash = row.source_content_hash ?? null;
+    let fileContentHash =
+      file.status === 'found' ? computeContentHash(file.content) : null;
+    if (file.status !== 'found' && file.status !== 'not-found') {
+      return { status: 'error', reason: file.status };
+    }
+    if (
+      file.status === 'not-found' ||
+      rowContentHash === null ||
+      fileContentHash !== rowContentHash
+    ) {
+      return {
+        status: 'superseded',
+        fileURL: row.url,
+        fileContentHash,
+        rowContentHash,
+      };
+    }
+    return {
+      status: 'found',
+      fileURL: row.url,
+      content: file.content,
+      sourceContentHash: rowContentHash,
+      types: row.types,
+      offSnapshot: false,
+    };
+  }
+
+  async #readOffSnapshot(cardURL: string): Promise<LinkedCardSnapshotRead> {
+    this.#offSnapshotReads.add(cardURL);
+    let fileURL = `${cardURL}.json`;
+    let file = await this.#fetchSource(fileURL);
+    if (file.status === 'found') {
+      return {
+        status: 'found',
+        fileURL,
+        content: file.content,
+        sourceContentHash: null,
+        types: null,
+        offSnapshot: true,
+      };
+    }
+    if (file.status === 'not-found') {
+      return { status: 'not-found' };
+    }
+    return { status: 'error', reason: file.status };
+  }
+
+  // The realm on this server that holds `cardURL`: the longest realm URL
+  // with permission rows that prefixes it, as a realm server routes a
+  // request. A realm with no rows is not served here.
+  #targetRealm(cardURL: string): Promise<TargetRealm> {
+    let url = new URL(cardURL);
+    let prefixes: string[] = [];
+    let segments = url.pathname.split('/');
+    for (let i = 1; i < segments.length; i++) {
+      prefixes.push(`${url.origin}${segments.slice(0, i).join('/')}/`);
+    }
+    // Every card in one realm shares the answer, and the longest prefix
+    // that is a realm is the same for any card under it, so cache by the
+    // card's directory.
+    let key = prefixes[prefixes.length - 1];
+    let realm = this.#realms.get(key);
+    if (!realm) {
+      realm = this.#lookUpRealm(prefixes);
+      this.#realms.set(key, realm);
+    }
+    return realm;
+  }
+
+  async #lookUpRealm(prefixes: string[]): Promise<TargetRealm> {
+    let rows = (await this.#query([
+      'SELECT p.realm_url, p.username, p.read,',
+      '(m.archived_at IS NOT NULL) AS archived',
+      'FROM realm_user_permissions p',
+      'LEFT JOIN realm_metadata m ON m.url = p.realm_url',
+      'WHERE p.realm_url IN (',
+      ...prefixes.flatMap((prefix, i) =>
+        i === 0 ? [param(prefix)] : [',', param(prefix)],
+      ),
+      ')',
+    ] as Expression)) as unknown as {
+      realm_url: string;
+      username: string;
+      read: boolean;
+      archived: boolean | number | null;
+    }[];
+    if (rows.length === 0) {
+      return { kind: 'other-server' };
+    }
+    let realmURL = rows
+      .map((row) => row.realm_url)
+      .sort((a, b) => b.length - a.length)[0];
+    let realmRows = rows.filter((row) => row.realm_url === realmURL);
+    if (realmRows.some((row) => Boolean(row.archived))) {
+      return { kind: 'archived' };
+    }
+    // The browser index visit reads with a session minted from the realm user's
+    // own permission rows plus every world-readable realm
+    // (`fetchUserPermissions` with `includePublicRealms`), and the realm
+    // always reads itself.
+    let readable =
+      realmURL === this.#realmURL.href ||
+      realmRows.some(
+        (row) =>
+          row.read &&
+          (row.username === this.#realmUserId || row.username === '*'),
+      );
+    return readable
+      ? { kind: 'same-server', url: realmURL }
+      : { kind: 'unreadable' };
+  }
+
+  async #fetchSource(
+    fileURL: string,
+  ): Promise<
+    | { status: 'found'; content: string }
+    | { status: 'not-found' }
+    | { status: 'unreadable' }
+    | { status: 'read-failed' }
+  > {
+    let response: Response;
+    try {
+      response = await this.#fetch(fileURL, {
+        headers: { Accept: SupportedMimeType.CardSource },
+      });
+    } catch {
+      return { status: 'read-failed' };
+    }
+    if (response.ok) {
+      try {
+        return { status: 'found', content: await response.text() };
+      } catch {
+        return { status: 'read-failed' };
+      }
+    }
+    await response.body?.cancel().catch(() => undefined);
+    if (response.status === 404) {
+      return { status: 'not-found' };
+    }
+    if (response.status === 401 || response.status === 403) {
+      return { status: 'unreadable' };
+    }
+    return { status: 'read-failed' };
+  }
+}
