@@ -29,6 +29,8 @@ import { DEFAULT_LIMITS } from '../src/limits.ts';
 import { NO_DOCS } from '../src/docs.ts';
 import { realmAccessWith, type RealmRefusal } from '../src/realm-access.ts';
 import { LIST_WORKSPACES_TOOL_NAME } from '../src/tools/list-workspaces.ts';
+import { LIST_FILES_TOOL_NAME } from '../src/tools/list-files.ts';
+import { CARD_SCHEMA_TOOL_NAME } from '../src/tools/card-schema.ts';
 import { SEARCH_CARDS_TOOL_NAME } from '../src/tools/search-cards.ts';
 import { SEARCH_TOOL_NAME } from '../src/tools/search.ts';
 import { VIEW_TOOL_NAME } from '../src/tools/view.ts';
@@ -172,8 +174,10 @@ test("tools/list lists the server's own tools", async () => {
   assert.equal(status, 200);
   assert.deepEqual(toolNames(body), [
     LIST_WORKSPACES_TOOL_NAME,
+    LIST_FILES_TOOL_NAME,
     SEARCH_CARDS_TOOL_NAME,
     SEARCH_TOOL_NAME,
+    CARD_SCHEMA_TOOL_NAME,
     VIEW_TOOL_NAME,
     DOCS_TOOL_NAME,
   ]);

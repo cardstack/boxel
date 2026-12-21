@@ -40,6 +40,12 @@ implementation to. ADR 057 has the rules a tool and an implementation follow.
   can open through the connection, each with its URL, whether it is archived,
   and the connection's permission there (`read` or `write`). A workspace's
   index card is at its URL followed by `index`.
+- `boxel_list_files` (`boxel:read`): the files and folders in one folder of
+  a workspace (`workspace`, and `folder`, a path inside it; the root when left
+  out), each with its name, its path in the workspace (a folder's ends in `/`)
+  and its kind. It never lists or enters `.git/` or `.history/`. A caller the
+  workspace admits only through its policy is refused, as the realm keeps its
+  file tree to its ACL.
 - `boxel_search_cards` (`boxel:read`): the cards a card query (`filter`,
   `sort`, `page`) finds in the user's workspaces, or in the realms it names,
   a public one such as the catalog included. Each card comes with its URL, its
@@ -53,6 +59,14 @@ implementation to. ADR 057 has the rules a tool and an implementation follow.
   each with its URL, its title, whether it is a card or a file (`kind`), and a
   link that opens it in the Boxel app, as ChatGPT's `search`/`fetch`
   convention names them.
+- `boxel_card_schema` (`boxel:read`): the fields of one card, field or file
+  type (`module`, `name`), from the definition the realm that holds its module
+  records: each field's name, kind (`contains`, `containsMany`, `linksTo`,
+  `linksToMany`), type (`fieldOrCard`), and whether it is primitive or
+  computed. Definitions have no field descriptions, so the model is told to
+  read the module's `.gts`. A definition the realm has to build first takes
+  from the connection's `definition-miss` rate bucket, and one not built in
+  time is refused `unavailable`.
 - `boxel_view` (`boxel:read`): one card, or one file, drawn by the prerender
   pool and answered as an image, in the `isolated` (default), `embedded` or
   `fitted` format. `viewport` is the window it is drawn in (800x600 by

@@ -1,0 +1,179 @@
+// `boxel_list_files`: the files and folders in one folder of a workspace. A
+// thin wrapper over `RealmAccess.listDirectory` (ADR 057 §1.1): the realm
+// decides who may list its file tree and whether the folder is there, and the
+// tool passes its answer, or its refusal, on (ADR 057 §1.2). A caller the
+// realm admits only through its policy is refused: the realm keeps its file
+// tree to its ACL.
+//
+// What the tool decides itself is the shape of its input and of its answer.
+// It names each entry by its path in the workspace, so a folder's path can be
+// passed back as `folder`, and it never lists or enters `.git/` or `.history/`
+// (the connector's path rule, W8), whatever the realm holds.
+
+import type { McpTool } from '../types.ts';
+import {
+  isRealmRefusal,
+  type JsonApiDocument,
+  type RealmRefusal,
+} from '../realm-access.ts';
+import { boundedResult } from '../limits.ts';
+import { refusedResult } from '../tool-results.ts';
+
+export const LIST_FILES_TOOL_NAME = 'boxel_list_files';
+
+// The folders no tool lists or enters (W8).
+export const HIDDEN_FOLDERS: readonly string[] = ['.git', '.history'];
+
+const TITLE = 'List files';
+
+// One entry of a folder: its name, its path in the workspace (a folder's ends
+// in `/`), and whether it is a file or a folder.
+export interface FileEntry {
+  name: string;
+  path: string;
+  kind: 'file' | 'directory';
+}
+
+export const listFilesTool: McpTool = {
+  scope: 'boxel:read',
+  definition: {
+    name: LIST_FILES_TOOL_NAME,
+    title: TITLE,
+    description: [
+      'Lists the files and folders in one folder of a workspace, to see what the workspace holds.',
+      'Rules:',
+      '- `workspace` is the workspace URL `boxel_list_workspaces` gives. `folder` is a path inside it, such as `Person/` or `notes/2026`; left out, the workspace root is listed.',
+      "- Each entry has its `name`, its `path` in the workspace and its `kind`: `file` or `directory`. A folder's path ends in `/`: pass it as `folder` to list that folder. Folders are not listed recursively.",
+      "- A card is stored as `<path>.json`; its URL is the workspace URL followed by its path without `.json`. A card's definition is a `.gts` module.",
+      "- Refused `not-found`: the folder is not there, or you may not list this workspace's files. A workspace that shares only some of its cards with you keeps its files to itself.",
+      "- `truncated` is true when the list was cut short to fit the result's size limit, and `cut` lists the paths left out.",
+      '- Safe to call again: it changes nothing.',
+    ].join('\n'),
+    inputSchema: {
+      type: 'object',
+      properties: {
+        workspace: {
+          type: 'string',
+          description:
+            "The workspace's URL, as `boxel_list_workspaces` gives it.",
+        },
+        folder: {
+          type: 'string',
+          description:
+            'A folder path inside the workspace, such as `Person/`. Left out, the workspace root.',
+        },
+      },
+      required: ['workspace'],
+      additionalProperties: false,
+    },
+    annotations: {
+      title: TITLE,
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: false,
+    },
+  },
+  async call(args, caller, report, { realmAccess, limits }) {
+    let target = folderOf(args);
+    if ('refused' in target) {
+      return refusedResult(target, report);
+    }
+    let outcome = await realmAccess.listDirectory({ url: target.url }, caller);
+    if (isRealmRefusal(outcome)) {
+      return refusedResult(outcome, report);
+    }
+    let { data } = outcome as JsonApiDocument;
+    let listed = data && !Array.isArray(data) ? data : undefined;
+    return boundedResult<'entries', FileEntry>(
+      {
+        url: typeof listed?.id === 'string' ? listed.id : target.url,
+        entries: entriesOf(listed?.relationships, target.path),
+      },
+      'entries',
+      report,
+      limits,
+      { cutAs: (entry) => entry.path },
+    );
+  },
+};
+
+// The folder the call names: its URL, and its path in the workspace (empty
+// for the root, otherwise ending in `/`). Or the refusal of arguments that
+// aren't shaped as the tool takes them.
+function folderOf(
+  args: Record<string, unknown>,
+): { url: string; path: string } | RealmRefusal {
+  let { workspace, folder = '' } = args;
+  if (typeof workspace !== 'string' || !isHttpURL(workspace)) {
+    return invalid(
+      '`workspace` must be a workspace URL, as `boxel_list_workspaces` gives it',
+    );
+  }
+  if (typeof folder !== 'string') {
+    return invalid('`folder` must be a path inside the workspace');
+  }
+  if (URL.canParse(folder)) {
+    return invalid(
+      '`folder` is a path inside the workspace, such as `Person/`, not a URL',
+    );
+  }
+  let segments = folder.split('/').filter((segment) => segment !== '');
+  if (segments.some((segment) => segment === '.' || segment === '..')) {
+    return invalid('`folder` must not have a `.` or `..` segment');
+  }
+  if (segments.some((segment) => HIDDEN_FOLDERS.includes(segment))) {
+    return invalid(
+      `\`folder\` must not be inside ${HIDDEN_FOLDERS.map((name) => `\`${name}/\``).join(' or ')}: the connector never lists them`,
+    );
+  }
+  let root = new URL(workspace);
+  root.search = '';
+  root.hash = '';
+  if (!root.pathname.endsWith('/')) {
+    root.pathname = `${root.pathname}/`;
+  }
+  let path = segments.map((segment) => `${segment}/`).join('');
+  let url = new URL(
+    segments.map((segment) => `${encodeURIComponent(segment)}/`).join(''),
+    root,
+  );
+  return { url: url.href, path };
+}
+
+// The folder's entries as the listing names them, each keyed by its name, a
+// folder's with a trailing `/`, in the order the realm lists them. An entry
+// in a hidden folder's name is left out.
+function entriesOf(
+  relationships: Record<string, unknown> | undefined,
+  folderPath: string,
+): FileEntry[] {
+  let entries: FileEntry[] = [];
+  for (let [key, relationship] of Object.entries(relationships ?? {})) {
+    let kind = (relationship as { meta?: { kind?: unknown } } | undefined)?.meta
+      ?.kind;
+    let isDirectory = kind === 'directory' || key.endsWith('/');
+    let name = isDirectory && key.endsWith('/') ? key.slice(0, -1) : key;
+    if (name === '' || HIDDEN_FOLDERS.includes(name)) {
+      continue;
+    }
+    entries.push({
+      name,
+      path: `${folderPath}${name}${isDirectory ? '/' : ''}`,
+      kind: isDirectory ? 'directory' : 'file',
+    });
+  }
+  return entries;
+}
+
+function isHttpURL(text: string): boolean {
+  if (!URL.canParse(text)) {
+    return false;
+  }
+  let { protocol } = new URL(text);
+  return protocol === 'http:' || protocol === 'https:';
+}
+
+function invalid(message: string): RealmRefusal {
+  return { refused: 'invalid-input', message };
+}
