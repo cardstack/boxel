@@ -1034,17 +1034,33 @@ module(basename(import.meta.filename), function (hooks) {
     );
 
     await bumpPubliclyReadablePrerenderEpoch(db, OPEN);
-    let after = await read(undefined, visitor.headers.etag);
-    assert.strictEqual(
-      after.status,
-      200,
-      'the validator issued before the move does not match',
-    );
+    let after = await read();
+    assert.strictEqual(after.status, 200, after.text);
     assert.strictEqual(
       markup(after.text),
       '',
       'the markup rendered before the move is not served',
     );
+
+    // The copy rendered again under the new epoch, at the same generation.
+    await query(db, [
+      `UPDATE prerendered_html
+          SET publicly_readable_prerender_isolated_html = '<p>Revised visitor markup</p>',
+              publicly_readable_prerender_epoch =
+                (SELECT epoch FROM realm_publicly_readable_prerender_epoch WHERE realm_url =`,
+      param(OPEN),
+      `)
+        WHERE url =`,
+      param(`${OPEN}landing.json`),
+      `AND type = 'instance'`,
+    ]);
+    let rendered = await read(undefined, visitor.headers.etag);
+    assert.strictEqual(
+      rendered.status,
+      200,
+      'the validator issued before the move does not match',
+    );
+    assert.true(markup(rendered.text).includes('Revised visitor markup'));
   });
 
   test("a page whose card the realm's policy does not open renders in the browser", async function (assert) {
