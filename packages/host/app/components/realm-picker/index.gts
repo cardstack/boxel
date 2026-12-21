@@ -2,6 +2,8 @@ import { service } from '@ember/service';
 import Component from '@glimmer/component';
 import { cached } from '@glimmer/tracking';
 
+import { Avatar } from '@cardstack/pretui/components/avatar';
+
 import { Picker, type PickerOption } from '@cardstack/boxel-ui/components';
 
 import type NetworkService from '@cardstack/host/services/network';
@@ -20,7 +22,7 @@ export interface RealmFilter {
   onChange: (selected: URL[]) => void;
   /** Resolved realm URL strings (handles select-all → all available realms) */
   selectedURLs: string[];
-  /** When true, the realm scope is locked and the picker UI is disabled. */
+  /** When true, the realm scope is locked and shows as a fixed label. */
   locked?: boolean;
 }
 
@@ -115,46 +117,74 @@ export default class RealmPicker extends Component<Signature> {
   }
 
   <template>
-    <WithKnownRealmsLoaded>
-      <:default>
-        <Picker
-          @label={{if @label @label 'Realm'}}
-          @options={{this.realmOptions}}
-          @selected={{this.pickerSelected}}
-          @onChange={{this.onChange}}
-          @placeholder={{@placeholder}}
-          @searchPlaceholder='Search for a realm'
-          @maxSelectedDisplay={{3}}
-          @renderInPlace={{false}}
-          @destination={{@destination}}
-          @matchTriggerWidth={{false}}
-          @disabled={{@filter.locked}}
-          data-test-realm-picker
-        />
-      </:default>
-      <:loading>
-        <div
-          class='realm-picker loading'
-          aria-label='Realm'
-          data-test-realm-picker
-          data-test-realm-picker-loading
-        >
-          <span class='loading-label'>Realm</span>
-          <span class='loading-value'>Loading…</span>
-        </div>
-      </:loading>
-    </WithKnownRealmsLoaded>
+    {{#if @filter.locked}}
+      {{! A locked scope can't change, so it reads as a plain label rather than
+          a dropdown that looks clickable but never opens. }}
+      <div class='static' data-test-realm-picker data-test-realm-picker-fixed>
+        <span class='static-label'>{{if @label @label 'Realm'}}</span>
+        {{#each this.pickerSelected as |realm|}}
+          <span class='fixed-realm' title={{realm.tooltip}}>
+            {{! The name is visible beside it, so the mark is decoration. }}
+            <Avatar
+              @name={{realm.label}}
+              @src={{realm.icon}}
+              @size={{16}}
+              @shape='rounded'
+              aria-hidden='true'
+            />
+            <span data-test-realm-picker-fixed-name>{{realm.label}}</span>
+          </span>
+        {{/each}}
+      </div>
+    {{else}}
+      <WithKnownRealmsLoaded>
+        <:default>
+          <Picker
+            @label={{if @label @label 'Realm'}}
+            @options={{this.realmOptions}}
+            @selected={{this.pickerSelected}}
+            @onChange={{this.onChange}}
+            @placeholder={{@placeholder}}
+            @searchPlaceholder='Search for a realm'
+            @maxSelectedDisplay={{3}}
+            @renderInPlace={{false}}
+            @destination={{@destination}}
+            @matchTriggerWidth={{false}}
+            data-test-realm-picker
+          />
+        </:default>
+        <:loading>
+          <div
+            class='static loading'
+            aria-label='Realm'
+            data-test-realm-picker
+            data-test-realm-picker-loading
+          >
+            <span class='static-label'>Realm</span>
+            <span class='loading-value'>Loading…</span>
+          </div>
+        </:loading>
+      </WithKnownRealmsLoaded>
+    {{/if}}
     <style scoped>
-      .loading {
+      .static {
         display: flex;
         align-items: center;
         gap: var(--boxel-sp-xs);
         padding: 0 var(--boxel-sp-sm);
-        color: var(--boxel-450);
         font-size: var(--boxel-font-size-sm);
       }
-      .loading-label {
+      .loading {
+        color: var(--boxel-450);
+      }
+      .static-label {
         font-weight: 500;
+      }
+      .fixed-realm {
+        display: flex;
+        align-items: center;
+        gap: var(--boxel-sp-4xs);
+        min-width: 0;
       }
     </style>
   </template>

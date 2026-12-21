@@ -2127,6 +2127,37 @@ module('Acceptance | dashboard pinned cards', function (hooks) {
     assert.dom('[data-test-door-unpin="2"]').exists();
   });
 
+  test("the Workspace Home's pin chooser shows its realm as fixed and opens its type dropdown above the modal", async function (assert) {
+    await mainRealm.write('notes.json', JSON.stringify(cardJSON('Notes')));
+    await mainRealm.write('index.json', JSON.stringify(workspaceIndexJSON({})));
+    await visitOperatorMode({
+      stacks: [[{ id: `${realmURL}index`, format: 'isolated' }]],
+    });
+
+    await click('[data-test-door-add]');
+    await waitFor('[data-test-card-chooser-modal]');
+
+    // The tool pins a card to its own realm's workspace, so the chooser stays
+    // locked to this workspace and says so instead of offering a dropdown.
+    assert
+      .dom('[data-test-realm-picker-fixed-name]')
+      .hasText('Workspace A', 'the realm shows as fixed to this workspace');
+    assert
+      .dom('[data-test-realm-picker] [data-test-boxel-picker-trigger]')
+      .doesNotExist('the fixed realm offers no dropdown');
+
+    await click('[data-test-type-picker] [data-test-boxel-picker-trigger]');
+    let row = await waitFor('[data-test-boxel-picker-option-row]');
+    // The menu portals outside the modal at the modal's z-index; it has to
+    // paint above the modal, or it opens hidden behind it.
+    let { left, top, width, height } = row.getBoundingClientRect();
+    let hit = document.elementFromPoint(left + width / 2, top + height / 2);
+    assert.true(
+      row.contains(hit),
+      'the open type menu is the topmost element where it is drawn',
+    );
+  });
+
   test("the code mode preview's menu pins a card to its workspace", async function (assert) {
     await mainRealm.write('notes.json', JSON.stringify(cardJSON('Notes')));
     await mainRealm.write('index.json', JSON.stringify(workspaceIndexJSON({})));
