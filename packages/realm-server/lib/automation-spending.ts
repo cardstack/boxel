@@ -48,10 +48,10 @@ import { currentPricing, type Pricing } from './pricing.ts';
 //    caps, plus a pessimistic estimate of its AI from the automation's past
 //    runs (`aiHoldEstimate`), never below the configured floor. The AI
 //    spending cap is a limit, not what runs spend, so it isn't held
-//    (ADR 067 §1.2). With no history to estimate from, each AI request and
-//    batch checks the balance under the same lock when it reserves
-//    (`reserveRunAICreditsWithinBalance`), and the run's hold grows by what
-//    it reserves. A batch is billed only when it ends, after its run has
+//    (ADR 067 §1.2). Once a run has spent its estimate, 0 with no history,
+//    each AI request and batch checks the balance under the same lock when
+//    it reserves (`reserveRunAICreditsWithinBalance`), and the run's hold
+//    grows by what it reserves. A batch is billed only when it ends, after its run has
 //    stopped holding, so until then it holds what it reserved
 //    (`creditsHeldByUnsettledAIBatches`), no more than its run's estimate.
 //    This check comes first, so a refusal for a cap means the balance was
@@ -136,7 +136,7 @@ export function buildAdmitSpending({
             run.id,
             run.attempt,
             ceiling,
-            aiHold,
+            aiHold ?? 0,
           );
         }
       },
@@ -573,15 +573,18 @@ function refuse(
 }
 
 // Reserves `credits` on the run's AI spending cap
-// (`reserveAutomationRunAICredits`). A run whose admission held no estimate
-// of its AI first checks, under the cost lock of the person it acts as,
-// that their balance covers the reservation: their balance, less what their
-// runs in flight (this run's reservations so far included) and their
-// unsettled batches hold, must be at least `credits`. Its reservation then
-// adds to its hold, so two reservations can't both pass on one request's
-// worth of balance. A run that held an estimate reserves on its cap alone,
-// as does a run admitted without a hold (no spending check made, as with no
-// pricing).
+// (`reserveAutomationRunAICredits`). Once a run has spent the estimate of its
+// AI its admission held (`aiHoldCredits`, 0 with no history), each further
+// reservation first checks, under the cost lock of the person it acts as,
+// that their balance covers it: their balance, less what their runs in flight
+// (this run's reservations past its estimate included) and their unsettled
+// batches hold, must be at least `credits`. The reservation then adds to the
+// run's hold, so two can't both pass on one request's worth of balance, and
+// a run that spends far past its estimate, such as a script stuck in a loop,
+// stops at the balance rather than at its cap. Before then, the estimate
+// covers its reservations. A run admitted without a hold (no spending check
+// made, as with no pricing) or before runs recorded an estimate reserves on
+// its cap alone.
 export async function reserveRunAICreditsWithinBalance(
   dbAdapter: DBAdapter,
   {
@@ -603,7 +606,12 @@ export async function reserveRunAICreditsWithinBalance(
       attempt !== undefined ? { attempt } : {},
     );
   let run = await getAutomationRun(dbAdapter, runId);
-  if (!run || run.costCeilingCredits === null || run.aiHoldCredits !== null) {
+  if (
+    !run ||
+    run.costCeilingCredits === null ||
+    run.aiHoldCredits === null ||
+    run.aiCreditsSpent < run.aiHoldCredits
+  ) {
     return await reserve();
   }
   let { actsAs } = run;

@@ -44,21 +44,24 @@ reservation bounds spending and MUST NOT be charged.
 A run's admission MUST hold, for its AI, a pessimistic estimate from its
 automation's history: `AI_HOLD_FACTOR` (2) times the most any of the
 automation's last `AI_HOLD_HISTORY_RUNS` (20) finished runs spent on AI,
-whoever started them, and no more than its AI spending cap. Its minimum
-balance MUST be that estimate plus the most its compute and network can
-cost, never below the floor. The run's hold MUST NOT grow with what its AI
-requests and batches reserve, and its unsettled batches together MUST hold
-no more than the estimate.
+whoever started them, and no more than its AI spending cap, or 0 when none
+of them spent anything. Its minimum balance MUST be that estimate plus the
+most its compute and network can cost, never below the floor. The run MUST
+record the estimate.
 
-When none of those runs spent anything on AI, a run MUST hold its AI as it
-reserves it instead: each AI request and batch MUST, under the cost lock of
-the person the run acts as, check that their balance, less what their runs
-in flight and unsettled batches hold, covers its worst case, and MUST be
-refused when it doesn't, and the run's hold MUST count what it has spent and
-reserved.
+While the run has spent less than its estimate, its hold MUST NOT grow with
+what its AI requests and batches reserve, and its unsettled batches together
+MUST hold no more than the estimate. Once it has spent its estimate, each AI
+request and batch MUST, under the cost lock of the person the run acts as,
+check that their balance, less what their runs in flight and unsettled
+batches hold, covers its worst case, and MUST be refused when it doesn't.
+The run's hold MUST then count what it has spent and reserved past the
+estimate, and its batches MUST hold their whole reservations.
 
-Either way, a run's hold MUST be reduced by what the ledger has charged it
-for AI, plain and batched. The AI spending cap still bounds what a run's AI
+A run's hold MUST be reduced by what the ledger has charged it for AI, plain
+and batched. A run admitted before runs recorded an estimate MUST keep the
+hold it was admitted with, which covers its AI spending cap, with no balance
+check on its reservations. The AI spending cap still bounds what a run's AI
 may cost, and the switch-on estimate still prices a run at it.
 
 ### 1.3. A run's own batches hold once
@@ -115,18 +118,23 @@ past runs say what its runs spend, and an author measures that with a Run
 now before setting the cap, so the history is there from the first scheduled
 run. Twice the most any recent run spent leaves room for a run that does
 more than usual. On those forecasting automations it holds 391 to 1,190
-credits a run. A run that spends past its estimate is still bounded by its
-cap, and what the balance doesn't cover goes unpaid, as indexing past the
-balance already does (ADR 029 §1.5). With no history, holding each
-reservation as it is made covers every request before it is sent, without
-fronting the whole cap.
+credits a run. The estimate covers a run's ordinary requests and batches
+without asking the balance about each one's worst case. A run that spends
+past it, such as a script stuck in a loop, is checked against the balance
+for each request from then on, so it stops at the balance rather than at its
+cap. What can go unpaid is bounded by the reservations a run made before its
+spending passed its estimate. With no history the estimate is 0, so every
+reservation is checked and the first run doesn't front the whole cap.
 
 ## 3. Considered options
 
 - **The chosen rules.** The cap still covers both prices of every batch and
-  bounds each run. The balance holds what runs are expected to cost, so a
-  run that spends past twice its automation's recent most can leave some of
-  it unpaid. The tier test is the one
+  bounds each run. The balance holds what runs are expected to cost, and
+  checks each request once a run has spent that. What a run reserved before
+  passing its estimate can go unpaid.
+- **Hold the estimate and check nothing past it.** Smallest holds, but a run
+  could spend to its cap, which has no maximum, with all of it past the
+  balance unpaid. The tier test is the one
   rule that isn't strict: a request whose body runs below 1.5 bytes per
   token, such as random base64, can reach a tier its bound doesn't price.
 - **Keep a token per byte as the tier test.** A strict bound, but it prices

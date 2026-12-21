@@ -3954,7 +3954,7 @@ module(basename(import.meta.filename), function (hooks) {
         "UPDATE automation_runs SET state = 'running', attempt = 3 WHERE id =",
         param(inFlight.id),
       ]);
-      await holdAutomationRunCredits(dbAdapter, inFlight.id, 3, hold);
+      await holdAutomationRunCredits(dbAdapter, inFlight.id, 3, hold, 0);
       let querier = dbAdapterQuerier(dbAdapter);
       let held = () =>
         creditsHeldByRunsInFlight(querier, {
@@ -4073,6 +4073,77 @@ module(basename(import.meta.filename), function (hooks) {
         (await getAutomationRun(dbAdapter, capped.id))?.aiHoldCredits,
         300,
       );
+
+      // Once the run has spent its estimate, what it reserves past it adds
+      // to its hold, and each reservation checks the balance.
+      await query(dbAdapter, [
+        "UPDATE automation_runs SET state = 'running', credit_hold_released_at = NULL WHERE id =",
+        param(run.id),
+      ]);
+      before = await runsHeld();
+      await query(dbAdapter, [
+        'UPDATE automation_runs SET ai_credits_spent = 600, ai_credits_reserved = 0 WHERE id =',
+        param(run.id),
+      ]);
+      assert.strictEqual(
+        (await runsHeld()) - before,
+        100,
+        'the 100 spent past the estimate, which the ledger hasn’t charged',
+      );
+      let refused = await reserveRunAICreditsWithinBalance(dbAdapter, {
+        runId: run.id,
+        credits: 1_000_000,
+        cap: 10_000_000,
+      });
+      assert.strictEqual(
+        refused.kind,
+        'insufficient-credits',
+        'a run past its estimate stops at the balance, not its cap',
+      );
+      let fits = await reserveRunAICreditsWithinBalance(dbAdapter, {
+        runId: run.id,
+        credits: 1_000,
+        cap: 10_000_000,
+      });
+      assert.strictEqual(fits.kind, 'reserved');
+      assert.strictEqual((await runsHeld()) - before, 1_100);
+      await query(dbAdapter, [
+        'UPDATE automation_runs SET credit_hold_released_at = now() WHERE id =',
+        param(run.id),
+      ]);
+      assert.strictEqual(
+        await creditsHeldByUnsettledAIBatches(querier, { actsAs: OWNER }),
+        3_000,
+        'and its batches hold their whole reservations',
+      );
+    });
+
+    test('a run admitted before runs recorded an AI estimate keeps the hold it was admitted with, and reserves without a balance check', async function (assert) {
+      await fund(OWNER, 600);
+      let run = await newRun(SPENDING, { trigger: 'nightly' });
+      await query(dbAdapter, [
+        "UPDATE automation_runs SET state = 'running', attempt = 3 WHERE id =",
+        param(run.id),
+      ]);
+      // Its ceiling counted its whole AI cap, and it recorded no estimate.
+      await holdAutomationRunCredits(dbAdapter, run.id, 3, 505);
+      let querier = dbAdapterQuerier(dbAdapter);
+      let held = () =>
+        creditsHeldByRunsInFlight(querier, {
+          actsAs: OWNER,
+          excludeRunId: randomUUID(),
+        });
+      let reserved = await reserveRunAICreditsWithinBalance(dbAdapter, {
+        runId: run.id,
+        credits: 400,
+        cap: 500,
+      });
+      assert.strictEqual(
+        reserved.kind,
+        'reserved',
+        'its reservation isn’t checked against a balance its own hold already takes',
+      );
+      assert.strictEqual(await held(), 505, 'and doesn’t add to its hold');
     });
 
     test('a run resuming after its own batch is held to that batch once, while another run’s batch still counts', async function (assert) {
@@ -4518,7 +4589,7 @@ module(basename(import.meta.filename), function (hooks) {
         0,
         'a run not yet admitted holds nothing',
       );
-      await holdAutomationRunCredits(dbAdapter, run.id, 7, 505);
+      await holdAutomationRunCredits(dbAdapter, run.id, 7, 505, 0);
       assert.strictEqual(await held(), 505);
       assert.strictEqual(
         await held(run.id),

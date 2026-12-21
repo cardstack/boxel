@@ -708,6 +708,49 @@ module(basename(import.meta.filename), function (hooks) {
       assert.deepEqual(batched.perRun, plain.perRun);
     });
 
+    test('the estimate prices a run’s AI at twice the most its automation’s recent runs spent, and reports the most a run can cost beside it', async function (assert) {
+      let estimateOf = async () => {
+        let response = await request
+          .get(AUTOMATION_SWITCH_ON_PATH)
+          .query({ realm: realm.url, automation: cardURL(DAILY) })
+          .set('Authorization', auth(OWNER));
+        assert.strictEqual(response.status, 200, response.text);
+        return response.body.data.attributes.estimate;
+      };
+      let before = await estimateOf();
+      assert.deepEqual(
+        before.expectedPerRun,
+        before.perRun,
+        'with no run to learn from, a run is priced at its AI cap',
+      );
+
+      let earlier = await createAutomationRun(dbAdapter, {
+        automationId: automationId(DAILY),
+        realm: ri(realm.url),
+        trigger: 'manual',
+        slot: randomUUID(),
+        actsAs: OWNER,
+        dryRun: false,
+      });
+      await query(dbAdapter, [
+        "UPDATE automation_runs SET state = 'complete', finished_at = now(), ai_credits_spent = 7 WHERE id =",
+        param(earlier.id),
+      ]);
+      let after = await estimateOf();
+      assert.strictEqual(after.expectedPerRun.aiCredits, 14, 'twice the 7');
+      assert.deepEqual(after.perRun, before.perRun, 'the most a run can cost');
+      let runs =
+        after.unboundedRunsPerMonth +
+        after.boundedRunsPerMonth +
+        after.onceRuns;
+      assert.true(runs > 0, 'the card’s triggers run');
+      assert.strictEqual(
+        after.credits,
+        Math.ceil(after.expectedPerRun.totalCredits * runs),
+      );
+      assert.true(after.credits < before.credits);
+    });
+
     test('a caller who is not a direct writer is refused', async function (assert) {
       let response = await request
         .get(AUTOMATION_SWITCH_ON_PATH)

@@ -109,7 +109,10 @@ import {
   estimateAutomationCost,
   type AutomationEstimate,
 } from '../lib/automation-estimate.ts';
-import { buildAdmitPayerSpending } from '../lib/automation-spending.ts';
+import {
+  aiHoldEstimate,
+  buildAdmitPayerSpending,
+} from '../lib/automation-spending.ts';
 import { findOrMountRealm } from '../lib/realm-routing.ts';
 import { namedToViewer } from '../lib/named-users.ts';
 import { followAutomationKeyApprovals } from '../lib/automation-key-approvals.ts';
@@ -649,7 +652,13 @@ async function estimateFor(
     return undefined;
   }
   let recent = await recentPreviewCredits(args.dbAdapter, automationId, caller);
+  let aiHold = await aiHoldEstimate(
+    dbAdapterQuerier(args.dbAdapter),
+    automationId,
+    declaration.caps.aiCredits,
+  );
   return estimateAutomationCost({
+    aiHold,
     triggers: declaration.triggers,
     caps: declaration.caps,
     pricing,

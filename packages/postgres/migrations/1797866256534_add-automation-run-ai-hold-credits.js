@@ -1,10 +1,9 @@
 // The credits a run's admission held for its AI (`ai_hold_credits`): a
-// pessimistic estimate from the automation's past runs, which is part of the
-// run's `cost_ceiling_credits` and covers the AI requests and batches it
-// sends. Null when the automation had no past runs to estimate from, or for
-// a run admitted before this column: then the run's hold grows with what its
-// AI requests and batches reserve, each checked against the balance as it
-// is made.
+// pessimistic estimate from the automation's past runs, part of the run's
+// `cost_ceiling_credits`, or 0 when those runs spent nothing on AI. Once the
+// run has spent it, each further AI reservation is checked against the
+// balance and adds to the run's hold. Null for a run admitted before this
+// column, whose `cost_ceiling_credits` already covers its AI spending cap.
 //
 // The table is server-only, and excluded from the SQLite schema dump.
 

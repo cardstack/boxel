@@ -170,8 +170,9 @@ export interface AutomationRun extends AutomationRunCounts {
   // admits it.
   costCeilingCredits: number | null;
   // The part of that hold that covers the run's AI: an estimate from its
-  // automation's past runs. Null when there was none to estimate from, and
-  // then the run's hold grows with what its AI reserves instead.
+  // automation's past runs, 0 when there was none. Once the run has spent
+  // it, the hold grows with what its AI reserves. Null for a run admitted
+  // before runs recorded one, whose hold covers its AI spending cap.
   aiHoldCredits: number | null;
   // When that hold stopped counting (`releaseAutomationRunCreditHold`).
   creditHoldReleasedAt: string | null;
@@ -746,12 +747,14 @@ export const UNRELEASED_RUN_HOLD_SECONDS = 60 * 60;
 // it for AI, plain and batched: a request is charged as it finishes and a
 // batch once it ends, and from then the balance shows it (ADR 067 §1.2).
 // What its admission recorded covers its AI with an estimate from its
-// automation's past runs (`ai_hold_credits`). A run admitted with no estimate
-// also holds what it has spent and reserved on its AI spending cap, so its
-// hold grows with each request or batch it reserves; a request whose cost
-// couldn't be learned adds its reservation to `ai_credits_spent` but charges
-// nothing, so the hold keeps covering it. A run holds from its admission
-// until its hold is
+// automation's past runs (`ai_hold_credits`, 0 with no history). Once the
+// run has spent that estimate, it also holds what it has spent and reserved
+// past it, since each reservation from then is checked against the balance
+// (`reserveRunAICreditsWithinBalance`); a request whose cost couldn't be
+// learned adds its reservation to `ai_credits_spent` but charges nothing, so
+// the hold keeps covering it. A run admitted before runs recorded an estimate
+// (`ai_hold_credits` null) holds what its admission recorded, which already
+// covers its AI spending cap. A run holds from its admission until its hold is
 // released (`releaseAutomationRunCreditHold`), or for at most
 // `UNRELEASED_RUN_HOLD_SECONDS` after it ends.
 export async function creditsHeldByRunsInFlight(
@@ -767,7 +770,7 @@ export async function creditsHeldByRunsInFlight(
 // What a run aliased `r`, joined to its ledger AI charges as `ai`, holds
 // before the floor at 0 (see `creditsHeldByRunsInFlight`).
 const RUN_HOLD = [
-  '(r.cost_ceiling_credits + CASE WHEN r.ai_hold_credits IS NULL THEN r.ai_credits_spent + r.ai_credits_reserved ELSE 0 END - COALESCE(ai.charged, 0))',
+  '(r.cost_ceiling_credits + CASE WHEN r.ai_hold_credits IS NOT NULL AND r.ai_credits_spent >= r.ai_hold_credits THEN r.ai_credits_spent + r.ai_credits_reserved - r.ai_hold_credits ELSE 0 END - COALESCE(ai.charged, 0))',
 ] as Expression;
 
 // Credits held, and how many runs hold them.

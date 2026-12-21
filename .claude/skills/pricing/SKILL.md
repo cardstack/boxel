@@ -445,15 +445,19 @@ their other runs' checks, and in order:
    `AI_HOLD_HISTORY_RUNS` (20) finished runs spent on AI
    (`ai_credits_spent`, a Run now or Preview counting like any run, a run
    still waiting on a batch left out), no more than the cap. It is recorded
-   as `automation_runs.ai_hold_credits`. A run can spend past it, up to its
-   cap, and what the balance doesn't cover then goes unpaid.
+   as `automation_runs.ai_hold_credits`, 0 when no recent run spent
+   anything on AI.
 
-   When no recent run spent anything on AI, the estimate is null and the run
-   holds its AI as it reserves it: each AI request
+   While the run has spent less than its estimate, the estimate covers its
+   AI. Once `ai_credits_spent` reaches it, each AI request
    (`admitAutomationRunAIRequest`) and each batch (`reserveBatch`) goes
    through `reserveRunAICreditsWithinBalance`, which, under the same cost
    lock, refuses a reservation the person's balance, less what their runs in
-   flight and unsettled batches hold, doesn't cover, with a 403. Like the
+   flight and unsettled batches hold, doesn't cover, with a 403. So with no
+   history every reservation is checked, and a run that spends past its
+   estimate stops at the balance, not its cap. A run admitted before runs
+   recorded an estimate (`ai_hold_credits` null) keeps its old hold, which
+   covered its cap, and isn't checked. Like the
    estimate, the minimum leaves out the run's indexing.
 
 2. **The automation's credit caps**, for a run of the automation's own (a
@@ -482,11 +486,11 @@ their other runs' checks, and in order:
    - a run holds its ceiling, less the AI the ledger has charged it (its
      `ai` and `batched_ai` rows), since each AI request is charged as it
      finishes and each batch once it ends, and both are then out of the
-     balance. A run with no estimate (`ai_hold_credits` null) also holds what
-     it has spent and reserved on its AI cap (`ai_credits_spent +
-ai_credits_reserved`), so its hold grows with each reservation; a
-     request whose cost couldn't be learned adds its reservation to
-     `ai_credits_spent` but charges nothing, so the hold keeps covering it;
+     balance. Once a run's `ai_credits_spent` reaches its `ai_hold_credits`,
+     it also holds what it has spent and reserved past the estimate, so its
+     hold grows with each checked reservation; a request whose cost couldn't
+     be learned adds its reservation to `ai_credits_spent` but charges
+     nothing, so the hold keeps covering it;
    - a hold counts from admission until `chargeAutomationRun` releases it
      (`credit_hold_released_at`, `releaseAutomationRunCreditHold`) once the
      run has ended and its `run` charge is written, or it had nothing to
@@ -505,7 +509,8 @@ ai_credits_reserved`), so its hold grows with each reservation; a
    is billed to (the balance) and, unless a Run now submitted it, against its
    automation (the caps). While its run's own hold still counts, that hold
    covers the batch, so the batch holds nothing then. A run's batches
-   together hold no more than its `ai_hold_credits` when it has one. The
+   together hold no more than its `ai_hold_credits` while it hasn't spent
+   that. The
    admission of the run's own next pass leaves its batches out of the
    balance check when it holds an estimate, which covers them, and counts
    them when it doesn't. The credit caps check leaves them out

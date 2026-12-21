@@ -190,7 +190,8 @@ export interface AIBatchSettlementResult {
 // worst case at the normal price for the requests the run's next pass sends
 // when it misses its deadline (ADR 067 §1.1). A run's batches together hold
 // no more than the estimate of its AI its admission held
-// (`ai_hold_credits`), when it held one (ADR 067 §1.2).
+// (`ai_hold_credits`), while the run hasn't spent that estimate
+// (ADR 067 §1.2).
 //
 // A row recorded without `reserved_credits` holds the reservation its run's
 // row still names (`ai_reservations`). A row whose reservation is gone too
@@ -245,11 +246,13 @@ export async function creditHoldOfUnsettledAIBatches(
 ): Promise<BatchCreditHold> {
   let [row] = await querier([
     'SELECT COALESCE(SUM(held), 0) AS held, COUNT(run_id) AS runs, COALESCE(MAX(held), 0) AS largest FROM (',
-    // LEAST ignores a null, so a run with no AI estimate holds its batches'
-    // whole reservations.
+    // A run's batches hold no more than its AI estimate while it hasn't
+    // spent it. LEAST ignores a null, so a run with no estimate, or one that
+    // has spent it (and whose later reservations were checked against the
+    // balance), holds its batches' whole reservations.
     'SELECT b.run_id, LEAST(SUM(COALESCE(b.reserved_credits, CAST(r.ai_reservations ->> b.run_ai_reservation AS numeric), b.estimated_usd *',
     param(2 * CREDITS_PER_USD),
-    ')), MAX(r.ai_hold_credits)) AS held FROM ai_batches b LEFT JOIN automation_runs r ON r.id = b.run_id',
+    ')), MAX(CASE WHEN r.ai_hold_credits > 0 AND r.ai_credits_spent < r.ai_hold_credits THEN r.ai_hold_credits END)) AS held FROM ai_batches b LEFT JOIN automation_runs r ON r.id = b.run_id',
     'WHERE b.settled_at IS NULL',
     'AND b.submitted_at > now() - make_interval(secs =>',
     param(AI_BATCH_HOLD_SECONDS),

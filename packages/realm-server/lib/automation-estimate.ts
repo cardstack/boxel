@@ -10,8 +10,12 @@ import { BYTES_PER_GB, type Pricing } from './pricing.ts';
 // What switching an automation on is likely to cost a month, shown on the
 // switch-on screen beside the monthly cap it asks for.
 //
-// Each run is priced at the most its caps let it spend on compute, network
-// and AI, the charges a run's caps bound (`runCostCeiling`). Two charges the
+// Each run is priced at what it is likely to cost (`expectedPerRun`): the
+// most its caps let it spend on compute and network, and for AI, the same
+// pessimistic estimate from the automation's past runs that its admission
+// holds (`aiHoldEstimate` in `automation-spending.ts`, ADR 067 §1.2), or its
+// AI spending cap before any run has spent on AI. The most a run can cost
+// under its caps (`runCostCeiling`) is reported beside it as `perRun`. Two charges the
 // payer also pays are outside the estimate, listed in `uncountedChargeKinds`:
 // the indexing a run's writes cause, which no cap bounds and which ADR 029
 // §1.5 keeps out of the per-run cost, and the daily storage of the files its
@@ -169,20 +173,27 @@ export interface AutomationEstimateInput {
   runState?: Readonly<Record<string, TriggerRunState | undefined>>;
   // Credits the person's recent Preview runs of this automation cost.
   recentPreviewCredits?: number;
+  // The estimate of one run's AI from the automation's past runs, which
+  // prices its AI in place of its AI spending cap. Null or absent when no
+  // past run spent on AI.
+  aiHold?: number | null;
 }
 
 export interface AutomationEstimate {
   // The pricing version the estimate was priced at.
   pricingVersion: string;
+  // The most one run can cost under its caps.
   perRun: RunCostCeiling;
+  // What one run is likely to cost: `perRun` with its AI at the estimate
+  // from the automation's past runs, when there is one.
+  expectedPerRun: RunCostCeiling;
   // Runs in a month across cron triggers without `until` or `count`.
   unboundedRunsPerMonth: number;
   // Runs in a month across cron triggers with `until` or `count`.
   boundedRunsPerMonth: number;
   // `once` triggers that haven't fired.
   onceRuns: number;
-  // The per-run ceiling times every run counted, rounded up to whole
-  // credits.
+  // `expectedPerRun` times every run counted, rounded up to whole credits.
   credits: number;
   // Charges the payer can incur that `credits` doesn't include.
   uncountedChargeKinds: readonly (typeof UNCOUNTED_CHARGE_KINDS)[number][];
@@ -252,14 +263,19 @@ export function estimateAutomationCost(
   });
 
   let perRun = runCostCeiling(input.caps, pricing);
+  let expectedPerRun = runCostCeiling(
+    { ...input.caps, aiCredits: input.aiHold ?? input.caps.aiCredits },
+    pricing,
+  );
   let runs = unboundedRunsPerMonth + boundedRunsPerMonth + onceRuns;
   let estimate: AutomationEstimate = {
     pricingVersion: pricing.version,
     perRun,
+    expectedPerRun,
     unboundedRunsPerMonth,
     boundedRunsPerMonth,
     onceRuns,
-    credits: Math.ceil(perRun.totalCredits * runs),
+    credits: Math.ceil(expectedPerRun.totalCredits * runs),
     uncountedChargeKinds: UNCOUNTED_CHARGE_KINDS,
     webhookTriggers,
     triggers: estimates,
