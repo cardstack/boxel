@@ -79,7 +79,9 @@ export default class CardErrorComponent extends Component<Signature> {
       >
         <LoadingIndicator class='pending-icon' />
         <div class='pending-message'>
-          <p class='pending-headline'>Preparing this card</p>
+          <p class='pending-headline' data-test-card-awaiting-index-headline>
+            Preparing this card
+          </p>
           <p class='pending-detail'>
             The workspace has the file and is still getting it ready.
           </p>
@@ -132,7 +134,7 @@ export default class CardErrorComponent extends Component<Signature> {
         padding: var(--boxel-sp);
       }
       .pending-icon {
-        --boxel-loading-indicator-size: 60px;
+        --boxel-loading-indicator-size: var(--boxel-icon-med);
         color: var(--boxel-400);
       }
       .pending-message {
@@ -162,6 +164,14 @@ export default class CardErrorComponent extends Component<Signature> {
       .error-header.pending :deep(.card-type-display-name),
       .error-header.pending :deep(.boxel-loading-indicator) {
         color: var(--boxel-dark);
+      }
+      /* CardHeader aligns a bare <svg> icon to the title, but the spinner is
+         wrapped in a span it doesn't reach, which sits on the text baseline.
+         Give it the same alignment the header gives its svg icons. */
+      .error-header.pending :deep(.boxel-loading-indicator) {
+        vertical-align: middle;
+        margin-right: var(--boxel-sp-3xs);
+        margin-bottom: calc(1rem - var(--boxel-font-size-sm));
       }
       .card-error-default {
         display: flex;
